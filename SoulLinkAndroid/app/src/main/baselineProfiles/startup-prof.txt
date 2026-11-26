@@ -1,0 +1,15 @@
+# Startup Profile used by R8 DEX layout optimization to pack Cold Start -> PIN -> Chat classes into primary classes.dex
+Lcom/soullink/android/MainActivity;
+HSPLcom/soullink/android/MainActivity;->onCreate(Landroid/os/Bundle;)V
+Lcom/soullink/android/ui/SoulLinkAppKt;
+Lcom/soullink/android/ui/theme/ThemeKt;
+Lcom/soullink/android/ui/haptics/SoulLinkHaptics;
+HSPLcom/soullink/android/ui/haptics/SoulLinkHaptics;->onPinDigitTap()V
+HSPLcom/soullink/android/ui/haptics/SoulLinkHaptics;->onPinUnlockSuccess()V
+Lcom/soullink/android/ui/components/PinLockOverlayKt;
+Lcom/soullink/android/ui/components/ChatTabKt;
+Lcom/soullink/android/ui/media/SoulLinkImageLoaderKt;
+Lcom/soullink/android/ui/media/EncryptedMediaFetcher;
+Lcom/soullink/android/ui/model/MessageUiModel;
+Luniffi/soullink_core/SoulLinkEngine;
+Luniffi/soullink_core/UniffiLib;

@@ -1,0 +1,1562 @@
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::Utc;
+use obfstr::obfstr;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use shared_types::{
+    AppVersionOutdatedResponse, AuthResponse, DeviceTelemetryRequest, DeviceTelemetryResponse,
+    HealthData, RefreshTokenRequest,
+};
+
+use crate::core_vault::SharedVault;
+use crate::error::{DiagnosticScope, SoulLinkError};
+use crate::events::{CoreEvent, CoreEventBus};
+use crate::network::error_mapper::{
+    clear_http_diagnostic, emit_http_diagnostic, is_retryable_error, is_retryable_reqwest_error,
+    is_retryable_status, is_session_expired_error,
+};
+use crate::network::signing::{
+    build_signed_headers, extract_api_data, format_reqwest_error, parse_api_json_response,
+    SignedApiOutcome,
+};
+use crate::storage::LocalCacheDb;
+use crate::{PersistedSession, SignedHeadersDto};
+
+pub const SETTING_KEY_ACCESS_KEY: &str = "auth.access_key";
+pub const SETTING_KEY_DEVICE_FINGERPRINT: &str = "device.fingerprint";
+
+/// Giải mã phần payload của JWT (không kiểm chứng chữ ký) để đối chiếu `device_id` cục bộ.
+pub fn extract_jwt_device_id(token: &str) -> Option<String> {
+    let mut parts = token.trim().split('.');
+    let _header = parts.next()?;
+    let payload_b64 = parts.next()?.trim();
+    let _sig = parts.next()?;
+    if payload_b64.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    let decoded = URL_SAFE_NO_PAD
+        .decode(payload_b64.trim_end_matches('='))
+        .ok()?;
+    let json: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
+    json.get("device_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+/// Dữ liệu phần cứng thiết bị & điểm phát hiện giả lập truyền từ Android sang Rust Core.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DeviceTelemetryInput {
+    pub user_id: Option<String>,
+    pub manufacturer: String,
+    pub model: String,
+    pub brand: String,
+    pub device_code: String,
+    pub board: String,
+    pub hardware: String,
+    pub os_version: String,
+    pub sdk_int: i32,
+    pub security_patch: String,
+    pub total_ram_mb: i64,
+    pub cpu_cores: i32,
+    pub cpu_abi: String,
+    pub screen_info: String,
+    pub is_emulator: bool,
+    pub emulator_score: i32,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DeviceTelemetrySubmitResult {
+    pub recorded: bool,
+    pub last_seen_at: String,
+}
+
+/// Thành phần mạng trung tâm (Reqwest + Zero-Trust HMAC + Token Refresh Single-Flight + Auto Retry + Diagnostic Push).
+pub struct CoreHttpContext {
+    pub session_file_path: PathBuf,
+    pub http: reqwest::Client,
+    pub vault: SharedVault,
+    pub local_cache: LocalCacheDb,
+    pub event_bus: Arc<CoreEventBus>,
+    pub device_id: String,
+    pub device_fingerprint: Arc<RwLock<Option<String>>>,
+    pub api_base_url: Arc<RwLock<String>>,
+    pub(crate) session: Arc<RwLock<PersistedSession>>,
+    pub server_time_offset_secs: Arc<AtomicI64>,
+    pub clock_synced: Arc<AtomicBool>,
+    pub refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    pub app_version_code: Arc<AtomicI32>,
+    pub app_version_name: Arc<RwLock<String>>,
+    pub last_login_epoch_ms: Arc<AtomicI64>,
+}
+
+impl CoreHttpContext {
+    pub fn effective_device_id(&self) -> String {
+        if let Ok(guard) = self.device_fingerprint.read()
+            && let Some(fp) = guard.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty())
+        {
+            return fp.to_string();
+        }
+        self.device_id.clone()
+    }
+
+    pub fn full_endpoint_url(&self, path: &str) -> String {
+        let base = self
+            .api_base_url
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|_| self.vault.api_base_url());
+        let trimmed_base = base.trim_end_matches('/');
+        if path.starts_with('/') {
+            format!("{trimmed_base}{path}")
+        } else {
+            format!("{trimmed_base}/{path}")
+        }
+    }
+
+    pub fn current_access_key(&self) -> Option<String> {
+        if let Ok(guard) = self.session.read()
+            && let Some(key) = guard.access_key.as_ref().filter(|k| !k.trim().is_empty())
+        {
+            return Some(key.clone());
+        }
+        self.local_cache
+            .get_app_setting(SETTING_KEY_ACCESS_KEY)
+            .ok()
+            .flatten()
+            .filter(|k| !k.trim().is_empty())
+    }
+
+    pub fn save_access_key(&self, key: Option<&str>) {
+        let normalized = key.map(str::trim).filter(|k| !k.is_empty());
+        if let Some(clean) = normalized {
+            let _ = self.local_cache.set_app_setting(SETTING_KEY_ACCESS_KEY, clean);
+        } else {
+            let _ = self.local_cache.remove_app_setting(SETTING_KEY_ACCESS_KEY);
+        }
+        let _ = self.update_session(|s| {
+            s.access_key = normalized.map(ToString::to_string);
+        });
+    }
+
+    pub(crate) fn update_session<F>(&self, updater: F) -> Result<(), SoulLinkError>
+    where
+        F: FnOnce(&mut PersistedSession),
+    {
+        let snapshot = {
+            let mut guard = self.session.write().map_err(|_| SoulLinkError::Storage {
+                reason: "Session lock poisoned".to_string(),
+            })?;
+            updater(&mut guard);
+            guard.clone()
+        };
+        let encoded = serde_json::to_string_pretty(&snapshot).map_err(|err| {
+            SoulLinkError::Storage {
+                reason: format!("Failed to serialize session: {err}"),
+            }
+        })?;
+        fs::write(&self.session_file_path, encoded).map_err(|err| SoulLinkError::Storage {
+            reason: format!("Failed to persist session: {err}"),
+        })
+    }
+
+    pub fn current_bearer_token(&self) -> Option<String> {
+        self.session
+            .read()
+            .ok()
+            .and_then(|s| s.access_token.clone())
+            .filter(|t| !t.trim().is_empty())
+    }
+
+    pub fn current_gate_token(&self) -> Option<String> {
+        self.session
+            .read()
+            .ok()
+            .and_then(|s| s.gate_token.clone())
+            .filter(|t| !t.trim().is_empty())
+    }
+
+    pub fn clear_gate_token_and_emit_gate_required(&self, reason: &str) {
+        let _ = self.local_cache.remove_app_setting(SETTING_KEY_ACCESS_KEY);
+        let _ = self.update_session(|s| {
+            s.gate_token = None;
+            s.access_key = None;
+        });
+        self.event_bus.clear_diagnostic(DiagnosticScope::Gate);
+        self.event_bus.clear_diagnostic(DiagnosticScope::Auth);
+        let clean = reason.trim();
+        let final_reason = if clean.is_empty() {
+            "Phiên Developer Gate không khớp thiết bị hiện tại. Vui lòng nhập lại Developer Access Key."
+                .to_string()
+        } else {
+            clean.to_string()
+        };
+        self.event_bus.emit(CoreEvent::GateRequired {
+            reason: final_reason,
+        });
+    }
+
+    /// Đối chiếu `device_id` trong JWT (`gate_token`, `access_token`, `refresh_token`) với `effective_device_id()`.
+    /// Nếu phát hiện token lưu cục bộ thuộc về `device_id` cũ (ví dụ nâng cấp từ bản cũ sang bản mới),
+    /// tự động dọn bỏ token lệch để app chuyển thẳng về `DeveloperGateScreen` thay vì kẹt ở `403 ERR_DEVICE_MISMATCH`.
+    pub fn reconcile_session_device_mismatch(&self) {
+        let active_dev = self.effective_device_id();
+        if active_dev.trim().is_empty() {
+            return;
+        }
+        let (gate_mismatch, auth_mismatch) = {
+            let Ok(guard) = self.session.read() else {
+                return;
+            };
+            let gate_bad = guard
+                .gate_token
+                .as_deref()
+                .and_then(extract_jwt_device_id)
+                .is_some_and(|cid| cid != active_dev);
+            let access_bad = guard
+                .access_token
+                .as_deref()
+                .and_then(extract_jwt_device_id)
+                .is_some_and(|cid| cid != active_dev);
+            let refresh_bad = guard
+                .refresh_token
+                .as_deref()
+                .and_then(extract_jwt_device_id)
+                .is_some_and(|cid| cid != active_dev);
+            (gate_bad, access_bad || refresh_bad)
+        };
+
+        if !gate_mismatch && !auth_mismatch {
+            return;
+        }
+
+        tracing::warn!(
+            active_device_id = %active_dev,
+            gate_mismatch,
+            auth_mismatch,
+            "Detected persisted token bound to a different device_id; clearing mismatched tokens"
+        );
+        if gate_mismatch {
+            let _ = self.local_cache.remove_app_setting(SETTING_KEY_ACCESS_KEY);
+        }
+        if auth_mismatch {
+            let _ = self.local_cache.remove_app_setting("auth.access_token");
+            let _ = self.local_cache.remove_app_setting("auth.refresh_token");
+        }
+        let _ = self.update_session(|s| {
+            if gate_mismatch {
+                s.gate_token = None;
+                s.access_key = None;
+            }
+            if auth_mismatch {
+                s.access_token = None;
+                s.refresh_token = None;
+                s.user_id = None;
+                s.username = None;
+                s.display_name = None;
+                s.sensitive_change_locked_until = None;
+            }
+        });
+    }
+
+    pub fn current_user_id(&self) -> String {
+        self.session
+            .read()
+            .ok()
+            .and_then(|s| s.user_id.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn current_display_name(&self) -> Option<String> {
+        self.session
+            .read()
+            .ok()
+            .and_then(|s| s.display_name.clone())
+            .filter(|d| !d.trim().is_empty())
+    }
+
+    pub fn parse_http_date_unix_secs(raw: &str) -> Option<i64> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(trimmed) {
+            return Some(dt.timestamp());
+        }
+        if let Some(without_gmt) = trimmed.strip_suffix(" GMT") {
+            let normalized = format!("{without_gmt} +0000");
+            if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(&normalized) {
+                return Some(dt.timestamp());
+            }
+        }
+        None
+    }
+
+    pub fn update_clock_offset_from_headers(&self, headers: &HeaderMap) {
+        if let Some(date_hdr) = headers
+            .get(reqwest::header::DATE)
+            .and_then(|v| v.to_str().ok())
+            && let Some(server_ts) = Self::parse_http_date_unix_secs(date_hdr)
+        {
+            let offset = server_ts - Utc::now().timestamp();
+            self.server_time_offset_secs.store(offset, Ordering::Relaxed);
+            self.clock_synced.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn sign_zero_trust_bytes(
+        &self,
+        method: &str,
+        path: &str,
+        body_bytes: &[u8],
+    ) -> Result<SignedHeadersDto, SoulLinkError> {
+        let offset = self.server_time_offset_secs.load(Ordering::Relaxed);
+        let secret = self.vault.hmac_secret();
+        let dev_id = self.effective_device_id();
+        crate::network::signing::sign_zero_trust_bytes(
+            &dev_id,
+            &secret,
+            offset,
+            method,
+            path,
+            body_bytes,
+        )
+    }
+
+    pub fn build_signed_headers(
+        &self,
+        method: &str,
+        path: &str,
+        body_bytes: &[u8],
+        content_type: Option<&str>,
+        bearer: Option<&str>,
+    ) -> Result<HeaderMap, SoulLinkError> {
+        let offset = self.server_time_offset_secs.load(Ordering::Relaxed);
+        let secret = self.vault.hmac_secret();
+        let access_key = self.current_access_key();
+        let dev_id = self.effective_device_id();
+        let mut headers = build_signed_headers(
+            &dev_id,
+            &secret,
+            offset,
+            method,
+            path,
+            body_bytes,
+            content_type,
+            bearer,
+            access_key.as_deref(),
+        )?;
+        let version_code = self.app_version_code.load(Ordering::Relaxed);
+        if version_code > 0
+            && let Ok(hv) = HeaderValue::from_str(&version_code.to_string())
+        {
+            headers.insert(HeaderName::from_static("x-app-version-code"), hv);
+        }
+        Ok(headers)
+    }
+
+    pub async fn sync_server_time_offset(&self) -> Result<i64, SoulLinkError> {
+        let candidate_paths = [
+            obfstr!("/api/v1/health").to_string(),
+            obfstr!("/health").to_string(),
+            obfstr!("/api/health").to_string(),
+        ];
+
+        let mut last_err: Option<SoulLinkError> = None;
+        for path in candidate_paths {
+            let url = self.full_endpoint_url(&path);
+            let resp = match self
+                .http
+                .get(&url)
+                .timeout(Duration::from_secs(6))
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    last_err = Some(SoulLinkError::Network {
+                        reason: format_reqwest_error(&err, &url),
+                    });
+                    continue;
+                }
+            };
+
+            let header_ts = resp
+                .headers()
+                .get(reqwest::header::DATE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(Self::parse_http_date_unix_secs);
+
+            let body_text = resp.text().await.unwrap_or_default();
+            let health_ts = serde_json::from_str::<crate::ApiResponse<HealthData>>(&body_text)
+                .ok()
+                .and_then(|api| api.data)
+                .map(|health| health.timestamp.timestamp());
+            let json_ts = serde_json::from_str::<serde_json::Value>(&body_text)
+                .ok()
+                .and_then(|json| {
+                    json.pointer("/data/unix_timestamp")
+                        .or_else(|| json.pointer("/data/timestamp"))
+                        .or_else(|| json.get("unix_timestamp"))
+                        .or_else(|| json.get("timestamp"))
+                        .and_then(|v| v.as_i64())
+                });
+
+            if let Some(server_ts) = health_ts.or(json_ts).or(header_ts) {
+                let offset = server_ts - Utc::now().timestamp();
+                self.server_time_offset_secs.store(offset, Ordering::Relaxed);
+                self.clock_synced.store(true, Ordering::Relaxed);
+                return Ok(offset);
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| SoulLinkError::Network {
+            reason: "Không thể đồng bộ thời gian với máy chủ".to_string(),
+        }))
+    }
+
+    pub fn canonical_sign_path_from_url(url: &reqwest::Url) -> String {
+        match url.query() {
+            Some(query) => format!("{}?{query}", url.path()),
+            None => url.path().to_string(),
+        }
+    }
+
+    pub async fn send_signed_raw<Res: DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body_bytes: Vec<u8>,
+        content_type: Option<&str>,
+        bearer: Option<&str>,
+    ) -> Result<SignedApiOutcome<Res>, SoulLinkError> {
+        if !self.clock_synced.load(Ordering::Relaxed) {
+            let _ = self.sync_server_time_offset().await;
+        }
+
+        let url = self.full_endpoint_url(path);
+        let parsed_url = reqwest::Url::parse(&url).map_err(|err| SoulLinkError::InvalidInput {
+            reason: format!("URL không hợp lệ ({url}): {err}"),
+        })?;
+        let sign_path = Self::canonical_sign_path_from_url(&parsed_url);
+        let is_idempotent = matches!(
+            method,
+            reqwest::Method::GET | reqwest::Method::HEAD | reqwest::Method::PUT
+        );
+        let max_attempts = if is_idempotent { 3usize } else { 2usize };
+        let mut did_resync_clock = false;
+
+        let timeout_secs = if body_bytes.len() > 64 * 1024 { 180 } else { 45 };
+        for attempt in 0..max_attempts {
+            let headers = self.build_signed_headers(
+                method.as_str(),
+                &sign_path,
+                &body_bytes,
+                content_type,
+                bearer,
+            )?;
+
+            let mut req_builder = self
+                .http
+                .request(method.clone(), parsed_url.clone())
+                .timeout(Duration::from_secs(timeout_secs))
+                .headers(headers);
+            if !body_bytes.is_empty() {
+                req_builder = req_builder.body(body_bytes.clone());
+            }
+
+            let resp = match req_builder.send().await {
+                Ok(r) => r,
+                Err(err) => {
+                    let mapped = SoulLinkError::Network {
+                        reason: format_reqwest_error(&err, &url),
+                    };
+                    if is_idempotent && is_retryable_reqwest_error(&err) && attempt + 1 < max_attempts {
+                        let backoff_ms = if attempt == 0 { 800u64 } else { 1500u64 };
+                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                        continue;
+                    }
+                    return Err(mapped);
+                }
+            };
+
+            let status = resp.status();
+            self.update_clock_offset_from_headers(resp.headers());
+            let raw_body = resp.text().await.map_err(|err| SoulLinkError::Network {
+                reason: format!("Không đọc được phản hồi từ {url}: {err}"),
+            })?;
+
+            // Retry 5xx / 429 / 408 / Cloudflare Gateway (502, 503, 504) trên các request idempotent
+            if is_idempotent
+                && is_retryable_status(status.as_u16())
+                && attempt + 1 < max_attempts
+            {
+                let backoff_ms = if attempt == 0 { 800u64 } else { 1500u64 };
+                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                continue;
+            }
+
+            if status == reqwest::StatusCode::UPGRADE_REQUIRED {
+                let outdated = serde_json::from_str::<AppVersionOutdatedResponse>(&raw_body)
+                    .unwrap_or_else(|_| AppVersionOutdatedResponse {
+                        error: "APP_VERSION_OUTDATED".to_string(),
+                        message: "Phiên bản ứng dụng của bạn đã quá cũ (cách hơn 5 bản cập nhật). Vui lòng cập nhật phiên bản mới nhất để tiếp tục sử dụng.".to_string(),
+                        min_supported_version_code: 0,
+                        latest_version_code: 0,
+                        update_url: self.full_endpoint_url("/download/SoulLink-Share.apk"),
+                    });
+                let detail_msg = outdated.message.clone();
+                self.event_bus.emit(CoreEvent::AppVersionOutdated {
+                    min_supported_version_code: outdated.min_supported_version_code,
+                    latest_version_code: outdated.latest_version_code,
+                    update_url: outdated.update_url,
+                    message: outdated.message,
+                });
+                return Err(SoulLinkError::Api {
+                    code: "APP_VERSION_OUTDATED".to_string(),
+                    detail: format!("HTTP 426 tại {url}: {detail_msg}"),
+                });
+            }
+
+            let parsed = parse_api_json_response::<Res>(status, &raw_body, &url)?;
+            if status == reqwest::StatusCode::FORBIDDEN
+                && (parsed.error_code.as_deref() == Some("DEVICE_BANNED")
+                    || raw_body.contains("\"DEVICE_BANNED\""))
+            {
+                let ban_reason = parsed
+                    .message
+                    .clone()
+                    .or_else(|| {
+                        serde_json::from_str::<serde_json::Value>(&raw_body)
+                            .ok()
+                            .and_then(|v| {
+                                v.get("reason")
+                                    .and_then(|r| r.as_str())
+                                    .map(ToString::to_string)
+                            })
+                    })
+                    .unwrap_or_else(|| {
+                        "Thiết bị này đã bị khóa vĩnh viễn do vi phạm nghiêm trọng chính sách của DoffZuck.".to_string()
+                    });
+                let _ = self.update_session(|s| {
+                    s.access_token = None;
+                    s.refresh_token = None;
+                    s.user_id = None;
+                    s.username = None;
+                    s.display_name = None;
+                    s.sensitive_change_locked_until = None;
+                });
+                self.event_bus.emit(CoreEvent::DeviceBanned {
+                    reason: ban_reason.clone(),
+                });
+                return Err(SoulLinkError::Api {
+                    code: "DEVICE_BANNED".to_string(),
+                    detail: ban_reason,
+                });
+            }
+            if status == reqwest::StatusCode::FORBIDDEN
+                && (parsed.error_code.as_deref() == Some("ERR_DEVICE_MISMATCH")
+                    || raw_body.contains("\"ERR_DEVICE_MISMATCH\""))
+            {
+                let detail_msg = parsed
+                    .message
+                    .clone()
+                    .filter(|m| !m.trim().is_empty())
+                    .unwrap_or_else(|| "Device Mismatch".to_string());
+                let detail_lower = detail_msg.to_ascii_lowercase();
+                let is_gate_mismatch = detail_lower.contains("gate_token")
+                    || detail_lower.contains("gate token")
+                    || path.contains("/gate/refresh");
+                if is_gate_mismatch {
+                    self.clear_gate_token_and_emit_gate_required(
+                        "Phiên Developer Gate cũ không khớp thiết bị hiện tại. Vui lòng nhập lại Developer Access Key.",
+                    );
+                    return Err(SoulLinkError::Api {
+                        code: "ERR_DEVICE_MISMATCH".to_string(),
+                        detail: format!("HTTP {status} tại {url}: [ERR_DEVICE_MISMATCH] {detail_msg}"),
+                    });
+                }
+            }
+            if !did_resync_clock
+                && status == reqwest::StatusCode::UNAUTHORIZED
+                && parsed.error_code.as_deref() == Some("ERR_TIMESTAMP_EXPIRED")
+            {
+                did_resync_clock = true;
+                if self.sync_server_time_offset().await.is_ok() {
+                    continue;
+                }
+            }
+
+            return Ok(SignedApiOutcome {
+                status,
+                url,
+                response: parsed,
+            });
+        }
+
+        Err(SoulLinkError::Network {
+            reason: format!("Request failed after retries: {url}"),
+        })
+    }
+
+    pub async fn send_signed<Req, Res>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Req>,
+        bearer: Option<&str>,
+    ) -> Result<SignedApiOutcome<Res>, SoulLinkError>
+    where
+        Req: Serialize,
+        Res: DeserializeOwned,
+    {
+        let (body_bytes, content_type) = match body {
+            Some(payload) => {
+                let bytes = serde_json::to_vec(payload).map_err(|err| SoulLinkError::InvalidInput {
+                    reason: format!("JSON serialize error: {err}"),
+                })?;
+                (bytes, Some("application/json"))
+            }
+            None => (Vec::new(), None),
+        };
+
+        self.send_signed_raw(method, path, body_bytes, content_type, bearer)
+            .await
+    }
+
+    pub fn mark_login_grace_window(&self) {
+        self.last_login_epoch_ms
+            .store(Utc::now().timestamp_millis(), Ordering::Relaxed);
+    }
+
+    pub fn is_within_login_grace_window(&self) -> bool {
+        let last_ms = self.last_login_epoch_ms.load(Ordering::Relaxed);
+        if last_ms <= 0 {
+            return false;
+        }
+        let elapsed_ms = Utc::now().timestamp_millis().saturating_sub(last_ms);
+        (0..5_000).contains(&elapsed_ms)
+    }
+
+    pub fn clear_auth_tokens_and_emit_session_expired(&self, reason: &str) {
+        if self.is_within_login_grace_window() {
+            tracing::warn!(
+                reason,
+                "Ignoring SessionExpired inside 5s post-login grace window"
+            );
+            return;
+        }
+        let had_tokens = self
+            .session
+            .read()
+            .map(|s| {
+                s.access_token
+                    .as_deref()
+                    .is_some_and(|t| !t.trim().is_empty())
+                    || s.refresh_token
+                        .as_deref()
+                        .is_some_and(|t| !t.trim().is_empty())
+            })
+            .unwrap_or(true);
+
+        let _ = self.update_session(|s| {
+            s.access_token = None;
+            s.refresh_token = None;
+            s.user_id = None;
+            s.username = None;
+            s.display_name = None;
+        });
+        let _ = self.local_cache.remove_app_setting("auth.access_token");
+        let _ = self.local_cache.remove_app_setting("auth.refresh_token");
+        self.event_bus.clear_all_diagnostics();
+
+        if had_tokens {
+            let clean_reason = reason.trim();
+            let final_reason = if clean_reason.is_empty() {
+                "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
+            } else {
+                clean_reason
+            };
+            self.event_bus.emit(CoreEvent::SessionExpired {
+                reason: final_reason.to_string(),
+            });
+        }
+    }
+
+    /// Refresh JWT theo cơ chế single-flight (chỉ gọi `/api/v1/auth/refresh` 1 lần dù nhiều API cùng gặp 401).
+    pub async fn try_refresh_access_token(&self, stale_token: Option<&str>) -> Result<String, SoulLinkError> {
+        let _guard = self.refresh_lock.lock().await;
+
+        if let Some(current) = self.current_bearer_token()
+            && stale_token.is_some_and(|old| old != current)
+        {
+            return Ok(current);
+        }
+
+        let refresh_token = self
+            .session
+            .read()
+            .ok()
+            .and_then(|s| s.refresh_token.clone())
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+
+        let Some(refresh_token) = refresh_token else {
+            let msg = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.";
+            self.clear_auth_tokens_and_emit_session_expired(msg);
+            return Err(SoulLinkError::Api {
+                code: "ERR_SESSION_EXPIRED".to_string(),
+                detail: msg.to_string(),
+            });
+        };
+
+        let path = obfstr!("/api/v1/auth/refresh").to_string();
+        let outcome = match self
+            .send_signed::<RefreshTokenRequest, AuthResponse>(
+                reqwest::Method::POST,
+                &path,
+                Some(&RefreshTokenRequest { refresh_token }),
+                None,
+            )
+            .await
+        {
+            Ok(ok) => ok,
+            Err(SoulLinkError::Api { code, detail })
+                if matches!(
+                    code.as_str(),
+                    "HTTP_401"
+                        | "HTTP_403"
+                        | "ERR_UNAUTHORIZED"
+                        | "ERR_FORBIDDEN"
+                        | "ERR_TOKEN_EXPIRED"
+                        | "ERR_DEVICE_MISMATCH"
+                ) =>
+            {
+                self.clear_auth_tokens_and_emit_session_expired(&detail);
+                return Err(SoulLinkError::Api {
+                    code: "ERR_SESSION_EXPIRED".to_string(),
+                    detail,
+                });
+            }
+            Err(err) => return Err(err),
+        };
+
+        if outcome.status == reqwest::StatusCode::UNAUTHORIZED
+            || outcome.status == reqwest::StatusCode::FORBIDDEN
+            || matches!(
+                outcome.response.error_code.as_deref(),
+                Some("ERR_UNAUTHORIZED" | "ERR_FORBIDDEN" | "ERR_TOKEN_EXPIRED" | "ERR_DEVICE_MISMATCH")
+            )
+        {
+            let msg = outcome
+                .response
+                .message
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .unwrap_or("Refresh token has been revoked or expired")
+                .to_string();
+            self.clear_auth_tokens_and_emit_session_expired(&msg);
+            return Err(SoulLinkError::Api {
+                code: "ERR_SESSION_EXPIRED".to_string(),
+                detail: msg,
+            });
+        }
+
+        let auth = extract_api_data(
+            outcome,
+            "ERR_TOKEN_EXPIRED",
+            "Không thể làm mới phiên đăng nhập",
+        )?;
+
+        let _ = self.update_session(|s| {
+            s.access_token = Some(auth.access_token.clone());
+            s.refresh_token = Some(auth.refresh_token.clone());
+            s.user_id = Some(auth.user.id.to_string());
+            s.username = Some(auth.user.username.clone());
+            s.display_name = Some(auth.user.display_name.clone());
+        });
+
+        Ok(auth.access_token)
+    }
+
+    /// Làm mới ngầm `gate_token` qua `/api/v1/gate/refresh` cho thiết bị đã bind Access Key.
+    pub async fn try_refresh_gate_token(&self) -> Result<String, SoulLinkError> {
+        let path = obfstr!("/api/v1/gate/refresh").to_string();
+        let empty_body = serde_json::json!({});
+        let outcome = self
+            .send_signed::<serde_json::Value, shared_types::VerifyKeyResponse>(
+                reqwest::Method::POST,
+                &path,
+                Some(&empty_body),
+                None,
+            )
+            .await?;
+
+        if outcome.status == reqwest::StatusCode::UNAUTHORIZED
+            || outcome.status == reqwest::StatusCode::FORBIDDEN
+        {
+            let _ = self.update_session(|s| {
+                s.gate_token = None;
+            });
+            let detail = outcome
+                .response
+                .message
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .unwrap_or("Gate token has expired or device is no longer bound")
+                .to_string();
+            return Err(SoulLinkError::Api {
+                code: "ERR_GATE_EXPIRED".to_string(),
+                detail,
+            });
+        }
+
+        let data = extract_api_data(
+            outcome,
+            "ERR_GATE_REFRESH",
+            "Không thể làm mới Developer Gate",
+        )?;
+        let _ = self.update_session(|s| {
+            s.gate_token = Some(data.gate_token.clone());
+        });
+        Ok(data.gate_token)
+    }
+
+    pub async fn authenticated_request<Req, Res>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Req>,
+    ) -> Result<Res, SoulLinkError>
+    where
+        Req: Serialize,
+        Res: DeserializeOwned,
+    {
+        self.authenticated_request_scoped(method, path, body, None)
+            .await
+    }
+
+    pub async fn authenticated_request_scoped<Req, Res>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Req>,
+        diagnostic_scope: Option<DiagnosticScope>,
+    ) -> Result<Res, SoulLinkError>
+    where
+        Req: Serialize,
+        Res: DeserializeOwned,
+    {
+        let endpoint = self.full_endpoint_url(path);
+        let token = self
+            .current_bearer_token()
+            .ok_or_else(|| {
+                let msg = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.";
+                self.clear_auth_tokens_and_emit_session_expired(msg);
+                SoulLinkError::Api {
+                    code: "ERR_SESSION_EXPIRED".to_string(),
+                    detail: msg.to_string(),
+                }
+            })?;
+
+        let first = self
+            .send_signed::<Req, Res>(method.clone(), path, body, Some(&token))
+            .await;
+
+        let outcome = match first {
+            Ok(ok) => ok,
+            Err(err) => {
+                emit_http_diagnostic(&self.event_bus, diagnostic_scope, &endpoint, &err);
+                return Err(err);
+            }
+        };
+
+        let final_outcome = if outcome.status == reqwest::StatusCode::UNAUTHORIZED
+            || (outcome.response.data.is_none()
+                && outcome.response.error_code.as_deref() == Some("ERR_TOKEN_EXPIRED"))
+        {
+            match self.try_refresh_access_token(Some(&token)).await {
+                Ok(new_token) => {
+                    match self
+                        .send_signed::<Req, Res>(method, path, body, Some(&new_token))
+                        .await
+                    {
+                        Ok(retried) => retried,
+                        Err(err) => {
+                            emit_http_diagnostic(&self.event_bus, diagnostic_scope, &endpoint, &err);
+                            return Err(err);
+                        }
+                    }
+                }
+                Err(refresh_err) => {
+                    emit_http_diagnostic(&self.event_bus, diagnostic_scope, &endpoint, &refresh_err);
+                    return Err(refresh_err);
+                }
+            }
+        } else {
+            outcome
+        };
+
+        let result = extract_api_data(final_outcome, "ERR_API", "Yêu cầu API thất bại");
+        match &result {
+            Ok(_) => clear_http_diagnostic(&self.event_bus, diagnostic_scope, &endpoint),
+            Err(err) => emit_http_diagnostic(&self.event_bus, diagnostic_scope, &endpoint, err),
+        }
+        result
+    }
+
+    pub async fn authenticated_binary_post<Res: DeserializeOwned>(
+        &self,
+        path: &str,
+        content_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Res, SoulLinkError> {
+        let token = self.current_bearer_token().ok_or_else(|| {
+            self.clear_auth_tokens_and_emit_session_expired(
+                "Bạn chưa đăng nhập phiên tài khoản hợp lệ",
+            );
+            SoulLinkError::Api {
+                code: "ERR_SESSION_EXPIRED".to_string(),
+                detail: "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.".to_string(),
+            }
+        })?;
+
+        let outcome = self
+            .send_signed_raw::<Res>(
+                reqwest::Method::POST,
+                path,
+                bytes.clone(),
+                Some(content_type),
+                Some(&token),
+            )
+            .await?;
+
+        let final_outcome = if outcome.status == reqwest::StatusCode::UNAUTHORIZED
+            || (outcome.response.data.is_none()
+                && outcome.response.error_code.as_deref() == Some("ERR_TOKEN_EXPIRED"))
+        {
+            let new_token = self.try_refresh_access_token(Some(&token)).await?;
+            self.send_signed_raw::<Res>(
+                reqwest::Method::POST,
+                path,
+                bytes,
+                Some(content_type),
+                Some(&new_token),
+            )
+            .await?
+        } else {
+            outcome
+        };
+
+        extract_api_data(final_outcome, "ERR_UPLOAD", "Tải tệp lên thất bại")
+    }
+
+    pub async fn send_signed_video_chunk(
+        &self,
+        upload_id: &str,
+        chunk_index: u32,
+        total_chunks: u32,
+        chunk_bytes: &[u8],
+    ) -> Result<u64, SoulLinkError> {
+        let parsed_upload_id = uuid::Uuid::parse_str(upload_id.trim()).map_err(|_| {
+            SoulLinkError::InvalidInput {
+                reason: "upload_id không hợp lệ".to_string(),
+            }
+        })?;
+        let chunk_path = format!(
+            "{}/{parsed_upload_id}/{chunk_index}",
+            obfstr!("/api/v1/media/video/chunk")
+        );
+        let url = self.full_endpoint_url(&chunk_path);
+        let chunk_timeout = Duration::from_secs(120);
+
+        let mut token = self.current_bearer_token().ok_or_else(|| {
+            self.clear_auth_tokens_and_emit_session_expired(
+                "Bạn chưa đăng nhập phiên tài khoản hợp lệ",
+            );
+            SoulLinkError::Api {
+                code: "ERR_SESSION_EXPIRED".to_string(),
+                detail: "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.".to_string(),
+            }
+        })?;
+
+        let mut last_err: Option<SoulLinkError> = None;
+        for attempt in 0..3usize {
+            if !self.clock_synced.load(Ordering::Relaxed) {
+                let _ = self.sync_server_time_offset().await;
+            }
+            let headers = self.build_signed_headers(
+                "POST",
+                &chunk_path,
+                chunk_bytes,
+                Some("application/octet-stream"),
+                Some(&token),
+            )?;
+
+            let resp = match self
+                .http
+                .post(&url)
+                .timeout(chunk_timeout)
+                .headers(headers)
+                .body(chunk_bytes.to_vec())
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    let net_err = SoulLinkError::Network {
+                        reason: format_reqwest_error(&err, &url),
+                    };
+                    last_err = Some(net_err);
+                    if attempt < 2 && is_retryable_reqwest_error(&err) {
+                        tokio::time::sleep(Duration::from_millis(250 * (attempt as u64 + 1))).await;
+                        continue;
+                    }
+                    break;
+                }
+            };
+
+            let status = resp.status();
+            self.update_clock_offset_from_headers(resp.headers());
+            let raw_body = resp.text().await.map_err(|err| SoulLinkError::Network {
+                reason: format!("Không đọc được phản hồi chunk từ {url}: {err}"),
+            })?;
+
+            if status == reqwest::StatusCode::UNAUTHORIZED {
+                if let Ok(parsed_err) =
+                    serde_json::from_str::<crate::ApiResponse<serde_json::Value>>(&raw_body)
+                    && parsed_err.error_code.as_deref() == Some("ERR_TIMESTAMP_EXPIRED")
+                {
+                    let _ = self.sync_server_time_offset().await;
+                    continue;
+                }
+                match self.try_refresh_access_token(Some(&token)).await {
+                    Ok(new_tok) => {
+                        token = new_tok;
+                        continue;
+                    }
+                    Err(refresh_err) => {
+                        if is_session_expired_error(&refresh_err) {
+                            return Err(refresh_err);
+                        }
+                    }
+                }
+            }
+
+            if is_retryable_status(status.as_u16()) && attempt < 2 {
+                tokio::time::sleep(Duration::from_millis(250 * (attempt as u64 + 1))).await;
+                continue;
+            }
+
+            let parsed =
+                parse_api_json_response::<shared_types::VideoChunkUploadResponse>(status, &raw_body, &url)?;
+            let outcome = SignedApiOutcome {
+                status,
+                url: url.clone(),
+                response: parsed,
+            };
+            let res = extract_api_data(
+                outcome,
+                "ERR_VIDEO_CHUNK",
+                &format!("Tải lên mảnh video {chunk_index}/{total_chunks} thất bại"),
+            )?;
+            clear_http_diagnostic(&self.event_bus, Some(DiagnosticScope::VideoUpload), &url);
+            return Ok(res.received_bytes);
+        }
+
+        let err = last_err.unwrap_or_else(|| SoulLinkError::Network {
+            reason: format!("Upload chunk {chunk_index}/{total_chunks} thất bại tại {url}"),
+        });
+        if is_retryable_error(&err) || !matches!(err, SoulLinkError::InvalidInput { .. }) {
+            emit_http_diagnostic(&self.event_bus, Some(DiagnosticScope::VideoUpload), &url, &err);
+        }
+        Err(err)
+    }
+
+    /// Tải dữ liệu media từ đường dẫn bảo vệ của SoulLink hoặc URL công khai bên ngoài.
+    pub async fn fetch_external_or_protected_bytes(&self, url_or_path: &str) -> Result<Vec<u8>, SoulLinkError> {
+        let trimmed = url_or_path.trim();
+        if trimmed.is_empty() {
+            return Err(SoulLinkError::InvalidInput {
+                reason: "URL ảnh/video trống".to_string(),
+            });
+        }
+
+        let base_url = self
+            .api_base_url
+            .read()
+            .map(|g| g.trim_end_matches('/').to_string())
+            .unwrap_or_else(|_| self.vault.api_base_url());
+
+        let is_external_non_api = (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+            && !trimmed.starts_with(&base_url);
+
+        if is_external_non_api {
+            let max_external_attempts = 3usize;
+            for attempt in 0..max_external_attempts {
+                let resp = match self
+                    .http
+                    .get(trimmed)
+                    .timeout(Duration::from_secs(20))
+                    .send()
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(err) => {
+                        let mapped = SoulLinkError::Network {
+                            reason: format_reqwest_error(&err, trimmed),
+                        };
+                        if is_retryable_reqwest_error(&err) && attempt + 1 < max_external_attempts {
+                            let backoff_ms = if attempt == 0 { 800u64 } else { 1500u64 };
+                            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                            continue;
+                        }
+                        return Err(mapped);
+                    }
+                };
+                let status = resp.status();
+                if is_retryable_status(status.as_u16()) && attempt + 1 < max_external_attempts {
+                    let backoff_ms = if attempt == 0 { 800u64 } else { 1500u64 };
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    continue;
+                }
+                if !status.is_success() {
+                    return Err(SoulLinkError::Api {
+                        code: format!("HTTP_{}", status.as_u16()),
+                        detail: format!("Tải tệp thất bại (HTTP {}) từ {trimmed}", status.as_u16()),
+                    });
+                }
+                let bytes = resp.bytes().await.map_err(|err| SoulLinkError::Network {
+                    reason: format!("Không đọc được dữ liệu tải về từ {trimmed}: {err}"),
+                })?;
+                return Ok(bytes.to_vec());
+            }
+        }
+
+        let target_url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            trimmed.to_string()
+        } else {
+            self.full_endpoint_url(trimmed)
+        };
+
+        let mut token = self.current_bearer_token().ok_or_else(|| {
+            self.clear_auth_tokens_and_emit_session_expired(
+                "Bạn chưa đăng nhập phiên tài khoản hợp lệ",
+            );
+            SoulLinkError::Api {
+                code: "ERR_SESSION_EXPIRED".to_string(),
+                detail: "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.".to_string(),
+            }
+        })?;
+
+        let max_attempts = 3usize;
+        for attempt in 0..max_attempts {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                AUTHORIZATION,
+                HeaderValue::from_str(&format!("Bearer {token}")).map_err(|err| {
+                    SoulLinkError::InvalidInput {
+                        reason: err.to_string(),
+                    }
+                })?,
+            );
+            if let Ok(dev_hv) = HeaderValue::from_str(&self.effective_device_id()) {
+                headers.insert(reqwest::header::HeaderName::from_static("x-device-id"), dev_hv);
+            }
+            if let Some(key) = self.current_access_key()
+                && let Ok(key_hv) = HeaderValue::from_str(&key)
+            {
+                headers.insert(reqwest::header::HeaderName::from_static("x-access-key"), key_hv);
+            }
+
+            let resp = match self
+                .http
+                .get(&target_url)
+                .timeout(Duration::from_secs(25))
+                .headers(headers)
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    let mapped = SoulLinkError::Network {
+                        reason: format_reqwest_error(&err, &target_url),
+                    };
+                    if is_retryable_reqwest_error(&err) && attempt + 1 < max_attempts {
+                        let backoff_ms = if attempt == 0 { 800u64 } else { 1500u64 };
+                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                        continue;
+                    }
+                    return Err(mapped);
+                }
+            };
+
+            let status = resp.status();
+            if status == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
+                token = self.try_refresh_access_token(Some(&token)).await?;
+                continue;
+            }
+            if is_retryable_status(status.as_u16()) && attempt + 1 < max_attempts {
+                let backoff_ms = if attempt == 0 { 800u64 } else { 1500u64 };
+                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                continue;
+            }
+            if !status.is_success() {
+                return Err(SoulLinkError::Api {
+                    code: format!("HTTP_{}", status.as_u16()),
+                    detail: format!(
+                        "Tải tệp thất bại (HTTP {}) tại {target_url}",
+                        status.as_u16()
+                    ),
+                });
+            }
+            let bytes = resp.bytes().await.map_err(|err| SoulLinkError::Network {
+                reason: format!("Không đọc được tệp tại {target_url}: {err}"),
+            })?;
+            return Ok(bytes.to_vec());
+        }
+
+        Err(SoulLinkError::Api {
+            code: "ERR_UNAUTHORIZED".to_string(),
+            detail: "Không thể tải tệp được bảo vệ sau khi làm mới token".to_string(),
+        })
+    }
+
+    pub async fn submit_device_telemetry(
+        &self,
+        input: DeviceTelemetryInput,
+    ) -> Result<DeviceTelemetrySubmitResult, SoulLinkError> {
+        let path = obfstr!("/api/telemetry/device").to_string();
+        let endpoint = self.full_endpoint_url(&path);
+        let session_uid = {
+            let uid = self.current_user_id();
+            if uid.trim().is_empty() {
+                None
+            } else {
+                Some(uid)
+            }
+        };
+        let payload = DeviceTelemetryRequest {
+            device_id: self.effective_device_id(),
+            user_id: input
+                .user_id
+                .filter(|u| !u.trim().is_empty())
+                .or(session_uid),
+            manufacturer: input.manufacturer,
+            model: input.model,
+            brand: input.brand,
+            device_code: input.device_code,
+            board: input.board,
+            hardware: input.hardware,
+            os_version: input.os_version,
+            sdk_int: input.sdk_int,
+            security_patch: input.security_patch,
+            total_ram_mb: input.total_ram_mb,
+            cpu_cores: input.cpu_cores,
+            cpu_abi: input.cpu_abi,
+            screen_info: input.screen_info,
+            is_emulator: input.is_emulator,
+            emulator_score: input.emulator_score,
+        };
+
+        let bearer = self.current_bearer_token();
+        let outcome = match self
+            .send_signed::<DeviceTelemetryRequest, DeviceTelemetryResponse>(
+                reqwest::Method::POST,
+                &path,
+                Some(&payload),
+                bearer.as_deref(),
+            )
+            .await
+        {
+            Ok(out) => out,
+            Err(err) => {
+                emit_http_diagnostic(&self.event_bus, Some(DiagnosticScope::Telemetry), &endpoint, &err);
+                return Err(err);
+            }
+        };
+
+        match extract_api_data(outcome, "ERR_TELEMETRY", "Gửi telemetry thiết bị thất bại") {
+            Ok(res) => {
+                clear_http_diagnostic(&self.event_bus, Some(DiagnosticScope::Telemetry), &endpoint);
+                Ok(DeviceTelemetrySubmitResult {
+                    recorded: res.recorded,
+                    last_seen_at: res.last_seen_at.to_rfc3339(),
+                })
+            }
+            Err(err) => {
+                emit_http_diagnostic(&self.event_bus, Some(DiagnosticScope::Telemetry), &endpoint, &err);
+                Err(err)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::DiagnosticScope;
+    use crate::network::error_mapper::{classify_diagnostic_scope, is_retryable_status};
+    use crate::network::signing::parse_api_json_response;
+
+    #[test]
+    fn classifies_404_bookmarks_and_feed_into_diagnostic_scopes() {
+        assert_eq!(
+            classify_diagnostic_scope("https://api.soullink.vn/api/v1/users/me/bookmarks"),
+            Some(DiagnosticScope::Bookmarks)
+        );
+        assert_eq!(
+            classify_diagnostic_scope("/api/v1/posts/feed"),
+            Some(DiagnosticScope::Feed)
+        );
+        assert_eq!(
+            classify_diagnostic_scope("/api/v1/stories"),
+            Some(DiagnosticScope::Stories)
+        );
+    }
+
+    #[test]
+    fn extracts_404_error_for_bookmarks_without_panicking() {
+        let url = "https://api.soullink.vn/api/v1/users/me/bookmarks";
+        let parsed = parse_api_json_response::<Vec<serde_json::Value>>(
+            reqwest::StatusCode::NOT_FOUND,
+            r#"{"success":false,"error_code":"NOT_FOUND","message":"Route not found"}"#,
+            url,
+        )
+        .expect("structured 404 JSON");
+        let outcome = SignedApiOutcome {
+            status: reqwest::StatusCode::NOT_FOUND,
+            url: url.to_string(),
+            response: parsed,
+        };
+        let err = extract_api_data(outcome, "HTTP_404", "Not Found").expect_err("must be error");
+        let bus = CoreEventBus::new();
+        emit_http_diagnostic(&bus, None, url, &err);
+        let active = bus.active_diagnostics();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].scope, DiagnosticScope::Bookmarks);
+        assert_eq!(active[0].http_status, Some(404));
+        assert!(active[0].endpoint_url.contains("/api/v1/users/me/bookmarks"));
+    }
+
+    #[test]
+    fn marks_5xx_and_429_as_retryable() {
+        assert!(is_retryable_status(503));
+        assert!(is_retryable_status(502));
+        assert!(is_retryable_status(429));
+        assert!(!is_retryable_status(404));
+        assert!(!is_retryable_status(400));
+    }
+
+    #[test]
+    fn build_signed_headers_attaches_bearer_and_access_key() {
+        let headers = crate::network::signing::build_signed_headers(
+            "dev-1",
+            "secret-hmac",
+            0,
+            "GET",
+            "/api/v1/users/me/bookmarks",
+            b"",
+            None,
+            Some("jwt-abc"),
+            Some("SL-KEY-999"),
+        )
+        .expect("signed headers");
+        assert_eq!(
+            headers.get("authorization").and_then(|v| v.to_str().ok()),
+            Some("Bearer jwt-abc")
+        );
+        assert_eq!(
+            headers.get("x-access-key").and_then(|v| v.to_str().ok()),
+            Some("SL-KEY-999")
+        );
+        assert!(headers.contains_key("x-signature"));
+    }
+
+    #[test]
+    fn canonical_sign_path_preserves_query_string_and_excludes_fragment() {
+        let messages_url = reqwest::Url::parse(
+            "https://api.duanlqd.tech/api/v1/messages/01a1fbe2-edd9-7369-be5d-a54759631d7b?limit=60",
+        )
+        .expect("parse messages url");
+        assert_eq!(
+            CoreHttpContext::canonical_sign_path_from_url(&messages_url),
+            "/api/v1/messages/01a1fbe2-edd9-7369-be5d-a54759631d7b?limit=60"
+        );
+
+        let search_url = reqwest::Url::parse(
+            "https://api.duanlqd.tech/api/v1/friends/search?q=minh%20an#frag",
+        )
+        .expect("parse search url");
+        assert_eq!(
+            CoreHttpContext::canonical_sign_path_from_url(&search_url),
+            "/api/v1/friends/search?q=minh%20an"
+        );
+
+        let feed_url = reqwest::Url::parse("https://api.duanlqd.tech/api/v1/posts/feed")
+            .expect("parse feed url");
+        assert_eq!(
+            CoreHttpContext::canonical_sign_path_from_url(&feed_url),
+            "/api/v1/posts/feed"
+        );
+    }
+
+    #[test]
+    fn clear_auth_tokens_wipes_session_and_diagnostics_and_skips_session_expired_banner() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("soullink_session_expire_test_{}", uuid::Uuid::new_v4()));
+        let db = LocalCacheDb::open(&tmp_dir).expect("open sqlite");
+        let bus = Arc::new(CoreEventBus::new());
+        let session_path = tmp_dir.join("session.json");
+        let initial_session = PersistedSession {
+            gate_token: Some("gate-ok".to_string()),
+            access_token: Some("expired-access".to_string()),
+            refresh_token: Some("revoked-refresh".to_string()),
+            user_id: Some("user-1".to_string()),
+            username: Some("minh".to_string()),
+            display_name: Some("Minh".to_string()),
+            access_key: Some("SL-KEY".to_string()),
+            sensitive_change_locked_until: None,
+        };
+
+        let ctx = CoreHttpContext {
+            session_file_path: session_path.clone(),
+            http: reqwest::Client::new(),
+            vault: crate::core_vault::build_vault(),
+            local_cache: db,
+            event_bus: Arc::clone(&bus),
+            device_id: "dev-1".to_string(),
+            device_fingerprint: Arc::new(RwLock::new(None)),
+            api_base_url: Arc::new(RwLock::new("https://api.soullink.test".to_string())),
+            session: Arc::new(RwLock::new(initial_session)),
+            server_time_offset_secs: Arc::new(AtomicI64::new(0)),
+            clock_synced: Arc::new(AtomicBool::new(false)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
+            app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
+            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+        };
+
+        let expired_err = SoulLinkError::Api {
+            code: "ERR_SESSION_EXPIRED".to_string(),
+            detail: "Refresh token has been revoked or expired".to_string(),
+        };
+        assert!(is_session_expired_error(&expired_err));
+        emit_http_diagnostic(&bus, Some(DiagnosticScope::Feed), "https://api.soullink.test/api/v1/feed", &expired_err);
+        assert!(bus.active_diagnostics().is_empty());
+
+        ctx.clear_auth_tokens_and_emit_session_expired("Refresh token has been revoked or expired");
+        let guard = ctx.session.read().expect("session read");
+        assert!(guard.access_token.is_none());
+        assert!(guard.refresh_token.is_none());
+        assert!(guard.user_id.is_none());
+        assert_eq!(guard.gate_token.as_deref(), Some("gate-ok"));
+        assert!(session_path.exists());
+        drop(guard);
+
+        let persisted_raw = fs::read_to_string(&session_path).expect("read persisted session");
+        let persisted: PersistedSession = serde_json::from_str(&persisted_raw).expect("parse session");
+        assert!(persisted.access_token.is_none());
+        assert!(persisted.refresh_token.is_none());
+        assert_eq!(persisted.gate_token.as_deref(), Some("gate-ok"));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    fn make_fake_jwt(device_id: &str) -> String {
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(
+            serde_json::json!({ "device_id": device_id, "token_type": "gate" })
+                .to_string()
+                .as_bytes(),
+        );
+        format!("{header}.{payload}.sig")
+    }
+
+    #[test]
+    fn reconcile_session_clears_mismatched_gate_and_auth_tokens_only() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "soullink_device_mismatch_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let db = LocalCacheDb::open(&tmp_dir).expect("open sqlite");
+        let bus = Arc::new(CoreEventBus::new());
+        let session_path = tmp_dir.join("session.json");
+
+        let old_gate = make_fake_jwt("android-old-uuid");
+        let matching_gate = make_fake_jwt("fp-new-sha256");
+        assert_eq!(
+            extract_jwt_device_id(&old_gate).as_deref(),
+            Some("android-old-uuid")
+        );
+        assert_eq!(extract_jwt_device_id("gate-ok"), None);
+
+        let initial_session = PersistedSession {
+            gate_token: Some(old_gate),
+            access_token: Some(make_fake_jwt("android-old-uuid")),
+            refresh_token: Some(make_fake_jwt("android-old-uuid")),
+            user_id: Some("user-1".to_string()),
+            username: Some("minh".to_string()),
+            display_name: Some("Minh".to_string()),
+            access_key: Some("SL-KEY".to_string()),
+            sensitive_change_locked_until: None,
+        };
+
+        let ctx = CoreHttpContext {
+            session_file_path: session_path.clone(),
+            http: reqwest::Client::new(),
+            vault: crate::core_vault::build_vault(),
+            local_cache: db,
+            event_bus: Arc::clone(&bus),
+            device_id: "android-old-uuid".to_string(),
+            device_fingerprint: Arc::new(RwLock::new(Some("fp-new-sha256".to_string()))),
+            api_base_url: Arc::new(RwLock::new("https://api.soullink.test".to_string())),
+            session: Arc::new(RwLock::new(initial_session)),
+            server_time_offset_secs: Arc::new(AtomicI64::new(0)),
+            clock_synced: Arc::new(AtomicBool::new(false)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            app_version_code: Arc::new(AtomicI32::new(1)),
+            app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
+            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+        };
+
+        ctx.reconcile_session_device_mismatch();
+        {
+            let guard = ctx.session.read().expect("session read");
+            assert!(guard.gate_token.is_none());
+            assert!(guard.access_key.is_none());
+            assert!(guard.access_token.is_none());
+            assert!(guard.refresh_token.is_none());
+        }
+
+        ctx.update_session(|s| {
+            s.gate_token = Some(matching_gate.clone());
+            s.access_key = Some("SL-KEY-2".to_string());
+        })
+        .expect("update session");
+        ctx.reconcile_session_device_mismatch();
+        {
+            let guard = ctx.session.read().expect("session read");
+            assert_eq!(guard.gate_token.as_deref(), Some(matching_gate.as_str()));
+        }
+
+        ctx.clear_gate_token_and_emit_gate_required("Gate mismatch");
+        {
+            let guard = ctx.session.read().expect("session read");
+            assert!(guard.gate_token.is_none());
+            assert!(guard.access_key.is_none());
+        }
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+}

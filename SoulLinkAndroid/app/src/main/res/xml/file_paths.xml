@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="story_cache" path="system_cache/temp/story_captures/" />
+    <cache-path name="camera_captures" path="system_cache/temp/camera_captures/" />
+    <cache-path name="temp_cache" path="system_cache/temp/" />
+    <cache-path name="bug_reports" path="bug_reports/" />
+    <files-path name="story_files" path="stories_media/" />
+</paths>

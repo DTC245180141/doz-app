@@ -1,0 +1,56 @@
+[package]
+name = "soullink_core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+description = "SoulLink Native Android Rust Core (E2EE, Zero-Trust API, Local AI Moderation) via UniFFI"
+
+[lib]
+name = "soullink_core"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["cli"]
+
+[features]
+default = []
+cli = ["uniffi/cli"]
+
+[dependencies]
+uniffi = { version = "0.32.2", features = ["tokio"] }
+shared-types = { path = "../../shared-types" }
+
+# Async & Networking (Zero-Trust HTTP + WebSocket + Rustls)
+tokio = { version = "1.40", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# E2EE & Zero-Trust Cryptography
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+hmac = "0.12"
+sha2 = "0.10"
+rand = "0.8"
+base64 = "0.22"
+hex = "0.4"
+obfstr = "0.4"
+
+# On-Device Moderation & Image Downsampling
+aho-corasick = "1.1"
+image = { version = "0.25", default-features = false, features = ["webp", "jpeg", "png"] }
+
+# On-Device Local SQLite Cache
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# Utilities
+uuid = { version = "1.11", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2.0"
+tracing = "0.1"
+log = "0.4"

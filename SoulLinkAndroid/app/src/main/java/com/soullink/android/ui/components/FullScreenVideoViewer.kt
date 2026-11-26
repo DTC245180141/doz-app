@@ -1,0 +1,2314 @@
+package com.soullink.android.ui.components
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.util.Log
+import android.view.ViewGroup
+import android.widget.Toast
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.zIndex
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import coil3.ImageLoader
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import com.soullink.android.service.SoulLinkRealtimeHub
+import com.soullink.android.ui.diagnostic.AppDiagnosticError
+import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText
+import com.soullink.android.ui.diagnostic.diagnosticError
+import com.soullink.android.ui.diagnostic.isSessionExpiredError
+import com.soullink.android.ui.diagnostic.toDiagnosticError
+import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
+import com.soullink.android.ui.media.EncryptedMediaModel
+import com.soullink.android.ui.media.MediaDownloadManager
+import com.soullink.android.ui.media.NetworkStateMonitor
+import com.soullink.android.ui.media.ProtectedRemoteImageModel
+import com.soullink.android.ui.media.VideoDownloadEligibility
+import com.soullink.android.ui.media.VideoProcessor
+import com.soullink.android.ui.media.rememberFeedCardImageRequest
+import com.soullink.android.ui.model.FeedPostUiModel
+import com.soullink.android.ui.theme.glass.LiquidGlassContainer
+import com.soullink.android.ui.theme.glass.LiquidGlassSurfaceTier
+import com.soullink.android.ui.theme.glass.LocalLiquidGlassDarkTheme
+import com.soullink.android.ui.theme.glass.LocalLiquidGlassTokens
+import com.soullink.android.ui.theme.glass.liquidGlassTokens
+import com.soullink.android.ui.theme.glass.rememberLiquidGlassMotionState
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import uniffi.soullink_core.SoulLinkEngine
+import kotlin.math.roundToInt
+
+private const val FULLSCREEN_VIDEO_TAG = "SoulLinkFullScreenVideo"
+private const val SEEK_STEP_MS = 10_000L
+
+/**
+ * Trình xem video toàn màn hình Edge-to-Edge:
+ * - Tận dụng lại `feed_media_cache` ([SimpleCache] + [CacheDataSource.Factory]) từ Trang chủ
+ *   để phát ngay lập tức từ đúng giây [initialPositionMs] đang xem dở.
+ * - Ẩn thanh trạng thái hệ thống qua [WindowInsetsControllerCompat] và hiển thị trọn khung hình (`RESIZE_MODE_FIT`).
+ * - Hỗ trợ chạm 1 lần ẩn/hiện điều khiển, chạm đúp trái/phải tua -10s/+10s, Slider `mm:ss / mm:ss`,
+ *   Play/Pause, Mute/Unmute, vuốt dọc xuống hoặc bấm X để thoát và đồng bộ giây về Feed,
+ *   cùng nút Xóa trên TopBar cho bài viết chính chủ.
+ */
+@OptIn(UnstableApi::class)
+@Composable
+fun FullScreenVideoViewer(
+    post: FeedPostUiModel,
+    videoUrl: String,
+    initialPositionMs: Long,
+    isOwnPost: Boolean,
+    isDeletingPost: Boolean,
+    engine: SoulLinkEngine,
+    imageLoader: ImageLoader,
+    onToggleLike: (() -> Unit)? = null,
+    onToggleBookmark: (() -> Unit)? = null,
+    onDeletePost: suspend () -> Result<Unit>,
+    onDismiss: (lastPositionMs: Long) -> Unit,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val haptics = LocalSoulLinkHaptics.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
+    var showControls by remember { mutableStateOf(true) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var isMuted by remember { mutableStateOf(false) }
+    var currentPositionMs by remember { mutableLongStateOf(initialPositionMs.coerceAtLeast(0L)) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPositionMs by remember { mutableLongStateOf(initialPositionMs.coerceAtLeast(0L)) }
+    var playbackError by remember { mutableStateOf<String?>(null) }
+
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var deleteErrorMessage by remember { mutableStateOf<String?>(null) }
+    var isDownloadingVideo by remember(post.id) { mutableStateOf(false) }
+    var downloadProgress by remember(post.id) { mutableStateOf<Float?>(null) }
+    var downloadDiagnosticError by remember(post.id) { mutableStateOf<AppDiagnosticError?>(null) }
+
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var seekIndicatorLabel by remember { mutableStateOf<String?>(null) }
+    var seekIndicatorIsForward by remember { mutableStateOf(true) }
+    var seekIndicatorSeq by remember { mutableIntStateOf(0) }
+
+    var dismissOffsetY by remember { mutableFloatStateOf(0f) }
+    val dismissThresholdPx = with(density) { 120.dp.toPx() }
+    var preferSoftwareDecoder by remember(videoUrl) { mutableStateOf(false) }
+
+    val player = remember(context, engine, preferSoftwareDecoder) {
+        VideoProcessor.createLowRamExoPlayer(
+            context = context,
+            engine = engine,
+            useFeedDiskCache = true,
+            preferSoftwareDecoders = preferSoftwareDecoder,
+        ).apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+            volume = 1f
+        }
+    }
+
+    fun dismissWithSync() {
+        val pos = runCatching { player.currentPosition.coerceAtLeast(0L) }
+            .getOrDefault(currentPositionMs)
+        onDismiss(pos)
+    }
+
+    // Ẩn system bars khi xem toàn màn hình, cho phép xoay ngang khi xem full-screen và khôi phục portrait khi thoát
+    DisposableEffect(view) {
+        val hostActivity = context.findHostActivity()
+        val previousOrientation = hostActivity?.requestedOrientation
+        hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
+
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+        val targetWindow = dialogWindow ?: hostActivity?.window
+        val controller = targetWindow?.let { WindowCompat.getInsetsController(it, view) }
+        val previousBehavior = controller?.systemBarsBehavior
+        controller?.let {
+            it.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            it.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            controller?.let {
+                it.show(WindowInsetsCompat.Type.systemBars())
+                if (previousBehavior != null) {
+                    it.systemBarsBehavior = previousBehavior
+                }
+            }
+            if (hostActivity != null && previousOrientation != null) {
+                hostActivity.requestedOrientation = previousOrientation
+            }
+        }
+    }
+
+    DisposableEffect(player, videoUrl) {
+        var audioFallbackAttempted = false
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                val dur = player.duration
+                if (dur > 0L) {
+                    durationMs = dur
+                }
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (!audioFallbackAttempted && VideoProcessor.isAudioDecodingError(error)) {
+                    audioFallbackAttempted = true
+                    if (VideoProcessor.tryDisableAudioTrackAndReprepare(player, FULLSCREEN_VIDEO_TAG, videoUrl, error)) {
+                        playbackError = null
+                        isBuffering = true
+                        return
+                    }
+                }
+                if (!preferSoftwareDecoder && VideoProcessor.isVideoDecodingError(error)) {
+                    Log.w(
+                        FULLSCREEN_VIDEO_TAG,
+                        "Hardware video decoder failed (${error.errorCodeName}) in full-screen [$videoUrl]; falling back to standard Android software decoder",
+                        error,
+                    )
+                    currentPositionMs = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentPositionMs)
+                    playbackError = null
+                    isBuffering = true
+                    preferSoftwareDecoder = true
+                    return
+                }
+                if (VideoProcessor.isVideoNotFoundError(error)) {
+                    Log.w(FULLSCREEN_VIDEO_TAG, "Video toàn màn hình trả về 404/410 [$videoUrl]: ${error.message}")
+                    isBuffering = false
+                    playbackError = "Video này không còn tồn tại hoặc đã bị xóa"
+                    return
+                }
+                Log.e(
+                    FULLSCREEN_VIDEO_TAG,
+                    "Lỗi phát video toàn màn hình (mã=${error.errorCodeName}): ${error.message}",
+                    error,
+                )
+                isBuffering = false
+                playbackError = "Không thể phát video (${error.errorCodeName}). Chạm để thử lại."
+            }
+        }
+        player.addListener(listener)
+        player.setMediaItem(MediaItem.fromUri(videoUrl))
+        val seekTargetMs = if (currentPositionMs > 0L) currentPositionMs else initialPositionMs
+        if (seekTargetMs > 0L) {
+            player.seekTo(seekTargetMs)
+        }
+        player.volume = if (isMuted) 0f else 1f
+        player.prepare()
+        player.playWhenReady = true
+
+        onDispose {
+            player.removeListener(listener)
+            player.stop()
+            player.release()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, player) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                player.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(player, isMuted) {
+        player.volume = if (isMuted) 0f else 1f
+    }
+
+    // Đồng bộ currentPosition & duration mỗi 250ms khi player đang phát (tạm dừng khi người dùng kéo tua)
+    LaunchedEffect(player, isPlaying, isScrubbing) {
+        val initialDur = player.duration
+        if (initialDur > 0L) {
+            durationMs = initialDur
+        }
+        if (!isScrubbing) {
+            currentPositionMs = player.currentPosition.coerceAtLeast(0L)
+        }
+        while (isPlaying && !isScrubbing) {
+            delay(VIDEO_PROGRESS_POLL_INTERVAL_MS)
+            val dur = player.duration
+            if (dur > 0L) {
+                durationMs = dur
+            }
+            currentPositionMs = player.currentPosition.coerceAtLeast(0L)
+        }
+    }
+
+    // Tự động ẩn thanh điều khiển sau 3 giây khi video đang phát
+    LaunchedEffect(showControls, isPlaying, isScrubbing, showDeleteConfirm) {
+        if (showControls && isPlaying && !isScrubbing && !showDeleteConfirm) {
+            delay(VIDEO_CONTROLS_AUTO_HIDE_MS)
+            showControls = false
+        }
+    }
+
+    LaunchedEffect(seekIndicatorSeq) {
+        if (seekIndicatorSeq > 0) {
+            delay(700L)
+            seekIndicatorLabel = null
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { dismissWithSync() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        val viewerMotionState = rememberLiquidGlassMotionState()
+        val darkViewerTokens = remember { liquidGlassTokens(isDark = true) }
+        CompositionLocalProvider(
+            LocalLiquidGlassDarkTheme provides true,
+            LocalLiquidGlassTokens provides darkViewerTokens,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .onSizeChanged { containerSize = it },
+            ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationY = dismissOffsetY
+                        val dragFade = (dismissOffsetY / 720f).coerceIn(0f, 0.45f)
+                        alpha = 1f - dragFade
+                    }
+                    .pointerInput(player, durationMs, containerSize) {
+                        detectTapGestures(
+                            onTap = {
+                                showControls = !showControls
+                            },
+                            onDoubleTap = { offset ->
+                                val width = containerSize.width.coerceAtLeast(1)
+                                val isForward = offset.x >= width / 2f
+                                val cur = player.currentPosition.coerceAtLeast(0L)
+                                val maxDur = player.duration.takeIf { it > 0L } ?: durationMs
+                                val target = if (isForward) {
+                                    if (maxDur > 0L) (cur + SEEK_STEP_MS).coerceAtMost(maxDur)
+                                    else cur + SEEK_STEP_MS
+                                } else {
+                                    (cur - SEEK_STEP_MS).coerceAtLeast(0L)
+                                }
+                                haptics.onSegmentTick()
+                                player.seekTo(target)
+                                currentPositionMs = target
+                                scrubPositionMs = target
+                                seekIndicatorIsForward = isForward
+                                seekIndicatorLabel = if (isForward) "+10s" else "-10s"
+                                seekIndicatorSeq += 1
+                            },
+                        )
+                    }
+                    .pointerInput(dismissThresholdPx) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                dismissOffsetY = (dismissOffsetY + dragAmount).coerceAtLeast(0f)
+                            },
+                            onDragEnd = {
+                                if (dismissOffsetY >= dismissThresholdPx) {
+                                    dismissWithSync()
+                                } else {
+                                    scope.launch {
+                                        animate(
+                                            initialValue = dismissOffsetY,
+                                            targetValue = 0f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                stiffness = Spring.StiffnessMedium,
+                                            ),
+                                        ) { value, _ ->
+                                            dismissOffsetY = value
+                                        }
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                scope.launch {
+                                    animate(
+                                        initialValue = dismissOffsetY,
+                                        targetValue = 0f,
+                                    ) { value, _ ->
+                                        dismissOffsetY = value
+                                    }
+                                }
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                AndroidView(
+                    factory = { viewContext ->
+                        PlayerView(viewContext).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
+                            useController = false
+                            isClickable = false
+                            isFocusable = false
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            keepScreenOn = true
+                            this.player = player
+                        }
+                    },
+                    update = { pv ->
+                        if (pv.player !== player) {
+                            pv.player = player
+                        }
+                    },
+                    onRelease = { pv ->
+                        pv.player = null
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            // Chỉ báo tua nhanh -10s / +10s khi chạm đúp
+            seekIndicatorLabel?.let { label ->
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .align(if (seekIndicatorIsForward) Alignment.CenterEnd else Alignment.CenterStart)
+                        .padding(horizontal = 32.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (seekIndicatorIsForward) {
+                                Icons.Rounded.FastForward
+                            } else {
+                                Icons.Rounded.FastRewind
+                            },
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+
+            // Trạng thái đang tải đệm hoặc lỗi nguồn phát
+            if (playbackError != null) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.78f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 24.dp),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(18.dp),
+                    ) {
+                        Text(
+                            text = playbackError!!,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                        )
+                        TextButton(
+                            onClick = {
+                                playbackError = null
+                                isBuffering = true
+                                player.stop()
+                                player.setMediaItem(MediaItem.fromUri(videoUrl))
+                                player.prepare()
+                                player.playWhenReady = true
+                            },
+                        ) {
+                            Text("Thử lại", color = Color.White)
+                        }
+                    }
+                }
+            } else if (isBuffering) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(42.dp),
+                )
+            }
+
+            // Nút Play / Pause ở chính giữa (Kính lỏng nổi)
+            AnimatedVisibility(
+                visible = showControls && !isBuffering && playbackError == null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                LiquidGlassContainer(
+                    shape = CircleShape,
+                    surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
+                    enableMirrorSwipe = false,
+                    useBackdropBlur = true,
+                    contentColor = Color.White,
+                    modifier = Modifier.size(68.dp),
+                ) {
+                    IconButton(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            if (player.isPlaying) {
+                                player.pause()
+                            } else {
+                                player.playWhenReady = true
+                                player.play()
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Tạm dừng" else "Phát tiếp",
+                            tint = Color.White,
+                            modifier = Modifier.size(36.dp),
+                        )
+                    }
+                }
+            }
+
+            // Thanh TopBar kính lỏng: Thông tin tác giả + Nút Xóa (nếu chính chủ) + Nút Đóng (X)
+            AnimatedVisibility(
+                visible = showControls,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .zIndex(5f),
+            ) {
+                LiquidGlassContainer(
+                    shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
+                    surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
+                    enableMirrorSwipe = false,
+                    motionState = viewerMotionState,
+                    useBackdropBlur = true,
+                    contentColor = Color.White,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FeedAuthorAvatar(
+                            avatarUrl = post.authorAvatarUrl,
+                            displayName = post.authorDisplayName.ifBlank { post.authorUsername },
+                            imageLoader = imageLoader,
+                            sizeDp = 36,
+                        )
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = post.authorDisplayName.ifBlank { post.authorUsername },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (post.authorIsVerifiedRealUser) {
+                                    VerifiedRealUserBadge(compact = true)
+                                }
+                            }
+                            PostAuthorTimestampRow(
+                                authorUsername = post.authorUsername,
+                                createdAtIso = post.createdAt,
+                                visibility = post.visibility,
+                                textColor = Color.White.copy(alpha = 0.78f),
+                            )
+                        }
+
+                        VideoDownloadActionButton(
+                            post = post,
+                            isDownloading = isDownloadingVideo,
+                            progress = downloadProgress,
+                            onClick = {
+                                if (isDownloadingVideo) return@VideoDownloadActionButton
+                                haptics.onSegmentTick()
+                                when (val eligibility = MediaDownloadManager.evaluatePostVideoDownload(post)) {
+                                    VideoDownloadEligibility.BLOCKED_SYSTEM_MUSIC -> {
+                                        haptics.onPinUnlockError()
+                                        downloadDiagnosticError = diagnosticError(
+                                            featureName = "Feed_Video_Download",
+                                            reason = "Bản quyền âm thanh",
+                                            endpointOrSource = "post:${post.id}",
+                                            rawDetail = eligibility.blockMessage,
+                                        )
+                                    }
+                                    VideoDownloadEligibility.BLOCKED_AUTHOR_DISABLED -> {
+                                        haptics.onPinUnlockError()
+                                        downloadDiagnosticError = diagnosticError(
+                                            featureName = "Feed_Video_Download",
+                                            reason = "Tải xuống bị tắt",
+                                            endpointOrSource = "post:${post.id}",
+                                            rawDetail = eligibility.blockMessage,
+                                        )
+                                    }
+                                    VideoDownloadEligibility.ALLOWED -> {
+                                        isDownloadingVideo = true
+                                        downloadProgress = null
+                                        scope.launch {
+                                            val res = runCatching {
+                                                MediaDownloadManager.downloadPostVideoToGallery(
+                                                    context = context,
+                                                    engine = engine,
+                                                    rawVideoPath = videoUrl,
+                                                    onProgress = { downloadProgress = it },
+                                                )
+                                            }
+                                            isDownloadingVideo = false
+                                            downloadProgress = null
+                                            res.onSuccess {
+                                                haptics.onPinUnlockSuccess()
+                                                Toast.makeText(
+                                                    context,
+                                                    "Đã lưu video vào Movies/DoffZuck",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }.onFailure { err ->
+                                                haptics.onPinUnlockError()
+                                                downloadDiagnosticError = err.toDiagnosticError(
+                                                    featureName = "Feed_Video_Download",
+                                                    endpointOrSource = "MediaStore.Video.Media",
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        )
+
+                        if (isOwnPost) {
+                            IconButton(
+                                onClick = {
+                                    haptics.onSegmentTick()
+                                    player.pause()
+                                    deleteErrorMessage = null
+                                    showDeleteConfirm = true
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .zIndex(6f),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFD32F2F).copy(alpha = 0.82f)),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Xóa video",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                haptics.onSegmentTick()
+                                dismissWithSync()
+                            },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.16f)),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Đóng trình xem video",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Thanh điều khiển phía dưới kính lỏng: Nội dung bài + Slider tua `mm:ss / mm:ss` + Mute/Unmute
+            InlineErrorDiagnosticText(
+                error = downloadDiagnosticError,
+                onDismiss = { downloadDiagnosticError = null },
+            )
+
+            AnimatedVisibility(
+                visible = showControls,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .zIndex(5f),
+            ) {
+                LiquidGlassContainer(
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                    surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
+                    enableMirrorSwipe = false,
+                    motionState = viewerMotionState,
+                    useBackdropBlur = true,
+                    contentColor = Color.White,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                    if (post.content.isNotBlank()) {
+                        Text(
+                            text = post.content,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.92f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    val displayPosMs = if (isScrubbing) scrubPositionMs else currentPositionMs
+                    val safeDurationMs = durationMs.coerceAtLeast(0L)
+
+                    VideoSeekSlider(
+                        displayPositionMs = displayPosMs,
+                        durationMs = safeDurationMs,
+                        onScrubbingChange = { nextPos ->
+                            isScrubbing = true
+                            scrubPositionMs = nextPos
+                        },
+                        onScrubFinished = {
+                            if (safeDurationMs > 0L) {
+                                player.seekTo(scrubPositionMs)
+                                currentPositionMs = scrubPositionMs
+                            }
+                            isScrubbing = false
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp),
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = formatProgressFractionText(displayPosMs, safeDurationMs),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                        )
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (onToggleLike != null) {
+                                var localLiked by remember(post.id, post.isLiked) { mutableStateOf(post.isLiked) }
+                                var localLikesCount by remember(post.id, post.likesCount) { mutableLongStateOf(post.likesCount) }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.16f))
+                                        .clickable {
+                                            val prev = localLiked
+                                            localLiked = !prev
+                                            localLikesCount = if (prev) {
+                                                (localLikesCount - 1).coerceAtLeast(0L)
+                                            } else {
+                                                localLikesCount + 1
+                                            }
+                                            onToggleLike()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (localLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                        contentDescription = "Thả tim video",
+                                        tint = if (localLiked) Color(0xFFF43F5E) else Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "$localLikesCount",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+
+                            if (onToggleBookmark != null) {
+                                var localBookmarked by remember(post.id, post.isBookmarked) {
+                                    mutableStateOf(post.isBookmarked)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        haptics.onSegmentTick()
+                                        localBookmarked = !localBookmarked
+                                        onToggleBookmark()
+                                    },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (localBookmarked) {
+                                                    Color(0xFFF43F5E).copy(alpha = 0.28f)
+                                                } else {
+                                                    Color.White.copy(alpha = 0.16f)
+                                                }
+                                            ),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (localBookmarked) {
+                                                Icons.Rounded.Bookmark
+                                            } else {
+                                                Icons.Rounded.BookmarkBorder
+                                            },
+                                            contentDescription = if (localBookmarked) "Bỏ lưu video" else "Lưu video",
+                                            tint = if (localBookmarked) Color(0xFFF43F5E) else Color.White,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    haptics.onSegmentTick()
+                                    isMuted = !isMuted
+                                },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.16f)),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isMuted) {
+                                            Icons.AutoMirrored.Filled.VolumeOff
+                                        } else {
+                                            Icons.AutoMirrored.Filled.VolumeUp
+                                        },
+                                        contentDescription = if (isMuted) "Bật âm thanh" else "Tắt âm thanh",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            }
+
+            if (showDeleteConfirm) {
+                AlertDialog(
+                    onDismissRequest = { if (!isDeletingPost) showDeleteConfirm = false },
+                    title = { Text("Xóa bài viết") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Bạn có chắc muốn xóa video này không? Hành động này không thể hoàn tác.")
+                            if (!deleteErrorMessage.isNullOrBlank()) {
+                                Text(
+                                    text = deleteErrorMessage!!,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = !isDeletingPost,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error,
+                            ),
+                            onClick = {
+                                scope.launch {
+                                    deleteErrorMessage = null
+                                    val res = onDeletePost()
+                                    res.onSuccess {
+                                        showDeleteConfirm = false
+                                    }.onFailure { err ->
+                                        if (err.isSessionExpiredError()) {
+                                            SoulLinkRealtimeHub.notifySessionExpired(context, err.message)
+                                        } else {
+                                            deleteErrorMessage = err.message ?: "Không thể xóa bài viết"
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(if (isDeletingPost) "Đang xóa..." else "Xóa")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            enabled = !isDeletingPost,
+                            onClick = { showDeleteConfirm = false },
+                        ) {
+                            Text("Hủy")
+                        }
+                    },
+                )
+            }
+        }
+        }
+    }
+}
+
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
+}
+
+/**
+ * Trình phát Video dọc toàn màn hình kiểu TikTok / Reels (`VerticalVideoFeedScreen`):
+ * - Sử dụng `VerticalPager` của Jetpack Compose hỗ trợ vuốt lên/xuống 120Hz mượt mà qua toàn bộ
+ *   danh sách bài đăng có video trên hệ thống.
+ * - Quản lý chặt chẽ 1 instance [androidx.media3.exoplayer.ExoPlayer] duy nhất kết nối với Singleton
+ *   `SimpleCache` (250MB), kèm Pre-caching tự động 1.5MB đầu tiên của video `page + 1` và `page + 2`.
+ * - Đầy đủ lớp phủ UI Liquid Glass: Tên tác giả + huy hiệu "Người dùng thực", mô tả bài đăng,
+ *   cụm nút tương tác bên cạnh phải (6 icon cảm xúc nhấn giữ kéo thả, mở sheet Bình luận nhánh,
+ *   Lưu bài viết, Tắt/Bật tiếng) và thanh tua tiến trình (Seekbar) mỏng sát đáy màn hình.
+ */
+@OptIn(UnstableApi::class)
+@Composable
+fun VerticalVideoFeedScreen(
+    videoPosts: ImmutableList<FeedPostUiModel>,
+    initialPostId: String,
+    initialPositionMs: Long,
+    currentUserId: String,
+    currentUserUsername: String,
+    isDeletingPost: Boolean,
+    engine: SoulLinkEngine,
+    imageLoader: ImageLoader,
+    onToggleLike: (FeedPostUiModel) -> Unit,
+    onSelectReaction: (FeedPostUiModel, FeedReaction) -> Unit,
+    onToggleBookmark: (FeedPostUiModel) -> Unit,
+    onOpenComments: (FeedPostUiModel) -> Unit,
+    onAuthorClick: (String) -> Unit = {},
+    onDeletePost: suspend (FeedPostUiModel) -> Result<Unit>,
+    onDismiss: (lastPostId: String, lastPositionMs: Long) -> Unit,
+) {
+    if (videoPosts.isEmpty()) {
+        onDismiss(initialPostId, initialPositionMs)
+        return
+    }
+
+    val context = LocalContext.current
+    val view = LocalView.current
+    val haptics = LocalSoulLinkHaptics.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+
+    val initialPageIndex = remember(initialPostId) {
+        videoPosts.indexOfFirst { it.id == initialPostId }.coerceAtLeast(0)
+    }
+    val pagerState = rememberPagerState(
+        initialPage = initialPageIndex.coerceIn(0, videoPosts.lastIndex),
+        pageCount = { videoPosts.size },
+    )
+
+    val activePageIndex = pagerState.settledPage.coerceIn(0, videoPosts.lastIndex)
+    val activePost = videoPosts[activePageIndex]
+
+    val videoUrlsByPostId = remember(videoPosts, engine) {
+        buildMap {
+            for (item in videoPosts) {
+                val path = resolvePostVideoPath(item) ?: continue
+                put(item.id, engine.resolveServerUrl(path))
+            }
+        }
+    }
+    val activeVideoUrl = videoUrlsByPostId[activePost.id].orEmpty()
+
+    var isMuted by remember { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var isFirstFrameRendered by remember { mutableStateOf(false) }
+    var isManuallyPaused by remember { mutableStateOf(false) }
+    var currentPositionMs by remember { mutableLongStateOf(initialPositionMs.coerceAtLeast(0L)) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPositionMs by remember { mutableLongStateOf(0L) }
+    var playbackError by remember { mutableStateOf<String?>(null) }
+    var softwareFallbackPostIds by remember { mutableStateOf(emptySet<String>()) }
+    var consumedInitialSeek by remember { mutableStateOf(false) }
+
+    var showDeleteConfirmForPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var deleteErrorMessage by remember { mutableStateOf<String?>(null) }
+
+    val preferSoftware = activePost.id in softwareFallbackPostIds
+    val player = remember(context, engine, preferSoftware) {
+        VideoProcessor.createLowRamExoPlayer(
+            context = context,
+            engine = engine,
+            useFeedDiskCache = true,
+            preferSoftwareDecoders = preferSoftware,
+        ).apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+            volume = if (isMuted) 0f else 1f
+        }
+    }
+
+    fun dismissAndSyncPosition() {
+        val pos = runCatching { player.currentPosition.coerceAtLeast(0L) }
+            .getOrDefault(currentPositionMs)
+        onDismiss(activePost.id, pos)
+    }
+
+    // Ẩn thanh trạng thái hệ thống khi ở chế độ Reels toàn màn hình
+    DisposableEffect(view) {
+        val hostActivity = context.findHostActivity()
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+        val targetWindow = dialogWindow ?: hostActivity?.window
+        val controller = targetWindow?.let { WindowCompat.getInsetsController(it, view) }
+        val previousBehavior = controller?.systemBarsBehavior
+        controller?.let {
+            it.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            it.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            controller?.let {
+                it.show(WindowInsetsCompat.Type.systemBars())
+                if (previousBehavior != null) {
+                    it.systemBarsBehavior = previousBehavior
+                }
+            }
+        }
+    }
+
+    // Giải phóng tuyệt đối ExoPlayer khi thoát màn hình Reels (không đóng Singleton SimpleCache)
+    DisposableEffect(player) {
+        onDispose {
+            runCatching { player.clearVideoSurface() }
+            runCatching { player.stop() }
+            runCatching { player.release() }
+        }
+    }
+
+    // Chuẩn bị & phát video của trang hiện tại mỗi khi người dùng vuốt sang trang mới
+    DisposableEffect(player, activePost.id, activeVideoUrl) {
+        if (activeVideoUrl.isBlank()) {
+            playbackError = "Không tìm thấy nguồn phát video"
+            isBuffering = false
+            return@DisposableEffect onDispose {}
+        }
+
+        playbackError = null
+        isBuffering = true
+        isFirstFrameRendered = false
+        isManuallyPaused = false
+        durationMs = 0L
+
+        val startPosMs = if (!consumedInitialSeek && activePost.id == initialPostId) {
+            consumedInitialSeek = true
+            initialPositionMs.coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        currentPositionMs = startPosMs
+        scrubPositionMs = startPosMs
+
+        var audioFallbackAttempted = false
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                val dur = player.duration
+                if (dur > 0L) {
+                    durationMs = dur
+                }
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onRenderedFirstFrame() {
+                isFirstFrameRendered = true
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (!audioFallbackAttempted && VideoProcessor.isAudioDecodingError(error)) {
+                    audioFallbackAttempted = true
+                    if (VideoProcessor.tryDisableAudioTrackAndReprepare(player, FULLSCREEN_VIDEO_TAG, activeVideoUrl, error)) {
+                        playbackError = null
+                        isBuffering = true
+                        return
+                    }
+                }
+                if (!preferSoftware && VideoProcessor.isVideoDecodingError(error)) {
+                    Log.w(
+                        FULLSCREEN_VIDEO_TAG,
+                        "Hardware decoder failed (${error.errorCodeName}) on Reels [$activeVideoUrl]; falling back to software decoder",
+                        error,
+                    )
+                    playbackError = null
+                    isBuffering = true
+                    softwareFallbackPostIds = softwareFallbackPostIds + activePost.id
+                    return
+                }
+                if (VideoProcessor.isVideoNotFoundError(error)) {
+                    isBuffering = false
+                    playbackError = "Video này không còn tồn tại hoặc đã bị xóa"
+                    return
+                }
+                isBuffering = false
+                playbackError = "Không thể phát video (${error.errorCodeName}). Chạm để thử lại."
+            }
+        }
+
+        player.addListener(listener)
+        player.stop()
+        player.setMediaItem(MediaItem.fromUri(activeVideoUrl))
+        if (startPosMs > 0L) {
+            player.seekTo(startPosMs)
+        }
+        player.volume = if (isMuted) 0f else 1f
+        player.prepare()
+        player.playWhenReady = true
+
+        onDispose {
+            player.removeListener(listener)
+            runCatching { player.stop() }
+        }
+    }
+
+    // Pre-cache thông minh 1.5MB đầu tiên của video ở trang p + 1 và p + 2
+    LaunchedEffect(activePageIndex, videoPosts, activeVideoUrl) {
+        val nextUrls = buildList {
+            videoPosts.getOrNull(activePageIndex + 1)?.let { p1 ->
+                videoUrlsByPostId[p1.id]?.takeIf { it.isNotBlank() }?.let(::add)
+            }
+            videoPosts.getOrNull(activePageIndex + 2)?.let { p2 ->
+                videoUrlsByPostId[p2.id]?.takeIf { it.isNotBlank() }?.let(::add)
+            }
+        }
+        if (nextUrls.isNotEmpty()) {
+            VideoProcessor.precacheUpcomingVideos(
+                context = context,
+                engine = engine,
+                videoUrls = nextUrls,
+                currentlyPlayingUrl = activeVideoUrl,
+            )
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, player) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                player.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(player, isMuted) {
+        player.volume = if (isMuted) 0f else 1f
+    }
+
+    LaunchedEffect(player, isPlaying, isScrubbing, activePost.id) {
+        val initialDur = player.duration
+        if (initialDur > 0L) {
+            durationMs = initialDur
+        }
+        if (!isScrubbing) {
+            currentPositionMs = player.currentPosition.coerceAtLeast(0L)
+        }
+        while (isPlaying && !isScrubbing) {
+            delay(120L)
+            val dur = player.duration
+            if (dur > 0L) {
+                durationMs = dur
+            }
+            currentPositionMs = player.currentPosition.coerceAtLeast(0L)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { dismissAndSyncPosition() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        val viewerMotionState = rememberLiquidGlassMotionState()
+        val darkViewerTokens = remember { liquidGlassTokens(isDark = true) }
+
+        CompositionLocalProvider(
+            LocalLiquidGlassDarkTheme provides true,
+            LocalLiquidGlassTokens provides darkViewerTokens,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+            ) {
+                VerticalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 1,
+                    key = { page -> videoPosts[page].id },
+                    modifier = Modifier.fillMaxSize(),
+                ) { pageIndex ->
+                    val pagePost = videoPosts[pageIndex]
+                    val isCurrentSettledPage = pageIndex == activePageIndex
+                    val pageVideoUrl = videoUrlsByPostId[pagePost.id].orEmpty()
+
+                    ReelsVerticalVideoPage(
+                        post = pagePost,
+                        isSettledActivePage = isCurrentSettledPage,
+                        player = if (isCurrentSettledPage) player else null,
+                        engine = engine,
+                        imageLoader = imageLoader,
+                        isPlaying = if (isCurrentSettledPage) isPlaying else false,
+                        isBuffering = if (isCurrentSettledPage) isBuffering else false,
+                        isFirstFrameRendered = if (isCurrentSettledPage) isFirstFrameRendered else false,
+                        isManuallyPaused = if (isCurrentSettledPage) isManuallyPaused else false,
+                        playbackError = if (isCurrentSettledPage) playbackError else null,
+                        onTogglePlayPause = {
+                            if (isCurrentSettledPage) {
+                                haptics.onSegmentTick()
+                                if (player.isPlaying) {
+                                    isManuallyPaused = true
+                                    player.pause()
+                                } else {
+                                    isManuallyPaused = false
+                                    player.playWhenReady = true
+                                    player.play()
+                                }
+                            }
+                        },
+                        onDoubleTapLike = {
+                            if (!pagePost.isLiked) {
+                                onToggleLike(pagePost)
+                            } else {
+                                haptics.onHeartReaction(true)
+                            }
+                        },
+                        onRetry = {
+                            if (isCurrentSettledPage && pageVideoUrl.isNotBlank()) {
+                                playbackError = null
+                                isBuffering = true
+                                player.stop()
+                                player.setMediaItem(MediaItem.fromUri(pageVideoUrl))
+                                player.prepare()
+                                player.playWhenReady = true
+                            }
+                        },
+                    )
+                }
+
+                // Top Bar Liquid Glass: Huy hiệu Reels HD 720p + Nút Xóa (nếu bài của mình) + Nút Đóng
+                val isOwnActivePost = remember(
+                    activePost.id,
+                    activePost.authorId,
+                    activePost.authorUsername,
+                    activePost.isMine,
+                    currentUserId,
+                    currentUserUsername,
+                ) {
+                    isOwnFeedPost(activePost, currentUserId, currentUserUsername)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .zIndex(6f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    LiquidGlassContainer(
+                        shape = RoundedCornerShape(999.dp),
+                        surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
+                        enableMirrorSwipe = false,
+                        motionState = viewerMotionState,
+                        useBackdropBlur = true,
+                        contentColor = Color.White,
+                    ) {
+                        val activeQualityBadge by NetworkStateMonitor.lastExportedVideoQualityBadge.collectAsState()
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "Reels · $activeQualityBadge",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                            if (videoPosts.size > 1) {
+                                Text(
+                                    text = "${activePageIndex + 1}/${videoPosts.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.78f),
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        var isDownloadingReel by remember(activePost.id) { mutableStateOf(false) }
+                        var reelDownloadProgress by remember(activePost.id) { mutableStateOf<Float?>(null) }
+                        var reelDownloadError by remember(activePost.id) { mutableStateOf<AppDiagnosticError?>(null) }
+
+                        InlineErrorDiagnosticText(
+                            error = reelDownloadError,
+                            onDismiss = { reelDownloadError = null },
+                        )
+
+                        VideoDownloadActionButton(
+                            post = activePost,
+                            isDownloading = isDownloadingReel,
+                            progress = reelDownloadProgress,
+                            buttonSizeDp = 42,
+                            circleSizeDp = 38,
+                            iconSizeDp = 20,
+                            onClick = {
+                                if (isDownloadingReel) return@VideoDownloadActionButton
+                                haptics.onSegmentTick()
+                                when (val eligibility = MediaDownloadManager.evaluatePostVideoDownload(activePost)) {
+                                    VideoDownloadEligibility.BLOCKED_SYSTEM_MUSIC -> {
+                                        haptics.onPinUnlockError()
+                                        reelDownloadError = diagnosticError(
+                                            featureName = "Feed_Video_Download",
+                                            reason = "Bản quyền âm thanh",
+                                            endpointOrSource = "post:${activePost.id}",
+                                            rawDetail = eligibility.blockMessage,
+                                        )
+                                    }
+                                    VideoDownloadEligibility.BLOCKED_AUTHOR_DISABLED -> {
+                                        haptics.onPinUnlockError()
+                                        reelDownloadError = diagnosticError(
+                                            featureName = "Feed_Video_Download",
+                                            reason = "Tải xuống bị tắt",
+                                            endpointOrSource = "post:${activePost.id}",
+                                            rawDetail = eligibility.blockMessage,
+                                        )
+                                    }
+                                    VideoDownloadEligibility.ALLOWED -> {
+                                        isDownloadingReel = true
+                                        reelDownloadProgress = null
+                                        scope.launch {
+                                            val res = runCatching {
+                                                MediaDownloadManager.downloadPostVideoToGallery(
+                                                    context = context,
+                                                    engine = engine,
+                                                    rawVideoPath = activeVideoUrl,
+                                                    onProgress = { reelDownloadProgress = it },
+                                                )
+                                            }
+                                            isDownloadingReel = false
+                                            reelDownloadProgress = null
+                                            res.onSuccess {
+                                                haptics.onPinUnlockSuccess()
+                                                Toast.makeText(
+                                                    context,
+                                                    "Đã lưu video vào Movies/DoffZuck",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }.onFailure { err ->
+                                                haptics.onPinUnlockError()
+                                                reelDownloadError = err.toDiagnosticError(
+                                                    featureName = "Feed_Video_Download",
+                                                    endpointOrSource = "MediaStore.Video.Media",
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        )
+
+                        if (isOwnActivePost) {
+                            IconButton(
+                                onClick = {
+                                    haptics.onSegmentTick()
+                                    player.pause()
+                                    deleteErrorMessage = null
+                                    showDeleteConfirmForPost = activePost
+                                },
+                                modifier = Modifier.size(42.dp),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFD32F2F).copy(alpha = 0.85f)),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Xóa video",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                haptics.onSegmentTick()
+                                dismissAndSyncPosition()
+                            },
+                            modifier = Modifier.size(42.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.52f)),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Đóng Reels",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Lớp phủ gradient tối nhẹ dưới đáy để nổi bật thông tin tác giả & nút tương tác
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(260.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.45f),
+                                    Color.Black.copy(alpha = 0.82f),
+                                ),
+                            ),
+                        ),
+                )
+
+                // Cụm thông tin tác giả (bên trái) + Cụm nút tương tác dọc (bên phải) + Thanh tua mỏng sát đáy
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .zIndex(5f),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 12.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        // Thông tin tác giả + Huy hiệu "Người dùng thực" + Mô tả bài đăng (Liquid Glass Card)
+                        LiquidGlassContainer(
+                            shape = RoundedCornerShape(20.dp),
+                            surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
+                            enableMirrorSwipe = false,
+                            motionState = viewerMotionState,
+                            useBackdropBlur = true,
+                            contentColor = Color.White,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.clickable(enabled = activePost.authorId.isNotBlank()) {
+                                        haptics.onSegmentTick()
+                                        onAuthorClick(activePost.authorId)
+                                    },
+                                ) {
+                                    FeedAuthorAvatar(
+                                        avatarUrl = activePost.authorAvatarUrl,
+                                        displayName = activePost.authorDisplayName.ifBlank { activePost.authorUsername },
+                                        imageLoader = imageLoader,
+                                        sizeDp = 38,
+                                    )
+                                    Column(modifier = Modifier.weight(1f, fill = false)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = activePost.authorDisplayName.ifBlank { activePost.authorUsername },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (activePost.authorIsVerifiedRealUser) {
+                                                VerifiedRealUserBadge(compact = true)
+                                            }
+                                        }
+                                        PostAuthorTimestampRow(
+                                            authorUsername = activePost.authorUsername,
+                                            createdAtIso = activePost.createdAt,
+                                            visibility = activePost.visibility,
+                                            locationLabel = formatPostLocationBadge(activePost.distanceKm, activePost.province),
+                                            textColor = Color.White.copy(alpha = 0.78f),
+                                        )
+                                    }
+                                }
+
+                                if (activePost.content.isNotBlank()) {
+                                    Text(
+                                        text = activePost.content,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = Color.White.copy(alpha = 0.94f),
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Cụm nút tương tác bên cạnh phải (6 icon cảm xúc nhấn giữ kéo thả, Bình luận nhánh, Lưu, Âm thanh)
+                        ReelsRightActionColumn(
+                            post = activePost,
+                            isMuted = isMuted,
+                            motionState = viewerMotionState,
+                            onQuickLike = { onToggleLike(activePost) },
+                            onSelectReaction = { rx -> onSelectReaction(activePost, rx) },
+                            onOpenComments = { onOpenComments(activePost) },
+                            onToggleBookmark = { onToggleBookmark(activePost) },
+                            onToggleMute = {
+                                haptics.onSegmentTick()
+                                isMuted = !isMuted
+                            },
+                        )
+                    }
+
+                    // Thanh tua tiến trình (Seekbar) mỏng sát đáy màn hình
+                    val displayPosMs = if (isScrubbing) scrubPositionMs else currentPositionMs
+                    val safeDurationMs = durationMs.coerceAtLeast(0L)
+
+                    if (isScrubbing && safeDurationMs > 0L) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Text(
+                                    text = formatProgressFractionText(displayPosMs, safeDurationMs),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    ReelsBottomThinSeekbar(
+                        displayPositionMs = displayPosMs,
+                        durationMs = safeDurationMs,
+                        isScrubbing = isScrubbing,
+                        onScrubbingChange = { nextPos ->
+                            isScrubbing = true
+                            scrubPositionMs = nextPos
+                        },
+                        onScrubFinished = {
+                            if (safeDurationMs > 0L) {
+                                player.seekTo(scrubPositionMs)
+                                currentPositionMs = scrubPositionMs
+                            }
+                            isScrubbing = false
+                        },
+                    )
+                }
+
+                showDeleteConfirmForPost?.let { targetToDelete ->
+                    AlertDialog(
+                        onDismissRequest = { if (!isDeletingPost) showDeleteConfirmForPost = null },
+                        title = { Text("Xóa bài viết") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Bạn có chắc muốn xóa video này không? Hành động này không thể hoàn tác.")
+                                if (!deleteErrorMessage.isNullOrBlank()) {
+                                    Text(
+                                        text = deleteErrorMessage!!,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                enabled = !isDeletingPost,
+                                colors = ButtonDefaults.textButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error,
+                                ),
+                                onClick = {
+                                    scope.launch {
+                                        deleteErrorMessage = null
+                                        val res = onDeletePost(targetToDelete)
+                                        res.onSuccess {
+                                            showDeleteConfirmForPost = null
+                                        }.onFailure { err ->
+                                            if (err.isSessionExpiredError()) {
+                                                SoulLinkRealtimeHub.notifySessionExpired(context, err.message)
+                                            } else {
+                                                deleteErrorMessage = err.message ?: "Không thể xóa bài viết"
+                                            }
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text(if (isDeletingPost) "Đang xóa..." else "Xóa")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                enabled = !isDeletingPost,
+                                onClick = { showDeleteConfirmForPost = null },
+                            ) {
+                                Text("Hủy")
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun ReelsVerticalVideoPage(
+    post: FeedPostUiModel,
+    isSettledActivePage: Boolean,
+    player: androidx.media3.exoplayer.ExoPlayer?,
+    engine: SoulLinkEngine,
+    imageLoader: ImageLoader,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    isFirstFrameRendered: Boolean,
+    isManuallyPaused: Boolean,
+    playbackError: String?,
+    onTogglePlayPause: () -> Unit,
+    onDoubleTapLike: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val hasCachedThumb by produceState(initialValue = false, key1 = post.videoThumbnailMediaId, key2 = engine) {
+        val mediaId = post.videoThumbnailMediaId
+        value = if (mediaId.isNullOrBlank()) {
+            false
+        } else {
+            withContext(Dispatchers.IO) { engine.hasCachedMedia(mediaId) }
+        }
+    }
+    val hasRemoteThumb = !post.videoThumbnailUrl.isNullOrBlank()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(post.id, isSettledActivePage) {
+                detectTapGestures(
+                    onTap = {
+                        if (isSettledActivePage) {
+                            onTogglePlayPause()
+                        }
+                    },
+                    onDoubleTap = {
+                        onDoubleTapLike()
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (isSettledActivePage && player != null && playbackError == null) {
+            AndroidView(
+                factory = { viewContext ->
+                    PlayerView(viewContext).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        useController = false
+                        isClickable = false
+                        isFocusable = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        keepScreenOn = true
+                        this.player = player
+                    }
+                },
+                update = { pv ->
+                    if (pv.player !== player) {
+                        pv.player = player
+                    }
+                },
+                onRelease = { pv ->
+                    pv.player = null
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // Hiển thị ảnh Thumbnail trong lúc vuốt trang hoặc chờ frame đầu tiên để chuyển cảnh 0ms không nháy đen
+        if (!isSettledActivePage || !isFirstFrameRendered || playbackError != null) {
+            when {
+                hasCachedThumb && !post.videoThumbnailMediaId.isNullOrBlank() -> {
+                    val req = rememberFeedCardImageRequest(
+                        model = EncryptedMediaModel(mediaId = post.videoThumbnailMediaId),
+                        heightDp = 360.dp,
+                    )
+                    AsyncImage(
+                        model = req,
+                        imageLoader = imageLoader,
+                        contentDescription = "Thumbnail video",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                hasRemoteThumb && !post.videoThumbnailUrl.isNullOrBlank() -> {
+                    val req = rememberFeedCardImageRequest(
+                        model = ProtectedRemoteImageModel(post.videoThumbnailUrl),
+                        heightDp = 360.dp,
+                    )
+                    AsyncImage(
+                        model = req,
+                        imageLoader = imageLoader,
+                        contentDescription = "Thumbnail video",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+
+        when {
+            playbackError != null -> {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.78f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(18.dp),
+                    ) {
+                        Text(
+                            text = playbackError,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                        )
+                        TextButton(onClick = onRetry) {
+                            Text("Thử lại", color = Color.White)
+                        }
+                    }
+                }
+            }
+            isSettledActivePage && isBuffering -> {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(42.dp),
+                )
+            }
+            isSettledActivePage && (isManuallyPaused || !isPlaying) -> {
+                LiquidGlassContainer(
+                    shape = CircleShape,
+                    surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
+                    enableMirrorSwipe = false,
+                    useBackdropBlur = true,
+                    contentColor = Color.White,
+                    modifier = Modifier.size(66.dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Phát tiếp",
+                            tint = Color.White,
+                            modifier = Modifier.size(36.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReelsRightActionColumn(
+    post: FeedPostUiModel,
+    isMuted: Boolean,
+    motionState: com.soullink.android.ui.theme.glass.LiquidGlassMotionState,
+    onQuickLike: () -> Unit,
+    onSelectReaction: (FeedReaction) -> Unit,
+    onOpenComments: () -> Unit,
+    onToggleBookmark: () -> Unit,
+    onToggleMute: () -> Unit,
+) {
+    val hapticFeedback = LocalHapticFeedback.current
+    val density = LocalDensity.current
+
+    var showReactionDock by remember { mutableStateOf(false) }
+    var hoveredReaction by remember { mutableStateOf<FeedReaction?>(null) }
+    var buttonWindowOffset by remember { mutableStateOf(Offset.Zero) }
+    var dockWindowBounds by remember { mutableStateOf<Rect?>(null) }
+
+    val latestOnQuickLike by rememberUpdatedState(onQuickLike)
+    val latestOnSelectReaction by rememberUpdatedState(onSelectReaction)
+
+    val activeReaction = remember(post.isLiked, post.userReaction) {
+        if (post.isLiked) FeedReaction.fromKey(post.userReaction) ?: FeedReaction.HEART else null
+    }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // 1. Nút 6 icon cảm xúc (Chạm nhanh thả tim, Nhấn giữ + kéo thả chọn 6 cảm xúc)
+        Box(contentAlignment = Alignment.Center) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .onGloballyPositioned { coords ->
+                        buttonWindowOffset = coords.positionInWindow()
+                    }
+                    .pointerInput(post.id) {
+                        val touchSlop = viewConfiguration.touchSlop
+                        val longPressTimeout = viewConfiguration.longPressTimeoutMillis
+                        val xPaddingPx = with(density) { 24.dp.toPx() }
+                        val xCancelPaddingPx = with(density) { 64.dp.toPx() }
+                        val yTopPaddingPx = with(density) { 110.dp.toPx() }
+                        val yBottomPaddingPx = with(density) { 140.dp.toPx() }
+
+                        fun resolveHovered(windowPos: Offset): FeedReaction? {
+                            val bounds = dockWindowBounds ?: return null
+                            if (windowPos.y < bounds.top - yTopPaddingPx || windowPos.y > bounds.bottom + yBottomPaddingPx) {
+                                return null
+                            }
+                            if (windowPos.x < bounds.left - xCancelPaddingPx || windowPos.x > bounds.right + xCancelPaddingPx) {
+                                return null
+                            }
+                            if (windowPos.x < bounds.left - xPaddingPx || windowPos.x > bounds.right + xPaddingPx) {
+                                return null
+                            }
+                            val width = bounds.width.coerceAtLeast(1f)
+                            val slotWidth = width / FeedReaction.entries.size.toFloat()
+                            val index = ((windowPos.x - bounds.left) / slotWidth)
+                                .toInt()
+                                .coerceIn(0, FeedReaction.entries.lastIndex)
+                            return FeedReaction.entries[index]
+                        }
+
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val startPos = down.position
+                            var releasedQuickly = false
+                            var cancelledByMove = false
+
+                            withTimeoutOrNull(longPressTimeout) {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                        ?: event.changes.firstOrNull()
+                                    if (change == null || !change.pressed) {
+                                        change?.consume()
+                                        releasedQuickly = true
+                                        break
+                                    }
+                                    if ((change.position - startPos).getDistance() > touchSlop) {
+                                        cancelledByMove = true
+                                        break
+                                    }
+                                }
+                            }
+
+                            if (cancelledByMove) return@awaitEachGesture
+                            if (releasedQuickly) {
+                                latestOnQuickLike()
+                                return@awaitEachGesture
+                            }
+
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                            hoveredReaction = null
+                            showReactionDock = true
+
+                            var maxDistanceFromStart = 0f
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+                                if (change == null || !change.pressed) {
+                                    change?.consume()
+                                    break
+                                }
+                                change.consume()
+                                val dist = (change.position - startPos).getDistance()
+                                if (dist > maxDistanceFromStart) {
+                                    maxDistanceFromStart = dist
+                                }
+                                val nextHovered = resolveHovered(buttonWindowOffset + change.position)
+                                if (nextHovered != hoveredReaction) {
+                                    hoveredReaction = nextHovered
+                                    if (nextHovered != null) {
+                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                            }
+
+                            val selected = hoveredReaction
+                            hoveredReaction = null
+                            if (selected != null) {
+                                showReactionDock = false
+                                latestOnSelectReaction(selected)
+                            } else if (maxDistanceFromStart <= touchSlop * 2f) {
+                                showReactionDock = true
+                            } else {
+                                showReactionDock = false
+                            }
+                        }
+                    },
+            ) {
+                LiquidGlassContainer(
+                    shape = CircleShape,
+                    surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
+                    enableMirrorSwipe = false,
+                    motionState = motionState,
+                    useBackdropBlur = true,
+                    contentColor = Color.White,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        if (activeReaction != null) {
+                            Text(
+                                text = activeReaction.emoji,
+                                fontSize = 22.sp,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.FavoriteBorder,
+                                contentDescription = "Thả cảm xúc",
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "${post.likesCount}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+            }
+
+            ReactionPickerPopup(
+                visible = showReactionDock,
+                hoveredReaction = hoveredReaction,
+                onDockBoundsChanged = { bounds -> dockWindowBounds = bounds },
+                onDismissRequest = {
+                    hoveredReaction = null
+                    showReactionDock = false
+                },
+                onReactionSelect = { rx ->
+                    hoveredReaction = null
+                    showReactionDock = false
+                    latestOnSelectReaction(rx)
+                },
+                offset = IntOffset(
+                    x = with(density) { -130.dp.roundToPx() },
+                    y = with(density) { -156.dp.roundToPx() },
+                ),
+            )
+        }
+
+        // 2. Nút mở Sheet Bình luận nhánh
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            LiquidGlassContainer(
+                shape = CircleShape,
+                surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
+                enableMirrorSwipe = false,
+                motionState = motionState,
+                useBackdropBlur = true,
+                contentColor = Color.White,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onOpenComments),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Chat,
+                        contentDescription = "Bình luận nhánh",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+            Text(
+                text = "${post.commentsCount}",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+            )
+        }
+
+        // 3. Nút Lưu bài viết (Bookmark)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            LiquidGlassContainer(
+                shape = CircleShape,
+                surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
+                enableMirrorSwipe = false,
+                motionState = motionState,
+                useBackdropBlur = true,
+                contentColor = Color.White,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onToggleBookmark),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    Icon(
+                        imageVector = if (post.isBookmarked) {
+                            Icons.Rounded.Bookmark
+                        } else {
+                            Icons.Rounded.BookmarkBorder
+                        },
+                        contentDescription = if (post.isBookmarked) "Bỏ lưu bài viết" else "Lưu bài viết",
+                        tint = if (post.isBookmarked) Color(0xFFF43F5E) else Color.White,
+                        modifier = Modifier.size(23.dp),
+                    )
+                }
+            }
+            Text(
+                text = if (post.isBookmarked) "Đã lưu" else "Lưu",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = Color.White,
+            )
+        }
+
+        // 4. Nút Tắt/Bật tiếng
+        LiquidGlassContainer(
+            shape = CircleShape,
+            surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
+            enableMirrorSwipe = false,
+            motionState = motionState,
+            useBackdropBlur = true,
+            contentColor = Color.White,
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onToggleMute),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Icon(
+                    imageVector = if (isMuted) {
+                        Icons.AutoMirrored.Filled.VolumeOff
+                    } else {
+                        Icons.AutoMirrored.Filled.VolumeUp
+                    },
+                    contentDescription = if (isMuted) "Bật tiếng" else "Tắt tiếng",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReelsBottomThinSeekbar(
+    displayPositionMs: Long,
+    durationMs: Long,
+    isScrubbing: Boolean,
+    onScrubbingChange: (Long) -> Unit,
+    onScrubFinished: () -> Unit,
+) {
+    val safeDurationMs = durationMs.coerceAtLeast(0L)
+    val progress = calculateScrubProgress(displayPositionMs, safeDurationMs)
+    Slider(
+        value = progress,
+        onValueChange = { fraction ->
+            if (safeDurationMs > 0L) {
+                onScrubbingChange(calculateSeekTargetMs(fraction, safeDurationMs))
+            }
+        },
+        onValueChangeFinished = onScrubFinished,
+        enabled = safeDurationMs > 0L,
+        colors = SliderDefaults.colors(
+            thumbColor = if (isScrubbing) Color.White else Color.White.copy(alpha = 0.85f),
+            activeTrackColor = Color.White,
+            inactiveTrackColor = Color.White.copy(alpha = 0.28f),
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp)
+            .height(if (isScrubbing) 24.dp else 16.dp),
+    )
+}
+
+@Composable
+private fun VideoDownloadActionButton(
+    post: FeedPostUiModel,
+    isDownloading: Boolean,
+    progress: Float?,
+    buttonSizeDp: Int = 48,
+    circleSizeDp: Int = 40,
+    iconSizeDp: Int = 22,
+    onClick: () -> Unit,
+) {
+    val isAllowed = MediaDownloadManager.evaluatePostVideoDownload(post) == VideoDownloadEligibility.ALLOWED
+    IconButton(
+        onClick = onClick,
+        enabled = !isDownloading,
+        modifier = Modifier.size(buttonSizeDp.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(circleSizeDp.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.52f))
+                .alpha(if (isAllowed || isDownloading) 1f else 0.55f),
+        ) {
+            if (isDownloading) {
+                if (progress != null) {
+                    CircularProgressIndicator(
+                        progress = { progress },
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(iconSizeDp.dp),
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(iconSizeDp.dp),
+                    )
+                }
+            } else {
+                Icon(
+                    imageVector = Icons.Default.Download,
+                    contentDescription = "Tải video về máy",
+                    tint = Color.White,
+                    modifier = Modifier.size(iconSizeDp.dp),
+                )
+            }
+        }
+    }
+}

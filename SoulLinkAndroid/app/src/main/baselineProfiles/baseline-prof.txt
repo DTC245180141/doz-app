@@ -1,0 +1,30 @@
+# Curated ART Baseline Profile for SoulLink Android
+# Critical User Journey: Cold Launch -> PIN Screen -> Direct Chat Stream + Rust UniFFI + Coil 3 E2EE
+HSPLcom/soullink/android/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/soullink/android/MainActivity$onCreate$1;->invoke(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+HSPLcom/soullink/android/ui/SoulLinkAppKt;->SoulLinkApp(**)V
+HSPLcom/soullink/android/ui/SoulLinkAppKt;->MainHomeScreen(**)V
+HSPLcom/soullink/android/ui/theme/ThemeKt;->SoulLinkTheme(**)V
+HSPLcom/soullink/android/ui/haptics/SoulLinkHapticsKt;->rememberSoulLinkHaptics(**)Lcom/soullink/android/ui/haptics/SoulLinkHaptics;
+HSPLcom/soullink/android/ui/haptics/SoulLinkHaptics;->onPinDigitTap()V
+HSPLcom/soullink/android/ui/haptics/SoulLinkHaptics;->onPinUnlockSuccess()V
+HSPLcom/soullink/android/ui/haptics/SoulLinkHaptics;->onPinUnlockError()V
+HSPLcom/soullink/android/ui/haptics/SoulLinkHaptics;->onSwipeReplyThresholdReached()V
+HSPLcom/soullink/android/ui/components/PinLockOverlayKt;->PinLockDialog(**)V
+HSPLcom/soullink/android/ui/components/PinLockOverlayKt;->PinDigitKey(**)V
+HSPLcom/soullink/android/ui/components/ChatTabKt;->ChatTabContent(**)V
+HSPLcom/soullink/android/ui/components/ChatTabKt;->ChatMessagesLazyList(**)V
+HSPLcom/soullink/android/ui/components/ChatTabKt;->SwipeableMessageRow(**)V
+HSPLcom/soullink/android/ui/components/ChatTabKt;->TextMessageBubble(**)V
+HSPLcom/soullink/android/ui/components/ChatTabKt;->ImageGroupMessageBubble(**)V
+HSPLcom/soullink/android/ui/components/ChatTabKt;->SharedEncryptedThumbnail(**)V
+HSPLcom/soullink/android/ui/media/SoulLinkImageLoaderKt;->createSoulLinkImageLoader(**)Lcoil3/ImageLoader;
+HSPLcom/soullink/android/ui/media/EncryptedMediaFetcher;->fetch(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+HSPLcom/soullink/android/ui/media/EncryptedMediaKeyer;->key(**)Ljava/lang/String;
+HSPLcom/soullink/android/ui/model/UiModelsKt;->toUiModel(Luniffi/soullink_core/MessageRecord;)Lcom/soullink/android/ui/model/MessageUiModel;
+HSPLcom/soullink/android/ui/model/UiModelsKt;->toUiModel(Luniffi/soullink_core/UserProfileRecord;)Lcom/soullink/android/ui/model/UserProfileUiModel;
+HSPLuniffi/soullink_core/SoulLinkEngine;-><init>(**)V
+HSPLuniffi/soullink_core/SoulLinkEngine;->getCoreStatus()Luniffi/soullink_core/CoreStatusDto;
+HSPLuniffi/soullink_core/SoulLinkEngine;->getCachedMessages()Ljava/util/List;
+HSPLuniffi/soullink_core/SoulLinkEngine;->decryptAndDownsampleImage(**)Ljava/lang/Object;
+HSPLcom/sun/jna/Native;->load(**)Lcom/sun/jna/Library;

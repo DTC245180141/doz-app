@@ -1,0 +1,5325 @@
+pub mod core_vault;
+pub mod domain;
+pub mod error;
+pub mod events;
+pub mod network;
+pub mod realtime;
+pub mod runtime;
+pub mod storage;
+
+pub use crate::domain::chat::{ChatMessageItem, ChatThreadState};
+pub use crate::domain::couple::{CoupleDashboardState, CoupleWidgetSnapshotRecord};
+pub use crate::domain::geo::{
+    AreaFilterChipRecord, AreaFilterKind, FriendGeoInput, RadarBlipRecord,
+};
+pub use crate::domain::pin_policy::{PinAutoLockTimeout, PinSecurityStateRecord};
+pub use crate::domain::qr::{ParsedCccdQr, QrMatrixRecord};
+pub use crate::domain::video_chunker::{
+    VideoChunkPlan, VideoChunkStepMeta, VideoChunkStreamReader, VideoStreamChunkData,
+};
+pub use crate::error::{AppError, CoreDiagnosticError, DiagnosticScope, SoulLinkError};
+pub use crate::events::{
+    CoreEvent, CoreEventListener, FeedStateRecord, MilestoneCelebrationRecord, WsConnectionState,
+};
+pub use crate::network::client::{DeviceTelemetryInput, DeviceTelemetrySubmitResult};
+pub use crate::network::signing::{
+    SignedApiOutcome, extract_api_data, format_reqwest_error, parse_api_json_response,
+};
+pub use crate::storage as local_cache;
+pub use crate::storage::CachedVideoMetaRecord;
+pub use crate::storage::media_cache;
+
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering},
+    },
+    time::Duration,
+};
+
+use aho_corasick::AhoCorasick;
+use chrono::Utc;
+use obfstr::obfstr;
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
+use serde::{Deserialize, Serialize};
+use shared_types::{
+    AcceptFriendRequestInput, AckDeliveredRequest, AckDeliveredResponse, ApiResponse,
+    AppVersionPolicyResponse, AuthResponse, BiometricChallengeResponse, BiometricDeleteResponse,
+    BiometricLoginRequest, BiometricRegisterRequest, BiometricRegisterResponse,
+    BiometricResetPasswordRequest, BiometricResetPasswordResponse, BreakupTerminateRequest,
+    ChangePasswordRequest, ChatBackupExportResponse, ClearConversationMessagesResponse,
+    CloudBackupSyncItem, CloudBackupSyncRequest, CloudBackupSyncResponse, CloudStatusResponse,
+    CoupleStatusResponse, CreateCommentRequest, CreateCoupleRequest, CreateGroupFeedEntryRequest,
+    CreateGroupRequest, CreatePostRequest, CreateReportRequest, CreateReportResponse,
+    DeviceCheckRequest, FeedPostDto, FriendItemDto, FriendLocationDto, FriendRequestDto,
+    FriendRequestsListDto, GroupEntryKind, GroupFeedEntryDto, GroupMemberDto, GroupSummaryDto,
+    GroupType, HardwareTelemetry, InviteGroupMemberRequest, JoinCoupleRequest,
+    JoinGroupByInviteRequest, LoginRequest, MarkNotificationsReadRequest,
+    MarkNotificationsReadResponse, MarryCoupleRequest, MessageHistoryResponse, MessageReactionDto,
+    NotificationItemDto, PostCommentDto, PostVisibility, PublicUserProfileDto, ReactMessageRequest,
+    ReactMessageResponse, ReactivateAccountResponse, RegisterRequest, RespondFriendRequestInput,
+    RespondFriendRequestResult, RevokeCccdRequest, SendFriendRequestInput, StoryAuthorBucketDto,
+    StoryDto, StoryReplyMetadata, UpdateCloudSettingsRequest, UpdateLocationRequest,
+    UpdateMoodRequest, UpdatePrivacyRequest, UpdatePrivacyResponse, UpdateProfileRequest,
+    UploadedChatFileResponse, UploadedMediaResponse, UploadedReportEvidenceResponse,
+    UserLocationDto, UserMoodDto, UserProfile, UserSearchResultDto, VerifyCccdRequest,
+    VerifyCccdResponse, VerifyKeyRequest, VerifyKeyResponse, VerifyOwnerRequest,
+    VerifyOwnerResponse, VideoUploadInitRequest, VideoUploadInitResponse, VideoUploadStatusRequest,
+    VideoUploadStatusResponse, WsClientMessage, direct_conversation_id, group_conversation_id,
+};
+use uuid::Uuid;
+
+use crate::core_vault::{SharedVault, build_vault};
+use crate::domain::chat::group_entry_dto_to_record;
+use crate::domain::crypto::IdentityKeyPair;
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CoreStatusDto {
+    pub device_id: String,
+    pub public_key_x25519: String,
+    pub api_base_url: String,
+    pub stage: String,
+    pub core_version: String,
+    pub page_size_16kb_ready: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AppVersionPolicyDto {
+    pub latest_version_code: i32,
+    pub min_supported_version_code: i32,
+    pub update_url: String,
+    pub force_update_message: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TelemetryAuthContextDto {
+    pub device_id: String,
+    pub api_base_url: String,
+    pub user_id: Option<String>,
+    pub access_token: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct EncryptedPayloadDto {
+    pub ciphertext_b64: String,
+    pub nonce_b64: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ModerationCheckDto {
+    pub flagged: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SignedHeadersDto {
+    pub device_id: String,
+    pub timestamp: String,
+    pub nonce: String,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AuthSessionDto {
+    pub user_id: String,
+    pub username: String,
+    pub display_name: String,
+    pub access_token: String,
+    pub is_locked_grace_period: bool,
+    pub grace_expires_at: Option<String>,
+    pub sensitive_change_locked_until: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CloudStatusRecord {
+    pub enabled: bool,
+    pub used_bytes: i64,
+    pub quota_bytes: i64,
+    pub has_chat_key: bool,
+    pub active_device_id: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CloudBackupSyncItemInput {
+    pub message_id: Option<String>,
+    pub peer_id: Option<String>,
+    pub msg_type: Option<String>,
+    pub encrypted_payload: String,
+    pub nonce: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CloudBackupSyncRecord {
+    pub synced_count: u64,
+    pub used_bytes: i64,
+    pub quota_bytes: i64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ChatBackupExportItemRecord {
+    pub id: String,
+    pub sender_id: String,
+    pub receiver_id: String,
+    pub msg_type: String,
+    pub encrypted_payload: Option<String>,
+    pub ciphertext: String,
+    pub nonce: String,
+    pub payload_size_bytes: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ChatBackupExportRecord {
+    pub items: Vec<ChatBackupExportItemRecord>,
+    pub next_before: Option<String>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AckDeliveredRecord {
+    pub acknowledged_count: u64,
+    pub deleted_from_server_count: u64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ReactivateAccountRecord {
+    pub reactivated: bool,
+    pub account_status: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct BiometricChallengeDto {
+    pub challenge_id: String,
+    pub challenge: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct UserProfileRecord {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub cover_url: Option<String>,
+    pub bio: String,
+    pub mood_status: String,
+    pub nickname_for_partner: String,
+    pub birthday: Option<String>,
+    pub gender: String,
+    pub profile_theme: String,
+    pub is_online: bool,
+    pub is_verified_real_user: bool,
+    pub is_private: bool,
+    pub last_seen_at: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MessageRecord {
+    pub id: String,
+    pub message_type: String,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub content: String,
+    pub reply_to_id: Option<String>,
+    pub reply_preview: Option<String>,
+    pub reply_to_story_json: Option<String>,
+    pub image_media_ids: Vec<String>,
+    pub video_url: Option<String>,
+    pub video_thumbnail_media_id: Option<String>,
+    pub memory_title: Option<String>,
+    pub memory_date: Option<String>,
+    pub is_mine: bool,
+    pub is_liked: bool,
+    pub is_recalled: bool,
+    pub sent_at: String,
+    pub is_encrypted: bool,
+    pub decrypt_error: Option<String>,
+    pub delivery_status: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ArchivedConversationRecord {
+    pub conversation_type: String,
+    pub target_id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub avatar_url: Option<String>,
+    pub last_message_preview: Option<String>,
+    pub archived_at: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ArchivedMessageSearchHitRecord {
+    pub message_id: String,
+    pub conversation_type: String,
+    pub target_id: String,
+    pub conversation_title: String,
+    pub avatar_url: Option<String>,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub content: String,
+    pub message_type: String,
+    pub sent_at: String,
+    pub created_at_iso: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AnniversaryRecord {
+    pub id: String,
+    pub couple_id: String,
+    pub title: String,
+    pub event_date: String,
+    pub is_recurring: bool,
+    pub icon: String,
+    pub days_remaining: i64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MoodRecord {
+    pub user_id: String,
+    pub emoji: String,
+    pub status_text: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct JournalMemoryRecord {
+    pub id: String,
+    pub title: String,
+    pub note: String,
+    pub memory_date: String,
+    pub media_id: String,
+    pub aspect_ratio: f32,
+    pub location: String,
+    pub is_favorite: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CoupleMilestoneRecord {
+    pub milestone_days: i64,
+    pub icon_key: String,
+    pub title: String,
+    pub emoji: String,
+    pub unlocked: bool,
+    pub unlocked_at: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CachedCoupleWidgetRecord {
+    pub is_paired: bool,
+    pub couple_status: String,
+    pub love_start_date: Option<String>,
+    pub love_days_count: i64,
+    pub frozen_days: Option<i64>,
+    pub my_display_name: String,
+    pub partner_name: Option<String>,
+    pub milestone_emoji: Option<String>,
+    pub milestone_title: Option<String>,
+    pub milestone_days: Option<i64>,
+    pub next_milestone_days: Option<i64>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CoupleDashboardRecord {
+    pub is_paired: bool,
+    pub couple_status: String,
+    pub love_days_count: i64,
+    pub partner_id: Option<String>,
+    pub partner_name: Option<String>,
+    pub partner_username: Option<String>,
+    pub partner_avatar_url: Option<String>,
+    pub partner_is_verified: bool,
+    pub invite_code: Option<String>,
+    pub married_at: Option<String>,
+    pub frozen_days: Option<i64>,
+    pub marriage_confirmed_by: Vec<String>,
+    pub breakup_requested_at: Option<String>,
+    pub breakup_requested_by: Option<String>,
+    pub scheduled_delete_at: Option<String>,
+    pub reunion_confirmed_by: Vec<String>,
+    pub next_milestone_days: Option<i64>,
+    pub latest_unlocked_milestone_days: Option<i64>,
+    pub anniversary_years: Option<i32>,
+    pub milestones: Vec<CoupleMilestoneRecord>,
+    pub status_message: Option<String>,
+    pub current_mood: Option<MoodRecord>,
+    pub anniversaries: Vec<AnniversaryRecord>,
+    pub memories: Vec<JournalMemoryRecord>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct UploadedChatFileRecord {
+    pub url: String,
+    pub file_url: String,
+    pub file_name: String,
+    pub file_size: u64,
+    pub mime_type: String,
+    pub message_type: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MessageReactionRecord {
+    pub user_id: String,
+    pub emoji: String,
+    pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MessageReactionUpdateRecord {
+    pub conversation_id: String,
+    pub message_id: String,
+    pub reactions: Vec<MessageReactionRecord>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct UploadedVideoRecord {
+    pub video_id: String,
+    pub video_url: String,
+    pub thumbnail_media_id: String,
+    pub thumbnail_url: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: u64,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct VideoUploadSessionInfo {
+    pub upload_id: String,
+    pub chunk_size: u64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct VideoUploadStatusInfo {
+    pub upload_id: String,
+    pub total_size: u64,
+    pub total_chunks: u32,
+    pub chunk_size: u64,
+    pub uploaded_chunks: Vec<u32>,
+    pub next_chunk_index: u32,
+}
+
+#[uniffi::export(callback_interface)]
+pub trait VideoUploadProgressListener: Send + Sync {
+    fn on_progress(
+        &self,
+        uploaded_bytes: u64,
+        total_bytes: u64,
+        chunk_index: u32,
+        total_chunks: u32,
+    );
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MediaAuthHeadersDto {
+    pub full_url: String,
+    pub authorization: String,
+    pub device_id: String,
+    pub timestamp: String,
+    pub nonce: String,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FeedPostRecord {
+    pub id: String,
+    pub author_id: String,
+    pub author_username: String,
+    pub author_display_name: String,
+    pub author_avatar_url: Option<String>,
+    pub author_is_verified_real_user: bool,
+    pub content: String,
+    pub image_urls: Vec<String>,
+    pub video_url: Option<String>,
+    pub video_thumbnail_url: Option<String>,
+    pub video_thumbnail_media_id: Option<String>,
+    pub media_type: String,
+    pub visibility: String,
+    pub likes_count: i64,
+    pub comments_count: i64,
+    pub is_liked: bool,
+    pub is_bookmarked: bool,
+    pub allow_download: bool,
+    pub music_id: Option<String>,
+    pub has_music: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PublicUserProfileRecord {
+    pub id: String,
+    pub display_name: String,
+    pub username: String,
+    pub avatar_url: Option<String>,
+    pub cover_url: Option<String>,
+    pub bio: String,
+    pub is_verified: bool,
+    pub is_private: bool,
+    pub is_online: bool,
+    pub relation_status: String,
+    pub pending_direction: Option<String>,
+    pub friendship_id: Option<String>,
+    pub posts: Vec<FeedPostRecord>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PostCommentRecord {
+    pub id: String,
+    pub post_id: String,
+    pub author_id: String,
+    pub author_username: String,
+    pub author_display_name: String,
+    pub author_avatar_url: Option<String>,
+    pub author_is_verified_real_user: bool,
+    pub content: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct GroupSummaryRecord {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub avatar_url: Option<String>,
+    pub group_type: String,
+    pub invite_code: String,
+    pub owner_id: String,
+    pub members_count: i64,
+    pub my_role: Option<String>,
+    pub is_member: bool,
+    pub last_message_preview: Option<String>,
+    pub last_message_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct GroupMemberRecord {
+    pub user_id: String,
+    pub username: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub is_verified_real_user: bool,
+    pub is_online: bool,
+    pub role: String,
+    pub joined_at: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct GroupFeedEntryRecord {
+    pub id: String,
+    pub group_id: String,
+    pub author_id: String,
+    pub author_username: String,
+    pub author_display_name: String,
+    pub author_avatar_url: Option<String>,
+    pub author_is_verified_real_user: bool,
+    pub entry_kind: String,
+    pub content: String,
+    pub image_urls: Vec<String>,
+    pub video_url: Option<String>,
+    pub video_thumbnail_url: Option<String>,
+    pub video_thumbnail_media_id: Option<String>,
+    pub reply_to_id: Option<String>,
+    pub reply_preview: Option<String>,
+    pub is_recalled: bool,
+    pub comments_count: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
+pub struct NotificationRecord {
+    pub id: String,
+    pub notification_type: String,
+    pub actor_id: String,
+    pub actor_username: String,
+    pub actor_display_name: String,
+    pub actor_avatar_url: Option<String>,
+    pub actor_is_verified_real_user: bool,
+    pub post_id: Option<String>,
+    pub comment_id: Option<String>,
+    pub reference_id: Option<String>,
+    pub preview_text: String,
+    pub is_read: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NotificationsSnapshotRecord {
+    pub notifications: Vec<NotificationRecord>,
+    pub unread_notifications_count: i64,
+    pub unread_messages_count: i64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CallSignalRecord {
+    pub signal_type: String,
+    pub call_id: String,
+    pub peer_id: String,
+    pub peer_name: Option<String>,
+    pub peer_avatar: Option<String>,
+    pub is_video: bool,
+    pub sdp: Option<String>,
+    pub candidate: Option<String>,
+    pub sdp_mid: Option<String>,
+    pub sdp_mline_index: Option<i32>,
+    pub duration_sec: u64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct UserContactMetadataRecord {
+    pub phone_number: String,
+    pub email: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct UserSearchRecord {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub public_key_x25519: String,
+    pub avatar_url: Option<String>,
+    pub bio: String,
+    pub is_online: bool,
+    pub is_verified_real_user: bool,
+    pub is_private: bool,
+    pub relation_status: String,
+    pub relation_type: Option<String>,
+    pub mood_emoji: String,
+    pub mood_text: String,
+    pub friendship_id: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FriendRequestRecord {
+    pub id: String,
+    pub requester_id: String,
+    pub addressee_id: String,
+    pub status: String,
+    pub relation_type: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AcceptFriendResultRecord {
+    pub id: String,
+    pub status: String,
+    pub relation_type: String,
+    pub couple_paired: bool,
+    pub couple_id: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PendingFriendRequestRecord {
+    pub id: String,
+    pub user_id: String,
+    pub username: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub is_online: bool,
+    pub is_verified_real_user: bool,
+    pub relation_type: String,
+    pub bio: String,
+    pub mood_emoji: String,
+    pub mood_text: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FriendRequestsSnapshotRecord {
+    pub incoming: Vec<PendingFriendRequestRecord>,
+    pub outgoing: Vec<PendingFriendRequestRecord>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct UserLocationRecord {
+    pub user_id: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub city_district: String,
+    pub is_sharing_enabled: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FriendLocationInfo {
+    pub user_id: String,
+    pub friendship_id: String,
+    pub username: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub relation_type: String,
+    pub is_online: bool,
+    pub is_verified_real_user: bool,
+    pub mood_emoji: String,
+    pub mood_text: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub city_district: String,
+    pub distance_km: Option<f64>,
+    pub is_sharing_enabled: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct StoryRecord {
+    pub id: String,
+    pub author_id: String,
+    pub author_username: String,
+    pub author_display_name: String,
+    pub author_avatar_url: Option<String>,
+    pub media_type: String,
+    pub media_url: String,
+    pub thumbnail_url: Option<String>,
+    pub caption: String,
+    pub caption_color_argb: i64,
+    pub music_track_id: Option<String>,
+    pub is_archived: bool,
+    pub is_viewed: bool,
+    pub is_expired: bool,
+    pub is_mine: bool,
+    pub user_reaction: Option<String>,
+    pub total_reactions: i64,
+    pub created_at_ms: i64,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct StoryAuthorBucketRecord {
+    pub author_id: String,
+    pub author_username: String,
+    pub author_display_name: String,
+    pub author_avatar_url: Option<String>,
+    pub is_mine: bool,
+    pub has_unviewed: bool,
+    pub stories: Vec<StoryRecord>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub(crate) struct PersistedSession {
+    pub(crate) gate_token: Option<String>,
+    pub(crate) access_token: Option<String>,
+    pub(crate) refresh_token: Option<String>,
+    pub(crate) user_id: Option<String>,
+    pub(crate) username: Option<String>,
+    pub(crate) display_name: Option<String>,
+    #[serde(default)]
+    pub(crate) access_key: Option<String>,
+    #[serde(default)]
+    pub(crate) sensitive_change_locked_until: Option<String>,
+}
+
+#[derive(uniffi::Object)]
+pub struct SoulLinkEngine {
+    data_dir: PathBuf,
+    media_cache_dir: PathBuf,
+    disk_cache_key: [u8; 32],
+    local_cache: local_cache::LocalCacheDb,
+    vault: SharedVault,
+    api_base_url: Arc<RwLock<String>>,
+    identity: Arc<IdentityKeyPair>,
+    session: Arc<RwLock<PersistedSession>>,
+    http: reqwest::Client,
+    server_time_offset_secs: Arc<AtomicI64>,
+    clock_synced: Arc<AtomicBool>,
+    text_filter: AhoCorasick,
+    event_bus: Arc<events::CoreEventBus>,
+    http_ctx: Arc<network::client::CoreHttpContext>,
+    feed_store: Arc<domain::state_store::FeedStateStore>,
+    chat_service: Arc<domain::chat::ChatDomainService>,
+    realtime: Arc<realtime::RealtimeCoordinator>,
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl SoulLinkEngine {
+    #[uniffi::constructor]
+    pub fn new(data_dir: String, api_base_url: String) -> Result<Arc<Self>, AppError> {
+        let _ = runtime::core_runtime()?;
+        let dir = PathBuf::from(data_dir.trim());
+        let media_cache_dir = dir.join("media_cache");
+        let identity = Arc::new(IdentityKeyPair::load_or_create(&dir)?);
+        let local_cache = local_cache::LocalCacheDb::open(&dir)?;
+        let disk_cache_key = media_cache::derive_disk_cache_key(identity.secret_key_bytes())?;
+        let vault = build_vault();
+        let resolved_url = if api_base_url.trim().is_empty() {
+            vault.api_base_url()
+        } else {
+            api_base_url.trim().trim_end_matches('/').to_string()
+        };
+
+        let session_path = dir.join("session.json");
+        let mut session = if session_path.exists() {
+            fs::read_to_string(&session_path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<PersistedSession>(&raw).ok())
+                .unwrap_or_default()
+        } else {
+            PersistedSession::default()
+        };
+        if let Some(stored_key) = local_cache
+            .get_app_setting(network::client::SETTING_KEY_ACCESS_KEY)
+            .ok()
+            .flatten()
+            .filter(|k| !k.trim().is_empty())
+        {
+            if session
+                .access_key
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+            {
+                session.access_key = Some(stored_key);
+            }
+        } else if let Some(sess_key) = session
+            .access_key
+            .as_deref()
+            .filter(|k| !k.trim().is_empty())
+        {
+            let _ = local_cache.set_app_setting(network::client::SETTING_KEY_ACCESS_KEY, sess_key);
+        }
+
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(30))
+            .tcp_keepalive(Duration::from_secs(30))
+            .pool_idle_timeout(Duration::from_secs(60))
+            .tcp_nodelay(true)
+            .build()
+            .map_err(|err| AppError::Network {
+                reason: format!("Không thể khởi tạo HTTP client: {err}"),
+            })?;
+
+        // Fast < 1ms on-device keyword filter (zero-server-knowledge moderation layer 1)
+        let patterns = [
+            "scam-link",
+            "phishing",
+            "chuyen khoan gap",
+            "otp cua ban",
+            "hack tai khoan",
+        ];
+        let text_filter = AhoCorasick::builder()
+            .ascii_case_insensitive(true)
+            .build(patterns)
+            .map_err(|err| AppError::InvalidInput {
+                reason: format!("Failed to build moderation automaton: {err}"),
+            })?;
+
+        let api_base_url_arc = Arc::new(RwLock::new(resolved_url));
+        let session_arc = Arc::new(RwLock::new(session));
+        let server_time_offset_secs = Arc::new(AtomicI64::new(0));
+        let clock_synced = Arc::new(AtomicBool::new(false));
+        let event_bus = Arc::new(events::CoreEventBus::new());
+        let persisted_fp = local_cache
+            .get_app_setting(network::client::SETTING_KEY_DEVICE_FINGERPRINT)
+            .ok()
+            .flatten()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let device_fingerprint = Arc::new(RwLock::new(persisted_fp));
+        let http_ctx = Arc::new(network::client::CoreHttpContext {
+            session_file_path: session_path,
+            http: http.clone(),
+            vault: vault.clone(),
+            local_cache: local_cache.clone(),
+            event_bus: event_bus.clone(),
+            device_id: identity.device_id.clone(),
+            device_fingerprint,
+            api_base_url: api_base_url_arc.clone(),
+            session: session_arc.clone(),
+            server_time_offset_secs: server_time_offset_secs.clone(),
+            clock_synced: clock_synced.clone(),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            app_version_code: Arc::new(AtomicI32::new(0)),
+            app_version_name: Arc::new(RwLock::new(String::new())),
+            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+        });
+        http_ctx.reconcile_session_device_mismatch();
+        let feed_store = Arc::new(domain::state_store::FeedStateStore::new(
+            &local_cache,
+            event_bus.clone(),
+        ));
+        let chat_service = Arc::new(domain::chat::ChatDomainService::new(
+            identity.clone(),
+            http_ctx.clone(),
+            local_cache.clone(),
+            event_bus.clone(),
+        ));
+        let realtime = Arc::new(realtime::RealtimeCoordinator::new(
+            chat_service.clone(),
+            http_ctx.clone(),
+            local_cache.clone(),
+            event_bus.clone(),
+        ));
+
+        Ok(Arc::new(Self {
+            data_dir: dir,
+            media_cache_dir,
+            disk_cache_key,
+            local_cache,
+            vault,
+            api_base_url: api_base_url_arc,
+            identity,
+            session: session_arc,
+            http,
+            server_time_offset_secs,
+            clock_synced,
+            text_filter,
+            event_bus,
+            http_ctx,
+            feed_store,
+            chat_service,
+            realtime,
+        }))
+    }
+
+    pub fn set_device_fingerprint(&self, fingerprint: String) {
+        let trimmed = fingerprint.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let effective = if let Ok(Some(existing)) = self
+            .local_cache
+            .get_app_setting(network::client::SETTING_KEY_DEVICE_FINGERPRINT)
+            && !existing.trim().is_empty()
+        {
+            existing.trim().to_string()
+        } else {
+            let _ = self
+                .local_cache
+                .set_app_setting(network::client::SETTING_KEY_DEVICE_FINGERPRINT, &trimmed);
+            trimmed
+        };
+        if let Ok(mut guard) = self.http_ctx.device_fingerprint.write() {
+            *guard = Some(effective);
+        }
+        self.http_ctx.reconcile_session_device_mismatch();
+    }
+
+    pub async fn check_device_ban_status(&self) -> Result<Option<String>, AppError> {
+        let endpoint = self.http_ctx.full_endpoint_url("/api/v1/device/check");
+        let payload = DeviceCheckRequest {
+            device_fingerprint: self.http_ctx.effective_device_id(),
+        };
+        let resp = self
+            .http
+            .post(&endpoint)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|err| AppError::Network {
+                reason: format!("Không thể kiểm tra trạng thái thiết bị: {err}"),
+            })?;
+
+        if resp.status() == reqwest::StatusCode::FORBIDDEN {
+            let raw = resp.text().await.unwrap_or_default();
+            if raw.contains("DEVICE_BANNED") {
+                let reason = serde_json::from_str::<serde_json::Value>(&raw)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("reason")
+                            .or_else(|| v.get("message"))
+                            .and_then(|r| r.as_str())
+                            .map(ToString::to_string)
+                    })
+                    .unwrap_or_else(|| {
+                        "Thiết bị này đã bị khóa vĩnh viễn do vi phạm nghiêm trọng chính sách của DoffZuck.".to_string()
+                    });
+                let _ = self.logout();
+                self.event_bus.emit(events::CoreEvent::DeviceBanned {
+                    reason: reason.clone(),
+                });
+                return Ok(Some(reason));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn get_sensitive_change_locked_until(&self) -> Option<String> {
+        self.session
+            .read()
+            .ok()
+            .and_then(|s| s.sensitive_change_locked_until.clone())
+    }
+
+    pub fn register_event_listener(&self, listener: Box<dyn CoreEventListener>) -> u64 {
+        self.event_bus.register_listener(listener)
+    }
+
+    pub fn unregister_event_listener(&self, listener_id: u64) {
+        self.event_bus.unregister_listener(listener_id);
+    }
+
+    pub fn get_active_diagnostic_errors(&self) -> Vec<CoreDiagnosticError> {
+        self.event_bus.active_diagnostics()
+    }
+
+    pub fn clear_diagnostic_error(&self, scope: DiagnosticScope) {
+        self.event_bus.clear_diagnostic(scope);
+    }
+
+    pub fn report_diagnostic_error(
+        &self,
+        scope: DiagnosticScope,
+        http_status: Option<u16>,
+        error_code: String,
+        endpoint_url: String,
+        message: String,
+        raw_detail: String,
+    ) {
+        let diag = CoreDiagnosticError::new(
+            scope,
+            http_status,
+            error_code,
+            endpoint_url,
+            message,
+            raw_detail,
+        );
+        self.event_bus.raise_diagnostic(diag);
+    }
+
+    pub fn get_app_setting(&self, key: String) -> Option<String> {
+        self.local_cache.get_app_setting(&key).ok().flatten()
+    }
+
+    pub fn set_app_setting(&self, key: String, value: String) -> Result<(), AppError> {
+        self.local_cache.set_app_setting(&key, &value)
+    }
+
+    pub fn set_app_version(&self, version_code: i32, version_name: String) {
+        self.http_ctx
+            .app_version_code
+            .store(version_code, Ordering::Relaxed);
+        if let Ok(mut guard) = self.http_ctx.app_version_name.write() {
+            *guard = version_name.trim().to_string();
+        }
+    }
+
+    pub fn fetch_app_version_policy(&self) -> Result<AppVersionPolicyDto, AppError> {
+        let rt = runtime::core_runtime()?;
+        let url = self
+            .http_ctx
+            .full_endpoint_url("/api/v1/app/version-policy");
+        let version_code = self.http_ctx.app_version_code.load(Ordering::Relaxed);
+        let http = self.http.clone();
+
+        rt.block_on(async move {
+            let mut req = http.get(&url).timeout(Duration::from_secs(10));
+            if version_code > 0 {
+                req = req.header("x-app-version-code", version_code.to_string());
+            }
+            let resp = req.send().await.map_err(|err| AppError::Network {
+                reason: format!("Không thể kiểm tra chính sách phiên bản tại {url}: {err}"),
+            })?;
+            let status = resp.status();
+            let raw_body = resp.text().await.map_err(|err| AppError::Network {
+                reason: format!("Không đọc được phản hồi chính sách phiên bản từ {url}: {err}"),
+            })?;
+            if !status.is_success() {
+                return Err(AppError::Api {
+                    code: format!("HTTP_{}", status.as_u16()),
+                    detail: format!("HTTP {status} tại {url}: {raw_body}"),
+                });
+            }
+            let parsed =
+                serde_json::from_str::<AppVersionPolicyResponse>(&raw_body).map_err(|err| {
+                    AppError::Api {
+                        code: "JSON_DECODE_ERROR".to_string(),
+                        detail: format!("Lỗi giải mã chính sách phiên bản từ {url}: {err}"),
+                    }
+                })?;
+            Ok(AppVersionPolicyDto {
+                latest_version_code: parsed.latest_version_code,
+                min_supported_version_code: parsed.min_supported_version_code,
+                update_url: parsed.update_url,
+                force_update_message: parsed.force_update_message,
+            })
+        })
+    }
+
+    pub fn remove_app_setting(&self, key: String) -> Result<(), AppError> {
+        self.local_cache.remove_app_setting(&key)
+    }
+
+    pub fn get_cached_feed_posts(
+        &self,
+        bucket: String,
+    ) -> Result<Vec<FeedPostRecord>, SoulLinkError> {
+        self.local_cache.get_feed_bucket(&bucket)
+    }
+
+    pub fn get_cached_video_meta(
+        &self,
+        video_url: String,
+    ) -> Result<Option<CachedVideoMetaRecord>, SoulLinkError> {
+        self.local_cache.get_cached_video_meta(&video_url)
+    }
+
+    pub fn get_cached_notifications(&self) -> Result<Vec<NotificationRecord>, SoulLinkError> {
+        self.local_cache.get_cached_notifications()
+    }
+
+    pub fn get_viewed_story_ids(&self) -> Result<Vec<String>, SoulLinkError> {
+        self.local_cache.list_viewed_story_ids()
+    }
+
+    pub fn mark_story_viewed_local(&self, story_id: String) -> Result<(), SoulLinkError> {
+        self.local_cache.mark_story_viewed(&story_id)
+    }
+
+    // =========================================================================
+    // PHASE 2 CROSS-PLATFORM DOMAIN & NETWORK ENGINE APIS (FEED, COUPLE, VIDEO, QR, PIN, TELEMETRY)
+    // =========================================================================
+
+    pub fn get_feed_state_snapshot(&self) -> FeedStateRecord {
+        self.feed_store.snapshot()
+    }
+
+    pub async fn fetch_couple_dashboard_state(&self) -> Result<CoupleDashboardState, AppError> {
+        let my_name = self.get_profile_snapshot().display_name;
+        network::endpoints::fetch_couple_dashboard_state(&self.http_ctx, &my_name).await
+    }
+
+    pub fn get_couple_widget_snapshot(&self) -> Option<CoupleWidgetSnapshotRecord> {
+        self.local_cache
+            .get_couple_widget_recomputed()
+            .ok()
+            .flatten()
+            .map(|rec| domain::couple::cached_widget_to_snapshot(&rec))
+    }
+
+    pub fn mark_milestone_celebrated(&self, milestone_days: i64) -> Result<(), SoulLinkError> {
+        if milestone_days > 0 {
+            self.local_cache
+                .set_last_celebrated_milestone_days(milestone_days)?;
+        }
+        Ok(())
+    }
+
+    pub fn extract_display_initials(&self, name: String) -> String {
+        domain::couple::extract_initials(&name)
+    }
+
+    pub fn plan_video_chunks(
+        &self,
+        total_size: u64,
+        chunk_size: u64,
+    ) -> Result<VideoChunkPlan, SoulLinkError> {
+        domain::video_chunker::plan_video_chunks(total_size, chunk_size)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upload_video_from_stream(
+        &self,
+        resume_key: String,
+        file_name: String,
+        total_size: u64,
+        thumbnail_bytes: Vec<u8>,
+        width: u32,
+        height: u32,
+        duration_ms: u64,
+        stream_reader: Box<dyn VideoChunkStreamReader>,
+        progress_listener: Box<dyn VideoUploadProgressListener>,
+    ) -> Result<UploadedVideoRecord, SoulLinkError> {
+        domain::video_chunker::upload_video_from_stream_chunked(
+            &self.http_ctx,
+            &self.media_cache_dir,
+            &self.disk_cache_key,
+            resume_key,
+            file_name,
+            total_size,
+            thumbnail_bytes,
+            width,
+            height,
+            duration_ms,
+            stream_reader.as_ref(),
+            Some(progress_listener.as_ref()),
+        )
+        .await
+    }
+
+    pub async fn refresh_session_token(&self) -> Result<String, AppError> {
+        self.try_refresh_access_token().await
+    }
+
+    pub fn parse_cccd_qr(&self, raw_qr: String) -> Result<ParsedCccdQr, SoulLinkError> {
+        domain::qr::parse_cccd_qr(&raw_qr)
+    }
+
+    pub fn validate_manual_cccd(
+        &self,
+        cccd_number: String,
+        birth_year: Option<i32>,
+    ) -> Result<ParsedCccdQr, SoulLinkError> {
+        domain::qr::validate_manual_cccd(&cccd_number, birth_year)
+    }
+
+    pub fn normalize_qr_invite(&self, raw_qr: String) -> Result<String, SoulLinkError> {
+        domain::qr::normalize_qr_invite_payload(&raw_qr)
+    }
+
+    pub fn generate_qr_matrix(&self, text: String) -> Result<QrMatrixRecord, SoulLinkError> {
+        domain::qr::generate_qr_matrix(&text)
+    }
+
+    pub fn get_pin_security_state(&self) -> PinSecurityStateRecord {
+        domain::pin_policy::get_pin_security_state(&self.local_cache)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn migrate_legacy_pin_settings(
+        &self,
+        legacy_pin_sha256_hex: Option<String>,
+        pin_enabled: bool,
+        biometric_enabled: bool,
+        auto_lock_enabled: bool,
+        timeout_secs: i64,
+        last_unlocked_background_ms: i64,
+    ) -> Result<PinSecurityStateRecord, SoulLinkError> {
+        domain::pin_policy::migrate_legacy_pin_settings(
+            &self.local_cache,
+            legacy_pin_sha256_hex,
+            pin_enabled,
+            biometric_enabled,
+            auto_lock_enabled,
+            timeout_secs,
+            last_unlocked_background_ms,
+        )
+    }
+
+    pub fn save_new_pin(&self, new_pin: String) -> Result<PinSecurityStateRecord, SoulLinkError> {
+        domain::pin_policy::save_new_pin(&self.local_cache, &new_pin)
+    }
+
+    pub fn verify_pin(&self, input_pin: String) -> Result<bool, SoulLinkError> {
+        domain::pin_policy::verify_pin(&self.local_cache, &input_pin)
+    }
+
+    pub fn clear_pin(&self) -> Result<PinSecurityStateRecord, SoulLinkError> {
+        domain::pin_policy::clear_pin(&self.local_cache)
+    }
+
+    pub fn set_biometric_unlock_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<PinSecurityStateRecord, SoulLinkError> {
+        domain::pin_policy::set_biometric_unlock_enabled(&self.local_cache, enabled)
+    }
+
+    pub fn set_auto_lock_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<PinSecurityStateRecord, SoulLinkError> {
+        domain::pin_policy::set_auto_lock_enabled(&self.local_cache, enabled)
+    }
+
+    pub fn set_auto_lock_timeout(
+        &self,
+        mode: PinAutoLockTimeout,
+    ) -> Result<PinSecurityStateRecord, SoulLinkError> {
+        domain::pin_policy::set_auto_lock_timeout(&self.local_cache, mode)
+    }
+
+    pub fn mark_app_locked(&self) -> Result<PinSecurityStateRecord, SoulLinkError> {
+        domain::pin_policy::mark_app_locked(&self.local_cache)
+    }
+
+    pub fn mark_app_unlocked(&self) -> Result<PinSecurityStateRecord, SoulLinkError> {
+        domain::pin_policy::mark_app_unlocked(&self.local_cache)
+    }
+
+    pub fn record_unlocked_background_timestamp(
+        &self,
+        now_ms: i64,
+    ) -> Result<PinSecurityStateRecord, SoulLinkError> {
+        domain::pin_policy::record_background_while_unlocked(&self.local_cache, now_ms)
+    }
+
+    pub fn should_lock_on_foreground(&self, now_ms: i64) -> Result<bool, SoulLinkError> {
+        domain::pin_policy::evaluate_foreground_lock(&self.local_cache, now_ms)
+    }
+
+    pub async fn submit_device_telemetry(
+        &self,
+        input: DeviceTelemetryInput,
+    ) -> Result<DeviceTelemetrySubmitResult, SoulLinkError> {
+        self.http_ctx.submit_device_telemetry(input).await
+    }
+
+    pub async fn fetch_external_or_protected_bytes(
+        &self,
+        url_or_path: String,
+    ) -> Result<Vec<u8>, SoulLinkError> {
+        self.http_ctx
+            .fetch_external_or_protected_bytes(&url_or_path)
+            .await
+    }
+
+    pub fn get_core_status(&self) -> CoreStatusDto {
+        let api_url = self
+            .api_base_url
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|_| self.vault.api_base_url());
+        let stage = self
+            .session
+            .read()
+            .map(|s| {
+                if s.access_token.is_some() {
+                    "MAIN".to_string()
+                } else if s.gate_token.is_some() {
+                    "AUTH".to_string()
+                } else {
+                    "GATE".to_string()
+                }
+            })
+            .unwrap_or_else(|_| "GATE".to_string());
+
+        CoreStatusDto {
+            device_id: self.http_ctx.effective_device_id(),
+            public_key_x25519: self.identity.public_key_b64.clone(),
+            api_base_url: api_url,
+            stage,
+            core_version: env!("CARGO_PKG_VERSION").to_string(),
+            page_size_16kb_ready: true,
+        }
+    }
+
+    pub fn get_telemetry_auth_context(&self) -> TelemetryAuthContextDto {
+        let api_url = self
+            .api_base_url
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|_| self.vault.api_base_url());
+        let (user_id, access_token) = self
+            .session
+            .read()
+            .map(|s| (s.user_id.clone(), s.access_token.clone()))
+            .unwrap_or((None, None));
+
+        TelemetryAuthContextDto {
+            device_id: self.http_ctx.effective_device_id(),
+            api_base_url: api_url,
+            user_id,
+            access_token,
+        }
+    }
+
+    pub fn set_api_base_url(&self, url: String) -> Result<(), AppError> {
+        let clean = url.trim().trim_end_matches('/').to_string();
+        if !clean.starts_with("http://") && !clean.starts_with("https://") {
+            return Err(AppError::InvalidInput {
+                reason: "API URL must start with http:// or https://".to_string(),
+            });
+        }
+        if let Ok(mut guard) = self.api_base_url.write() {
+            *guard = clean;
+        }
+        self.server_time_offset_secs.store(0, Ordering::Relaxed);
+        self.clock_synced.store(false, Ordering::Relaxed);
+        self.realtime.notify_network_changed();
+        Ok(())
+    }
+
+    pub async fn sync_server_clock(&self) -> Result<i64, AppError> {
+        self.sync_server_time_offset_internal().await
+    }
+
+    pub fn get_user_contact_metadata(
+        &self,
+        user_key: String,
+    ) -> Result<UserContactMetadataRecord, AppError> {
+        let key = if user_key.trim().is_empty() {
+            "default"
+        } else {
+            user_key.trim()
+        };
+        let phone = self
+            .local_cache
+            .get_app_setting(&format!("user_phone_{key}"))?
+            .unwrap_or_default();
+        let email = self
+            .local_cache
+            .get_app_setting(&format!("user_email_{key}"))?
+            .unwrap_or_default();
+        Ok(UserContactMetadataRecord {
+            phone_number: phone,
+            email,
+        })
+    }
+
+    pub fn set_user_contact_metadata(
+        &self,
+        user_key: String,
+        phone_number: String,
+        email: String,
+    ) -> Result<UserContactMetadataRecord, AppError> {
+        let normalized_phone = domain::validators::normalize_phone(&phone_number);
+        if !domain::validators::is_valid_phone_number(&normalized_phone) {
+            return Err(AppError::InvalidInput {
+                reason:
+                    "Số điện thoại không hợp lệ (hỗ trợ đầu số 0... hoặc +84..., 10–11 chữ số)."
+                        .to_string(),
+            });
+        }
+        let trimmed_email = email.trim().to_string();
+        if !domain::validators::is_valid_email(&trimmed_email) {
+            return Err(AppError::InvalidInput {
+                reason: "Định dạng Email không hợp lệ.".to_string(),
+            });
+        }
+        let key = if user_key.trim().is_empty() {
+            "default"
+        } else {
+            user_key.trim()
+        };
+        self.local_cache
+            .set_app_setting(&format!("user_phone_{key}"), &normalized_phone)?;
+        self.local_cache
+            .set_app_setting(&format!("user_email_{key}"), &trimmed_email)?;
+        Ok(UserContactMetadataRecord {
+            phone_number: normalized_phone,
+            email: trimmed_email,
+        })
+    }
+
+    pub fn sign_zero_trust_request(
+        &self,
+        method: String,
+        path: String,
+        body: String,
+    ) -> Result<SignedHeadersDto, AppError> {
+        self.sign_zero_trust_bytes(&method, &path, body.as_bytes())
+    }
+
+    pub fn encrypt_message(
+        &self,
+        peer_public_key_b64: String,
+        plaintext: String,
+    ) -> Result<EncryptedPayloadDto, AppError> {
+        self.chat_service
+            .encrypt_message(&peer_public_key_b64, &plaintext)
+    }
+
+    pub fn decrypt_message(
+        &self,
+        peer_public_key_b64: String,
+        ciphertext_b64: String,
+        nonce_b64: String,
+    ) -> Result<String, AppError> {
+        self.chat_service
+            .decrypt_message(&peer_public_key_b64, &ciphertext_b64, &nonce_b64)
+    }
+
+    pub fn moderate_text(&self, text: String) -> ModerationCheckDto {
+        if let Some(mat) = self.text_filter.find(&text) {
+            let matched = &text[mat.start()..mat.end()];
+            ModerationCheckDto {
+                flagged: true,
+                reason: format!("Phát hiện từ khóa nhạy cảm cục bộ: '{matched}'"),
+            }
+        } else {
+            ModerationCheckDto {
+                flagged: false,
+                reason: String::new(),
+            }
+        }
+    }
+
+    pub async fn verify_access_key(
+        &self,
+        access_key: String,
+        device_model: String,
+        manufacturer: String,
+        android_sdk: i32,
+        total_ram_mb: i64,
+    ) -> Result<String, AppError> {
+        let clean_key = access_key.trim().to_string();
+        if clean_key.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Access Key không được để trống".to_string(),
+            });
+        }
+
+        let payload = VerifyKeyRequest {
+            access_key: clean_key,
+            device_id: self.http_ctx.effective_device_id(),
+            hardware_info: Some(HardwareTelemetry {
+                device_model,
+                manufacturer,
+                android_sdk,
+                total_ram_mb,
+                available_ram_mb: total_ram_mb / 2,
+                cpu_cores: 8,
+                cpu_arch: "arm64-v8a".to_string(),
+                app_version: env!("CARGO_PKG_VERSION").to_string(),
+            }),
+        };
+
+        let path = obfstr!("/api/v1/gate/verify-key").to_string();
+        let outcome: SignedApiOutcome<VerifyKeyResponse> =
+            self.post_signed(&path, &payload, None).await?;
+        let data = extract_api_data(outcome, "ERR_GATE", "Xác thực Access Key thất bại")?;
+
+        self.http_ctx.save_access_key(Some(&payload.access_key));
+        self.update_session(|s| {
+            s.gate_token = Some(data.gate_token.clone());
+        })?;
+
+        Ok(data.gate_token)
+    }
+
+    pub async fn refresh_gate_session(
+        &self,
+        device_model: String,
+        manufacturer: String,
+        android_sdk: i32,
+        total_ram_mb: i64,
+    ) -> Result<String, AppError> {
+        self.try_refresh_gate_token_silent(device_model, manufacturer, android_sdk, total_ram_mb)
+            .await
+    }
+
+    pub fn clear_gate_session(&self) -> Result<(), AppError> {
+        self.http_ctx.save_access_key(None);
+        self.update_session(|s| {
+            s.gate_token = None;
+        })
+    }
+
+    pub async fn login(
+        &self,
+        username: String,
+        password: String,
+        accepted_terms_version: Option<String>,
+    ) -> Result<AuthSessionDto, AppError> {
+        let gate_token = self
+            .session
+            .read()
+            .ok()
+            .and_then(|s| s.gate_token.clone())
+            .ok_or_else(|| AppError::InvalidInput {
+                reason: "Cần xác thực Developer Gate trước khi đăng nhập".to_string(),
+            })?;
+
+        let payload = LoginRequest {
+            username: username.trim().to_string(),
+            password,
+            public_key_x25519: self.identity.public_key_b64.clone(),
+            accepted_terms_version: accepted_terms_version
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
+        };
+
+        let path = obfstr!("/api/v1/auth/login").to_string();
+        let outcome: SignedApiOutcome<AuthResponse> =
+            self.post_signed(&path, &payload, Some(&gate_token)).await?;
+        let auth = match extract_api_data(outcome, "ERR_LOGIN", "Đăng nhập thất bại") {
+            Ok(data) => data,
+            Err(err) if Self::is_gate_expired_api_error(&err) => {
+                let fresh_gate = self
+                    .try_refresh_gate_token_silent(
+                        "Android".to_string(),
+                        "SoulLink".to_string(),
+                        33,
+                        6144,
+                    )
+                    .await?;
+                let retry_outcome: SignedApiOutcome<AuthResponse> =
+                    self.post_signed(&path, &payload, Some(&fresh_gate)).await?;
+                extract_api_data(retry_outcome, "ERR_LOGIN", "Đăng nhập thất bại")?
+            }
+            Err(err) => return Err(err),
+        };
+
+        let sensitive_lock_iso = auth.sensitive_change_locked_until.map(|ts| ts.to_rfc3339());
+        self.http_ctx.mark_login_grace_window();
+        self.update_session(|s| {
+            s.access_token = Some(auth.access_token.clone());
+            s.refresh_token = Some(auth.refresh_token.clone());
+            s.user_id = Some(auth.user.id.to_string());
+            s.username = Some(auth.user.username.clone());
+            s.display_name = Some(auth.user.display_name.clone());
+            s.sensitive_change_locked_until = sensitive_lock_iso.clone();
+        })?;
+        self.realtime.notify_network_changed();
+
+        Ok(AuthSessionDto {
+            user_id: auth.user.id.to_string(),
+            username: auth.user.username,
+            display_name: auth.user.display_name,
+            access_token: auth.access_token,
+            is_locked_grace_period: auth.is_locked_grace_period.unwrap_or(false),
+            grace_expires_at: auth.grace_expires_at.map(|ts| ts.to_rfc3339()),
+            sensitive_change_locked_until: sensitive_lock_iso,
+        })
+    }
+
+    pub async fn register(
+        &self,
+        username: String,
+        display_name: String,
+        password: String,
+        accepted_terms_version: Option<String>,
+    ) -> Result<AuthSessionDto, AppError> {
+        let gate_token = self
+            .session
+            .read()
+            .ok()
+            .and_then(|s| s.gate_token.clone())
+            .ok_or_else(|| AppError::InvalidInput {
+                reason: "Cần xác thực Developer Gate trước khi đăng ký".to_string(),
+            })?;
+
+        let payload = RegisterRequest {
+            username: username.trim().to_string(),
+            display_name: display_name.trim().to_string(),
+            password,
+            public_key_x25519: self.identity.public_key_b64.clone(),
+            accepted_terms_version: accepted_terms_version
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
+        };
+
+        let path = obfstr!("/api/v1/auth/register").to_string();
+        let outcome: SignedApiOutcome<AuthResponse> =
+            self.post_signed(&path, &payload, Some(&gate_token)).await?;
+        let auth = match extract_api_data(outcome, "ERR_REGISTER", "Đăng ký thất bại") {
+            Ok(data) => data,
+            Err(err) if Self::is_gate_expired_api_error(&err) => {
+                let fresh_gate = self
+                    .try_refresh_gate_token_silent(
+                        "Android".to_string(),
+                        "SoulLink".to_string(),
+                        33,
+                        6144,
+                    )
+                    .await?;
+                let retry_outcome: SignedApiOutcome<AuthResponse> =
+                    self.post_signed(&path, &payload, Some(&fresh_gate)).await?;
+                extract_api_data(retry_outcome, "ERR_REGISTER", "Đăng ký thất bại")?
+            }
+            Err(err) => return Err(err),
+        };
+
+        let sensitive_lock_iso = auth.sensitive_change_locked_until.map(|ts| ts.to_rfc3339());
+        self.http_ctx.mark_login_grace_window();
+        self.update_session(|s| {
+            s.access_token = Some(auth.access_token.clone());
+            s.refresh_token = Some(auth.refresh_token.clone());
+            s.user_id = Some(auth.user.id.to_string());
+            s.username = Some(auth.user.username.clone());
+            s.display_name = Some(auth.user.display_name.clone());
+            s.sensitive_change_locked_until = sensitive_lock_iso.clone();
+        })?;
+        self.realtime.notify_network_changed();
+
+        Ok(AuthSessionDto {
+            user_id: auth.user.id.to_string(),
+            username: auth.user.username,
+            display_name: auth.user.display_name,
+            access_token: auth.access_token,
+            is_locked_grace_period: auth.is_locked_grace_period.unwrap_or(false),
+            grace_expires_at: auth.grace_expires_at.map(|ts| ts.to_rfc3339()),
+            sensitive_change_locked_until: sensitive_lock_iso,
+        })
+    }
+
+    pub fn get_current_refresh_token(&self) -> Option<String> {
+        self.session
+            .read()
+            .ok()
+            .and_then(|s| s.refresh_token.clone())
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+    }
+
+    pub async fn login_with_saved_refresh_token(
+        &self,
+        refresh_token: String,
+    ) -> Result<AuthSessionDto, AppError> {
+        let clean_refresh = refresh_token.trim().to_string();
+        if clean_refresh.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Token đăng nhập đã lưu không hợp lệ".to_string(),
+            });
+        }
+
+        let gate_token = self
+            .session
+            .read()
+            .ok()
+            .and_then(|s| s.gate_token.clone())
+            .ok_or_else(|| AppError::InvalidInput {
+                reason: "Cần xác thực Developer Gate trước khi đăng nhập".to_string(),
+            })?;
+
+        let payload = serde_json::json!({
+            "refresh_token": clean_refresh,
+        });
+        let path = obfstr!("/api/v1/auth/refresh").to_string();
+        let outcome: SignedApiOutcome<AuthResponse> =
+            self.post_signed(&path, &payload, Some(&gate_token)).await?;
+        let auth = match extract_api_data(outcome, "ERR_SESSION_EXPIRED", "Phiên đăng nhập đã hết hạn") {
+            Ok(data) => data,
+            Err(err) if Self::is_gate_expired_api_error(&err) => {
+                let fresh_gate = self
+                    .try_refresh_gate_token_silent(
+                        "Android".to_string(),
+                        "SoulLink".to_string(),
+                        33,
+                        6144,
+                    )
+                    .await?;
+                let retry_outcome: SignedApiOutcome<AuthResponse> =
+                    self.post_signed(&path, &payload, Some(&fresh_gate)).await?;
+                extract_api_data(retry_outcome, "ERR_SESSION_EXPIRED", "Phiên đăng nhập đã hết hạn")?
+            }
+            Err(err) => return Err(err),
+        };
+
+        let sensitive_lock_iso = auth.sensitive_change_locked_until.map(|ts| ts.to_rfc3339());
+        self.http_ctx.mark_login_grace_window();
+        self.update_session(|s| {
+            s.access_token = Some(auth.access_token.clone());
+            s.refresh_token = Some(auth.refresh_token.clone());
+            s.user_id = Some(auth.user.id.to_string());
+            s.username = Some(auth.user.username.clone());
+            s.display_name = Some(auth.user.display_name.clone());
+            s.sensitive_change_locked_until = sensitive_lock_iso.clone();
+        })?;
+        self.realtime.notify_network_changed();
+
+        Ok(AuthSessionDto {
+            user_id: auth.user.id.to_string(),
+            username: auth.user.username,
+            display_name: auth.user.display_name,
+            access_token: auth.access_token,
+            is_locked_grace_period: auth.is_locked_grace_period.unwrap_or(false),
+            grace_expires_at: auth.grace_expires_at.map(|ts| ts.to_rfc3339()),
+            sensitive_change_locked_until: sensitive_lock_iso,
+        })
+    }
+
+    pub fn logout(&self) -> Result<(), AppError> {
+        self.realtime.disconnect();
+        self.chat_service.reset_on_logout();
+        self.event_bus.clear_all_diagnostics();
+        self.update_session(|s| {
+            s.access_token = None;
+            s.refresh_token = None;
+            s.user_id = None;
+            s.username = None;
+            s.display_name = None;
+            s.sensitive_change_locked_until = None;
+        })
+    }
+
+    pub async fn register_biometric_key(
+        &self,
+        device_name: String,
+        public_key_spki: String,
+    ) -> Result<bool, AppError> {
+        let payload = BiometricRegisterRequest {
+            device_id: self.http_ctx.effective_device_id(),
+            device_name: device_name.trim().chars().take(100).collect(),
+            public_key_spki: public_key_spki.trim().to_string(),
+        };
+        let path = obfstr!("/api/v1/auth/biometric/register").to_string();
+        let resp: BiometricRegisterResponse = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+        Ok(resp.registered)
+    }
+
+    pub async fn delete_biometric_key(&self) -> Result<bool, AppError> {
+        let path = format!("/api/v1/auth/biometric/{}", self.http_ctx.effective_device_id());
+        let resp: BiometricDeleteResponse = self
+            .authenticated_request::<(), BiometricDeleteResponse>(
+                reqwest::Method::DELETE,
+                &path,
+                None,
+            )
+            .await?;
+        Ok(resp.deleted)
+    }
+
+    pub async fn request_biometric_challenge(&self) -> Result<BiometricChallengeDto, AppError> {
+        let path = obfstr!("/api/v1/auth/biometric/challenge").to_string();
+        let empty = serde_json::json!({});
+        let outcome: SignedApiOutcome<BiometricChallengeResponse> =
+            self.post_signed(&path, &empty, None).await?;
+        let data = extract_api_data(
+            outcome,
+            "ERR_BIOMETRIC_CHALLENGE",
+            "Không thể khởi tạo thử thách sinh trắc học",
+        )?;
+        Ok(BiometricChallengeDto {
+            challenge_id: data.challenge_id.to_string(),
+            challenge: data.challenge,
+        })
+    }
+
+    pub async fn biometric_login(
+        &self,
+        username: String,
+        challenge_id: String,
+        signature_b64: String,
+    ) -> Result<AuthSessionDto, AppError> {
+        let gate_token = self
+            .session
+            .read()
+            .ok()
+            .and_then(|s| s.gate_token.clone())
+            .ok_or_else(|| AppError::InvalidInput {
+                reason: "Cần xác thực Developer Gate trước khi đăng nhập".to_string(),
+            })?;
+
+        let parsed_challenge_id =
+            Uuid::parse_str(challenge_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "challenge_id không hợp lệ".to_string(),
+            })?;
+
+        let payload = BiometricLoginRequest {
+            username: username.trim().to_string(),
+            device_id: self.http_ctx.effective_device_id(),
+            challenge_id: parsed_challenge_id,
+            signature: signature_b64.trim().to_string(),
+            public_key_x25519: Some(self.identity.public_key_b64.clone()),
+        };
+
+        let path = obfstr!("/api/v1/auth/biometric/login").to_string();
+        let outcome: SignedApiOutcome<AuthResponse> =
+            self.post_signed(&path, &payload, Some(&gate_token)).await?;
+        let auth = match extract_api_data(
+            outcome,
+            "ERR_BIOMETRIC_LOGIN",
+            "Đăng nhập sinh trắc học thất bại",
+        ) {
+            Ok(data) => data,
+            Err(err) if Self::is_gate_expired_api_error(&err) => {
+                let fresh_gate = self
+                    .try_refresh_gate_token_silent(
+                        "Android".to_string(),
+                        "SoulLink".to_string(),
+                        33,
+                        6144,
+                    )
+                    .await?;
+                let retry_outcome: SignedApiOutcome<AuthResponse> =
+                    self.post_signed(&path, &payload, Some(&fresh_gate)).await?;
+                extract_api_data(
+                    retry_outcome,
+                    "ERR_BIOMETRIC_LOGIN",
+                    "Đăng nhập sinh trắc học thất bại",
+                )?
+            }
+            Err(err) => return Err(err),
+        };
+
+        let sensitive_lock_iso = auth.sensitive_change_locked_until.map(|ts| ts.to_rfc3339());
+        self.http_ctx.mark_login_grace_window();
+        self.update_session(|s| {
+            s.access_token = Some(auth.access_token.clone());
+            s.refresh_token = Some(auth.refresh_token.clone());
+            s.user_id = Some(auth.user.id.to_string());
+            s.username = Some(auth.user.username.clone());
+            s.display_name = Some(auth.user.display_name.clone());
+            s.sensitive_change_locked_until = sensitive_lock_iso.clone();
+        })?;
+        self.realtime.notify_network_changed();
+
+        Ok(AuthSessionDto {
+            user_id: auth.user.id.to_string(),
+            username: auth.user.username,
+            display_name: auth.user.display_name,
+            access_token: auth.access_token,
+            is_locked_grace_period: auth.is_locked_grace_period.unwrap_or(false),
+            grace_expires_at: auth.grace_expires_at.map(|ts| ts.to_rfc3339()),
+            sensitive_change_locked_until: sensitive_lock_iso,
+        })
+    }
+
+    pub async fn biometric_reset_password(
+        &self,
+        username: String,
+        challenge_id: String,
+        signature_b64: String,
+        new_password: String,
+    ) -> Result<String, AppError> {
+        let parsed_challenge_id =
+            Uuid::parse_str(challenge_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "challenge_id không hợp lệ".to_string(),
+            })?;
+
+        let payload = BiometricResetPasswordRequest {
+            username: username.trim().to_string(),
+            device_id: self.http_ctx.effective_device_id(),
+            challenge_id: parsed_challenge_id,
+            signature: signature_b64.trim().to_string(),
+            new_password,
+        };
+
+        let path = obfstr!("/api/v1/auth/biometric/reset-password").to_string();
+        let outcome: SignedApiOutcome<BiometricResetPasswordResponse> =
+            self.post_signed(&path, &payload, None).await?;
+        let resp = extract_api_data(
+            outcome,
+            "ERR_BIOMETRIC_RESET_PASSWORD",
+            "Đặt lại mật khẩu bằng sinh trắc học thất bại",
+        )?;
+        Ok(resp.message)
+    }
+
+    pub async fn request_forgot_password_otp(&self, email: String) -> Result<String, AppError> {
+        #[derive(Serialize)]
+        struct Req {
+            email: String,
+        }
+        #[derive(Deserialize)]
+        struct Resp {
+            message: String,
+        }
+        let path = obfstr!("/api/v1/auth/forgot-password/request").to_string();
+        let payload = Req {
+            email: email.trim().to_string(),
+        };
+        let outcome: SignedApiOutcome<Resp> = self.post_signed(&path, &payload, None).await?;
+        let resp = extract_api_data(
+            outcome,
+            "ERR_FORGOT_PASSWORD",
+            "Không thể gửi yêu cầu khôi phục mật khẩu",
+        )?;
+        Ok(resp.message)
+    }
+
+    pub async fn verify_owner(&self, username: String, password: String) -> Result<bool, AppError> {
+        let clean_username = username
+            .trim()
+            .trim_start_matches('@')
+            .trim()
+            .to_lowercase();
+        if clean_username.is_empty() || password.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.".to_string(),
+            });
+        }
+
+        let token = self.http_ctx.current_bearer_token().ok_or_else(|| {
+            let msg = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.";
+            self.http_ctx
+                .clear_auth_tokens_and_emit_session_expired(msg);
+            AppError::Api {
+                code: "ERR_SESSION_EXPIRED".to_string(),
+                detail: msg.to_string(),
+            }
+        })?;
+
+        let path = obfstr!("/api/v1/auth/verify-owner").to_string();
+        let payload = VerifyOwnerRequest {
+            username: clean_username,
+            password,
+        };
+
+        let outcome = self
+            .http_ctx
+            .send_signed::<VerifyOwnerRequest, VerifyOwnerResponse>(
+                reqwest::Method::POST,
+                &path,
+                Some(&payload),
+                Some(&token),
+            )
+            .await?;
+
+        let final_outcome = if outcome.status == reqwest::StatusCode::UNAUTHORIZED
+            && outcome.response.data.is_none()
+            && outcome.response.error_code.as_deref() == Some("ERR_TOKEN_EXPIRED")
+        {
+            let new_token = self.http_ctx.try_refresh_access_token(Some(&token)).await?;
+            self.http_ctx
+                .send_signed::<VerifyOwnerRequest, VerifyOwnerResponse>(
+                    reqwest::Method::POST,
+                    &path,
+                    Some(&payload),
+                    Some(&new_token),
+                )
+                .await?
+        } else {
+            outcome
+        };
+
+        if !final_outcome.status.is_success() {
+            let server_msg = final_outcome
+                .response
+                .message
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .unwrap_or("Xác minh tài khoản thất bại.")
+                .to_string();
+            let code = if final_outcome.status == reqwest::StatusCode::FORBIDDEN {
+                "ERR_OWNER_MISMATCH".to_string()
+            } else if final_outcome.status == reqwest::StatusCode::UNAUTHORIZED {
+                "ERR_WRONG_PASSWORD".to_string()
+            } else {
+                final_outcome
+                    .response
+                    .error_code
+                    .unwrap_or_else(|| format!("HTTP_{}", final_outcome.status.as_u16()))
+            };
+            return Err(AppError::Api {
+                code,
+                detail: server_msg,
+            });
+        }
+
+        let data = extract_api_data(
+            final_outcome,
+            "ERR_VERIFY_OWNER",
+            "Xác minh tài khoản thất bại.",
+        )?;
+        if !data.verified {
+            return Err(AppError::Api {
+                code: "ERR_VERIFY_OWNER".to_string(),
+                detail: "Xác minh tài khoản thất bại.".to_string(),
+            });
+        }
+        Ok(true)
+    }
+
+    pub fn get_profile_snapshot(&self) -> UserProfileRecord {
+        let now = Utc::now().to_rfc3339();
+        let (user_id, username, display_name) = self
+            .session
+            .read()
+            .map(|s| {
+                (
+                    s.user_id
+                        .clone()
+                        .unwrap_or_else(|| self.identity.device_id.clone()),
+                    s.username.clone().unwrap_or_default(),
+                    s.display_name.clone().unwrap_or_default(),
+                )
+            })
+            .unwrap_or_else(|_| {
+                (
+                    self.identity.device_id.clone(),
+                    String::new(),
+                    String::new(),
+                )
+            });
+
+        UserProfileRecord {
+            id: user_id,
+            username,
+            display_name,
+            avatar_url: None,
+            cover_url: None,
+            bio: String::new(),
+            mood_status: String::new(),
+            nickname_for_partner: String::new(),
+            birthday: None,
+            gender: String::new(),
+            profile_theme: "rose".to_string(),
+            is_online: true,
+            is_verified_real_user: false,
+            is_private: false,
+            last_seen_at: now.clone(),
+            created_at: now,
+        }
+    }
+
+    pub async fn fetch_my_profile(&self) -> Result<UserProfileRecord, AppError> {
+        let path = obfstr!("/api/v1/users/me").to_string();
+        let profile: UserProfile = self
+            .authenticated_request::<(), UserProfile>(reqwest::Method::GET, &path, None)
+            .await?;
+
+        let _ = self.update_session(|s| {
+            s.user_id = Some(profile.id.to_string());
+            s.username = Some(profile.username.clone());
+            s.display_name = Some(profile.display_name.clone());
+        });
+
+        Ok(UserProfileRecord {
+            id: profile.id.to_string(),
+            username: profile.username,
+            display_name: profile.display_name,
+            avatar_url: profile.avatar_url,
+            cover_url: profile.cover_url,
+            bio: profile.bio,
+            mood_status: profile.mood_status,
+            nickname_for_partner: profile.nickname_for_partner,
+            birthday: profile.birthday.map(|d| d.format("%Y-%m-%d").to_string()),
+            gender: profile.gender,
+            profile_theme: profile.profile_theme,
+            is_online: profile.is_online,
+            is_verified_real_user: profile.is_verified_real_user,
+            is_private: profile.is_private,
+            last_seen_at: profile.last_seen_at.to_rfc3339(),
+            created_at: profile.created_at.to_rfc3339(),
+        })
+    }
+
+    pub async fn update_my_profile(
+        &self,
+        display_name: Option<String>,
+        bio: Option<String>,
+        nickname_for_partner: Option<String>,
+        profile_theme: Option<String>,
+    ) -> Result<UserProfileRecord, AppError> {
+        let payload = UpdateProfileRequest {
+            display_name: display_name
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            bio: bio.map(|s| s.trim().to_string()),
+            mood_status: None,
+            avatar_url: None,
+            cover_url: None,
+            nickname_for_partner: nickname_for_partner.map(|s| s.trim().to_string()),
+            birthday: None,
+            gender: None,
+            profile_theme: profile_theme
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty()),
+            public_key_x25519: None,
+        };
+
+        let path = obfstr!("/api/v1/users/profile").to_string();
+        let profile: UserProfile = self
+            .authenticated_request(reqwest::Method::PATCH, &path, Some(&payload))
+            .await?;
+
+        let _ = self.update_session(|s| {
+            s.display_name = Some(profile.display_name.clone());
+        });
+
+        Ok(UserProfileRecord {
+            id: profile.id.to_string(),
+            username: profile.username,
+            display_name: profile.display_name,
+            avatar_url: profile.avatar_url,
+            cover_url: profile.cover_url,
+            bio: profile.bio,
+            mood_status: profile.mood_status,
+            nickname_for_partner: profile.nickname_for_partner,
+            birthday: profile.birthday.map(|d| d.format("%Y-%m-%d").to_string()),
+            gender: profile.gender,
+            profile_theme: profile.profile_theme,
+            is_online: profile.is_online,
+            is_verified_real_user: profile.is_verified_real_user,
+            is_private: profile.is_private,
+            last_seen_at: profile.last_seen_at.to_rfc3339(),
+            created_at: profile.created_at.to_rfc3339(),
+        })
+    }
+
+    pub async fn update_privacy(&self, is_private: bool) -> Result<bool, AppError> {
+        let path = obfstr!("/api/v1/users/me/privacy").to_string();
+        let payload = UpdatePrivacyRequest { is_private };
+        let resp: UpdatePrivacyResponse = self
+            .authenticated_request(reqwest::Method::PATCH, &path, Some(&payload))
+            .await?;
+        Ok(resp.is_private)
+    }
+
+    pub async fn upload_avatar_bytes(&self, image_bytes: Vec<u8>) -> Result<String, AppError> {
+        if image_bytes.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Ảnh đại diện tải lên bị trống".to_string(),
+            });
+        }
+        let path = obfstr!("/api/v1/users/avatar").to_string();
+        let resp: UploadedMediaResponse = self
+            .authenticated_binary_post(&path, "image/webp", image_bytes)
+            .await?;
+        Ok(resp.image_url)
+    }
+
+    pub async fn upload_cover_bytes(&self, image_bytes: Vec<u8>) -> Result<String, AppError> {
+        if image_bytes.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Ảnh bìa tải lên bị trống".to_string(),
+            });
+        }
+        if image_bytes.len() > 2 * 1024 * 1024 {
+            return Err(AppError::InvalidInput {
+                reason: "Ảnh bìa vượt quá giới hạn 2MB".to_string(),
+            });
+        }
+        let content_type = if image_bytes.len() >= 12
+            && &image_bytes[0..4] == b"RIFF"
+            && &image_bytes[8..12] == b"WEBP"
+        {
+            "image/webp"
+        } else if image_bytes.len() >= 3
+            && image_bytes[0] == 0xFF
+            && image_bytes[1] == 0xD8
+            && image_bytes[2] == 0xFF
+        {
+            "image/jpeg"
+        } else if image_bytes.len() >= 8 && &image_bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+            "image/png"
+        } else {
+            return Err(AppError::InvalidInput {
+                reason: "Định dạng ảnh bìa không hợp lệ (hỗ trợ WebP, JPEG, PNG)".to_string(),
+            });
+        };
+
+        let path = obfstr!("/api/v1/users/me/cover").to_string();
+        let resp: UploadedMediaResponse = self
+            .authenticated_binary_post(&path, content_type, image_bytes)
+            .await?;
+        Ok(resp.image_url)
+    }
+
+    pub async fn change_password(
+        &self,
+        current_password: String,
+        new_password: String,
+    ) -> Result<bool, AppError> {
+        if current_password.trim().is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Vui lòng nhập mật khẩu hiện tại".to_string(),
+            });
+        }
+        if new_password.len() < 8 {
+            return Err(AppError::InvalidInput {
+                reason: "Mật khẩu mới phải có tối thiểu 8 ký tự".to_string(),
+            });
+        }
+        let payload = ChangePasswordRequest {
+            current_password,
+            new_password,
+        };
+        let path = obfstr!("/api/v1/users/change-password").to_string();
+        let changed: bool = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+        Ok(changed)
+    }
+
+    pub fn get_e2ee_key_fingerprint(&self) -> String {
+        self.identity.fingerprint()
+    }
+
+    pub fn export_e2ee_key_backup(&self) -> Result<String, AppError> {
+        self.identity.export_key_backup(&self.data_dir)
+    }
+
+    pub fn import_e2ee_key_backup(&self, backup_b64: String) -> Result<String, AppError> {
+        self.identity.import_key_backup(&self.data_dir, &backup_b64)
+    }
+
+    pub async fn verify_cccd(
+        &self,
+        qr_payload: Option<String>,
+        cccd_number: Option<String>,
+        birth_year: Option<i32>,
+    ) -> Result<String, AppError> {
+        let clean_qr = qr_payload
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let clean_num = cccd_number
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let extracted_full_name = if let Some(ref qr) = clean_qr {
+            let parsed = domain::qr::parse_cccd_qr(qr)?;
+            parsed.full_name
+        } else if let Some(ref num) = clean_num {
+            let _ = domain::qr::validate_manual_cccd(num, birth_year)?;
+            None
+        } else {
+            return Err(AppError::InvalidInput {
+                reason: "Vui lòng quét mã QR CCCD hoặc nhập số CCCD 12 chữ số".to_string(),
+            });
+        };
+
+        let payload = VerifyCccdRequest {
+            qr_payload: clean_qr,
+            cccd_number: clean_num,
+            birth_year,
+            full_name: extracted_full_name,
+        };
+        let path = obfstr!("/api/v1/account/verify-cccd").to_string();
+        let resp: VerifyCccdResponse = self
+            .http_ctx
+            .authenticated_request_scoped(
+                reqwest::Method::POST,
+                &path,
+                Some(&payload),
+                Some(DiagnosticScope::CccdVerify),
+            )
+            .await?;
+        if !resp.is_verified_real_user {
+            return Err(AppError::InvalidInput {
+                reason: resp.message,
+            });
+        }
+        Ok(resp.message)
+    }
+
+    pub async fn revoke_cccd(
+        &self,
+        qr_payload: Option<String>,
+        full_name: Option<String>,
+        cccd_number: Option<String>,
+    ) -> Result<String, AppError> {
+        let clean_qr = qr_payload
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let clean_name = full_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let clean_num = cccd_number
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        if let Some(ref qr) = clean_qr {
+            let _ = domain::qr::parse_cccd_qr(qr)?;
+        } else {
+            if clean_name.is_none() || clean_num.is_none() {
+                return Err(AppError::InvalidInput {
+                    reason: "Vui lòng quét mã QR CCCD cũ hoặc nhập đầy đủ Họ tên và Số CCCD cũ."
+                        .to_string(),
+                });
+            }
+            if let Some(ref num) = clean_num
+                && (num.len() != 12 || !num.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return Err(AppError::InvalidInput {
+                    reason: "Số CCCD cũ phải gồm đúng 12 chữ số.".to_string(),
+                });
+            }
+        }
+
+        let payload = RevokeCccdRequest {
+            qr_payload: clean_qr,
+            full_name: clean_name,
+            cccd_number: clean_num,
+        };
+        let path = obfstr!("/api/v1/users/verify-cccd/revoke").to_string();
+        let resp: VerifyCccdResponse = self
+            .http_ctx
+            .authenticated_request_scoped(
+                reqwest::Method::POST,
+                &path,
+                Some(&payload),
+                Some(DiagnosticScope::CccdVerify),
+            )
+            .await?;
+        Ok(resp.message)
+    }
+
+    pub fn get_current_mood(&self) -> Option<MoodRecord> {
+        None
+    }
+
+    pub async fn fetch_current_mood(&self) -> Result<Option<MoodRecord>, AppError> {
+        let path = obfstr!("/api/v1/users/mood").to_string();
+        let mood_opt: Option<UserMoodDto> = self
+            .authenticated_request::<(), Option<UserMoodDto>>(reqwest::Method::GET, &path, None)
+            .await?;
+
+        Ok(mood_opt.map(|m| MoodRecord {
+            user_id: m.user_id.to_string(),
+            emoji: m.emoji,
+            status_text: m.status_text,
+            updated_at: m.updated_at.to_rfc3339(),
+        }))
+    }
+
+    pub async fn update_my_mood(
+        &self,
+        emoji: String,
+        status_text: String,
+    ) -> Result<MoodRecord, AppError> {
+        let payload = UpdateMoodRequest {
+            emoji: emoji.trim().to_string(),
+            status_text: status_text.trim().to_string(),
+        };
+        let path = obfstr!("/api/v1/users/mood").to_string();
+        let dto: UserMoodDto = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+
+        Ok(MoodRecord {
+            user_id: dto.user_id.to_string(),
+            emoji: dto.emoji,
+            status_text: dto.status_text,
+            updated_at: dto.updated_at.to_rfc3339(),
+        })
+    }
+
+    /// Returns cached messages ordered newest-first for `LazyColumn(reverseLayout = true)`.
+    pub fn get_cached_messages(&self) -> Vec<MessageRecord> {
+        Vec::new()
+    }
+
+    pub async fn store_encrypted_media(
+        &self,
+        media_id: String,
+        plaintext_image_bytes: Vec<u8>,
+    ) -> Result<(), AppError> {
+        let cache_dir = self.media_cache_dir.clone();
+        let key = self.disk_cache_key;
+        tokio::task::spawn_blocking(move || {
+            media_cache::store_encrypted_blob(&cache_dir, &key, &media_id, &plaintext_image_bytes)?;
+            Ok(())
+        })
+        .await
+        .map_err(|err| AppError::Storage {
+            reason: format!("Media cache worker panicked: {err}"),
+        })?
+    }
+
+    pub async fn decrypt_and_downsample_image(
+        &self,
+        media_id: String,
+        target_width: u32,
+        target_height: u32,
+    ) -> Result<Vec<u8>, AppError> {
+        let cache_dir = self.media_cache_dir.clone();
+        let key = self.disk_cache_key;
+        tokio::task::spawn_blocking(move || {
+            media_cache::decrypt_and_downsample_from_disk(
+                &cache_dir,
+                &key,
+                &media_id,
+                target_width,
+                target_height,
+            )
+        })
+        .await
+        .map_err(|err| AppError::Storage {
+            reason: format!("Image downsample worker panicked: {err}"),
+        })?
+    }
+
+    pub fn get_cached_anniversaries(&self) -> Vec<AnniversaryRecord> {
+        Vec::new()
+    }
+
+    pub fn get_cached_journal_memories(&self) -> Vec<JournalMemoryRecord> {
+        Vec::new()
+    }
+
+    pub fn get_cached_couple_widget(&self) -> Option<CachedCoupleWidgetRecord> {
+        self.local_cache
+            .get_couple_widget_recomputed()
+            .ok()
+            .flatten()
+    }
+
+    pub async fn fetch_couple_dashboard(&self) -> Result<CoupleDashboardRecord, AppError> {
+        self.fetch_couple_dashboard_state()
+            .await
+            .map(|state| state.dashboard)
+    }
+
+    pub async fn marry_couple(
+        &self,
+        password: Option<String>,
+        pin_verified: bool,
+        require_partner_confirm: bool,
+    ) -> Result<CoupleDashboardRecord, AppError> {
+        let marry_path = obfstr!("/api/v1/couple/marry").to_string();
+        let req = MarryCoupleRequest {
+            password: password
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty()),
+            pin_verified,
+            require_partner_confirm,
+        };
+        let status: CoupleStatusResponse = self
+            .authenticated_request(reqwest::Method::POST, &marry_path, Some(&req))
+            .await?;
+        self.build_couple_dashboard_from_status(status).await
+    }
+
+    pub async fn request_couple_breakup(&self) -> Result<CoupleDashboardRecord, AppError> {
+        let breakup_path = obfstr!("/api/v1/couple/breakup").to_string();
+        let status: CoupleStatusResponse = self
+            .authenticated_request::<(), CoupleStatusResponse>(
+                reqwest::Method::POST,
+                &breakup_path,
+                None,
+            )
+            .await?;
+        self.build_couple_dashboard_from_status(status).await
+    }
+
+    pub async fn confirm_permanent_breakup(
+        &self,
+        cancel: bool,
+    ) -> Result<CoupleDashboardRecord, AppError> {
+        let terminate_path = obfstr!("/api/v1/couple/breakup/terminate").to_string();
+        let req = BreakupTerminateRequest { cancel };
+        let status: CoupleStatusResponse = self
+            .authenticated_request(reqwest::Method::POST, &terminate_path, Some(&req))
+            .await?;
+        self.build_couple_dashboard_from_status(status).await
+    }
+
+    pub async fn reunite_couple(&self) -> Result<CoupleDashboardRecord, AppError> {
+        let reunite_path = obfstr!("/api/v1/couple/reunite").to_string();
+        let status: CoupleStatusResponse = self
+            .authenticated_request::<(), CoupleStatusResponse>(
+                reqwest::Method::POST,
+                &reunite_path,
+                None,
+            )
+            .await?;
+        self.build_couple_dashboard_from_status(status).await
+    }
+
+    pub async fn get_or_create_couple_invite_code(&self) -> Result<String, AppError> {
+        let status_path = obfstr!("/api/v1/couple/status").to_string();
+        if let Ok(status) = self
+            .authenticated_request::<(), CoupleStatusResponse>(
+                reqwest::Method::GET,
+                &status_path,
+                None,
+            )
+            .await
+            && let Some(couple) = status.couple
+        {
+            return Ok(couple.invite_code);
+        }
+
+        let create_path = obfstr!("/api/v1/couple/create").to_string();
+        let req = CreateCoupleRequest {
+            couple_title: Some("Bên nhau".to_string()),
+            anniversary_date: Utc::now(),
+        };
+        let created: CoupleStatusResponse = self
+            .authenticated_request(reqwest::Method::POST, &create_path, Some(&req))
+            .await?;
+        created
+            .couple
+            .map(|c| c.invite_code)
+            .ok_or_else(|| AppError::Api {
+                code: "ERR_COUPLE_CREATE".to_string(),
+                detail: "Không thể tạo mã ghép đôi".to_string(),
+            })
+    }
+
+    pub async fn pair_couple_by_code_or_id(&self, raw_input: String) -> Result<String, AppError> {
+        let cleaned = raw_input.trim().trim_start_matches('@').trim();
+        if cleaned.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Vui lòng nhập mã ghép đôi (6 ký tự), Username hoặc ID người thương"
+                    .to_string(),
+            });
+        }
+
+        // 1. If 6-character alphanumeric invite code, try joining directly via /api/v1/couple/join
+        let upper = cleaned.to_ascii_uppercase();
+        if upper.len() == 6 && upper.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            let join_path = obfstr!("/api/v1/couple/join").to_string();
+            let join_req = JoinCoupleRequest {
+                invite_code: upper.clone(),
+            };
+            if let Ok(joined) = self
+                .authenticated_request::<JoinCoupleRequest, CoupleStatusResponse>(
+                    reqwest::Method::POST,
+                    &join_path,
+                    Some(&join_req),
+                )
+                .await
+            {
+                let partner_label = joined
+                    .partner
+                    .map(|p| p.display_name)
+                    .unwrap_or_else(|| "người thương".to_string());
+                return Ok(format!("Đã ghép đôi thành công cùng {partner_label}!"));
+            }
+        }
+
+        // 2. If valid UUID, send couple request directly
+        if let Ok(target_uuid) = Uuid::parse_str(cleaned) {
+            self.send_friend_request(target_uuid.to_string(), Some("couple".to_string()))
+                .await?;
+            return Ok(
+                "Đã gửi lời mời ghép đôi thành công! Chờ người thương xác nhận.".to_string(),
+            );
+        }
+
+        // 3. Otherwise search by username / display name / ID prefix and send a couple request
+        let found = self.search_users(cleaned.to_string()).await?;
+        let target = found
+            .iter()
+            .find(|u| {
+                u.username.eq_ignore_ascii_case(cleaned) || u.id.eq_ignore_ascii_case(cleaned)
+            })
+            .or_else(|| found.first())
+            .ok_or_else(|| AppError::InvalidInput {
+                reason: format!("Không tìm thấy mã mời hoặc người dùng \"{cleaned}\""),
+            })?;
+
+        self.send_friend_request(target.id.clone(), Some("couple".to_string()))
+            .await?;
+        Ok(format!(
+            "Đã gửi lời mời ghép đôi tới {} (@{})",
+            target.display_name, target.username
+        ))
+    }
+
+    pub async fn store_video_thumbnail(
+        &self,
+        media_id: String,
+        raw_image_bytes: Vec<u8>,
+    ) -> Result<(), AppError> {
+        let cache_dir = self.media_cache_dir.clone();
+        let key = self.disk_cache_key;
+        tokio::task::spawn_blocking(move || {
+            media_cache::cache_video_thumbnail_from_bytes(
+                &cache_dir,
+                &key,
+                &media_id,
+                &raw_image_bytes,
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(|err| AppError::Storage {
+            reason: format!("Video thumbnail cache worker panicked: {err}"),
+        })?
+    }
+
+    pub fn has_cached_media(&self, media_id: String) -> bool {
+        media_cache::cache_blob_path(&self.media_cache_dir, &media_id)
+            .map(|p| p.exists())
+            .unwrap_or(false)
+    }
+
+    /// Chuẩn hóa đường dẫn media tương đối thành URL đầy đủ (`BASE_URL + relativeMediaPath`)
+    /// giúp ExoPlayer & trình phát media không bị lỗi thiếu host khi nhận đường dẫn từ API.
+    pub fn resolve_server_url(&self, path_or_url: String) -> String {
+        let trimmed = path_or_url.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        if trimmed.starts_with("http://")
+            || trimmed.starts_with("https://")
+            || trimmed.starts_with("content://")
+            || trimmed.starts_with("file://")
+        {
+            return trimmed.to_string();
+        }
+        let base_url = self
+            .api_base_url
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|_| self.vault.api_base_url());
+        let clean_base = base_url.trim_end_matches('/');
+        let clean_path = if trimmed.starts_with('/') {
+            trimmed.to_string()
+        } else {
+            format!("/{trimmed}")
+        };
+        format!("{clean_base}{clean_path}")
+    }
+
+    pub fn get_media_auth_headers(
+        &self,
+        path_or_url: String,
+    ) -> Result<MediaAuthHeadersDto, AppError> {
+        let access_token = self
+            .session
+            .read()
+            .ok()
+            .and_then(|s| s.access_token.clone())
+            .filter(|t| !t.trim().is_empty())
+            .ok_or_else(|| {
+                self.http_ctx
+                    .clear_auth_tokens_and_emit_session_expired("Cần đăng nhập để phát media");
+                AppError::Api {
+                    code: "ERR_SESSION_EXPIRED".to_string(),
+                    detail: "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.".to_string(),
+                }
+            })?;
+
+        let base_url = self
+            .api_base_url
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|_| self.vault.api_base_url());
+
+        let trimmed_input = path_or_url.trim();
+        let clean_path = if let Some(stripped) = trimmed_input.strip_prefix(&base_url) {
+            stripped.to_string()
+        } else if trimmed_input.starts_with('/') {
+            trimmed_input.to_string()
+        } else if let Some(idx) = trimmed_input.find("/api/") {
+            trimmed_input[idx..].to_string()
+        } else if let Some(idx) = trimmed_input.find("/media/") {
+            trimmed_input[idx..].to_string()
+        } else if let Some(idx) = trimmed_input.find("/uploads/") {
+            trimmed_input[idx..].to_string()
+        } else {
+            format!("/{}", trimmed_input.trim_start_matches('/'))
+        };
+
+        let signed = self.sign_zero_trust_bytes("GET", &clean_path, &[])?;
+        Ok(MediaAuthHeadersDto {
+            full_url: format!("{base_url}{clean_path}"),
+            authorization: format!("Bearer {access_token}"),
+            device_id: signed.device_id,
+            timestamp: signed.timestamp,
+            nonce: signed.nonce,
+            signature: signed.signature,
+        })
+    }
+
+    pub async fn upload_video_file(
+        &self,
+        file_path: String,
+        thumbnail_bytes: Vec<u8>,
+    ) -> Result<UploadedVideoRecord, AppError> {
+        self.upload_video_file_internal(file_path, thumbnail_bytes, 0, 0, 0, None)
+            .await
+    }
+
+    pub async fn upload_video_file_with_progress(
+        &self,
+        file_path: String,
+        thumbnail_bytes: Vec<u8>,
+        width: u32,
+        height: u32,
+        duration_ms: u64,
+        progress_listener: Box<dyn VideoUploadProgressListener>,
+    ) -> Result<UploadedVideoRecord, AppError> {
+        self.upload_video_file_internal(
+            file_path,
+            thumbnail_bytes,
+            width,
+            height,
+            duration_ms,
+            Some(progress_listener.as_ref()),
+        )
+        .await
+    }
+
+    pub async fn init_video_upload_session(
+        &self,
+        file_name: String,
+        total_size: u64,
+        total_chunks: u32,
+        width: u32,
+        height: u32,
+        duration_ms: u64,
+    ) -> Result<VideoUploadSessionInfo, AppError> {
+        const MAX_VIDEO_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+        if total_size == 0 || total_size > MAX_VIDEO_BYTES {
+            return Err(AppError::InvalidInput {
+                reason: "Dung lượng video phải lớn hơn 0 và tối đa 4 GB".to_string(),
+            });
+        }
+        let init_path = obfstr!("/api/v1/media/video/init").to_string();
+        let init_req = VideoUploadInitRequest {
+            file_name: if file_name.trim().is_empty() {
+                "video.mp4".to_string()
+            } else {
+                file_name.trim().to_string()
+            },
+            total_size,
+            total_chunks,
+            mime_type: "video/mp4".to_string(),
+            width: (width > 0).then_some(width),
+            height: (height > 0).then_some(height),
+            duration_ms: (duration_ms > 0).then_some(duration_ms),
+        };
+        let init_res: VideoUploadInitResponse = self
+            .authenticated_request(reqwest::Method::POST, &init_path, Some(&init_req))
+            .await?;
+        Ok(VideoUploadSessionInfo {
+            upload_id: init_res.upload_id,
+            chunk_size: init_res.chunk_size,
+        })
+    }
+
+    pub async fn check_video_upload_status(
+        &self,
+        upload_id: String,
+    ) -> Result<VideoUploadStatusInfo, AppError> {
+        let status_path = obfstr!("/api/v1/media/video/status").to_string();
+        let req = VideoUploadStatusRequest { upload_id };
+        let res: VideoUploadStatusResponse = self
+            .authenticated_request(reqwest::Method::POST, &status_path, Some(&req))
+            .await?;
+        Ok(VideoUploadStatusInfo {
+            upload_id: res.upload_id,
+            total_size: res.total_size,
+            total_chunks: res.total_chunks,
+            chunk_size: res.chunk_size,
+            uploaded_chunks: res.uploaded_chunks,
+            next_chunk_index: res.next_chunk_index,
+        })
+    }
+
+    pub async fn upload_video_chunk_bytes(
+        &self,
+        upload_id: String,
+        chunk_index: u32,
+        total_chunks: u32,
+        chunk_bytes: Vec<u8>,
+    ) -> Result<u64, AppError> {
+        self.send_signed_video_chunk(&upload_id, chunk_index, total_chunks, &chunk_bytes)
+            .await
+    }
+
+    pub async fn complete_video_upload_session(
+        &self,
+        upload_id: String,
+        thumbnail_bytes: Vec<u8>,
+        width: u32,
+        height: u32,
+        duration_ms: u64,
+    ) -> Result<UploadedVideoRecord, AppError> {
+        self.complete_video_upload_internal(&upload_id, thumbnail_bytes, width, height, duration_ms)
+            .await
+    }
+
+    pub async fn upload_post_image_bytes(&self, image_bytes: Vec<u8>) -> Result<String, AppError> {
+        if image_bytes.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Ảnh tải lên bị trống".to_string(),
+            });
+        }
+        let img_upload_path = obfstr!("/api/v1/posts/upload-image").to_string();
+        let resp: UploadedMediaResponse = self
+            .authenticated_binary_post(&img_upload_path, "image/webp", image_bytes)
+            .await?;
+        Ok(resp.image_url)
+    }
+
+    pub async fn upload_chat_file_bytes(
+        &self,
+        file_name: String,
+        mime_type: String,
+        file_bytes: Vec<u8>,
+    ) -> Result<UploadedChatFileRecord, AppError> {
+        const MAX_CHAT_FILE_BYTES: usize = 50 * 1024 * 1024;
+        if file_bytes.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Tệp tải lên bị trống".to_string(),
+            });
+        }
+        if file_bytes.len() > MAX_CHAT_FILE_BYTES {
+            return Err(AppError::InvalidInput {
+                reason: "Tệp vượt quá giới hạn dung lượng 50 MB".to_string(),
+            });
+        }
+        let clean_name = file_name.trim();
+        let resolved_name = if clean_name.is_empty() {
+            "attachment.bin"
+        } else {
+            clean_name
+        };
+        let clean_mime = mime_type.trim();
+        let resolved_mime = if clean_mime.is_empty() {
+            "application/octet-stream"
+        } else {
+            clean_mime
+        };
+        let path = format!(
+            "{}?file_name={}&mime_type={}",
+            obfstr!("/api/v1/chat/upload"),
+            percent_encode_query_value(resolved_name),
+            percent_encode_query_value(resolved_mime)
+        );
+        let resp: UploadedChatFileResponse = self
+            .authenticated_binary_post(&path, resolved_mime, file_bytes)
+            .await?;
+        Ok(UploadedChatFileRecord {
+            url: resp.url,
+            file_url: resp.file_url,
+            file_name: resp.file_name,
+            file_size: resp.file_size,
+            mime_type: resp.mime_type,
+            message_type: resp.message_type,
+        })
+    }
+
+    pub async fn send_message_reaction(
+        &self,
+        message_id: String,
+        emoji: Option<String>,
+    ) -> Result<Vec<MessageReactionRecord>, AppError> {
+        let parsed_id = Uuid::parse_str(message_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "message_id phải là UUID hợp lệ".to_string(),
+        })?;
+        let path = format!("{}/{parsed_id}/reactions", obfstr!("/api/v1/messages"));
+        let clean_emoji = emoji
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let resp: ReactMessageResponse = if let Some(ref e) = clean_emoji {
+            let payload = ReactMessageRequest {
+                emoji: Some(e.clone()),
+                reaction_type: None,
+            };
+            self.authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+                .await?
+        } else {
+            self.authenticated_request::<(), ReactMessageResponse>(
+                reqwest::Method::DELETE,
+                &path,
+                None,
+            )
+            .await?
+        };
+        Ok(resp
+            .reactions
+            .into_iter()
+            .map(message_reaction_dto_to_record)
+            .collect())
+    }
+
+    pub async fn fetch_conversation_reactions(
+        &self,
+        conversation_type: String,
+        target_id: String,
+    ) -> Result<Vec<MessageReactionUpdateRecord>, AppError> {
+        let parsed_target =
+            Uuid::parse_str(target_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "target_id phải là UUID hợp lệ".to_string(),
+            })?;
+        let conv_id = if conversation_type.trim().eq_ignore_ascii_case("GROUP") {
+            group_conversation_id(parsed_target)
+        } else {
+            let my_id_raw = self.http_ctx.current_user_id();
+            let my_id = Uuid::parse_str(my_id_raw.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "Chưa đăng nhập phiên tài khoản".to_string(),
+            })?;
+            direct_conversation_id(my_id, parsed_target)
+        };
+        let path = format!(
+            "{}/{conv_id}/messages?limit=100",
+            obfstr!("/api/v1/conversations")
+        );
+        let history: MessageHistoryResponse = self
+            .authenticated_request::<(), MessageHistoryResponse>(reqwest::Method::GET, &path, None)
+            .await?;
+        Ok(history
+            .messages
+            .into_iter()
+            .filter(|m| !m.reactions.is_empty())
+            .map(|m| MessageReactionUpdateRecord {
+                conversation_id: conv_id.clone(),
+                message_id: m.id.to_string(),
+                reactions: m
+                    .reactions
+                    .into_iter()
+                    .map(message_reaction_dto_to_record)
+                    .collect(),
+            })
+            .collect())
+    }
+
+    pub async fn upload_market_image_bytes(
+        &self,
+        image_bytes: Vec<u8>,
+    ) -> Result<String, AppError> {
+        if image_bytes.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Ảnh sản phẩm tải lên bị trống".to_string(),
+            });
+        }
+        #[derive(serde::Deserialize)]
+        struct UploadedMarketImageCompat {
+            url: String,
+        }
+        let img_upload_path = obfstr!("/api/v1/market/upload-image").to_string();
+        let resp: UploadedMarketImageCompat = self
+            .authenticated_binary_post(&img_upload_path, "image/webp", image_bytes)
+            .await?;
+        Ok(resp.url)
+    }
+
+    pub async fn upload_report_evidence_bytes(
+        &self,
+        file_name: String,
+        mime_type: String,
+        file_bytes: Vec<u8>,
+    ) -> Result<String, AppError> {
+        const MAX_REPORT_EVIDENCE_BYTES: usize = 50 * 1024 * 1024;
+        if file_bytes.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Tệp bằng chứng bị trống".to_string(),
+            });
+        }
+        if file_bytes.len() > MAX_REPORT_EVIDENCE_BYTES {
+            return Err(AppError::InvalidInput {
+                reason: "Tệp bằng chứng vượt quá giới hạn 50 MB".to_string(),
+            });
+        }
+        let clean_name = file_name.trim();
+        let resolved_name = if clean_name.is_empty() {
+            "evidence.bin"
+        } else {
+            clean_name
+        };
+        let clean_mime = mime_type.trim();
+        let resolved_mime = if clean_mime.is_empty() {
+            "application/octet-stream"
+        } else {
+            clean_mime
+        };
+        let path = format!(
+            "{}?file_name={}&mime_type={}",
+            obfstr!("/api/v1/reports/upload-evidence"),
+            percent_encode_query_value(resolved_name),
+            percent_encode_query_value(resolved_mime)
+        );
+        let resp: UploadedReportEvidenceResponse = self
+            .authenticated_binary_post(&path, resolved_mime, file_bytes)
+            .await?;
+        Ok(resp.url)
+    }
+
+    pub async fn submit_user_report(
+        &self,
+        reported_user_id: String,
+        target_type: String,
+        severity_level: String,
+        reason: String,
+        evidence_urls: Vec<String>,
+    ) -> Result<String, AppError> {
+        let parsed_id =
+            Uuid::parse_str(reported_user_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "ID người dùng bị báo cáo không hợp lệ".to_string(),
+            })?;
+        let payload = CreateReportRequest {
+            reported_user_id: parsed_id,
+            target_type: target_type.trim().to_string(),
+            severity_level: severity_level.trim().to_string(),
+            reason: reason.trim().to_string(),
+            evidence_urls,
+        };
+        let path = obfstr!("/api/v1/reports").to_string();
+        let resp: CreateReportResponse = self
+            .http_ctx
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+        Ok(resp.report_id.to_string())
+    }
+
+    pub async fn fetch_protected_media_bytes(
+        &self,
+        path_or_url: String,
+    ) -> Result<Vec<u8>, AppError> {
+        let mut retried_clock_sync = false;
+        let mut retried_after_refresh = false;
+        loop {
+            let auth = self.get_media_auth_headers(path_or_url.clone())?;
+            let used_token = auth
+                .authorization
+                .strip_prefix("Bearer ")
+                .unwrap_or(&auth.authorization)
+                .to_string();
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                AUTHORIZATION,
+                HeaderValue::from_str(&auth.authorization).map_err(|err| {
+                    AppError::InvalidInput {
+                        reason: err.to_string(),
+                    }
+                })?,
+            );
+            headers.insert(
+                HeaderName::from_static("x-device-id"),
+                HeaderValue::from_str(&auth.device_id).map_err(|err| AppError::InvalidInput {
+                    reason: err.to_string(),
+                })?,
+            );
+            headers.insert(
+                HeaderName::from_static("x-timestamp"),
+                HeaderValue::from_str(&auth.timestamp).map_err(|err| AppError::InvalidInput {
+                    reason: err.to_string(),
+                })?,
+            );
+            headers.insert(
+                HeaderName::from_static("x-nonce"),
+                HeaderValue::from_str(&auth.nonce).map_err(|err| AppError::InvalidInput {
+                    reason: err.to_string(),
+                })?,
+            );
+            headers.insert(
+                HeaderName::from_static("x-signature"),
+                HeaderValue::from_str(&auth.signature).map_err(|err| AppError::InvalidInput {
+                    reason: err.to_string(),
+                })?,
+            );
+
+            let resp = self
+                .http
+                .get(&auth.full_url)
+                .headers(headers)
+                .send()
+                .await
+                .map_err(|err| AppError::Network {
+                    reason: format_reqwest_error(&err, &auth.full_url),
+                })?;
+
+            self.update_clock_offset_from_headers(resp.headers());
+
+            let status = resp.status();
+            if status == reqwest::StatusCode::UNAUTHORIZED {
+                let err_body = resp.text().await.unwrap_or_default();
+                let is_clock_error = err_body.contains("ERR_TIMESTAMP_EXPIRED")
+                    || err_body.contains("ERR_REQUEST_EXPIRED")
+                    || err_body.contains("Request Expired");
+                if is_clock_error && !retried_clock_sync {
+                    retried_clock_sync = true;
+                    if self.http_ctx.sync_server_time_offset().await.is_ok() {
+                        continue;
+                    }
+                }
+                if !retried_after_refresh && !is_clock_error {
+                    retried_after_refresh = true;
+                    self.http_ctx
+                        .try_refresh_access_token(Some(&used_token))
+                        .await?;
+                    continue;
+                }
+                let snippet: String = err_body.trim().chars().take(200).collect();
+                let detail = if snippet.is_empty() {
+                    format!("HTTP {status} tại {}", auth.full_url)
+                } else {
+                    format!("HTTP {status} tại {}: {snippet}", auth.full_url)
+                };
+                return Err(AppError::Network { reason: detail });
+            }
+
+            if !status.is_success() {
+                let err_body = resp.text().await.unwrap_or_default();
+                let snippet: String = err_body.trim().chars().take(200).collect();
+                let detail = if snippet.is_empty() {
+                    format!("HTTP {status} tại {}", auth.full_url)
+                } else {
+                    format!("HTTP {status} tại {}: {snippet}", auth.full_url)
+                };
+                return Err(AppError::Network { reason: detail });
+            }
+
+            let bytes = resp.bytes().await.map_err(|err| AppError::Network {
+                reason: format_reqwest_error(&err, &auth.full_url),
+            })?;
+            return Ok(bytes.to_vec());
+        }
+    }
+
+    pub async fn fetch_feed_posts(&self) -> Result<Vec<FeedPostRecord>, AppError> {
+        network::endpoints::fetch_feed_posts(&self.http_ctx, &self.feed_store).await
+    }
+
+    pub async fn create_feed_post(
+        &self,
+        content: String,
+        image_urls: Vec<String>,
+        video_url: Option<String>,
+        video_thumbnail_url: Option<String>,
+    ) -> Result<FeedPostRecord, AppError> {
+        let media_type = if video_url.is_some() {
+            "video".to_string()
+        } else if !image_urls.is_empty() {
+            "image".to_string()
+        } else {
+            "text".to_string()
+        };
+        let payload = CreatePostRequest {
+            content,
+            image_urls,
+            video_url,
+            video_thumbnail_url,
+            media_type,
+            visibility: PostVisibility::Public,
+            allow_download: true,
+            music_id: None,
+            has_music: false,
+        };
+        let path = obfstr!("/api/v1/posts").to_string();
+        let dto: FeedPostDto = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+
+        Ok(feed_dto_to_record(dto))
+    }
+
+    pub async fn delete_feed_post(&self, post_id: String) -> Result<(), AppError> {
+        network::endpoints::delete_feed_post(&self.http_ctx, &self.feed_store, &post_id).await
+    }
+
+    pub async fn toggle_post_like(
+        &self,
+        post_id: String,
+        currently_liked: bool,
+    ) -> Result<i64, AppError> {
+        network::endpoints::toggle_post_like(
+            &self.http_ctx,
+            &self.feed_store,
+            &post_id,
+            currently_liked,
+        )
+        .await
+    }
+
+    pub async fn toggle_post_bookmark(&self, post_id: String) -> Result<bool, AppError> {
+        network::endpoints::toggle_post_bookmark(&self.http_ctx, &self.feed_store, &post_id).await
+    }
+
+    pub async fn fetch_my_bookmarked_posts(&self) -> Result<Vec<FeedPostRecord>, AppError> {
+        network::endpoints::fetch_my_bookmarked_posts(&self.http_ctx, &self.feed_store).await
+    }
+
+    pub async fn fetch_my_liked_posts(&self) -> Result<Vec<FeedPostRecord>, AppError> {
+        network::endpoints::fetch_my_liked_posts(&self.http_ctx, &self.feed_store).await
+    }
+
+    pub async fn fetch_notifications(&self) -> Result<NotificationsSnapshotRecord, SoulLinkError> {
+        let snapshot = network::endpoints::fetch_notifications(&self.http_ctx).await?;
+        self.chat_service
+            .set_unread_messages_count(snapshot.unread_messages_count);
+        Ok(snapshot)
+    }
+
+    pub async fn mark_notifications_read(
+        &self,
+        notification_id: Option<String>,
+    ) -> Result<i64, AppError> {
+        let parsed_id = notification_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(Uuid::parse_str)
+            .transpose()
+            .map_err(|_| AppError::InvalidInput {
+                reason: "notification_id phải là UUID hợp lệ".to_string(),
+            })?;
+
+        let path = obfstr!("/api/v1/notifications/read").to_string();
+        let req = MarkNotificationsReadRequest {
+            notification_id: parsed_id,
+        };
+        let res: MarkNotificationsReadResponse = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&req))
+            .await?;
+        Ok(res.unread_notifications_count.max(0))
+    }
+
+    pub async fn mark_direct_messages_read(&self, peer_id: String) -> Result<u64, AppError> {
+        if self.realtime.is_connected()
+            && let Ok(parsed_peer) = Uuid::parse_str(peer_id.trim())
+        {
+            let _ = self
+                .realtime
+                .send_client_message(&WsClientMessage::MarkRead {
+                    peer_id: parsed_peer,
+                    message_id: None,
+                });
+        }
+        self.chat_service.mark_direct_messages_read(&peer_id).await
+    }
+
+    pub async fn fetch_post_comments(
+        &self,
+        post_id: String,
+    ) -> Result<Vec<PostCommentRecord>, AppError> {
+        let parsed = Uuid::parse_str(post_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "post_id phải là UUID hợp lệ".to_string(),
+        })?;
+        let path = format!("{}/{parsed}/comments", obfstr!("/api/v1/posts"));
+        let items: Vec<PostCommentDto> = self
+            .authenticated_request::<(), Vec<PostCommentDto>>(reqwest::Method::GET, &path, None)
+            .await?;
+        Ok(items.into_iter().map(comment_dto_to_record).collect())
+    }
+
+    pub async fn create_post_comment(
+        &self,
+        post_id: String,
+        content: String,
+    ) -> Result<PostCommentRecord, AppError> {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Nội dung bình luận không được để trống".to_string(),
+            });
+        }
+        if trimmed.chars().count() > 1000 {
+            return Err(AppError::InvalidInput {
+                reason: "Bình luận tối đa 1000 ký tự".to_string(),
+            });
+        }
+        let parsed = Uuid::parse_str(post_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "post_id phải là UUID hợp lệ".to_string(),
+        })?;
+        let path = format!("{}/{parsed}/comments", obfstr!("/api/v1/posts"));
+        let payload = CreateCommentRequest {
+            content: trimmed.to_string(),
+            parent_id: None,
+        };
+        let dto: PostCommentDto = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+        Ok(comment_dto_to_record(dto))
+    }
+
+    pub async fn create_post_comment_with_parent(
+        &self,
+        post_id: String,
+        content: String,
+        parent_id: Option<String>,
+    ) -> Result<PostCommentRecord, AppError> {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Nội dung bình luận không được để trống".to_string(),
+            });
+        }
+        if trimmed.chars().count() > 1000 {
+            return Err(AppError::InvalidInput {
+                reason: "Bình luận tối đa 1000 ký tự".to_string(),
+            });
+        }
+        let parsed = Uuid::parse_str(post_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "post_id phải là UUID hợp lệ".to_string(),
+        })?;
+        let parsed_parent = match parent_id {
+            Some(ref pid) if !pid.trim().is_empty() => Some(Uuid::parse_str(pid.trim()).map_err(
+                |_| AppError::InvalidInput {
+                    reason: "parent_id phải là UUID hợp lệ".to_string(),
+                },
+            )?),
+            _ => None,
+        };
+        let path = format!("{}/{parsed}/comments", obfstr!("/api/v1/posts"));
+        let payload = CreateCommentRequest {
+            content: trimmed.to_string(),
+            parent_id: parsed_parent,
+        };
+        let dto: PostCommentDto = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+        Ok(comment_dto_to_record(dto))
+    }
+
+    pub async fn search_users(&self, query: String) -> Result<Vec<UserSearchRecord>, AppError> {
+        let trimmed = query.trim().trim_start_matches('@').trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let path = format!(
+            "{}?q={}",
+            obfstr!("/api/v1/friends/search"),
+            percent_encode_query_value(trimmed)
+        );
+        let items: Vec<UserSearchResultDto> = self
+            .authenticated_request::<(), Vec<UserSearchResultDto>>(
+                reqwest::Method::GET,
+                &path,
+                None,
+            )
+            .await?;
+
+        Ok(items.into_iter().map(user_search_dto_to_record).collect())
+    }
+
+    pub async fn fetch_profile_by_link_or_qr(
+        &self,
+        raw_input: String,
+    ) -> Result<UserSearchRecord, AppError> {
+        let identifier = extract_profile_lookup_identifier(&raw_input);
+        if identifier.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Link hoặc mã QR tài khoản không hợp lệ".to_string(),
+            });
+        }
+        let path = format!(
+            "{}/{}",
+            obfstr!("/api/v1/users/profile"),
+            percent_encode_query_value(&identifier)
+        );
+        let dto: UserSearchResultDto = self
+            .authenticated_request::<(), UserSearchResultDto>(reqwest::Method::GET, &path, None)
+            .await?;
+        Ok(user_search_dto_to_record(dto))
+    }
+
+    pub async fn get_public_user_profile(
+        &self,
+        user_id: String,
+    ) -> Result<PublicUserProfileRecord, AppError> {
+        let parsed = Uuid::parse_str(user_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "user_id phải là UUID hợp lệ".to_string(),
+        })?;
+        let path = format!("{}/{}/profile", obfstr!("/api/v1/users"), parsed);
+        let dto: PublicUserProfileDto = self
+            .authenticated_request::<(), PublicUserProfileDto>(reqwest::Method::GET, &path, None)
+            .await?;
+
+        Ok(PublicUserProfileRecord {
+            id: dto.id.to_string(),
+            display_name: dto.display_name,
+            username: dto.username,
+            avatar_url: dto.avatar_url,
+            cover_url: dto.cover_url,
+            bio: dto.bio,
+            is_verified: dto.is_verified,
+            is_private: dto.is_private,
+            is_online: dto.is_online,
+            relation_status: dto.relation_status,
+            pending_direction: dto.pending_direction,
+            friendship_id: dto.friendship_id.map(|id| id.to_string()),
+            posts: dto.posts.into_iter().map(feed_dto_to_record).collect(),
+        })
+    }
+
+    pub async fn send_friend_request(
+        &self,
+        target_user_id: String,
+        relation_type: Option<String>,
+    ) -> Result<FriendRequestRecord, AppError> {
+        let target_uuid =
+            Uuid::parse_str(target_user_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "target_user_id phải là UUID hợp lệ".to_string(),
+            })?;
+
+        let rel = relation_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("friend")
+            .to_string();
+
+        let payload = SendFriendRequestInput {
+            target_user_id: target_uuid,
+            relation_type: rel,
+        };
+        let path = obfstr!("/api/v1/friends/request").to_string();
+        let dto: FriendRequestDto = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+
+        Ok(FriendRequestRecord {
+            id: dto.id.to_string(),
+            requester_id: dto.requester_id.to_string(),
+            addressee_id: dto.addressee_id.to_string(),
+            status: dto.status,
+            relation_type: dto.relation_type,
+            created_at: dto.created_at.to_rfc3339(),
+        })
+    }
+
+    pub async fn get_friend_requests(&self) -> Result<FriendRequestsSnapshotRecord, AppError> {
+        let path = obfstr!("/api/v1/friends/requests").to_string();
+        let dto: FriendRequestsListDto = self
+            .authenticated_request::<(), FriendRequestsListDto>(reqwest::Method::GET, &path, None)
+            .await?;
+
+        let map_item = |item: shared_types::FriendRequestItemDto| PendingFriendRequestRecord {
+            id: item.id.to_string(),
+            user_id: item.user.id.to_string(),
+            username: item.user.username,
+            display_name: item.user.display_name,
+            avatar_url: item.user.avatar_url,
+            is_online: item.user.is_online,
+            is_verified_real_user: item.user.is_verified_real_user,
+            relation_type: item.relation_type,
+            bio: item.bio,
+            mood_emoji: item.mood_emoji,
+            mood_text: item.mood_text,
+            created_at: item.created_at.to_rfc3339(),
+        };
+
+        Ok(FriendRequestsSnapshotRecord {
+            incoming: dto.incoming.into_iter().map(map_item).collect(),
+            outgoing: dto.outgoing.into_iter().map(map_item).collect(),
+        })
+    }
+
+    pub async fn accept_friend_request(
+        &self,
+        request_id: String,
+    ) -> Result<AcceptFriendResultRecord, AppError> {
+        let parsed_uuid =
+            Uuid::parse_str(request_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "request_id phải là UUID hợp lệ".to_string(),
+            })?;
+
+        let payload = AcceptFriendRequestInput {
+            request_id: Some(parsed_uuid),
+            requester_id: Some(parsed_uuid),
+            friend_id: None,
+        };
+        let path = obfstr!("/api/v1/friends/accept").to_string();
+        let res: RespondFriendRequestResult = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+
+        // Best-effort refresh of cached_friends SQLite table after accepting
+        let friends_path = obfstr!("/api/v1/friends").to_string();
+        if let Ok(friends) = self
+            .authenticated_request::<(), Vec<FriendItemDto>>(
+                reqwest::Method::GET,
+                &friends_path,
+                None,
+            )
+            .await
+        {
+            let _ = self.local_cache.upsert_friend_items(&friends);
+        }
+
+        Ok(AcceptFriendResultRecord {
+            id: res.id.to_string(),
+            status: res.status,
+            relation_type: res.relation_type,
+            couple_paired: res.couple_paired,
+            couple_id: res.couple_id.map(|id| id.to_string()),
+        })
+    }
+
+    pub async fn reject_friend_request(
+        &self,
+        request_id: String,
+    ) -> Result<AcceptFriendResultRecord, AppError> {
+        let parsed_uuid =
+            Uuid::parse_str(request_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "request_id phải là UUID hợp lệ".to_string(),
+            })?;
+
+        let payload = RespondFriendRequestInput {
+            request_id: parsed_uuid,
+            action: "reject".to_string(),
+        };
+        let path = obfstr!("/api/v1/friends/respond").to_string();
+        let res: RespondFriendRequestResult = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+
+        Ok(AcceptFriendResultRecord {
+            id: res.id.to_string(),
+            status: res.status,
+            relation_type: res.relation_type,
+            couple_paired: res.couple_paired,
+            couple_id: res.couple_id.map(|id| id.to_string()),
+        })
+    }
+
+    pub async fn remove_friend(&self, friend_id: String) -> Result<bool, AppError> {
+        let parsed_uuid =
+            Uuid::parse_str(friend_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "friend_id phải là UUID hợp lệ".to_string(),
+            })?;
+
+        let path = format!("{}/{}", obfstr!("/api/v1/friends"), parsed_uuid);
+        let removed: bool = self
+            .authenticated_request::<(), bool>(reqwest::Method::DELETE, &path, None)
+            .await?;
+
+        if removed {
+            self.local_cache.remove_friend(&parsed_uuid.to_string())?;
+        }
+        Ok(removed)
+    }
+
+    pub async fn update_my_location(
+        &self,
+        lat: f64,
+        lng: f64,
+        city_district: String,
+        is_sharing: bool,
+    ) -> Result<UserLocationRecord, AppError> {
+        if !lat.is_finite() || !(-90.0..=90.0).contains(&lat) {
+            return Err(AppError::InvalidInput {
+                reason: "Vĩ độ (lat) phải nằm trong [-90, 90]".to_string(),
+            });
+        }
+        if !lng.is_finite() || !(-180.0..=180.0).contains(&lng) {
+            return Err(AppError::InvalidInput {
+                reason: "Kinh độ (lng) phải nằm trong [-180, 180]".to_string(),
+            });
+        }
+
+        let payload = UpdateLocationRequest {
+            latitude: lat,
+            longitude: lng,
+            city_district: city_district.trim().to_string(),
+            is_sharing_enabled: is_sharing,
+        };
+        let path = obfstr!("/api/v1/location/update").to_string();
+        let dto: UserLocationDto = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+
+        let updated_str = dto.updated_at.to_rfc3339();
+        self.local_cache.upsert_my_location(
+            dto.latitude,
+            dto.longitude,
+            &dto.city_district,
+            dto.is_sharing_enabled,
+            &updated_str,
+        )?;
+
+        Ok(UserLocationRecord {
+            user_id: dto.user_id.to_string(),
+            latitude: dto.latitude,
+            longitude: dto.longitude,
+            city_district: dto.city_district,
+            is_sharing_enabled: dto.is_sharing_enabled,
+            updated_at: updated_str,
+        })
+    }
+
+    pub async fn sync_nearby_friends(
+        &self,
+        lat: Option<f64>,
+        lng: Option<f64>,
+        radius_km: Option<f64>,
+        area_filter: Option<String>,
+    ) -> Result<Vec<FriendLocationInfo>, AppError> {
+        let coords = match (lat, lng) {
+            (Some(la), Some(ln)) => Some((la, ln)),
+            (None, None) => self
+                .local_cache
+                .get_my_location()
+                .map(|(la, ln, _, _)| (la, ln)),
+            _ => {
+                return Err(AppError::InvalidInput {
+                    reason: "Cần truyền đầy đủ cả lat và lng".to_string(),
+                });
+            }
+        };
+
+        let clean_area = area_filter
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let mut query_parts = Vec::new();
+        if let Some((la, ln)) = coords {
+            query_parts.push(format!("lat={la}"));
+            query_parts.push(format!("lng={ln}"));
+        }
+        if let Some(radius) = radius_km {
+            query_parts.push(format!("radius_km={radius}"));
+        }
+        if let Some(area) = clean_area {
+            query_parts.push(format!("area={}", percent_encode_query_value(area)));
+        }
+
+        let base_path = obfstr!("/api/v1/friends/nearby").to_string();
+        let path = if query_parts.is_empty() {
+            base_path
+        } else {
+            format!("{base_path}?{}", query_parts.join("&"))
+        };
+
+        let remote: Vec<FriendLocationDto> = self
+            .authenticated_request::<(), Vec<FriendLocationDto>>(reqwest::Method::GET, &path, None)
+            .await?;
+
+        let is_full_snapshot = clean_area.is_none() && radius_km.is_none();
+        self.local_cache
+            .sync_friend_locations(&remote, is_full_snapshot)?;
+
+        self.local_cache.query_friends_by_area(clean_area)
+    }
+
+    /// Syncs nearby friends from backend into local SQLite `cached_friends` when online,
+    /// falling back seamlessly to cached SQLite rows when offline, filtered by `area_filter`.
+    pub async fn get_friends_by_area(
+        &self,
+        area_filter: Option<String>,
+    ) -> Vec<FriendLocationInfo> {
+        let has_session = self
+            .session
+            .read()
+            .ok()
+            .and_then(|s| s.access_token.as_ref().map(|t| !t.is_empty()))
+            .unwrap_or(false);
+
+        if has_session {
+            let friends_path = obfstr!("/api/v1/friends").to_string();
+            if let Ok(all_friends) = self
+                .authenticated_request::<(), Vec<FriendItemDto>>(
+                    reqwest::Method::GET,
+                    &friends_path,
+                    None,
+                )
+                .await
+            {
+                let _ = self.local_cache.upsert_friend_items(&all_friends);
+            }
+
+            if let Err(err) = self
+                .sync_nearby_friends(None, None, None, area_filter.clone())
+                .await
+            {
+                log::warn!(
+                    "Offline or sync error in get_friends_by_area, using SQLite cache: {err}"
+                );
+            }
+        }
+
+        self.local_cache
+            .query_friends_by_area(area_filter.as_deref())
+            .unwrap_or_default()
+    }
+
+    /// Synchronous 0ms read from local SQLite `cached_friends` without network I/O.
+    pub fn get_cached_friends_by_area(
+        &self,
+        area_filter: Option<String>,
+    ) -> Vec<FriendLocationInfo> {
+        self.local_cache
+            .query_friends_by_area(area_filter.as_deref())
+            .unwrap_or_default()
+    }
+
+    /// Synchronous read of the user's persisted GPS coordinates and privacy sharing toggle.
+    pub fn get_my_location_state(&self) -> Option<UserLocationRecord> {
+        let (latitude, longitude, city_district, is_sharing_enabled, updated_at) =
+            self.local_cache.get_my_location_with_updated_at()?;
+        let user_id = self
+            .session
+            .read()
+            .ok()
+            .and_then(|s| s.user_id.clone())
+            .unwrap_or_else(|| self.identity.device_id.clone());
+
+        Some(UserLocationRecord {
+            user_id,
+            latitude,
+            longitude,
+            city_district,
+            is_sharing_enabled,
+            updated_at,
+        })
+    }
+
+    // -------------------------------------------------------------------------
+    // STORIES & KHO LƯU TRỮ STORY (24H AUTO-ARCHIVE)
+    // -------------------------------------------------------------------------
+
+    /// Tạo Story mới trên máy chủ (tự động hết hạn bảng tin sau 24h nhưng luôn lưu vào Kho lưu trữ).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_story_remote(
+        &self,
+        media_type: String,
+        media_url: String,
+        thumbnail_url: Option<String>,
+        caption: String,
+        caption_color_argb: i64,
+        music_track_id: Option<String>,
+    ) -> Result<StoryRecord, AppError> {
+        network::endpoints::create_story(
+            &self.http_ctx,
+            media_type,
+            media_url,
+            thumbnail_url,
+            caption,
+            caption_color_argb,
+            music_track_id,
+        )
+        .await
+    }
+
+    /// Lấy danh sách Story công khai còn hiệu lực trong 24h (`expires_at > NOW()`) kèm hợp nhất đã xem từ SQLite WAL.
+    pub async fn fetch_active_stories(&self) -> Result<Vec<StoryAuthorBucketRecord>, AppError> {
+        network::endpoints::fetch_active_stories(&self.http_ctx).await
+    }
+
+    /// Lấy toàn bộ Story trong Kho lưu trữ cá nhân của người dùng (cả còn hạn 24h lẫn đã hết hạn).
+    pub async fn fetch_archived_stories(&self) -> Result<Vec<StoryRecord>, AppError> {
+        network::endpoints::fetch_archived_stories(&self.http_ctx).await
+    }
+
+    /// Ghi nhận người dùng đã xem Story (lưu ngay vào SQLite WAL + đồng bộ server).
+    pub async fn mark_story_viewed_remote(&self, story_id: String) -> Result<(), AppError> {
+        network::endpoints::mark_story_viewed(&self.http_ctx, &story_id).await
+    }
+
+    /// Đăng lại Story từ Kho lưu trữ lên bảng tin 24h mới.
+    pub async fn repost_archived_story(&self, story_id: String) -> Result<StoryRecord, AppError> {
+        network::endpoints::repost_archived_story(&self.http_ctx, &story_id).await
+    }
+
+    /// Xóa vĩnh viễn một Story khỏi Kho lưu trữ & cơ sở dữ liệu.
+    pub async fn delete_archived_story(&self, story_id: String) -> Result<(), AppError> {
+        network::endpoints::delete_archived_story(&self.http_ctx, &story_id).await
+    }
+
+    /// Lấy chi tiết một Story theo ID để kiểm tra còn hiệu lực 24h hay đã bị xóa khi mở từ Chat.
+    pub async fn fetch_story_by_id(&self, story_id: String) -> Result<StoryRecord, AppError> {
+        let parsed = Uuid::parse_str(story_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "story_id phải là UUID hợp lệ".to_string(),
+        })?;
+        let path = format!("{}/{parsed}", obfstr!("/api/v1/stories"));
+        let dto: StoryDto = self
+            .authenticated_request::<(), StoryDto>(reqwest::Method::GET, &path, None)
+            .await?;
+        let my_id = self.http_ctx.current_user_id();
+        Ok(story_dto_to_record(dto, &my_id))
+    }
+
+    pub async fn create_chat_group(
+        &self,
+        name: String,
+        member_ids: Vec<String>,
+    ) -> Result<GroupSummaryRecord, AppError> {
+        let trimmed_name = name.trim();
+        if trimmed_name.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Tên nhóm chat không được để trống".to_string(),
+            });
+        }
+        let mut parsed_members = Vec::with_capacity(member_ids.len());
+        for raw_id in member_ids {
+            let clean = raw_id.trim();
+            if clean.is_empty() {
+                continue;
+            }
+            let uid = Uuid::parse_str(clean).map_err(|_| AppError::InvalidInput {
+                reason: format!("ID thành viên không hợp lệ: {clean}"),
+            })?;
+            if !parsed_members.contains(&uid) {
+                parsed_members.push(uid);
+            }
+        }
+        let payload = CreateGroupRequest {
+            name: trimmed_name.to_string(),
+            description: String::new(),
+            group_type: GroupType::Chat,
+            avatar_url: None,
+            member_ids: parsed_members,
+        };
+        let path = obfstr!("/api/v1/groups").to_string();
+        let dto: GroupSummaryDto = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+        Ok(group_summary_dto_to_record(dto))
+    }
+
+    pub async fn create_group(
+        &self,
+        name: String,
+        description: String,
+        group_type: String,
+    ) -> Result<GroupSummaryRecord, AppError> {
+        let trimmed_name = name.trim();
+        if trimmed_name.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Tên nhóm không được để trống".to_string(),
+            });
+        }
+        let g_type = GroupType::from_db_str(&group_type);
+        let payload = CreateGroupRequest {
+            name: trimmed_name.to_string(),
+            description: description.trim().to_string(),
+            group_type: g_type,
+            avatar_url: None,
+            member_ids: Vec::new(),
+        };
+        let path = obfstr!("/api/v1/groups").to_string();
+        let dto: GroupSummaryDto = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+        Ok(group_summary_dto_to_record(dto))
+    }
+
+    pub async fn fetch_my_groups(&self) -> Result<Vec<GroupSummaryRecord>, AppError> {
+        let path = obfstr!("/api/v1/groups/my").to_string();
+        let items: Vec<GroupSummaryDto> = self
+            .authenticated_request::<(), Vec<GroupSummaryDto>>(reqwest::Method::GET, &path, None)
+            .await?;
+        Ok(items.into_iter().map(group_summary_dto_to_record).collect())
+    }
+
+    pub async fn discover_community_groups(
+        &self,
+        query: String,
+    ) -> Result<Vec<GroupSummaryRecord>, AppError> {
+        let trimmed = query.trim();
+        let base_path = obfstr!("/api/v1/groups/discover").to_string();
+        let path = if trimmed.is_empty() {
+            base_path
+        } else {
+            format!("{base_path}?q={}", percent_encode_query_value(trimmed))
+        };
+        let items: Vec<GroupSummaryDto> = self
+            .authenticated_request::<(), Vec<GroupSummaryDto>>(reqwest::Method::GET, &path, None)
+            .await?;
+        Ok(items.into_iter().map(group_summary_dto_to_record).collect())
+    }
+
+    pub async fn join_community_group(
+        &self,
+        group_id: String,
+    ) -> Result<GroupSummaryRecord, AppError> {
+        let parsed = Uuid::parse_str(group_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "group_id phải là UUID hợp lệ".to_string(),
+        })?;
+        let path = format!("{}/{parsed}/join", obfstr!("/api/v1/groups"));
+        let dto: GroupSummaryDto = self
+            .authenticated_request::<(), GroupSummaryDto>(reqwest::Method::POST, &path, None)
+            .await?;
+        Ok(group_summary_dto_to_record(dto))
+    }
+
+    pub async fn join_group_by_invite(
+        &self,
+        raw_code_or_link: String,
+    ) -> Result<GroupSummaryRecord, AppError> {
+        let cleaned = raw_code_or_link.trim();
+        if cleaned.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Vui lòng nhập mã mời hoặc quét mã QR nhóm".to_string(),
+            });
+        }
+        let path = obfstr!("/api/v1/groups/join-by-invite").to_string();
+        let payload = JoinGroupByInviteRequest {
+            invite_code: cleaned.to_string(),
+        };
+        let dto: GroupSummaryDto = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+        Ok(group_summary_dto_to_record(dto))
+    }
+
+    pub async fn fetch_group_members(
+        &self,
+        group_id: String,
+    ) -> Result<Vec<GroupMemberRecord>, AppError> {
+        let parsed = Uuid::parse_str(group_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "group_id phải là UUID hợp lệ".to_string(),
+        })?;
+        let path = format!("{}/{parsed}/members", obfstr!("/api/v1/groups"));
+        let items: Vec<GroupMemberDto> = self
+            .authenticated_request::<(), Vec<GroupMemberDto>>(reqwest::Method::GET, &path, None)
+            .await?;
+        Ok(items.into_iter().map(group_member_dto_to_record).collect())
+    }
+
+    pub async fn invite_group_member(
+        &self,
+        group_id: String,
+        username_or_id: String,
+    ) -> Result<GroupMemberRecord, AppError> {
+        let parsed_group =
+            Uuid::parse_str(group_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "group_id phải là UUID hợp lệ".to_string(),
+            })?;
+        let cleaned = username_or_id.trim().trim_start_matches('@').trim();
+        if cleaned.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Vui lòng nhập @username hoặc ID người dùng".to_string(),
+            });
+        }
+        let payload = if let Ok(uid) = Uuid::parse_str(cleaned) {
+            InviteGroupMemberRequest {
+                target_user_id: Some(uid),
+                username: None,
+            }
+        } else {
+            InviteGroupMemberRequest {
+                target_user_id: None,
+                username: Some(cleaned.to_string()),
+            }
+        };
+        let path = format!("{}/{parsed_group}/invite", obfstr!("/api/v1/groups"));
+        let dto: GroupMemberDto = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+        Ok(group_member_dto_to_record(dto))
+    }
+
+    pub async fn fetch_group_feed(
+        &self,
+        group_id: String,
+    ) -> Result<Vec<GroupFeedEntryRecord>, AppError> {
+        self.chat_service.fetch_group_feed(&group_id).await
+    }
+
+    pub async fn create_group_entry(
+        &self,
+        group_id: String,
+        entry_kind: String,
+        content: String,
+        image_urls: Vec<String>,
+        video_url: Option<String>,
+        video_thumbnail_url: Option<String>,
+    ) -> Result<GroupFeedEntryRecord, AppError> {
+        let parsed = Uuid::parse_str(group_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "group_id phải là UUID hợp lệ".to_string(),
+        })?;
+        let path = format!("{}/{parsed}/feed", obfstr!("/api/v1/groups"));
+        let payload = CreateGroupFeedEntryRequest {
+            entry_kind: GroupEntryKind::from_db_str(&entry_kind),
+            content,
+            image_urls,
+            video_url,
+            video_thumbnail_url,
+            reply_to_id: None,
+            reply_preview: None,
+            file_url: None,
+            file_name: None,
+            file_size: None,
+            mime_type: None,
+        };
+        let dto: GroupFeedEntryDto = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+        Ok(group_entry_dto_to_record(dto))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_group_chat_message(
+        &self,
+        group_id: String,
+        content: String,
+        image_urls: Vec<String>,
+        video_url: Option<String>,
+        video_thumbnail_url: Option<String>,
+        reply_to_id: Option<String>,
+        reply_preview: Option<String>,
+    ) -> Result<GroupFeedEntryRecord, AppError> {
+        self.chat_service
+            .send_group_chat_message(
+                &group_id,
+                content,
+                image_urls,
+                video_url,
+                video_thumbnail_url,
+                reply_to_id,
+                reply_preview,
+            )
+            .await
+    }
+
+    // =========================================================================
+    // PHASE 3 REALTIME WEBSOCKET, E2EE CHAT LIFECYCLE & WEBRTC CALL STATE MACHINE
+    // =========================================================================
+
+    pub fn connect_realtime_ws(&self) {
+        self.realtime.connect();
+    }
+
+    pub fn disconnect_realtime_ws(&self) {
+        self.realtime.disconnect();
+    }
+
+    pub fn notify_network_changed(&self) {
+        self.realtime.notify_network_changed();
+    }
+
+    pub fn join_ws_conversation(
+        &self,
+        conversation_type: String,
+        target_id: String,
+    ) -> Result<(), AppError> {
+        let parsed_target =
+            Uuid::parse_str(target_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "target_id phải là UUID hợp lệ".to_string(),
+            })?;
+        let norm_type = conversation_type.trim().to_uppercase();
+        let conversation_id = if norm_type == "GROUP" {
+            group_conversation_id(parsed_target)
+        } else {
+            let my_id_raw = self.http_ctx.current_user_id();
+            let my_id = Uuid::parse_str(my_id_raw.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "Chưa đăng nhập phiên tài khoản".to_string(),
+            })?;
+            direct_conversation_id(my_id, parsed_target)
+        };
+        if !self.realtime.is_connected() {
+            return Ok(());
+        }
+        self.realtime
+            .send_client_message(&WsClientMessage::JoinConversation { conversation_id })
+    }
+
+    pub fn is_realtime_ws_connected(&self) -> bool {
+        self.realtime.is_connected()
+    }
+
+    pub fn get_ws_connection_state(&self) -> WsConnectionState {
+        self.realtime.connection_state()
+    }
+
+    pub fn get_chat_thread_state(
+        &self,
+        conversation_type: String,
+        target_id: String,
+    ) -> Result<ChatThreadState, AppError> {
+        self.chat_service
+            .get_thread_state(&conversation_type, &target_id)
+    }
+
+    pub fn toggle_message_like_locally(&self, message_id: String) -> Result<bool, AppError> {
+        self.chat_service.toggle_message_like_locally(&message_id)
+    }
+
+    pub fn set_unread_messages_count(&self, count: i64) {
+        self.chat_service.set_unread_messages_count(count);
+    }
+
+    pub fn set_active_call_id(&self, call_id: Option<String>) {
+        self.realtime.call_machine().set_active_call_id(call_id);
+    }
+
+    pub fn get_active_call_id(&self) -> Option<String> {
+        self.realtime.call_machine().get_active_call_id()
+    }
+
+    pub fn consume_incoming_call_offer(&self, call_id: String) -> Option<String> {
+        self.realtime
+            .call_machine()
+            .consume_incoming_offer(&call_id)
+    }
+
+    pub fn send_ws_typing(&self, to_user_id: String, is_typing: bool) -> Result<(), AppError> {
+        let parsed = Uuid::parse_str(to_user_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "to_user_id phải là UUID hợp lệ".to_string(),
+        })?;
+        if !self.realtime.is_connected() {
+            return Ok(());
+        }
+        self.realtime.send_client_message(&WsClientMessage::Typing {
+            to_user_id: parsed,
+            is_typing,
+        })
+    }
+
+    pub fn send_ws_group_typing(&self, group_id: String, is_typing: bool) -> Result<(), AppError> {
+        let parsed = Uuid::parse_str(group_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "group_id phải là UUID hợp lệ".to_string(),
+        })?;
+        if !self.realtime.is_connected() {
+            return Ok(());
+        }
+        self.realtime
+            .send_client_message(&WsClientMessage::GroupTyping {
+                group_id: parsed,
+                is_typing,
+            })
+    }
+
+    pub fn send_ws_call_invite(
+        &self,
+        target_user_id: String,
+        call_id: String,
+        is_video: bool,
+        sdp_offer: String,
+    ) -> Result<(), AppError> {
+        let parsed_target =
+            Uuid::parse_str(target_user_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "target_user_id phải là UUID hợp lệ".to_string(),
+            })?;
+        let (caller_id, caller_name) = self
+            .session
+            .read()
+            .ok()
+            .map(|s| {
+                (
+                    s.user_id.as_deref().and_then(|id| Uuid::parse_str(id).ok()),
+                    s.display_name.clone(),
+                )
+            })
+            .unwrap_or((None, None));
+
+        self.realtime.call_machine().on_outgoing_invite(&call_id);
+        self.realtime
+            .send_call_signal_message(&WsClientMessage::CallInvite {
+                target_user_id: parsed_target,
+                call_id,
+                caller_id,
+                caller_name,
+                caller_avatar: None,
+                is_video,
+                sdp_offer,
+            })
+    }
+
+    pub fn send_ws_call_answer(
+        &self,
+        target_user_id: String,
+        call_id: String,
+        sdp_answer: String,
+    ) -> Result<(), AppError> {
+        let parsed_target =
+            Uuid::parse_str(target_user_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "target_user_id phải là UUID hợp lệ".to_string(),
+            })?;
+        self.realtime
+            .call_machine()
+            .set_active_call_id(Some(call_id.clone()));
+        self.realtime
+            .send_call_signal_message(&WsClientMessage::CallAnswer {
+                target_user_id: parsed_target,
+                call_id,
+                sdp_answer,
+            })
+    }
+
+    pub fn send_ws_call_ice_candidate(
+        &self,
+        target_user_id: String,
+        call_id: String,
+        candidate: String,
+        sdp_mid: Option<String>,
+        sdp_mline_index: i32,
+    ) -> Result<(), AppError> {
+        let parsed_target =
+            Uuid::parse_str(target_user_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "target_user_id phải là UUID hợp lệ".to_string(),
+            })?;
+        self.realtime
+            .send_call_signal_message(&WsClientMessage::CallIceCandidate {
+                target_user_id: parsed_target,
+                call_id,
+                candidate,
+                sdp_mid,
+                sdp_mline_index,
+            })
+    }
+
+    pub fn send_ws_call_reject(
+        &self,
+        target_user_id: String,
+        call_id: String,
+        duration_sec: u64,
+    ) -> Result<(), AppError> {
+        let parsed_target =
+            Uuid::parse_str(target_user_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "target_user_id phải là UUID hợp lệ".to_string(),
+            })?;
+        self.realtime.call_machine().on_outgoing_terminal(&call_id);
+        self.realtime
+            .send_call_signal_message(&WsClientMessage::CallReject {
+                target_user_id: parsed_target,
+                call_id,
+                duration_sec,
+            })
+    }
+
+    pub fn send_ws_call_end(
+        &self,
+        target_user_id: String,
+        call_id: String,
+        duration_sec: u64,
+    ) -> Result<(), AppError> {
+        let parsed_target =
+            Uuid::parse_str(target_user_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "target_user_id phải là UUID hợp lệ".to_string(),
+            })?;
+        self.realtime.call_machine().on_outgoing_terminal(&call_id);
+        self.realtime
+            .send_call_signal_message(&WsClientMessage::CallEnd {
+                target_user_id: parsed_target,
+                call_id,
+                duration_sec,
+            })
+    }
+
+    pub fn send_ws_call_busy(
+        &self,
+        target_user_id: String,
+        call_id: String,
+        duration_sec: u64,
+    ) -> Result<(), AppError> {
+        let parsed_target =
+            Uuid::parse_str(target_user_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "target_user_id phải là UUID hợp lệ".to_string(),
+            })?;
+        self.realtime
+            .send_call_signal_message(&WsClientMessage::CallBusy {
+                target_user_id: parsed_target,
+                call_id,
+                duration_sec,
+            })
+    }
+
+    pub async fn fetch_direct_messages(
+        &self,
+        peer_id: String,
+    ) -> Result<Vec<MessageRecord>, AppError> {
+        self.chat_service.fetch_direct_messages(&peer_id).await
+    }
+
+    pub fn get_cached_conversation_messages(
+        &self,
+        conversation_type: String,
+        target_id: String,
+    ) -> Result<Vec<MessageRecord>, AppError> {
+        self.local_cache
+            .get_cached_messages_for_conversation(&conversation_type, &target_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn cache_conversation_metadata(
+        &self,
+        conversation_type: String,
+        target_id: String,
+        title: String,
+        subtitle: String,
+        avatar_url: Option<String>,
+        last_message_preview: Option<String>,
+    ) -> Result<(), AppError> {
+        self.local_cache.upsert_conversation_meta(
+            &conversation_type,
+            &target_id,
+            &title,
+            &subtitle,
+            avatar_url.as_deref(),
+            last_message_preview.as_deref(),
+            None,
+        )
+    }
+
+    pub async fn sync_archived_conversations(
+        &self,
+    ) -> Result<Vec<ArchivedConversationRecord>, AppError> {
+        self.chat_service.sync_archived_conversations().await
+    }
+
+    pub fn get_cached_archived_conversations(
+        &self,
+    ) -> Result<Vec<ArchivedConversationRecord>, AppError> {
+        self.local_cache.list_archived_conversations()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn set_conversation_archived(
+        &self,
+        conversation_type: String,
+        target_id: String,
+        is_archived: bool,
+        title: String,
+        subtitle: String,
+        avatar_url: Option<String>,
+        last_message_preview: Option<String>,
+    ) -> Result<Vec<ArchivedConversationRecord>, AppError> {
+        self.chat_service
+            .set_conversation_archived(
+                &conversation_type,
+                &target_id,
+                is_archived,
+                &title,
+                &subtitle,
+                avatar_url.as_deref(),
+                last_message_preview.as_deref(),
+            )
+            .await
+    }
+
+    pub fn search_archived_messages(
+        &self,
+        query: String,
+    ) -> Result<Vec<ArchivedMessageSearchHitRecord>, AppError> {
+        self.local_cache.search_archived_messages(&query)
+    }
+
+    pub fn delete_message_locally(&self, message_id: String) -> Result<(), AppError> {
+        self.chat_service.delete_message_locally(&message_id)
+    }
+
+    pub async fn recall_message(&self, message_id: String) -> Result<(), AppError> {
+        self.chat_service.recall_message(&message_id).await
+    }
+
+    pub async fn clear_conversation_messages(
+        &self,
+        conversation_type: String,
+        target_id: String,
+        scope: String,
+    ) -> Result<bool, AppError> {
+        let parsed_target =
+            Uuid::parse_str(target_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "target_id phải là UUID hợp lệ".to_string(),
+            })?;
+        let norm_type = if conversation_type.trim().eq_ignore_ascii_case("GROUP") {
+            "GROUP"
+        } else {
+            "DIRECT"
+        };
+        let norm_scope = if scope.trim().eq_ignore_ascii_case("everyone") {
+            "everyone"
+        } else {
+            "self"
+        };
+        let conv_id = if norm_type == "GROUP" {
+            group_conversation_id(parsed_target)
+        } else {
+            let my_id_raw = self.http_ctx.current_user_id();
+            let my_id = Uuid::parse_str(my_id_raw.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "Chưa đăng nhập phiên tài khoản".to_string(),
+            })?;
+            direct_conversation_id(my_id, parsed_target)
+        };
+        let path = format!(
+            "{}/{}/messages?scope={}",
+            obfstr!("/api/v1/conversations"),
+            conv_id,
+            norm_scope
+        );
+        let _: ClearConversationMessagesResponse = self
+            .http_ctx
+            .authenticated_request::<(), ClearConversationMessagesResponse>(
+                reqwest::Method::DELETE,
+                &path,
+                None,
+            )
+            .await?;
+
+        self.chat_service
+            .clear_conversation_locally(norm_type, &parsed_target.to_string())?;
+        Ok(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_story_reply_message(
+        &self,
+        peer_id: String,
+        content: String,
+        reply_preview: Option<String>,
+        story_id: String,
+        story_media_url: String,
+        story_media_type: String,
+        story_caption: String,
+        story_thumbnail_url: Option<String>,
+        story_expires_at_ms: i64,
+    ) -> Result<MessageRecord, AppError> {
+        self.realtime.connect();
+        let meta = StoryReplyMetadata {
+            reply_to_story_id: Some(story_id.trim().to_string()).filter(|s| !s.is_empty()),
+            reply_to_story_media_url: Some(story_media_url.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            reply_to_story_media_type: Some(story_media_type.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            reply_to_story_caption: Some(story_caption.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            reply_to_story_thumbnail_url: story_thumbnail_url
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            reply_to_story_expires_at_ms: (story_expires_at_ms > 0).then_some(story_expires_at_ms),
+        };
+        self.chat_service
+            .send_direct_message_with_story(
+                &peer_id,
+                "TEXT",
+                content,
+                Vec::new(),
+                None,
+                None,
+                None,
+                reply_preview,
+                Some(meta),
+                |ws_msg| async move {
+                    self.realtime
+                        .send_client_message_wait(&ws_msg, Duration::from_secs(6))
+                        .await
+                },
+            )
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_direct_message(
+        &self,
+        peer_id: String,
+        message_type: String,
+        content: String,
+        image_urls: Vec<String>,
+        video_url: Option<String>,
+        video_thumbnail_media_id: Option<String>,
+        reply_to_id: Option<String>,
+        reply_preview: Option<String>,
+    ) -> Result<MessageRecord, AppError> {
+        self.realtime.connect();
+        self.chat_service
+            .send_direct_message(
+                &peer_id,
+                &message_type,
+                content,
+                image_urls,
+                video_url,
+                video_thumbnail_media_id,
+                reply_to_id,
+                reply_preview,
+                |ws_msg| async move {
+                    self.realtime
+                        .send_client_message_wait(&ws_msg, Duration::from_secs(6))
+                        .await
+                },
+            )
+            .await
+    }
+
+    pub async fn fetch_group_entry_comments(
+        &self,
+        group_id: String,
+        entry_id: String,
+    ) -> Result<Vec<PostCommentRecord>, AppError> {
+        let parsed_group =
+            Uuid::parse_str(group_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "group_id phải là UUID hợp lệ".to_string(),
+            })?;
+        let parsed_entry =
+            Uuid::parse_str(entry_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "entry_id phải là UUID hợp lệ".to_string(),
+            })?;
+        let path = format!(
+            "{}/{parsed_group}/feed/{parsed_entry}/comments",
+            obfstr!("/api/v1/groups")
+        );
+        let items: Vec<PostCommentDto> = self
+            .authenticated_request::<(), Vec<PostCommentDto>>(reqwest::Method::GET, &path, None)
+            .await?;
+        Ok(items.into_iter().map(comment_dto_to_record).collect())
+    }
+
+    pub async fn create_group_entry_comment(
+        &self,
+        group_id: String,
+        entry_id: String,
+        content: String,
+    ) -> Result<PostCommentRecord, AppError> {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Nội dung bình luận không được để trống".to_string(),
+            });
+        }
+        let parsed_group =
+            Uuid::parse_str(group_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "group_id phải là UUID hợp lệ".to_string(),
+            })?;
+        let parsed_entry =
+            Uuid::parse_str(entry_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "entry_id phải là UUID hợp lệ".to_string(),
+            })?;
+        let path = format!(
+            "{}/{parsed_group}/feed/{parsed_entry}/comments",
+            obfstr!("/api/v1/groups")
+        );
+        let payload = CreateCommentRequest {
+            content: trimmed.to_string(),
+            parent_id: None,
+        };
+        let dto: PostCommentDto = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+        Ok(comment_dto_to_record(dto))
+    }
+}
+
+pub(crate) fn group_summary_dto_to_record(dto: GroupSummaryDto) -> GroupSummaryRecord {
+    GroupSummaryRecord {
+        id: dto.id.to_string(),
+        name: dto.name,
+        description: dto.description,
+        avatar_url: dto.avatar_url,
+        group_type: dto.group_type.as_db_str().to_string(),
+        invite_code: dto.invite_code,
+        owner_id: dto.owner_id.to_string(),
+        members_count: dto.members_count,
+        my_role: dto.my_role.map(|r| r.as_db_str().to_string()),
+        is_member: dto.is_member,
+        last_message_preview: dto.last_message_preview,
+        last_message_at: dto.last_message_at.map(|dt| dt.to_rfc3339()),
+        created_at: dto.created_at.to_rfc3339(),
+    }
+}
+
+fn group_member_dto_to_record(dto: GroupMemberDto) -> GroupMemberRecord {
+    GroupMemberRecord {
+        user_id: dto.user_id.to_string(),
+        username: dto.username,
+        display_name: dto.display_name,
+        avatar_url: dto.avatar_url,
+        is_verified_real_user: dto.is_verified_real_user,
+        is_online: dto.is_online,
+        role: dto.role.as_db_str().to_string(),
+        joined_at: dto.joined_at.to_rfc3339(),
+    }
+}
+
+fn story_dto_to_record(dto: StoryDto, my_user_id: &str) -> StoryRecord {
+    let author_id = dto.author.id.to_string();
+    let is_mine =
+        !my_user_id.trim().is_empty() && author_id.eq_ignore_ascii_case(my_user_id.trim());
+    StoryRecord {
+        id: dto.id.to_string(),
+        author_id,
+        author_username: dto.author.username,
+        author_display_name: dto.author.display_name,
+        author_avatar_url: dto.author.avatar_url,
+        media_type: dto.media_type.as_db_str().to_string(),
+        media_url: dto.media_url,
+        thumbnail_url: dto.thumbnail_url,
+        caption: dto.caption,
+        caption_color_argb: dto.caption_color_argb,
+        music_track_id: dto.music_track_id,
+        is_archived: dto.is_archived,
+        is_viewed: dto.is_viewed,
+        is_expired: dto.is_expired,
+        is_mine,
+        user_reaction: dto.user_reaction,
+        total_reactions: dto.total_reactions,
+        created_at_ms: dto.created_at.timestamp_millis(),
+        expires_at_ms: dto.expires_at.timestamp_millis(),
+    }
+}
+
+fn story_bucket_dto_to_record(
+    dto: StoryAuthorBucketDto,
+    my_user_id: &str,
+) -> StoryAuthorBucketRecord {
+    StoryAuthorBucketRecord {
+        author_id: dto.author.id.to_string(),
+        author_username: dto.author.username,
+        author_display_name: dto.author.display_name,
+        author_avatar_url: dto.author.avatar_url,
+        is_mine: dto.is_mine,
+        has_unviewed: dto.has_unviewed,
+        stories: dto
+            .stories
+            .into_iter()
+            .map(|s| story_dto_to_record(s, my_user_id))
+            .collect(),
+    }
+}
+
+fn feed_dto_to_record(dto: FeedPostDto) -> FeedPostRecord {
+    let thumb_media_id = dto.video_url.as_deref().and_then(|url| {
+        url.rsplit('/')
+            .next()
+            .and_then(|fname| fname.strip_suffix(".mp4"))
+            .map(|id| format!("vthumb-{id}"))
+    });
+
+    FeedPostRecord {
+        id: dto.id.to_string(),
+        author_id: dto.author.id.to_string(),
+        author_username: dto.author.username,
+        author_display_name: dto.author.display_name,
+        author_avatar_url: dto.author.avatar_url,
+        author_is_verified_real_user: dto.author.is_verified_real_user,
+        content: dto.content,
+        image_urls: dto.image_urls,
+        video_url: dto.video_url,
+        video_thumbnail_url: dto.video_thumbnail_url,
+        video_thumbnail_media_id: thumb_media_id,
+        media_type: dto.media_type,
+        visibility: dto.visibility.as_db_str().to_string(),
+        likes_count: dto.reactions.total,
+        comments_count: dto.comments_count,
+        is_liked: dto.my_reaction.is_some(),
+        is_bookmarked: dto.is_bookmarked,
+        allow_download: dto.allow_download,
+        music_id: dto.music_id,
+        has_music: dto.has_music,
+        created_at: dto.created_at.to_rfc3339(),
+    }
+}
+
+fn comment_dto_to_record(dto: PostCommentDto) -> PostCommentRecord {
+    PostCommentRecord {
+        id: dto.id.to_string(),
+        post_id: dto.post_id.to_string(),
+        author_id: dto.author.id.to_string(),
+        author_username: dto.author.username,
+        author_display_name: dto.author.display_name,
+        author_avatar_url: dto.author.avatar_url,
+        author_is_verified_real_user: dto.author.is_verified_real_user,
+        content: dto.content,
+        created_at: dto.created_at.to_rfc3339(),
+    }
+}
+
+pub(crate) fn notification_dto_to_record(dto: NotificationItemDto) -> NotificationRecord {
+    NotificationRecord {
+        id: dto.id.to_string(),
+        notification_type: dto.notification_type.as_db_str().to_string(),
+        actor_id: dto.actor.id.to_string(),
+        actor_username: dto.actor.username,
+        actor_display_name: dto.actor.display_name,
+        actor_avatar_url: dto.actor.avatar_url,
+        actor_is_verified_real_user: dto.actor.is_verified_real_user,
+        post_id: dto.post_id.map(|id| id.to_string()),
+        comment_id: dto.comment_id.map(|id| id.to_string()),
+        reference_id: dto.reference_id.map(|id| id.to_string()),
+        preview_text: dto.preview_text,
+        is_read: dto.is_read,
+        created_at: dto.created_at.to_rfc3339(),
+    }
+}
+
+fn message_reaction_dto_to_record(r: MessageReactionDto) -> MessageReactionRecord {
+    MessageReactionRecord {
+        user_id: r.user_id.to_string(),
+        emoji: r.emoji,
+        created_at: r.created_at.map(|dt| dt.to_rfc3339()),
+    }
+}
+
+fn user_search_dto_to_record(u: UserSearchResultDto) -> UserSearchRecord {
+    UserSearchRecord {
+        id: u.id.to_string(),
+        username: u.username,
+        display_name: u.display_name,
+        public_key_x25519: u.public_key_x25519,
+        avatar_url: u.avatar_url,
+        bio: u.bio,
+        is_online: u.is_online,
+        is_verified_real_user: u.is_verified_real_user,
+        is_private: u.is_private,
+        relation_status: u.relation_status,
+        relation_type: u.relation_type,
+        mood_emoji: u.mood_emoji,
+        mood_text: u.mood_text,
+        friendship_id: u.friendship_id.map(|id| id.to_string()),
+    }
+}
+
+impl SoulLinkEngine {
+    async fn build_couple_dashboard_from_status(
+        &self,
+        status: CoupleStatusResponse,
+    ) -> Result<CoupleDashboardRecord, AppError> {
+        let my_display_name = self.get_profile_snapshot().display_name;
+        network::endpoints::build_couple_dashboard_state_from_status(
+            &self.http_ctx,
+            status,
+            &my_display_name,
+        )
+        .await
+        .map(|state| state.dashboard)
+    }
+}
+
+fn extract_profile_lookup_identifier(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_query = trimmed
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim()
+        .trim_end_matches('/');
+
+    let extracted = if let Some(rest) = without_query
+        .strip_prefix("soullink://user/")
+        .or_else(|| without_query.strip_prefix("SOULLINK://user/"))
+        .or_else(|| without_query.strip_prefix("soullink://u/"))
+    {
+        rest
+    } else if let Some(idx) = without_query.find("/u/") {
+        &without_query[idx + 3..]
+    } else if let Some(idx) = without_query.find("/user/") {
+        &without_query[idx + 6..]
+    } else {
+        without_query
+    };
+
+    extracted
+        .split('/')
+        .next()
+        .unwrap_or(extracted)
+        .trim()
+        .trim_start_matches('@')
+        .trim()
+        .to_string()
+}
+
+fn percent_encode_query_value(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(char::from(byte));
+            }
+            _ => {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    out
+}
+
+impl SoulLinkEngine {
+    fn update_clock_offset_from_headers(&self, headers: &HeaderMap) {
+        self.http_ctx.update_clock_offset_from_headers(headers);
+    }
+
+    async fn sync_server_time_offset_internal(&self) -> Result<i64, AppError> {
+        self.http_ctx.sync_server_time_offset().await
+    }
+
+    fn sign_zero_trust_bytes(
+        &self,
+        method: &str,
+        path: &str,
+        body_bytes: &[u8],
+    ) -> Result<SignedHeadersDto, AppError> {
+        self.http_ctx
+            .sign_zero_trust_bytes(method, path, body_bytes)
+    }
+
+    async fn authenticated_binary_post<Res>(
+        &self,
+        path: &str,
+        content_type: &str,
+        body_bytes: Vec<u8>,
+    ) -> Result<Res, AppError>
+    where
+        Res: for<'de> Deserialize<'de>,
+    {
+        self.http_ctx
+            .authenticated_binary_post(path, content_type, body_bytes)
+            .await
+    }
+
+    fn update_session<F>(&self, updater: F) -> Result<(), AppError>
+    where
+        F: FnOnce(&mut PersistedSession),
+    {
+        self.http_ctx.update_session(updater)
+    }
+
+    async fn post_signed<Req, Res>(
+        &self,
+        path: &str,
+        payload: &Req,
+        bearer: Option<&str>,
+    ) -> Result<SignedApiOutcome<Res>, AppError>
+    where
+        Req: Serialize,
+        Res: for<'de> Deserialize<'de>,
+    {
+        self.send_signed(reqwest::Method::POST, path, Some(payload), bearer)
+            .await
+    }
+
+    async fn send_signed<Req, Res>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        payload: Option<&Req>,
+        bearer: Option<&str>,
+    ) -> Result<SignedApiOutcome<Res>, AppError>
+    where
+        Req: Serialize,
+        Res: for<'de> Deserialize<'de>,
+    {
+        self.http_ctx
+            .send_signed(method, path, payload, bearer)
+            .await
+    }
+
+    async fn try_refresh_access_token(&self) -> Result<String, AppError> {
+        let current = self.http_ctx.current_bearer_token();
+        self.http_ctx
+            .try_refresh_access_token(current.as_deref())
+            .await
+    }
+
+    fn is_gate_expired_api_error(err: &AppError) -> bool {
+        match err {
+            AppError::Api { code, detail } => {
+                let code_upper = code.to_ascii_uppercase();
+                let detail_lower = detail.to_ascii_lowercase();
+                code_upper == "ERR_GATE_EXPIRED"
+                    || (code_upper == "HTTP_401" && detail_lower.contains("gate token"))
+                    || (detail_lower.contains("gate token")
+                        && (detail_lower.contains("expired") || detail_lower.contains("invalid")))
+            }
+            _ => false,
+        }
+    }
+
+    fn is_gate_rejection_error(err: &AppError) -> bool {
+        match err {
+            AppError::Api { code, .. } => matches!(
+                code.to_ascii_uppercase().as_str(),
+                "ERR_UNAUTHORIZED"
+                    | "ERR_FORBIDDEN"
+                    | "ERR_DEVICE_MISMATCH"
+                    | "ERR_GATE_EXPIRED"
+                    | "ERR_GATE_REQUIRED"
+                    | "HTTP_401"
+                    | "HTTP_403"
+            ),
+            _ => false,
+        }
+    }
+
+    async fn try_refresh_gate_token_silent(
+        &self,
+        device_model: String,
+        manufacturer: String,
+        android_sdk: i32,
+        total_ram_mb: i64,
+    ) -> Result<String, AppError> {
+        if let Some(saved_key) = self.http_ctx.current_access_key() {
+            match self
+                .verify_access_key(
+                    saved_key,
+                    device_model,
+                    manufacturer,
+                    android_sdk,
+                    total_ram_mb,
+                )
+                .await
+            {
+                Ok(fresh_gate) => return Ok(fresh_gate),
+                Err(err) if network::error_mapper::is_retryable_error(&err) => return Err(err),
+                Err(err) if Self::is_gate_rejection_error(&err) => {
+                    self.http_ctx.save_access_key(None);
+                    let _ = self.update_session(|s| {
+                        s.gate_token = None;
+                    });
+                }
+                Err(_) => {}
+            }
+        }
+
+        let refresh_path = obfstr!("/api/v1/gate/refresh").to_string();
+        let empty_body = serde_json::json!({});
+        match self.post_signed(&refresh_path, &empty_body, None).await {
+            Ok(outcome) => {
+                let outcome: SignedApiOutcome<VerifyKeyResponse> = outcome;
+                match extract_api_data(
+                    outcome,
+                    "ERR_GATE_REFRESH",
+                    "Không thể làm mới Developer Gate",
+                ) {
+                    Ok(data) => {
+                        self.update_session(|s| {
+                            s.gate_token = Some(data.gate_token.clone());
+                        })?;
+                        Ok(data.gate_token)
+                    }
+                    Err(err) if network::error_mapper::is_retryable_error(&err) => Err(err),
+                    Err(_) => {
+                        let _ = self.update_session(|s| {
+                            s.gate_token = None;
+                        });
+                        Err(AppError::Api {
+                            code: "ERR_GATE_REQUIRED".to_string(),
+                            detail: "Phiên Developer Gate đã hết hạn. Vui lòng nhập lại Developer Access Key.".to_string(),
+                        })
+                    }
+                }
+            }
+            Err(err) if network::error_mapper::is_retryable_error(&err) => Err(err),
+            Err(_) => {
+                let _ = self.update_session(|s| {
+                    s.gate_token = None;
+                });
+                Err(AppError::Api {
+                    code: "ERR_GATE_REQUIRED".to_string(),
+                    detail:
+                        "Phiên Developer Gate đã hết hạn. Vui lòng nhập lại Developer Access Key."
+                            .to_string(),
+                })
+            }
+        }
+    }
+
+    async fn authenticated_request<Req, Res>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        payload: Option<&Req>,
+    ) -> Result<Res, AppError>
+    where
+        Req: Serialize,
+        Res: for<'de> Deserialize<'de>,
+    {
+        self.http_ctx
+            .authenticated_request(method, path, payload)
+            .await
+    }
+
+    async fn send_signed_video_chunk(
+        &self,
+        upload_id: &str,
+        chunk_index: u32,
+        total_chunks: u32,
+        chunk_bytes: &[u8],
+    ) -> Result<u64, AppError> {
+        self.http_ctx
+            .send_signed_video_chunk(upload_id, chunk_index, total_chunks, chunk_bytes)
+            .await
+    }
+
+    async fn complete_video_upload_internal(
+        &self,
+        upload_id: &str,
+        thumbnail_bytes: Vec<u8>,
+        width: u32,
+        height: u32,
+        duration_ms: u64,
+    ) -> Result<UploadedVideoRecord, AppError> {
+        domain::video_chunker::complete_video_upload(
+            &self.http_ctx,
+            &self.media_cache_dir,
+            &self.disk_cache_key,
+            "",
+            upload_id,
+            thumbnail_bytes,
+            width,
+            height,
+            duration_ms,
+        )
+        .await
+    }
+
+    async fn upload_video_file_internal(
+        &self,
+        file_path: String,
+        thumbnail_bytes: Vec<u8>,
+        width: u32,
+        height: u32,
+        duration_ms: u64,
+        progress_listener: Option<&dyn VideoUploadProgressListener>,
+    ) -> Result<UploadedVideoRecord, AppError> {
+        domain::video_chunker::upload_video_file_chunked(
+            &self.http_ctx,
+            &self.media_cache_dir,
+            &self.disk_cache_key,
+            file_path,
+            thumbnail_bytes,
+            width,
+            height,
+            duration_ms,
+            progress_listener,
+        )
+        .await
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CloudBackupMessageSource {
+    pub id: String,
+    pub peer_id: String,
+    pub msg_type: String,
+    pub plaintext: String,
+    pub created_at: String,
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl SoulLinkEngine {
+    pub fn get_local_messages_for_cloud_backup(
+        &self,
+    ) -> Result<Vec<CloudBackupMessageSource>, AppError> {
+        let conn = self
+            .local_cache
+            .conn
+            .lock()
+            .map_err(|_| AppError::Storage {
+                reason: "SQLite mutex poisoned".to_string(),
+            })?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, peer_id, msg_type, plaintext, created_at \
+                 FROM messages \
+                 WHERE plaintext IS NOT NULL AND plaintext != '' \
+                 ORDER BY created_at ASC \
+                 LIMIT 2000",
+            )
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to prepare local backup query: {err}"),
+            })?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(CloudBackupMessageSource {
+                    id: row.get(0)?,
+                    peer_id: row.get(1)?,
+                    msg_type: row.get(2)?,
+                    plaintext: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            })
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to read local messages for backup: {err}"),
+            })?;
+
+        let mut out = Vec::new();
+        for item in rows.flatten() {
+            out.push(item);
+        }
+        Ok(out)
+    }
+
+    pub async fn fetch_cloud_status(&self) -> Result<CloudStatusRecord, AppError> {
+        let resp: CloudStatusResponse = self
+            .authenticated_request::<(), CloudStatusResponse>(
+                reqwest::Method::GET,
+                "/api/v1/cloud/status",
+                None,
+            )
+            .await?;
+        Ok(CloudStatusRecord {
+            enabled: resp.enabled,
+            used_bytes: resp.used_bytes,
+            quota_bytes: resp.quota_bytes,
+            has_chat_key: resp.has_chat_key,
+            active_device_id: resp.active_device_id,
+        })
+    }
+
+    pub async fn update_cloud_settings(
+        &self,
+        cloud_backup_enabled: Option<bool>,
+        chat_key_salt: Option<String>,
+        chat_key_verifier: Option<String>,
+        active_device_id: Option<String>,
+    ) -> Result<CloudStatusRecord, AppError> {
+        let payload = UpdateCloudSettingsRequest {
+            cloud_backup_enabled,
+            chat_key_salt,
+            chat_key_verifier,
+            active_device_id,
+        };
+        let resp: CloudStatusResponse = self
+            .authenticated_request(
+                reqwest::Method::POST,
+                "/api/v1/cloud/settings",
+                Some(&payload),
+            )
+            .await?;
+        Ok(CloudStatusRecord {
+            enabled: resp.enabled,
+            used_bytes: resp.used_bytes,
+            quota_bytes: resp.quota_bytes,
+            has_chat_key: resp.has_chat_key,
+            active_device_id: resp.active_device_id,
+        })
+    }
+
+    pub async fn sync_cloud_backup_batch(
+        &self,
+        items: Vec<CloudBackupSyncItemInput>,
+    ) -> Result<CloudBackupSyncRecord, AppError> {
+        let mapped: Vec<CloudBackupSyncItem> = items
+            .into_iter()
+            .map(|item| CloudBackupSyncItem {
+                message_id: item
+                    .message_id
+                    .as_deref()
+                    .and_then(|s| Uuid::parse_str(s).ok()),
+                peer_id: item
+                    .peer_id
+                    .as_deref()
+                    .and_then(|s| Uuid::parse_str(s).ok()),
+                msg_type: item.msg_type,
+                encrypted_payload: item.encrypted_payload,
+                nonce: item.nonce,
+                created_at: item.created_at.as_deref().and_then(|s| {
+                    chrono::DateTime::parse_from_rfc3339(s)
+                        .ok()
+                        .map(|dt| dt.with_timezone(&Utc))
+                }),
+            })
+            .collect();
+        let payload = CloudBackupSyncRequest { items: mapped };
+        let resp: CloudBackupSyncResponse = self
+            .authenticated_request(
+                reqwest::Method::POST,
+                "/api/v1/cloud/backup/sync",
+                Some(&payload),
+            )
+            .await?;
+        Ok(CloudBackupSyncRecord {
+            synced_count: resp.synced_count as u64,
+            used_bytes: resp.used_bytes,
+            quota_bytes: resp.quota_bytes,
+        })
+    }
+
+    pub async fn export_chat_backup(
+        &self,
+        before: Option<String>,
+        limit: Option<i64>,
+    ) -> Result<ChatBackupExportRecord, AppError> {
+        let mut path = "/api/v1/chat/backup/export".to_string();
+        let mut params = Vec::new();
+        if let Some(b) = before.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(format!("before={b}"));
+        }
+        if let Some(l) = limit {
+            params.push(format!("limit={l}"));
+        }
+        if !params.is_empty() {
+            path.push('?');
+            path.push_str(&params.join("&"));
+        }
+        let resp: ChatBackupExportResponse = self
+            .authenticated_request::<(), ChatBackupExportResponse>(
+                reqwest::Method::GET,
+                &path,
+                None,
+            )
+            .await?;
+        Ok(ChatBackupExportRecord {
+            items: resp
+                .items
+                .into_iter()
+                .map(|i| ChatBackupExportItemRecord {
+                    id: i.id.to_string(),
+                    sender_id: i.sender_id.to_string(),
+                    receiver_id: i.receiver_id.to_string(),
+                    msg_type: i.msg_type,
+                    encrypted_payload: i.encrypted_payload,
+                    ciphertext: i.ciphertext,
+                    nonce: i.nonce,
+                    payload_size_bytes: i.payload_size_bytes,
+                    created_at: i.created_at.to_rfc3339(),
+                })
+                .collect(),
+            next_before: resp.next_before.map(|ts| ts.to_rfc3339()),
+            has_more: resp.has_more,
+        })
+    }
+
+    pub async fn ack_messages_delivered(
+        &self,
+        message_ids: Vec<String>,
+    ) -> Result<AckDeliveredRecord, AppError> {
+        let parsed: Vec<Uuid> = message_ids
+            .into_iter()
+            .filter_map(|s| Uuid::parse_str(s.trim()).ok())
+            .collect();
+        let payload = AckDeliveredRequest {
+            message_ids: parsed,
+        };
+        let resp: AckDeliveredResponse = self
+            .authenticated_request(
+                reqwest::Method::POST,
+                "/api/v1/chat/ack-delivered",
+                Some(&payload),
+            )
+            .await?;
+        Ok(AckDeliveredRecord {
+            acknowledged_count: resp.acknowledged_count,
+            deleted_from_server_count: resp.deleted_from_server_count,
+        })
+    }
+
+    pub async fn reactivate_account(&self) -> Result<ReactivateAccountRecord, AppError> {
+        let empty = serde_json::json!({});
+        let resp: ReactivateAccountResponse = self
+            .authenticated_request(
+                reqwest::Method::POST,
+                "/api/v1/users/me/reactivate",
+                Some(&empty),
+            )
+            .await?;
+        Ok(ReactivateAccountRecord {
+            reactivated: resp.reactivated,
+            account_status: resp.account_status,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared_types::VideoChunkUploadResponse;
+
+    #[test]
+    fn http_date_parsing_supports_gmt_and_offset() {
+        use crate::network::client::CoreHttpContext;
+        let gmt_ts = CoreHttpContext::parse_http_date_unix_secs("Sat, 21 Nov 2026 02:23:16 GMT");
+        assert!(gmt_ts.is_some());
+        let offset_ts =
+            CoreHttpContext::parse_http_date_unix_secs("Sat, 21 Nov 2026 02:23:16 +0000");
+        assert_eq!(gmt_ts, offset_ts);
+        assert_eq!(
+            CoreHttpContext::parse_http_date_unix_secs("not-a-date"),
+            None
+        );
+    }
+
+    #[test]
+    fn clock_offset_shifts_signed_timestamp() {
+        let temp_dir = std::env::temp_dir().join(format!("sl_core_test_{}", Uuid::new_v4()));
+        let engine = SoulLinkEngine::new(
+            temp_dir.to_string_lossy().to_string(),
+            "https://api.duanlqd.tech".to_string(),
+        )
+        .expect("engine init");
+
+        engine
+            .server_time_offset_secs
+            .store(3600, Ordering::Relaxed);
+        let signed = engine
+            .sign_zero_trust_bytes("POST", "/api/v1/media/video", b"abc")
+            .expect("sign");
+        let parsed_ts: i64 = signed.timestamp.parse().expect("numeric ts");
+        let local_now = Utc::now().timestamp();
+        assert!((parsed_ts - (local_now + 3600)).abs() <= 2);
+
+        let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn parse_api_json_response_handles_http_errors_without_eof_json_error() {
+        let url = "https://api.example.com/api/v1/media/video/chunk/123/0";
+
+        let err_empty = parse_api_json_response::<VideoChunkUploadResponse>(
+            reqwest::StatusCode::METHOD_NOT_ALLOWED,
+            "",
+            url,
+        )
+        .expect_err("405 empty body must return error");
+        let err_empty_msg = err_empty.to_string();
+        assert!(err_empty_msg.contains("405"), "got: {err_empty_msg}");
+        assert!(err_empty_msg.contains(url), "got: {err_empty_msg}");
+        assert!(
+            !err_empty_msg.contains("EOF while parsing"),
+            "unexpected EOF JSON error: {err_empty_msg}"
+        );
+
+        let err_text = parse_api_json_response::<VideoChunkUploadResponse>(
+            reqwest::StatusCode::METHOD_NOT_ALLOWED,
+            "Method Not Allowed",
+            url,
+        )
+        .expect_err("405 text body must return error");
+        let err_text_msg = err_text.to_string();
+        assert!(err_text_msg.contains("405"), "got: {err_text_msg}");
+        assert!(
+            err_text_msg.contains("Method Not Allowed"),
+            "got: {err_text_msg}"
+        );
+
+        let ok_401_json = parse_api_json_response::<VideoChunkUploadResponse>(
+            reqwest::StatusCode::UNAUTHORIZED,
+            r#"{"success":false,"data":null,"error_code":"ERR_TOKEN_EXPIRED","message":"Expired"}"#,
+            url,
+        )
+        .expect("structured 401 ApiResponse should still parse for token refresh");
+        assert_eq!(ok_401_json.error_code.as_deref(), Some("ERR_TOKEN_EXPIRED"));
+
+        let err_200_empty = parse_api_json_response::<VideoChunkUploadResponse>(
+            reqwest::StatusCode::OK,
+            "   ",
+            url,
+        )
+        .expect_err("200 empty body must return clear error");
+        assert!(!err_200_empty.to_string().contains("EOF while parsing"));
+    }
+}

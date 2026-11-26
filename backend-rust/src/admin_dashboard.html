@@ -1,0 +1,1151 @@
+<!DOCTYPE html>
+<html lang="vi" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DoffZuck Admin · Security &amp; Moderation Console</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            slatebg: '#0b0e14',
+            panel: '#131823',
+            panel2: '#1a2130',
+            borderdark: '#252f42',
+          }
+        }
+      }
+    };
+  </script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    [x-cloak] { display: none !important; }
+    body {
+      background: radial-gradient(circle at top right, #161d2e 0%, #0b0e14 55%);
+      color: #e8edf5;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #0b0e14; }
+    ::-webkit-scrollbar-thumb { background: #252f42; border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #3b4a68; }
+  </style>
+</head>
+<body class="min-h-screen antialiased" x-data="adminApp()" x-init="init()">
+
+  <!-- ==================== LOGIN GATE ==================== -->
+  <section x-show="!authenticated" x-cloak class="min-h-screen flex items-center justify-center p-4">
+    <div class="w-full max-w-md bg-panel border border-borderdark rounded-2xl p-7 shadow-2xl">
+      <div class="flex items-center gap-3 mb-2">
+        <span class="w-3 h-3 rounded-full bg-indigo-500 shadow-[0_0_14px_#6366f1]"></span>
+        <h1 class="text-xl font-bold tracking-tight text-white">DoffZuck Admin Console</h1>
+      </div>
+      <p class="text-sm text-slate-400 mb-6">
+        Kiểm duyệt vi phạm phân cấp, khóa CCCD 3–6 tháng, khóa cứng thiết bị &amp; giám sát hệ thống (Bảo toàn E2EE).
+      </p>
+
+      <div x-show="loginError" x-text="loginError"
+           class="mb-4 rounded-xl bg-red-500/15 border border-red-500/35 px-4 py-2.5 text-sm text-red-300"></div>
+
+      <form @submit.prevent="login()">
+        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+          ADMIN_MASTER_KEY
+        </label>
+        <div class="flex gap-2 mb-4">
+          <input :type="showKey ? 'text' : 'password'" x-model="adminKeyInput" required
+                 placeholder="Nhập khóa quản trị từ .env"
+                 class="flex-1 rounded-xl bg-panel2 border border-borderdark px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500" />
+          <button type="button" @click="showKey = !showKey"
+                  class="rounded-xl bg-panel2 border border-borderdark px-3.5 py-2.5 text-xs font-semibold text-slate-300 hover:border-indigo-500 transition">
+            <span x-text="showKey ? 'Ẩn' : 'Hiện'"></span>
+          </button>
+        </div>
+        <button type="submit" :disabled="loggingIn"
+                class="w-full rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 py-2.5 text-sm font-semibold text-white transition flex items-center justify-center gap-2">
+          <i data-lucide="shield-check" class="w-4 h-4"></i>
+          <span x-text="loggingIn ? 'Đang xác thực...' : 'Đăng nhập Dashboard'"></span>
+        </button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ==================== MAIN DASHBOARD ==================== -->
+  <main x-show="authenticated" x-cloak class="max-w-[1460px] mx-auto px-4 py-5 pb-16">
+    <!-- Topbar -->
+    <header class="flex flex-wrap items-center justify-between gap-4 bg-panel border border-borderdark rounded-2xl px-5 py-4 mb-4">
+      <div>
+        <div class="flex items-center gap-2.5">
+          <span class="w-2.5 h-2.5 rounded-full bg-indigo-500 shadow-[0_0_12px_#6366f1]"></span>
+          <h1 class="text-lg font-bold text-white">DoffZuck Security &amp; Moderation Console</h1>
+        </div>
+        <p class="text-xs text-slate-400 mt-0.5" x-text="lastUpdatedLabel"></p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2.5">
+        <label class="inline-flex items-center gap-2 rounded-xl bg-panel2 border border-borderdark px-3 py-2 text-xs font-medium text-slate-300 cursor-pointer select-none">
+          <input type="checkbox" x-model="autoRefresh" @change="toggleAutoRefresh()" class="accent-indigo-500 rounded" />
+          <span>Tự làm mới (10s)</span>
+        </label>
+        <button @click="refreshAll()" class="inline-flex items-center gap-1.5 rounded-xl bg-panel2 border border-borderdark hover:border-indigo-500 px-3.5 py-2 text-xs font-semibold text-slate-200 transition">
+          <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+          <span>Làm mới ngay</span>
+        </button>
+        <button @click="logout()" class="inline-flex items-center gap-1.5 rounded-xl bg-red-500/15 border border-red-500/35 hover:bg-red-500/25 px-3.5 py-2 text-xs font-semibold text-red-300 transition">
+          <i data-lucide="log-out" class="w-3.5 h-3.5"></i>
+          <span>Đăng xuất</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Maintenance & Feedback Banners -->
+    <div x-show="systemStatus && systemStatus.maintenance_mode"
+         class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-amber-500/15 border border-amber-500/40 px-4 py-3 text-sm text-amber-200">
+      <span><strong>CHẾ ĐỘ BẢO TRÌ ĐANG BẬT:</strong> Toàn bộ API người dùng đang trả về 503 Service Unavailable.</span>
+      <button @click="requestToggleMaintenance(false)" class="rounded-lg bg-amber-500/25 border border-amber-400/40 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/35">
+        Tắt bảo trì
+      </button>
+    </div>
+    <div x-show="dashboardError" x-text="dashboardError"
+         class="mb-4 rounded-xl bg-red-500/15 border border-red-500/35 px-4 py-3 text-sm text-red-300"></div>
+    <div x-show="dashboardSuccess" x-text="dashboardSuccess"
+         class="mb-4 rounded-xl bg-emerald-500/15 border border-emerald-500/35 px-4 py-3 text-sm text-emerald-300"></div>
+
+    <!-- Navigation Tabs -->
+    <nav class="flex flex-wrap gap-2 bg-panel border border-borderdark rounded-2xl p-2 mb-5">
+      <template x-for="tab in tabs" :key="tab.id">
+        <button @click="activeTab = tab.id"
+                :class="activeTab === tab.id ? 'bg-indigo-500/20 text-indigo-200 border-indigo-500/50' : 'text-slate-400 border-transparent hover:bg-panel2 hover:text-slate-200'"
+                class="inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition">
+          <span x-text="tab.label"></span>
+          <span class="rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-bold" x-text="tabBadge(tab.id)"></span>
+        </button>
+      </template>
+    </nav>
+
+    <!-- ==================== TAB 1: DUYỆT BÁO CÁO & XỬ PHẠT ==================== -->
+    <section x-show="activeTab === 'reports'" x-cloak class="space-y-5">
+      <!-- Quick Stats -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div class="bg-panel border border-borderdark rounded-2xl p-4">
+          <div class="text-xs font-semibold text-slate-400">Tổng báo cáo chờ duyệt</div>
+          <div class="text-2xl font-bold text-white mt-1" x-text="pendingReportsCount()"></div>
+          <div class="text-xs text-slate-500 mt-0.5">Đơn trạng thái pending</div>
+        </div>
+        <div class="bg-panel border border-red-500/30 rounded-2xl p-4">
+          <div class="text-xs font-semibold text-red-300">Số ca nghiêm trọng (18+++ / Thù địch)</div>
+          <div class="text-2xl font-bold text-red-400 mt-1" x-text="criticalPendingReportsCount()"></div>
+          <div class="text-xs text-slate-500 mt-0.5">Mức critical_media chờ xử lý</div>
+        </div>
+        <div class="bg-panel border border-amber-500/30 rounded-2xl p-4">
+          <div class="text-xs font-semibold text-amber-300">Tài khoản đang bị gắn cờ (is_flagged)</div>
+          <div class="text-2xl font-bold text-amber-400 mt-1" x-text="flaggedAccountsCount()"></div>
+          <div class="text-xs text-slate-500 mt-0.5">Ưu tiên kiểm duyệt khẩn cấp</div>
+        </div>
+      </div>
+
+      <!-- Reports Panel -->
+      <div class="bg-panel border border-borderdark rounded-2xl overflow-hidden">
+        <div class="p-4 border-b border-borderdark flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-base font-bold text-white">Danh sách Báo cáo Vi phạm (<span x-text="filteredReports().length"></span>)</h2>
+            <p class="text-xs text-slate-400">Ưu tiên đơn có cờ khẩn cấp (is_flagged) và vi phạm media 18+++ / thù địch</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <template x-for="f in reportFilters" :key="f.id">
+              <button @click="reportFilter = f.id"
+                      :class="reportFilter === f.id ? 'bg-indigo-600 text-white border-indigo-500' : 'bg-panel2 text-slate-300 border-borderdark hover:border-indigo-500/60'"
+                      class="rounded-xl border px-3 py-1.5 text-xs font-semibold transition"
+                      x-text="f.label"></button>
+            </template>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-sm min-w-[960px]">
+            <thead class="bg-panel2/80 text-[11px] uppercase tracking-wider text-slate-400 border-b border-borderdark">
+              <tr>
+                <th class="px-4 py-3">Đối tượng bị báo cáo</th>
+                <th class="px-4 py-3">Huy hiệu Hồ sơ Rủi ro</th>
+                <th class="px-4 py-3">Mức độ &amp; Lý do</th>
+                <th class="px-4 py-3">Bằng chứng</th>
+                <th class="px-4 py-3">Trạng thái</th>
+                <th class="px-4 py-3">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-borderdark/60">
+              <template x-if="filteredReports().length === 0">
+                <tr><td colspan="6" class="px-4 py-8 text-center text-slate-500">Không có đơn báo cáo nào khớp bộ lọc.</td></tr>
+              </template>
+              <template x-for="rep in filteredReports()" :key="rep.id">
+                <tr class="hover:bg-white/[0.02]">
+                  <td class="px-4 py-3">
+                    <div class="flex items-center gap-2">
+                      <span class="font-semibold text-white" x-text="'@' + rep.reported_username"></span>
+                      <span x-show="rep.reported_is_flagged"
+                            class="inline-flex items-center rounded-full bg-red-500/20 border border-red-500/40 px-2 py-0.5 text-[11px] font-bold text-red-300">
+                        FLAGGED
+                      </span>
+                    </div>
+                    <div class="text-xs text-slate-400 mt-0.5" x-text="'Người báo cáo: @' + rep.reporter_username + ' · ' + rep.target_type"></div>
+                    <div class="text-[11px] font-mono text-slate-500" x-text="formatTime(rep.created_at)"></div>
+                  </td>
+                  <td class="px-4 py-3">
+                    <template x-if="!rep.risk_profile.is_cccd_verified">
+                      <span class="inline-flex items-center rounded-full bg-red-500/15 border border-red-500/40 px-2.5 py-1 text-xs font-bold text-red-300">
+                        Chưa xác thực CCCD (Nguy cơ cao)
+                      </span>
+                    </template>
+                    <template x-if="rep.risk_profile.is_cccd_verified && rep.risk_profile.device_count_30d >= 2">
+                      <span class="inline-flex items-center rounded-full bg-amber-500/15 border border-amber-500/40 px-2.5 py-1 text-xs font-bold text-amber-300">
+                        Đã CCCD • Dùng nhiều máy (Nghi hack - Gợi ý khóa CCCD 3 tháng)
+                      </span>
+                    </template>
+                    <template x-if="rep.risk_profile.is_cccd_verified && rep.risk_profile.device_count_30d <= 1">
+                      <span class="inline-flex items-center rounded-full bg-orange-500/15 border border-orange-500/40 px-2.5 py-1 text-xs font-bold text-orange-300">
+                        Đã CCCD • Dùng 1 máy duy nhất (Chính chủ - Gợi ý khóa CCCD 6 tháng)
+                      </span>
+                    </template>
+                    <div class="text-[11px] font-mono text-slate-500 mt-1"
+                         x-text="'Máy 30d: ' + rep.risk_profile.device_count_30d + (rep.risk_profile.latest_device_fingerprint ? ' · FP: ' + rep.risk_profile.latest_device_fingerprint.slice(0, 12) + '...' : '')"></div>
+                  </td>
+                  <td class="px-4 py-3 max-w-xs">
+                    <span :class="rep.severity_level === 'critical_media' ? 'bg-red-500/20 text-red-300 border-red-500/40' : 'bg-amber-500/15 text-amber-300 border-amber-500/35'"
+                          class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-bold mb-1"
+                          x-text="rep.severity_level"></span>
+                    <div class="text-xs text-slate-200 break-words" x-text="rep.reason"></div>
+                  </td>
+                  <td class="px-4 py-3">
+                    <span class="text-xs font-semibold text-slate-300"
+                          x-text="(rep.evidence_urls ? rep.evidence_urls.length : 0) + ' tệp đính kèm'"></span>
+                  </td>
+                  <td class="px-4 py-3">
+                    <span :class="reportStatusBadge(rep.status)"
+                          class="inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-bold"
+                          x-text="rep.status"></span>
+                  </td>
+                  <td class="px-4 py-3">
+                    <button @click="openReportModal(rep)"
+                            class="rounded-xl bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white transition">
+                      Soi bằng chứng &amp; Xử lý
+                    </button>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: THIẾT BỊ BỊ KHÓA CỨNG ==================== -->
+    <section x-show="activeTab === 'banned_devices'" x-cloak>
+      <div class="bg-panel border border-borderdark rounded-2xl overflow-hidden">
+        <div class="p-4 border-b border-borderdark">
+          <h2 class="text-base font-bold text-white">Thiết bị bị khóa cứng vĩnh viễn (<span x-text="bannedDevices.length"></span>)</h2>
+          <p class="text-xs text-slate-400">Danh sách trong bảng banned_devices &amp; Redis Set banned_devices</p>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-sm min-w-[820px]">
+            <thead class="bg-panel2/80 text-[11px] uppercase tracking-wider text-slate-400 border-b border-borderdark">
+              <tr>
+                <th class="px-4 py-3">Device Fingerprint</th>
+                <th class="px-4 py-3">Tài khoản liên quan</th>
+                <th class="px-4 py-3">Lý do khóa</th>
+                <th class="px-4 py-3">Thời gian ban</th>
+                <th class="px-4 py-3">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-borderdark/60">
+              <template x-if="bannedDevices.length === 0">
+                <tr><td colspan="5" class="px-4 py-8 text-center text-slate-500">Chưa có thiết bị nào bị khóa cứng.</td></tr>
+              </template>
+              <template x-for="item in bannedDevices" :key="item.id">
+                <tr class="hover:bg-white/[0.02]">
+                  <td class="px-4 py-3 font-mono text-xs text-red-300" x-text="item.device_fingerprint"></td>
+                  <td class="px-4 py-3 font-mono text-xs text-slate-400" x-text="item.associated_user_id || '-'"></td>
+                  <td class="px-4 py-3 text-xs text-slate-200 max-w-sm break-words" x-text="item.reason"></td>
+                  <td class="px-4 py-3 text-xs text-slate-400" x-text="formatTime(item.banned_at)"></td>
+                  <td class="px-4 py-3">
+                    <button @click="unbanPermanentDevice(item.device_fingerprint)"
+                            class="rounded-xl bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition">
+                      Gỡ khóa thiết bị
+                    </button>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: CCCD BỊ HẠN CHẾ ==================== -->
+    <section x-show="activeTab === 'cccd_blacklist'" x-cloak>
+      <div class="bg-panel border border-borderdark rounded-2xl overflow-hidden">
+        <div class="p-4 border-b border-borderdark">
+          <h2 class="text-base font-bold text-white">Danh sách CCCD bị hạn chế xác thực (<span x-text="cccdBlacklist.length"></span>)</h2>
+          <p class="text-xs text-slate-400">Khóa định danh có thời hạn 3 tháng (nghi hack) hoặc 6 tháng (chính chủ vi phạm)</p>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-sm min-w-[820px]">
+            <thead class="bg-panel2/80 text-[11px] uppercase tracking-wider text-slate-400 border-b border-borderdark">
+              <tr>
+                <th class="px-4 py-3">CCCD Identity Hash (SHA-256)</th>
+                <th class="px-4 py-3">Thời hạn</th>
+                <th class="px-4 py-3">Ngày hết hạn</th>
+                <th class="px-4 py-3">Lý do</th>
+                <th class="px-4 py-3">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-borderdark/60">
+              <template x-if="cccdBlacklist.length === 0">
+                <tr><td colspan="5" class="px-4 py-8 text-center text-slate-500">Chưa có CCCD nào trong danh sách hạn chế.</td></tr>
+              </template>
+              <template x-for="item in cccdBlacklist" :key="item.cccd_identity_hash">
+                <tr class="hover:bg-white/[0.02]">
+                  <td class="px-4 py-3 font-mono text-xs text-amber-300" x-text="item.cccd_identity_hash"></td>
+                  <td class="px-4 py-3">
+                    <span class="inline-flex items-center rounded-full bg-amber-500/15 border border-amber-500/35 px-2.5 py-0.5 text-xs font-bold text-amber-300"
+                          x-text="item.ban_duration_months + ' tháng'"></span>
+                  </td>
+                  <td class="px-4 py-3 text-xs text-slate-300" x-text="formatTime(item.banned_until)"></td>
+                  <td class="px-4 py-3 text-xs text-slate-300 max-w-sm break-words" x-text="item.reason"></td>
+                  <td class="px-4 py-3">
+                    <button @click="removeCccdBlacklist(item.cccd_identity_hash)"
+                            class="rounded-xl bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition">
+                      Gỡ hạn chế sớm
+                    </button>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: TỔNG QUAN & THIẾT BỊ (CŨ) ==================== -->
+    <section x-show="activeTab === 'devices'" x-cloak class="space-y-5">
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div class="bg-panel border border-borderdark rounded-2xl p-4">
+          <div class="text-xs font-semibold text-slate-400">Tổng người dùng</div>
+          <div class="text-2xl font-bold text-white mt-1" x-text="overview.total_users ?? 0"></div>
+        </div>
+        <div class="bg-panel border border-borderdark rounded-2xl p-4">
+          <div class="text-xs font-semibold text-slate-400">Thiết bị 24h</div>
+          <div class="text-2xl font-bold text-emerald-400 mt-1" x-text="overview.active_devices_24h ?? 0"></div>
+          <div class="text-[11px] text-slate-500" x-text="'Tổng: ' + (overview.total_devices ?? 0)"></div>
+        </div>
+        <div class="bg-panel border border-borderdark rounded-2xl p-4">
+          <div class="text-xs font-semibold text-slate-400">Nghi giả lập</div>
+          <div class="text-2xl font-bold text-red-400 mt-1" x-text="overview.emulator_devices ?? 0"></div>
+          <div class="text-[11px] text-slate-500" x-text="'Đã khóa: ' + (overview.banned_devices ?? 0)"></div>
+        </div>
+        <div class="bg-panel border border-borderdark rounded-2xl p-4">
+          <div class="text-xs font-semibold text-slate-400">Bài viết / Story</div>
+          <div class="text-2xl font-bold text-sky-400 mt-1" x-text="overview.total_posts_and_stories ?? 0"></div>
+        </div>
+        <div class="bg-panel border border-borderdark rounded-2xl p-4">
+          <div class="text-xs font-semibold text-slate-400">Cặp đôi</div>
+          <div class="text-2xl font-bold text-white mt-1" x-text="overview.active_couples ?? 0"></div>
+        </div>
+        <div class="bg-panel border border-borderdark rounded-2xl p-4">
+          <div class="text-xs font-semibold text-slate-400">Tin nhắn E2EE</div>
+          <div class="text-2xl font-bold text-white mt-1" x-text="overview.total_e2ee_messages ?? 0"></div>
+        </div>
+      </div>
+
+      <div class="bg-panel border border-borderdark rounded-2xl overflow-hidden">
+        <div class="p-4 border-b border-borderdark flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-base font-bold text-white">Thiết bị &amp; Phát hiện giả lập (<span x-text="filteredDevices().length"></span>)</h2>
+            <p class="text-xs text-slate-400">Đặt Alias, xem điểm giả lập &amp; khóa/mở khóa thiết bị</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <input type="text" x-model="deviceSearch" placeholder="Tìm alias, user, model, device_id, IP..."
+                   class="rounded-xl bg-panel2 border border-borderdark px-3 py-1.5 text-xs text-white w-56" />
+            <select x-model="deviceFilter" class="rounded-xl bg-panel2 border border-borderdark px-3 py-1.5 text-xs text-white">
+              <option value="ALL">Tất cả thiết bị</option>
+              <option value="EMULATOR">Chỉ giả lập</option>
+              <option value="REAL">Chỉ máy thật</option>
+              <option value="BANNED">Đang bị khóa</option>
+            </select>
+          </div>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-sm min-w-[900px]">
+            <thead class="bg-panel2/80 text-[11px] uppercase tracking-wider text-slate-400 border-b border-borderdark">
+              <tr>
+                <th class="px-4 py-3">Alias / Tài khoản / Device ID</th>
+                <th class="px-4 py-3">Phần cứng</th>
+                <th class="px-4 py-3">OS / CPU</th>
+                <th class="px-4 py-3">Phân loại</th>
+                <th class="px-4 py-3">IP Cloudflare</th>
+                <th class="px-4 py-3">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-borderdark/60">
+              <template x-for="dev in filteredDevices()" :key="dev.device_id">
+                <tr class="hover:bg-white/[0.02]">
+                  <td class="px-4 py-3">
+                    <span x-show="dev.alias" class="inline-flex rounded-full bg-sky-500/15 border border-sky-500/35 px-2 py-0.5 text-[11px] font-bold text-sky-300 mb-1" x-text="dev.alias"></span>
+                    <div class="text-xs font-semibold text-white" x-text="dev.username ? '@' + dev.username : 'Chưa đăng nhập'"></div>
+                    <div class="text-[11px] font-mono text-slate-500" x-text="dev.device_id"></div>
+                  </td>
+                  <td class="px-4 py-3">
+                    <div class="text-xs font-semibold text-slate-200" x-text="(dev.manufacturer || '') + ' ' + (dev.model || '')"></div>
+                    <div class="text-[11px] text-slate-400" x-text="'RAM: ' + (dev.total_ram_mb || 0) + ' MB'"></div>
+                  </td>
+                  <td class="px-4 py-3 text-xs text-slate-300">
+                    <div x-text="'Android ' + (dev.os_version || '?') + ' (API ' + (dev.sdk_int || 0) + ')'"></div>
+                    <div class="text-[11px] text-slate-500" x-text="dev.cpu_abi || '-'"></div>
+                  </td>
+                  <td class="px-4 py-3">
+                    <button @click="openEmulatorModal(dev)"
+                            :class="dev.is_emulator ? 'bg-red-500/15 text-red-300 border-red-500/35' : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'"
+                            class="rounded-full border px-2.5 py-0.5 text-xs font-bold"
+                            x-text="(dev.is_emulator ? 'Giả lập ' : 'Máy thật ') + (dev.emulator_score || 0) + '%'"></button>
+                  </td>
+                  <td class="px-4 py-3 font-mono text-xs text-slate-300" x-text="dev.last_ip || '-'"></td>
+                  <td class="px-4 py-3">
+                    <div class="flex flex-wrap gap-1.5">
+                      <button @click="openAliasModal(dev)" class="rounded-lg bg-panel2 border border-borderdark px-2.5 py-1 text-xs text-slate-200 hover:border-indigo-500">Đặt tên</button>
+                      <button @click="toggleLegacyDeviceBan(dev)"
+                              :class="dev.is_banned ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' : 'bg-red-500/15 text-red-300 border-red-500/35'"
+                              class="rounded-lg border px-2.5 py-1 text-xs font-semibold"
+                              x-text="dev.is_banned ? 'Mở khóa' : 'Khóa'"></button>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Audit Logs -->
+      <div class="bg-panel border border-borderdark rounded-2xl overflow-hidden">
+        <div class="p-4 border-b border-borderdark flex flex-wrap items-center justify-between gap-3">
+          <h2 class="text-base font-bold text-white">Nhật ký hoạt động hệ thống (Audit Logs)</h2>
+          <select x-model="auditFilter" class="rounded-xl bg-panel2 border border-borderdark px-3 py-1.5 text-xs text-white">
+            <option value="ALL">Tất cả hành động</option>
+            <option value="LOGIN">LOGIN</option>
+            <option value="VERIFY_CCCD">VERIFY_CCCD</option>
+            <option value="EMULATOR_DETECTED">EMULATOR_DETECTED</option>
+            <option value="ADMIN_BAN_DEVICE">ADMIN_BAN_DEVICE</option>
+            <option value="ADMIN_BAN_USER">ADMIN_BAN_USER</option>
+            <option value="ADMIN_REVOKE_USER_SESSIONS">ADMIN_REVOKE_USER_SESSIONS</option>
+          </select>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs min-w-[820px]">
+            <thead class="bg-panel2/80 text-[11px] uppercase tracking-wider text-slate-400 border-b border-borderdark">
+              <tr>
+                <th class="px-4 py-2.5">Thời gian</th>
+                <th class="px-4 py-2.5">Hành động</th>
+                <th class="px-4 py-2.5">Người dùng</th>
+                <th class="px-4 py-2.5">Device ID</th>
+                <th class="px-4 py-2.5">IP</th>
+                <th class="px-4 py-2.5">Metadata</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-borderdark/60">
+              <template x-for="item in filteredAudits()" :key="item.id">
+                <tr>
+                  <td class="px-4 py-2.5 text-slate-400" x-text="formatTime(item.created_at)"></td>
+                  <td class="px-4 py-2.5 font-bold text-indigo-300" x-text="item.action"></td>
+                  <td class="px-4 py-2.5 text-slate-200" x-text="item.username ? '@' + item.username : (item.user_id || '-')"></td>
+                  <td class="px-4 py-2.5 font-mono text-slate-400" x-text="item.device_id || '-'"></td>
+                  <td class="px-4 py-2.5 font-mono text-slate-300" x-text="item.ip_address || '-'"></td>
+                  <td class="px-4 py-2.5 font-mono text-slate-500 max-w-xs break-all" x-text="JSON.stringify(item.metadata_json || {})"></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 5: NGƯỜI DÙNG & CCCD (CŨ) ==================== -->
+    <section x-show="activeTab === 'users'" x-cloak class="space-y-5">
+      <div class="bg-panel border border-borderdark rounded-2xl overflow-hidden">
+        <div class="p-4 border-b border-borderdark flex flex-wrap items-center justify-between gap-3">
+          <h2 class="text-base font-bold text-white">Quản lý Người dùng &amp; CCCD (<span x-text="filteredUsers().length"></span>)</h2>
+          <div class="flex flex-wrap gap-2">
+            <input type="text" x-model="userSearch" placeholder="Tìm username, tên, UUID, CCCD hash, IP..."
+                   class="rounded-xl bg-panel2 border border-borderdark px-3 py-1.5 text-xs text-white w-56" />
+            <select x-model="userFilter" class="rounded-xl bg-panel2 border border-borderdark px-3 py-1.5 text-xs text-white">
+              <option value="ALL">Tất cả</option>
+              <option value="VERIFIED">Người dùng thực (CCCD)</option>
+              <option value="UNVERIFIED">Chưa xác thực CCCD</option>
+              <option value="DUPLICATE_CCCD">Trùng hash CCCD</option>
+              <option value="BANNED">Đang bị khóa</option>
+            </select>
+          </div>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-sm min-w-[860px]">
+            <thead class="bg-panel2/80 text-[11px] uppercase tracking-wider text-slate-400 border-b border-borderdark">
+              <tr>
+                <th class="px-4 py-3">Tài khoản</th>
+                <th class="px-4 py-3">CCCD</th>
+                <th class="px-4 py-3">Thiết bị / Phiên</th>
+                <th class="px-4 py-3">IP gần nhất</th>
+                <th class="px-4 py-3">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-borderdark/60">
+              <template x-for="u in filteredUsers()" :key="u.id">
+                <tr class="hover:bg-white/[0.02]">
+                  <td class="px-4 py-3">
+                    <div class="font-semibold text-white" x-text="'@' + u.username + ' (' + u.display_name + ')'"></div>
+                    <div class="text-[11px] font-mono text-slate-500" x-text="u.id"></div>
+                  </td>
+                  <td class="px-4 py-3">
+                    <span :class="u.is_verified_real_user ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' : 'bg-slate-500/15 text-slate-400 border-slate-600'"
+                          class="rounded-full border px-2 py-0.5 text-[11px] font-bold"
+                          x-text="u.is_verified_real_user ? 'Người dùng thực' : 'Chưa xác thực'"></span>
+                  </td>
+                  <td class="px-4 py-3 text-xs text-slate-300" x-text="(u.device_count || 0) + ' máy · ' + (u.active_sessions || 0) + ' phiên'"></td>
+                  <td class="px-4 py-3 font-mono text-xs text-slate-300" x-text="u.last_ip || '-'"></td>
+                  <td class="px-4 py-3">
+                    <div class="flex flex-wrap gap-1.5">
+                      <button @click="toggleUserBan(u)"
+                              :class="u.is_banned ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' : 'bg-red-500/15 text-red-300 border-red-500/35'"
+                              class="rounded-lg border px-2.5 py-1 text-xs font-semibold"
+                              x-text="u.is_banned ? 'Mở khóa TK' : 'Khóa TK'"></button>
+                      <button @click="revokeUserSessions(u)" class="rounded-lg bg-panel2 border border-borderdark px-2.5 py-1 text-xs text-slate-200 hover:border-indigo-500">Thu hồi Redis</button>
+                      <button x-show="u.last_ip && u.last_ip !== 'unknown'" @click="banIp(u.last_ip, 'Chặn IP từ danh sách user')" class="rounded-lg bg-amber-500/15 border border-amber-500/35 px-2.5 py-1 text-xs text-amber-300">Chặn IP</button>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Banned IPs -->
+      <div class="bg-panel border border-borderdark rounded-2xl overflow-hidden">
+        <div class="p-4 border-b border-borderdark flex flex-wrap items-center justify-between gap-3">
+          <h2 class="text-base font-bold text-white">IP Cloudflare bị chặn (<span x-text="bannedIps.length"></span>)</h2>
+          <div class="flex flex-wrap gap-2">
+            <input type="text" x-model="manualBanIp" placeholder="Nhập IP cần chặn" class="rounded-xl bg-panel2 border border-borderdark px-3 py-1.5 text-xs text-white" />
+            <input type="text" x-model="manualBanIpReason" placeholder="Lý do" class="rounded-xl bg-panel2 border border-borderdark px-3 py-1.5 text-xs text-white" />
+            <button @click="banIp(manualBanIp, manualBanIpReason)" class="rounded-xl bg-red-600 hover:bg-red-500 px-3 py-1.5 text-xs font-semibold text-white">Chặn IP</button>
+          </div>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs min-w-[700px]">
+            <thead class="bg-panel2/80 text-[11px] uppercase tracking-wider text-slate-400 border-b border-borderdark">
+              <tr><th class="px-4 py-2.5">IP</th><th class="px-4 py-2.5">Lý do</th><th class="px-4 py-2.5">Thời gian</th><th class="px-4 py-2.5">Thao tác</th></tr>
+            </thead>
+            <tbody class="divide-y divide-borderdark/60">
+              <template x-for="item in bannedIps" :key="item.ip_address">
+                <tr>
+                  <td class="px-4 py-2.5 font-mono text-white" x-text="item.ip_address"></td>
+                  <td class="px-4 py-2.5 text-slate-300" x-text="item.reason || '-'"></td>
+                  <td class="px-4 py-2.5 text-slate-400" x-text="formatTime(item.created_at)"></td>
+                  <td class="px-4 py-2.5"><button @click="unbanIp(item.ip_address)" class="rounded-lg bg-emerald-500/15 border border-emerald-500/35 px-2.5 py-1 text-emerald-300">Gỡ chặn</button></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 6: KIỂM DUYỆT & MEDIA (CŨ) ==================== -->
+    <section x-show="activeTab === 'moderation'" x-cloak class="space-y-5">
+      <div class="bg-panel border border-borderdark rounded-2xl overflow-hidden">
+        <div class="p-4 border-b border-borderdark flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-base font-bold text-white">Bài viết &amp; Story 24h</h2>
+            <p class="text-xs text-slate-400" x-text="'Tổng upload: ' + formatBytes(modContent.storage?.total_upload_bytes)"></p>
+          </div>
+          <button @click="cleanupMedia()" class="rounded-xl bg-amber-500/20 border border-amber-500/40 px-3 py-1.5 text-xs font-semibold text-amber-200">
+            Dọn media mồ côi &amp; Story quá hạn
+          </button>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs min-w-[820px]">
+            <thead class="bg-panel2/80 text-[11px] uppercase tracking-wider text-slate-400 border-b border-borderdark">
+              <tr><th class="px-4 py-2.5">Tác giả</th><th class="px-4 py-2.5">Loại</th><th class="px-4 py-2.5">Nội dung</th><th class="px-4 py-2.5">Dung lượng</th><th class="px-4 py-2.5">Thao tác</th></tr>
+            </thead>
+            <tbody class="divide-y divide-borderdark/60">
+              <template x-for="p in (modContent.posts || [])" :key="p.id">
+                <tr>
+                  <td class="px-4 py-2.5 font-semibold text-white" x-text="'@' + p.author_username"></td>
+                  <td class="px-4 py-2.5 text-slate-300" x-text="p.media_type + ' · ' + p.visibility"></td>
+                  <td class="px-4 py-2.5 text-slate-300 max-w-xs truncate" x-text="p.content || '(Không có văn bản)'"></td>
+                  <td class="px-4 py-2.5 font-mono text-slate-400" x-text="formatBytes(p.total_media_bytes)"></td>
+                  <td class="px-4 py-2.5"><button @click="deletePost(p.id)" class="rounded-lg bg-red-500/15 border border-red-500/35 px-2.5 py-1 text-red-300">Xóa bài viết</button></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 7: LỖI API & HỆ THỐNG (CŨ) ==================== -->
+    <section x-show="activeTab === 'system'" x-cloak class="space-y-5">
+      <div class="grid grid-cols-1 sm:grid-cols-4 gap-4" x-show="systemStatus">
+        <div class="bg-panel border border-borderdark rounded-2xl p-4">
+          <div class="text-xs font-semibold text-slate-400" x-text="'Ổ ' + (systemStatus?.disk_label || 'C') + ' còn trống'"></div>
+          <div class="text-xl font-bold text-sky-400 mt-1" x-text="formatBytes(systemStatus?.disk_free_bytes)"></div>
+        </div>
+        <div class="bg-panel border border-borderdark rounded-2xl p-4">
+          <div class="text-xs font-semibold text-slate-400">PostgreSQL</div>
+          <div class="text-xl font-bold text-emerald-400 mt-1" x-text="systemStatus?.postgres?.connected ? 'ONLINE' : 'OFFLINE'"></div>
+        </div>
+        <div class="bg-panel border border-borderdark rounded-2xl p-4">
+          <div class="text-xs font-semibold text-slate-400">Redis</div>
+          <div class="text-xl font-bold text-emerald-400 mt-1" x-text="systemStatus?.redis?.connected ? 'ONLINE' : 'OFFLINE'"></div>
+        </div>
+        <div class="bg-panel border border-borderdark rounded-2xl p-4">
+          <div class="text-xs font-semibold text-slate-400">Bảo trì hệ thống</div>
+          <button @click="requestToggleMaintenance(!(systemStatus && systemStatus.maintenance_mode))"
+                  class="mt-2 rounded-lg bg-amber-500/20 border border-amber-500/40 px-3 py-1.5 text-xs font-bold text-amber-200"
+                  x-text="(systemStatus && systemStatus.maintenance_mode) ? 'Tắt bảo trì' : 'Bật bảo trì'"></button>
+        </div>
+      </div>
+
+      <div class="bg-panel border border-borderdark rounded-2xl p-4">
+        <h2 class="text-base font-bold text-white mb-3">Gửi Push Notification Test</h2>
+        <form @submit.prevent="sendTestNotification()" class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <input type="text" x-model="notifTarget" placeholder="@username hoặc UUID" required class="rounded-xl bg-panel2 border border-borderdark px-3 py-2 text-xs text-white" />
+          <input type="text" x-model="notifTitle" placeholder="Tiêu đề" class="rounded-xl bg-panel2 border border-borderdark px-3 py-2 text-xs text-white" />
+          <input type="text" x-model="notifMessage" placeholder="Nội dung thông báo" required class="rounded-xl bg-panel2 border border-borderdark px-3 py-2 text-xs text-white" />
+          <button type="submit" class="rounded-xl bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-semibold text-white">Gửi thông báo Test</button>
+        </form>
+      </div>
+
+      <div class="bg-panel border border-borderdark rounded-2xl overflow-hidden">
+        <div class="p-4 border-b border-borderdark">
+          <h2 class="text-base font-bold text-white">Log Request Lỗi 4xx / 5xx (<span x-text="apiErrors.length"></span>)</h2>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs min-w-[820px]">
+            <thead class="bg-panel2/80 text-[11px] uppercase tracking-wider text-slate-400 border-b border-borderdark">
+              <tr><th class="px-4 py-2.5">Thời gian</th><th class="px-4 py-2.5">Mã</th><th class="px-4 py-2.5">Endpoint</th><th class="px-4 py-2.5">IP</th><th class="px-4 py-2.5">Chi tiết</th></tr>
+            </thead>
+            <tbody class="divide-y divide-borderdark/60">
+              <template x-for="(e, idx) in apiErrors" :key="idx">
+                <tr>
+                  <td class="px-4 py-2.5 text-slate-400" x-text="formatTime(e.timestamp)"></td>
+                  <td class="px-4 py-2.5 font-bold text-red-300" x-text="e.status_code"></td>
+                  <td class="px-4 py-2.5 font-mono text-slate-200" x-text="e.method + ' ' + e.path"></td>
+                  <td class="px-4 py-2.5 font-mono text-slate-400" x-text="e.ip_address || '-'"></td>
+                  <td class="px-4 py-2.5 text-slate-400" x-text="e.detail || '-'"></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 8: PRO SHOP (CŨ) ==================== -->
+    <section x-show="activeTab === 'pro_sellers'" x-cloak>
+      <div class="bg-panel border border-borderdark rounded-2xl overflow-hidden">
+        <div class="p-4 border-b border-borderdark">
+          <h2 class="text-base font-bold text-white">Hồ sơ Bán chuyên (Pro Shop) (<span x-text="proSellers.length"></span>)</h2>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs min-w-[820px]">
+            <thead class="bg-panel2/80 text-[11px] uppercase tracking-wider text-slate-400 border-b border-borderdark">
+              <tr><th class="px-4 py-2.5">Tài khoản</th><th class="px-4 py-2.5">Shop</th><th class="px-4 py-2.5">Trạng thái</th><th class="px-4 py-2.5">Thao tác</th></tr>
+            </thead>
+            <tbody class="divide-y divide-borderdark/60">
+              <template x-for="item in proSellers" :key="item.id">
+                <tr>
+                  <td class="px-4 py-2.5 font-semibold text-white" x-text="'@' + item.username"></td>
+                  <td class="px-4 py-2.5 text-slate-300" x-text="item.shop_name + ' (' + item.shop_category + ')'"></td>
+                  <td class="px-4 py-2.5 text-slate-300" x-text="item.status"></td>
+                  <td class="px-4 py-2.5 flex gap-1.5">
+                    <button x-show="item.status === 'pending'" @click="approveProSeller(item)" class="rounded-lg bg-emerald-500/15 border border-emerald-500/35 px-2.5 py-1 text-emerald-300">Duyệt</button>
+                    <button x-show="item.status === 'pending'" @click="rejectProSeller(item)" class="rounded-lg bg-red-500/15 border border-red-500/35 px-2.5 py-1 text-red-300">Từ chối</button>
+                    <button x-show="item.seller_tier === 'pro'" @click="revokeProSeller(item)" class="rounded-lg bg-amber-500/15 border border-amber-500/35 px-2.5 py-1 text-amber-300">Thu hồi</button>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== MODAL SOI BẰNG CHỨNG & RA QUYẾT ĐỊNH ==================== -->
+  <div x-show="selectedReport" x-cloak class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="w-full max-w-3xl bg-panel border border-borderdark rounded-2xl shadow-2xl max-h-[90vh] flex flex-col overflow-hidden">
+      <div class="px-5 py-4 border-b border-borderdark flex items-center justify-between">
+        <div>
+          <h3 class="text-base font-bold text-white">Soi Bằng Chứng &amp; Ra Quyết Định Xử Phạt</h3>
+          <p class="text-xs text-slate-400" x-text="selectedReport ? ('@' + selectedReport.reported_username + ' · Mức độ: ' + selectedReport.severity_level) : ''"></p>
+        </div>
+        <button @click="closeReportModal()" class="rounded-lg bg-panel2 border border-borderdark px-3 py-1.5 text-xs text-slate-300 hover:border-indigo-500">Đóng</button>
+      </div>
+
+      <div class="p-5 overflow-y-auto space-y-4">
+        <div class="rounded-xl bg-panel2 border border-borderdark p-3.5 text-xs space-y-1.5">
+          <div><strong class="text-slate-300">Lý do báo cáo:</strong> <span class="text-white" x-text="selectedReport?.reason"></span></div>
+          <div><strong class="text-slate-300">Thiết bị 30 ngày:</strong> <span class="text-amber-300 font-semibold" x-text="(selectedReport?.risk_profile?.device_count_30d || 0) + ' thiết bị'"></span></div>
+          <div><strong class="text-slate-300">Thiết bị gần nhất:</strong> <span class="font-mono text-slate-400" x-text="selectedReport?.risk_profile?.latest_device_fingerprint || 'Không có'"></span></div>
+        </div>
+
+        <div>
+          <h4 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Bằng chứng đính kèm</h4>
+          <div x-show="loadingEvidence" class="text-xs text-slate-400 py-4">Đang tải bằng chứng được bảo vệ...</div>
+          <div x-show="!loadingEvidence && loadedEvidenceItems.length === 0" class="text-xs text-slate-500 py-2">Không có tệp bằng chứng đính kèm.</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <template x-for="(ev, i) in loadedEvidenceItems" :key="i">
+              <div class="rounded-xl bg-panel2 border border-borderdark p-2">
+                <template x-if="ev.isVideo">
+                  <video :src="ev.blobUrl" controls class="w-full max-h-72 rounded-lg bg-black"></video>
+                </template>
+                <template x-if="!ev.isVideo">
+                  <img :src="ev.blobUrl" @click="zoomImageUrl = ev.blobUrl"
+                       class="w-full max-h-72 object-contain rounded-lg cursor-zoom-in bg-black/40" alt="Evidence" />
+                </template>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <!-- 2-Step Confirmation Banner for Permanent Device Ban -->
+        <div x-show="confirmPermanentBanStep" class="rounded-xl bg-red-500/15 border border-red-500/45 p-4 space-y-3">
+          <div class="text-sm font-bold text-red-300">XÁC NHẬN BƯỚC 2: KHÓA CỨNG THIẾT BỊ VĨNH VIỄN?</div>
+          <p class="text-xs text-red-200">
+            Hành động này sẽ khóa vĩnh viễn tài khoản, khóa CCCD 6 tháng (nếu có), thêm thiết bị vào <span class="font-mono">banned_devices</span> + Redis Set và ngắt kết nối WebSocket ngay lập tức.
+          </p>
+          <div class="flex gap-2">
+            <button @click="enforceSelectedReport('ban_device_permanent')" :disabled="enforcing"
+                    class="rounded-xl bg-red-600 hover:bg-red-500 px-4 py-2 text-xs font-bold text-white">
+              Xác nhận BAN VĨNH VIỄN THIẾT BỊ
+            </button>
+            <button @click="confirmPermanentBanStep = false" class="rounded-xl bg-panel2 border border-borderdark px-3 py-2 text-xs text-slate-300">
+              Hủy
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="px-5 py-4 border-t border-borderdark flex flex-wrap items-center justify-end gap-2.5 bg-panel2/40">
+        <button @click="enforceSelectedReport('dismiss')" :disabled="enforcing"
+                class="rounded-xl bg-panel2 border border-borderdark hover:border-slate-500 px-3.5 py-2 text-xs font-semibold text-slate-200">
+          Bỏ qua đơn
+        </button>
+        <button @click="enforceSelectedReport('ban_account_auto_cccd')" :disabled="enforcing"
+                class="rounded-xl bg-amber-500/20 border border-amber-500/45 hover:bg-amber-500/30 px-3.5 py-2 text-xs font-bold text-amber-200"
+                x-text="'Khóa Acc + Khóa CCCD Tự Động (' + ((selectedReport?.risk_profile?.device_count_30d || 0) >= 2 ? '3' : '6') + ' Tháng)'"></button>
+        <button @click="confirmPermanentBanStep = true" :disabled="enforcing"
+                class="rounded-xl bg-red-600 hover:bg-red-500 px-3.5 py-2 text-xs font-bold text-white">
+          BAN VĨNH VIỄN THIẾT BỊ
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Zoom Image Overlay -->
+  <div x-show="zoomImageUrl" x-cloak @click="zoomImageUrl = null"
+       class="fixed inset-0 z-[60] bg-black/90 flex items-center justify-center p-4 cursor-zoom-out">
+    <img :src="zoomImageUrl" class="max-w-full max-h-full rounded-xl shadow-2xl" alt="Zoomed evidence" />
+  </div>
+
+  <script>
+    function adminApp() {
+      const STORAGE_KEY = "soullink_admin_master_key";
+      return {
+        authenticated: false,
+        adminKeyInput: "",
+        showKey: false,
+        loggingIn: false,
+        loginError: "",
+        dashboardError: "",
+        dashboardSuccess: "",
+        lastUpdatedLabel: "Đang tải dữ liệu...",
+        autoRefresh: true,
+        refreshTimer: null,
+        activeTab: "reports",
+        tabs: [
+          { id: "reports", label: "1. Duyệt Báo Cáo & Xử Phạt" },
+          { id: "banned_devices", label: "2. Thiết Bị Khóa Cứng" },
+          { id: "cccd_blacklist", label: "3. CCCD Bị Hạn Chế" },
+          { id: "devices", label: "4. Tổng Quan & Thiết Bị" },
+          { id: "users", label: "5. Người Dùng & CCCD" },
+          { id: "moderation", label: "6. Media & Story" },
+          { id: "system", label: "7. Lỗi API & Hệ Thống" },
+          { id: "pro_sellers", label: "8. Pro Shop" },
+        ],
+        reportFilter: "ALL",
+        reportFilters: [
+          { id: "ALL", label: "Tất cả" },
+          { id: "CRITICAL", label: "Nghiêm trọng (18+++ / Thù địch)" },
+          { id: "FRAUD", label: "Lừa đảo / Gian lận" },
+          { id: "UNVERIFIED_CCCD", label: "Chưa xác thực CCCD" },
+          { id: "RESOLVED", label: "Đã xử lý" },
+        ],
+        reports: [],
+        bannedDevices: [],
+        cccdBlacklist: [],
+        overview: {},
+        devices: [],
+        audits: [],
+        users: [],
+        bannedIps: [],
+        modContent: { posts: [], stories: [], storage: {} },
+        systemStatus: null,
+        apiErrors: [],
+        proSellers: [],
+
+        deviceSearch: "",
+        deviceFilter: "ALL",
+        auditFilter: "ALL",
+        userSearch: "",
+        userFilter: "ALL",
+        manualBanIp: "",
+        manualBanIpReason: "",
+        notifTarget: "",
+        notifTitle: "Thông báo từ Admin",
+        notifMessage: "",
+
+        selectedReport: null,
+        loadingEvidence: false,
+        loadedEvidenceItems: [],
+        confirmPermanentBanStep: false,
+        enforcing: false,
+        zoomImageUrl: null,
+
+        init() {
+          if (window.lucide) window.lucide.createIcons();
+          const saved = sessionStorage.getItem(STORAGE_KEY) || "";
+          if (saved) {
+            this.authenticated = true;
+            this.refreshAll();
+            this.startAutoRefresh();
+          }
+        },
+        getSavedKey() { return sessionStorage.getItem(STORAGE_KEY) || ""; },
+        async adminFetch(path, options = {}) {
+          const key = this.getSavedKey();
+          if (!key) throw new Error("UNAUTHORIZED");
+          const opts = Object.assign({}, options);
+          opts.headers = Object.assign({ "X-Admin-Key": key }, opts.headers || {});
+          const res = await fetch(path, opts);
+          if (res.status === 401) throw new Error("UNAUTHORIZED");
+          const json = await res.json().catch(() => null);
+          if (!res.ok || !json || json.success === false) {
+            throw new Error((json && json.message) ? json.message : ("HTTP " + res.status));
+          }
+          return json.data;
+        },
+        async login() {
+          const key = this.adminKeyInput.trim();
+          if (!key) return;
+          this.loginError = "";
+          this.loggingIn = true;
+          sessionStorage.setItem(STORAGE_KEY, key);
+          try {
+            await this.adminFetch("/api/admin/overview");
+            this.adminKeyInput = "";
+            this.authenticated = true;
+            await this.refreshAll();
+            this.startAutoRefresh();
+          } catch (err) {
+            sessionStorage.removeItem(STORAGE_KEY);
+            this.loginError = err.message === "UNAUTHORIZED" ? "ADMIN_MASTER_KEY không chính xác." : err.message;
+          } finally {
+            this.loggingIn = false;
+          }
+        },
+        logout() {
+          this.stopAutoRefresh();
+          sessionStorage.removeItem(STORAGE_KEY);
+          this.authenticated = false;
+        },
+        handleUnauthorized() {
+          this.logout();
+          this.loginError = "Phiên quản trị đã hết hạn, vui lòng đăng nhập lại.";
+        },
+        startAutoRefresh() {
+          this.stopAutoRefresh();
+          if (this.autoRefresh) this.refreshTimer = setInterval(() => this.refreshAll(), 10000);
+        },
+        stopAutoRefresh() {
+          if (this.refreshTimer) { clearInterval(this.refreshTimer); this.refreshTimer = null; }
+        },
+        toggleAutoRefresh() { this.startAutoRefresh(); },
+        notifySuccess(msg) {
+          this.dashboardSuccess = msg;
+          setTimeout(() => { if (this.dashboardSuccess === msg) this.dashboardSuccess = ""; }, 5000);
+        },
+        async refreshAll() {
+          this.dashboardError = "";
+          try {
+            const [reports, bannedDevs, cccdBl, overview, devices, audits, usersRes, modRes, sysRes, errRes, proRes] = await Promise.all([
+              this.adminFetch("/api/v1/admin/reports"),
+              this.adminFetch("/api/v1/admin/banned-devices"),
+              this.adminFetch("/api/v1/admin/cccd-blacklist"),
+              this.adminFetch("/api/admin/overview"),
+              this.adminFetch("/api/admin/devices"),
+              this.adminFetch("/api/admin/audit-logs?limit=100"),
+              this.adminFetch("/api/admin/users"),
+              this.adminFetch("/api/admin/moderation/content"),
+              this.adminFetch("/api/admin/system/status"),
+              this.adminFetch("/api/admin/system/errors"),
+              this.adminFetch("/api/v1/admin/pro-sellers"),
+            ]);
+            this.reports = Array.isArray(reports) ? reports : [];
+            this.bannedDevices = Array.isArray(bannedDevs) ? bannedDevs : [];
+            this.cccdBlacklist = Array.isArray(cccdBl) ? cccdBl : [];
+            this.overview = overview || {};
+            this.devices = Array.isArray(devices) ? devices : [];
+            this.audits = Array.isArray(audits) ? audits : [];
+            this.users = (usersRes && Array.isArray(usersRes.users)) ? usersRes.users : [];
+            this.bannedIps = (usersRes && Array.isArray(usersRes.banned_ips)) ? usersRes.banned_ips : [];
+            this.modContent = modRes || { posts: [], stories: [], storage: {} };
+            this.systemStatus = sysRes || null;
+            this.apiErrors = Array.isArray(errRes) ? errRes : [];
+            this.proSellers = Array.isArray(proRes) ? proRes : [];
+            this.lastUpdatedLabel = "Cập nhật lúc: " + new Date().toLocaleTimeString("vi-VN", { hour12: false });
+          } catch (err) {
+            if (err.message === "UNAUTHORIZED") this.handleUnauthorized();
+            else this.dashboardError = "Lỗi tải dữ liệu: " + err.message;
+          }
+        },
+        tabBadge(id) {
+          if (id === "reports") return this.pendingReportsCount();
+          if (id === "banned_devices") return this.bannedDevices.length;
+          if (id === "cccd_blacklist") return this.cccdBlacklist.length;
+          if (id === "devices") return this.devices.length;
+          if (id === "users") return this.users.length;
+          if (id === "moderation") return (this.modContent.posts || []).length;
+          if (id === "system") return this.apiErrors.length;
+          if (id === "pro_sellers") return this.proSellers.filter(x => x.status === "pending").length;
+          return 0;
+        },
+        pendingReportsCount() { return this.reports.filter(r => r.status === "pending").length; },
+        criticalPendingReportsCount() { return this.reports.filter(r => r.status === "pending" && r.severity_level === "critical_media").length; },
+        flaggedAccountsCount() {
+          const flaggedIds = new Set(this.reports.filter(r => r.reported_is_flagged).map(r => r.reported_user_id));
+          return flaggedIds.size;
+        },
+        filteredReports() {
+          return this.reports.filter(r => {
+            if (this.reportFilter === "CRITICAL") return r.severity_level === "critical_media";
+            if (this.reportFilter === "FRAUD") return r.severity_level === "fraud_or_spam";
+            if (this.reportFilter === "UNVERIFIED_CCCD") return !r.risk_profile?.is_cccd_verified;
+            if (this.reportFilter === "RESOLVED") return r.status !== "pending";
+            return true;
+          });
+        },
+        reportStatusBadge(status) {
+          if (status === "pending") return "bg-amber-500/15 text-amber-300 border-amber-500/35";
+          if (status === "device_banned") return "bg-red-500/20 text-red-300 border-red-500/45";
+          if (status === "account_banned") return "bg-orange-500/15 text-orange-300 border-orange-500/35";
+          return "bg-slate-500/15 text-slate-400 border-slate-600";
+        },
+        async openReportModal(rep) {
+          this.selectedReport = rep;
+          this.confirmPermanentBanStep = false;
+          this.loadedEvidenceItems = [];
+          const urls = Array.isArray(rep.evidence_urls) ? rep.evidence_urls : [];
+          if (urls.length === 0) return;
+          this.loadingEvidence = true;
+          const key = this.getSavedKey();
+          try {
+            const loaded = [];
+            for (const url of urls) {
+              const res = await fetch(url, { headers: { "X-Admin-Key": key } });
+              if (!res.ok) continue;
+              const ct = (res.headers.get("content-type") || "").toLowerCase();
+              const blob = await res.blob();
+              const blobUrl = URL.createObjectURL(blob);
+              const isVideo = ct.startsWith("video/") || url.endsWith(".mp4") || url.endsWith(".mov") || url.endsWith(".webm");
+              loaded.push({ blobUrl, isVideo });
+            }
+            this.loadedEvidenceItems = loaded;
+          } finally {
+            this.loadingEvidence = false;
+          }
+        },
+        closeReportModal() {
+          this.loadedEvidenceItems.forEach(item => URL.revokeObjectURL(item.blobUrl));
+          this.loadedEvidenceItems = [];
+          this.selectedReport = null;
+          this.confirmPermanentBanStep = false;
+        },
+        async enforceSelectedReport(action) {
+          if (!this.selectedReport) return;
+          this.enforcing = true;
+          try {
+            const res = await this.adminFetch(`/api/v1/admin/reports/${encodeURIComponent(this.selectedReport.id)}/enforce`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ action }),
+            });
+            this.closeReportModal();
+            this.notifySuccess(`Đã xử lý đơn báo cáo (${res.status}).`);
+            await this.refreshAll();
+          } catch (err) {
+            this.dashboardError = "Xử lý thất bại: " + err.message;
+          } finally {
+            this.enforcing = false;
+          }
+        },
+        async unbanPermanentDevice(fingerprint) {
+          if (!confirm(`Gỡ khóa cứng cho thiết bị ${fingerprint}?`)) return;
+          await this.adminFetch(`/api/v1/admin/banned-devices/${encodeURIComponent(fingerprint)}`, { method: "DELETE" });
+          this.notifySuccess("Đã gỡ khóa cứng thiết bị.");
+          await this.refreshAll();
+        },
+        async removeCccdBlacklist(hash) {
+          if (!confirm(`Gỡ hạn chế sớm cho CCCD hash ${hash.slice(0, 16)}...?`)) return;
+          await this.adminFetch(`/api/v1/admin/cccd-blacklist/${encodeURIComponent(hash)}`, { method: "DELETE" });
+          this.notifySuccess("Đã gỡ hạn chế CCCD.");
+          await this.refreshAll();
+        },
+        filteredDevices() {
+          const q = this.deviceSearch.trim().toLowerCase();
+          return this.devices.filter(d => {
+            if (this.deviceFilter === "EMULATOR" && !d.is_emulator) return false;
+            if (this.deviceFilter === "REAL" && d.is_emulator) return false;
+            if (this.deviceFilter === "BANNED" && !d.is_banned) return false;
+            if (!q) return true;
+            return [d.alias, d.device_id, d.username, d.display_name, d.manufacturer, d.model, d.last_ip].filter(Boolean).join(" ").toLowerCase().includes(q);
+          });
+        },
+        filteredAudits() {
+          return this.audits.filter(a => this.auditFilter === "ALL" || a.action === this.auditFilter);
+        },
+        filteredUsers() {
+          const q = this.userSearch.trim().toLowerCase();
+          return this.users.filter(u => {
+            if (this.userFilter === "VERIFIED" && !u.is_verified_real_user) return false;
+            if (this.userFilter === "UNVERIFIED" && u.is_verified_real_user) return false;
+            if (this.userFilter === "DUPLICATE_CCCD" && Number(u.cccd_duplicate_count || 0) <= 1) return false;
+            if (this.userFilter === "BANNED" && !u.is_banned) return false;
+            if (!q) return true;
+            return [u.id, u.username, u.display_name, u.cccd_hash, u.last_ip].filter(Boolean).join(" ").toLowerCase().includes(q);
+          });
+        },
+        async openAliasModal(dev) {
+          const alias = prompt(`Nhập tên gợi nhớ cho ${dev.device_id}:`, dev.alias || "");
+          if (alias === null) return;
+          await this.adminFetch(`/api/admin/devices/${encodeURIComponent(dev.device_id)}/alias`, {
+            method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ alias: alias.trim() }),
+          });
+          this.notifySuccess("Đã cập nhật Alias.");
+          await this.refreshAll();
+        },
+        openEmulatorModal(dev) {
+          alert(`Thiết bị: ${dev.manufacturer} ${dev.model}\nĐiểm giả lập: ${dev.emulator_score || 0}% (${dev.is_emulator ? "NGHI GIẢ LẬP" : "MÁY THẬT"})`);
+        },
+        async toggleLegacyDeviceBan(dev) {
+          const nextBan = !dev.is_banned;
+          if (!confirm(`${nextBan ? "Khóa" : "Mở khóa"} thiết bị ${dev.device_id}?`)) return;
+          await this.adminFetch(`/api/admin/devices/${encodeURIComponent(dev.device_id)}/ban`, {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ is_banned: nextBan }),
+          });
+          this.notifySuccess(`Đã ${nextBan ? "khóa" : "mở khóa"} thiết bị.`);
+          await this.refreshAll();
+        },
+        async toggleUserBan(u) {
+          const nextBan = !u.is_banned;
+          if (!confirm(`${nextBan ? "Khóa" : "Mở khóa"} tài khoản @${u.username}?`)) return;
+          await this.adminFetch(`/api/admin/users/${encodeURIComponent(u.id)}/ban`, {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ is_banned: nextBan }),
+          });
+          this.notifySuccess(`Đã ${nextBan ? "khóa" : "mở khóa"} @${u.username}.`);
+          await this.refreshAll();
+        },
+        async revokeUserSessions(u) {
+          if (!confirm(`Thu hồi toàn bộ phiên Redis của @${u.username}?`)) return;
+          await this.adminFetch(`/api/admin/users/${encodeURIComponent(u.id)}/revoke-sessions`, { method: "POST" });
+          this.notifySuccess(`Đã thu hồi phiên của @${u.username}.`);
+          await this.refreshAll();
+        },
+        async banIp(ip, reason) {
+          if (!ip) return;
+          await this.adminFetch("/api/admin/ips/ban", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ip_address: ip, reason: reason || "Chặn từ Admin" }),
+          });
+          this.manualBanIp = "";
+          this.manualBanIpReason = "";
+          this.notifySuccess(`Đã chặn IP ${ip}.`);
+          await this.refreshAll();
+        },
+        async unbanIp(ip) {
+          await this.adminFetch(`/api/admin/ips/ban/${encodeURIComponent(ip)}`, { method: "DELETE" });
+          this.notifySuccess(`Đã gỡ chặn IP ${ip}.`);
+          await this.refreshAll();
+        },
+        async cleanupMedia() {
+          if (!confirm("Dọn dẹp Story quá hạn & file media mồ côi?")) return;
+          const res = await this.adminFetch("/api/admin/moderation/cleanup", { method: "POST" });
+          this.notifySuccess(`Đã dọn ${res.deleted_orphan_files} file mồ côi (${this.formatBytes(res.freed_bytes)}).`);
+          await this.refreshAll();
+        },
+        async deletePost(id) {
+          if (!confirm("Xóa bài viết vi phạm này?")) return;
+          await this.adminFetch(`/api/admin/moderation/posts/${encodeURIComponent(id)}`, { method: "DELETE" });
+          this.notifySuccess("Đã xóa bài viết.");
+          await this.refreshAll();
+        },
+        async requestToggleMaintenance(nextState) {
+          if (!confirm(`${nextState ? "Bật" : "Tắt"} chế độ bảo trì toàn hệ thống?`)) return;
+          await this.adminFetch("/api/admin/system/maintenance", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: nextState }),
+          });
+          this.notifySuccess(`Đã ${nextState ? "BẬT" : "TẮT"} chế độ bảo trì.`);
+          await this.refreshAll();
+        },
+        async sendTestNotification() {
+          const res = await this.adminFetch("/api/admin/notifications/test", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ target: this.notifTarget, title: this.notifTitle, message: this.notifMessage }),
+          });
+          this.notifMessage = "";
+          this.notifySuccess(`Đã gửi thông báo tới @${res.username}.`);
+        },
+        async approveProSeller(item) {
+          await this.adminFetch(`/api/v1/admin/pro-sellers/${encodeURIComponent(item.id)}/approve`, { method: "POST" });
+          this.notifySuccess(`Đã duyệt @${item.username}.`);
+          await this.refreshAll();
+        },
+        async rejectProSeller(item) {
+          await this.adminFetch(`/api/v1/admin/pro-sellers/${encodeURIComponent(item.id)}/reject`, {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ admin_note: null }),
+          });
+          this.notifySuccess(`Đã từ chối @${item.username}.`);
+          await this.refreshAll();
+        },
+        async revokeProSeller(item) {
+          await this.adminFetch(`/api/v1/admin/pro-sellers/${encodeURIComponent(item.user_id)}/revoke`, {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ admin_note: null }),
+          });
+          this.notifySuccess(`Đã thu hồi quyền của @${item.username}.`);
+          await this.refreshAll();
+        },
+        formatTime(isoStr) {
+          if (!isoStr) return "-";
+          const d = new Date(isoStr);
+          return Number.isNaN(d.getTime()) ? isoStr : d.toLocaleString("vi-VN", { hour12: false });
+        },
+        formatBytes(bytes) {
+          const b = Number(bytes || 0);
+          if (b < 1024) return b + " B";
+          if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " KB";
+          if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(2) + " MB";
+          return (b / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+        },
+      };
+    }
+  </script>
+</body>
+</html>

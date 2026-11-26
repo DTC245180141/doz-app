@@ -1,0 +1,576 @@
+use std::{
+    fs::OpenOptions,
+    io::{Read, Seek, SeekFrom, Write},
+    net::{IpAddr, SocketAddr},
+    path::{Path, PathBuf},
+    sync::{Arc, RwLock},
+    time::{Duration, Instant},
+};
+
+use argon2::password_hash::rand_core::{OsRng, RngCore};
+use shared_types::AppVersionPolicyResponse;
+
+use crate::error::{AppError, AppResult};
+
+/// Unified development HMAC default synchronized 1:1 with `client-tauri/src-tauri/src/core_vault/mod.rs`.
+/// Production deployments MUST override `SOULLINK_HMAC_SECRET` via environment or secret vault.
+pub const DEFAULT_DEV_HMAC_SECRET: &str = "dev-mock-hmac-secret-do-not-use-in-prod";
+pub const DEFAULT_LATEST_APP_VERSION_CODE: i32 = 8;
+pub const DEFAULT_MAX_VERSION_LAG: i32 = 5;
+pub const DEFAULT_FORCE_UPDATE_MESSAGE: &str = "Phiên bản ứng dụng của bạn đã quá cũ (cách hơn 5 bản cập nhật). Vui lòng cập nhật phiên bản mới nhất để tiếp tục sử dụng.";
+const VERSION_POLICY_CACHE_TTL: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppVersionPolicy {
+    pub latest_version_code: i32,
+    pub max_version_lag: i32,
+    pub min_supported_version_code: i32,
+    pub update_url: String,
+    pub force_update_message: String,
+}
+
+impl AppVersionPolicy {
+    pub fn new(
+        latest_version_code: i32,
+        max_version_lag: i32,
+        update_url: String,
+        force_update_message: String,
+    ) -> Self {
+        let clamped_lag = max_version_lag.max(0);
+        let min_supported_version_code =
+            latest_version_code.saturating_sub(clamped_lag).max(1);
+        Self {
+            latest_version_code,
+            max_version_lag: clamped_lag,
+            min_supported_version_code,
+            update_url,
+            force_update_message,
+        }
+    }
+
+    pub fn to_policy_response(&self) -> AppVersionPolicyResponse {
+        AppVersionPolicyResponse {
+            latest_version_code: self.latest_version_code,
+            min_supported_version_code: self.min_supported_version_code,
+            update_url: self.update_url.clone(),
+            force_update_message: self.force_update_message.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedVersionPolicy {
+    policy: AppVersionPolicy,
+    refreshed_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+pub struct AppConfig {
+    pub host: String,
+    pub port: u16,
+    pub database_url: String,
+    pub redis_url: String,
+    pub db_max_connections: u32,
+    pub hmac_secret: String,
+    pub using_default_hmac_secret: bool,
+    pub jwt_secret: String,
+    pub admin_secret: Option<String>,
+    /// Khóa quản trị chính dùng cho nhóm API `/api/admin/*` và Web Dashboard `/admin`
+    pub admin_master_key: String,
+    /// Đánh dấu khóa vừa được tự động sinh mới trong lần khởi động này để in ra terminal
+    pub admin_master_key_was_generated: bool,
+    pub upload_dir: PathBuf,
+    pub media_music_dir: PathBuf,
+    pub music_import_dir: PathBuf,
+    pub base_media_url: String,
+    pub log_filter: String,
+    pub turn_urls: Vec<String>,
+    pub turn_username: Option<String>,
+    pub turn_credential: Option<String>,
+    pub turn_auth_secret: Option<String>,
+    pub turn_use_dynamic_credentials: bool,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_user: String,
+    pub smtp_pass: String,
+    pub smtp_from_name: String,
+    pub dotenv_path: PathBuf,
+    pub latest_app_version_code: i32,
+    pub max_version_lag: i32,
+    pub app_update_url: String,
+    pub app_force_update_message: String,
+    version_policy_cache: Arc<RwLock<CachedVersionPolicy>>,
+}
+
+fn workspace_root_dir() -> PathBuf {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest_dir
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| manifest_dir.to_path_buf())
+}
+
+/// Xác định đường dẫn file `.env` ở thư mục gốc workspace (ưu tiên `workspace_root/.env`).
+fn resolve_dotenv_path() -> PathBuf {
+    let workspace_env = workspace_root_dir().join(".env");
+    if workspace_env.exists() {
+        return workspace_env;
+    }
+    let crate_env = Path::new(env!("CARGO_MANIFEST_DIR")).join(".env");
+    if crate_env.exists() {
+        return crate_env;
+    }
+    workspace_env
+}
+
+/// Sinh chuỗi `ADMIN_MASTER_KEY` ngẫu nhiên an toàn bằng `OsRng` (32 byte -> 64 ký tự hex).
+fn generate_secure_admin_master_key() -> String {
+    let mut bytes = [0_u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    format!("slm_{}", hex::encode(bytes))
+}
+
+/// Đọc trực tiếp giá trị non-empty cho `target_key` từ file `.env` (tránh trường hợp
+/// biến môi trường rỗng trên OS che mất giá trị thật trong `.env`).
+fn read_nonempty_key_from_dotenv(env_path: &Path, target_key: &str) -> Option<String> {
+    if !env_path.exists() {
+        return None;
+    }
+    let iter = dotenvy::from_path_iter(env_path).ok()?;
+    for (k, v) in iter.flatten() {
+        if k == target_key {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Đọc biến `ADMIN_MASTER_KEY` từ môi trường hoặc từ file `env_path`; nếu chưa có thì tự sinh key an toàn
+/// và ghi nối vào cuối `env_path` mà không ghi đè các biến cấu hình hiện có.
+pub(crate) fn resolve_or_generate_admin_master_key_at(env_path: &Path) -> AppResult<(String, bool)> {
+    if let Ok(raw) = std::env::var("ADMIN_MASTER_KEY") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Ok((trimmed.to_string(), false));
+        }
+    }
+
+    if let Some(val) = read_nonempty_key_from_dotenv(env_path, "ADMIN_MASTER_KEY") {
+        return Ok((val, false));
+    }
+
+    if let Ok(raw) = std::env::var("ADMIN_SECRET") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Ok((trimmed.to_string(), false));
+        }
+    }
+
+    if let Some(val) = read_nonempty_key_from_dotenv(env_path, "ADMIN_SECRET") {
+        return Ok((val, false));
+    }
+
+    let generated = generate_secure_admin_master_key();
+
+    // Kiểm tra byte cuối của file `.env` (nếu tồn tại) để đảm bảo luôn xuống dòng trước khi nối thêm
+    let needs_leading_newline = if env_path.exists() {
+        let mut reader = OpenOptions::new()
+            .read(true)
+            .open(env_path)
+            .map_err(|err| AppError::Config(format!("failed to inspect .env file: {err}")))?;
+        let file_len = reader
+            .metadata()
+            .map_err(|err| AppError::Config(format!("failed to read .env metadata: {err}")))?
+            .len();
+        if file_len > 0 {
+            reader
+                .seek(SeekFrom::End(-1))
+                .map_err(|err| AppError::Config(format!("failed to seek .env: {err}")))?;
+            let mut last_byte = [0_u8; 1];
+            reader
+                .read_exact(&mut last_byte)
+                .map_err(|err| AppError::Config(format!("failed to read .env tail: {err}")))?;
+            last_byte[0] != b'\n'
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    let mut writer = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(env_path)
+        .map_err(|err| AppError::Config(format!("failed to open .env for appending ADMIN_MASTER_KEY: {err}")))?;
+
+    if needs_leading_newline {
+        writeln!(writer)
+            .map_err(|err| AppError::Config(format!("failed to write newline to .env: {err}")))?;
+    }
+    writeln!(writer, "ADMIN_MASTER_KEY={generated}")
+        .map_err(|err| AppError::Config(format!("failed to append ADMIN_MASTER_KEY to .env: {err}")))?;
+
+    Ok((generated, true))
+}
+
+fn resolve_upload_dir() -> PathBuf {
+    let workspace_root = workspace_root_dir();
+    match std::env::var("UPLOAD_DIR") {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                workspace_root.join("uploads")
+            } else {
+                let candidate = PathBuf::from(trimmed);
+                if candidate.is_absolute() {
+                    candidate
+                } else {
+                    workspace_root.join(candidate)
+                }
+            }
+        }
+        Err(_) => workspace_root.join("uploads"),
+    }
+}
+
+fn resolve_media_music_dir() -> PathBuf {
+    let workspace_root = workspace_root_dir();
+    match std::env::var("MUSIC_DIR").or_else(|_| std::env::var("MEDIA_MUSIC_DIR")) {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                workspace_root.join("media").join("music")
+            } else {
+                let candidate = PathBuf::from(trimmed);
+                if candidate.is_absolute() {
+                    candidate
+                } else {
+                    workspace_root.join(candidate)
+                }
+            }
+        }
+        Err(_) => workspace_root.join("media").join("music"),
+    }
+}
+
+fn resolve_music_import_dir() -> PathBuf {
+    let workspace_root = workspace_root_dir();
+    match std::env::var("MUSIC_IMPORT_DIR") {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                workspace_root.join("music_import")
+            } else {
+                let candidate = PathBuf::from(trimmed);
+                if candidate.is_absolute() {
+                    candidate
+                } else {
+                    workspace_root.join(candidate)
+                }
+            }
+        }
+        Err(_) => workspace_root.join("music_import"),
+    }
+}
+
+fn read_env_or_dotenv_any(dotenv_path: &Path, keys: &[&str]) -> Option<String> {
+    for &key in keys {
+        if let Ok(raw) = std::env::var(key) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    for &key in keys {
+        if let Some(val) = read_nonempty_key_from_dotenv(dotenv_path, key) {
+            return Some(val);
+        }
+    }
+    None
+}
+
+impl AppConfig {
+    pub fn from_env() -> AppResult<Self> {
+        let host = std::env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
+
+        let port = match std::env::var("PORT") {
+            Ok(raw) => raw
+                .parse::<u16>()
+                .map_err(|err| AppError::Config(format!("invalid PORT '{raw}': {err}")))?,
+            Err(_) => 8080,
+        };
+
+        let database_url = std::env::var("DATABASE_URL")
+            .map_err(|_| AppError::Config("DATABASE_URL must be set".to_string()))?;
+
+        let redis_url = std::env::var("REDIS_URL")
+            .map_err(|_| AppError::Config("REDIS_URL must be set".to_string()))?;
+
+        let db_max_connections = match std::env::var("DB_MAX_CONNECTIONS") {
+            Ok(raw) => raw.parse::<u32>().map_err(|err| {
+                AppError::Config(format!("invalid DB_MAX_CONNECTIONS '{raw}': {err}"))
+            })?,
+            Err(_) => 16,
+        };
+
+        let (hmac_secret, using_default_hmac_secret) = std::env::var("SOULLINK_HMAC_SECRET")
+            .or_else(|_| std::env::var("HMAC_SECRET"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(|s| (s, false))
+            .unwrap_or_else(|| (DEFAULT_DEV_HMAC_SECRET.to_string(), true));
+
+        let jwt_secret = std::env::var("JWT_SECRET")
+            .map_err(|_| AppError::Config("JWT_SECRET must be set".to_string()))?;
+
+        let admin_secret = std::env::var("ADMIN_SECRET")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let workspace_env = workspace_root_dir().join(".env");
+        let crate_env = Path::new(env!("CARGO_MANIFEST_DIR")).join(".env");
+        let dotenv_path = if read_nonempty_key_from_dotenv(&workspace_env, "ADMIN_MASTER_KEY").is_some() {
+            workspace_env
+        } else if read_nonempty_key_from_dotenv(&crate_env, "ADMIN_MASTER_KEY").is_some() {
+            crate_env
+        } else {
+            resolve_dotenv_path()
+        };
+        let (admin_master_key, admin_master_key_was_generated) =
+            resolve_or_generate_admin_master_key_at(&dotenv_path)?;
+
+        let upload_dir = resolve_upload_dir();
+        let media_music_dir = resolve_media_music_dir();
+        let music_import_dir = resolve_music_import_dir();
+        let base_media_url = std::env::var("BASE_MEDIA_URL")
+            .unwrap_or_else(|_| "https://api.duanlqd.tech".to_string())
+            .trim_end_matches('/')
+            .to_string();
+
+        let log_filter = std::env::var("RUST_LOG")
+            .unwrap_or_else(|_| "backend_rust=debug,sqlx=warn".to_string());
+
+        let raw_turn_urls =
+            read_env_or_dotenv_any(&dotenv_path, &["TURN_SERVER_URLS", "TURN_URLS", "TURN_URL"])
+                .unwrap_or_default();
+        let turn_urls: Vec<String> = raw_turn_urls
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+
+        let turn_username = read_env_or_dotenv_any(&dotenv_path, &["TURN_USERNAME"]);
+        let turn_credential = read_env_or_dotenv_any(&dotenv_path, &["TURN_CREDENTIAL"]);
+        let turn_auth_secret =
+            read_env_or_dotenv_any(&dotenv_path, &["TURN_AUTH_SECRET", "TURN_SECRET"]);
+        let turn_use_dynamic_credentials =
+            read_env_or_dotenv_any(&dotenv_path, &["TURN_USE_DYNAMIC_CREDENTIALS"])
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+
+        let smtp_host = std::env::var("SMTP_HOST")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "SMTP_HOST"))
+            .unwrap_or_else(|| "smtp.gmail.com".to_string());
+
+        let smtp_port = match std::env::var("SMTP_PORT")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "SMTP_PORT"))
+        {
+            Some(raw) => raw
+                .trim()
+                .parse::<u16>()
+                .map_err(|err| AppError::Config(format!("invalid SMTP_PORT '{raw}': {err}")))?,
+            None => 587,
+        };
+
+        let smtp_user = std::env::var("SMTP_USER")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "SMTP_USER"))
+            .unwrap_or_default();
+
+        let smtp_pass = std::env::var("SMTP_PASS")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "SMTP_PASS"))
+            .unwrap_or_default();
+
+        let smtp_from_name = std::env::var("SMTP_FROM_NAME")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "SMTP_FROM_NAME"))
+            .unwrap_or_else(|| "Soul-Link".to_string());
+
+        let latest_app_version_code = match std::env::var("LATEST_APP_VERSION_CODE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "LATEST_APP_VERSION_CODE"))
+        {
+            Some(raw) => raw.trim().parse::<i32>().map_err(|err| {
+                AppError::Config(format!("invalid LATEST_APP_VERSION_CODE '{raw}': {err}"))
+            })?,
+            None => DEFAULT_LATEST_APP_VERSION_CODE,
+        };
+
+        let max_version_lag = match std::env::var("MAX_VERSION_LAG")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "MAX_VERSION_LAG"))
+        {
+            Some(raw) => raw
+                .trim()
+                .parse::<i32>()
+                .map_err(|err| AppError::Config(format!("invalid MAX_VERSION_LAG '{raw}': {err}")))?
+                .max(0),
+            None => DEFAULT_MAX_VERSION_LAG,
+        };
+
+        let app_update_url = std::env::var("APP_UPDATE_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "APP_UPDATE_URL"))
+            .unwrap_or_else(|| format!("{base_media_url}/download/SoulLink-Share.apk"));
+
+        let app_force_update_message = std::env::var("APP_FORCE_UPDATE_MESSAGE")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "APP_FORCE_UPDATE_MESSAGE"))
+            .unwrap_or_else(|| DEFAULT_FORCE_UPDATE_MESSAGE.to_string());
+
+        let initial_policy = AppVersionPolicy::new(
+            latest_app_version_code,
+            max_version_lag,
+            app_update_url.clone(),
+            app_force_update_message.clone(),
+        );
+        let version_policy_cache = Arc::new(RwLock::new(CachedVersionPolicy {
+            policy: initial_policy,
+            refreshed_at: Instant::now(),
+        }));
+
+        Ok(Self {
+            host,
+            port,
+            database_url,
+            redis_url,
+            db_max_connections,
+            hmac_secret,
+            using_default_hmac_secret,
+            jwt_secret,
+            admin_secret,
+            admin_master_key,
+            admin_master_key_was_generated,
+            upload_dir,
+            media_music_dir,
+            music_import_dir,
+            base_media_url,
+            log_filter,
+            turn_urls,
+            turn_username,
+            turn_credential,
+            turn_auth_secret,
+            turn_use_dynamic_credentials,
+            smtp_host,
+            smtp_port,
+            smtp_user,
+            smtp_pass,
+            smtp_from_name,
+            dotenv_path,
+            latest_app_version_code,
+            max_version_lag,
+            app_update_url,
+            app_force_update_message,
+            version_policy_cache,
+        })
+    }
+
+    /// Đọc chính sách phiên bản hiện tại (có cache 5 giây và tự động nạp lại từ `.env` nếu file thay đổi,
+    /// giúp cập nhật `LATEST_APP_VERSION_CODE` / `MAX_VERSION_LAG` / `APP_UPDATE_URL` mà không cần build lại Rust).
+    pub fn current_version_policy(&self) -> AppVersionPolicy {
+        if let Ok(guard) = self.version_policy_cache.read() {
+            if guard.refreshed_at.elapsed() < VERSION_POLICY_CACHE_TTL {
+                return guard.policy.clone();
+            }
+        }
+
+        let latest_version_code = read_nonempty_key_from_dotenv(&self.dotenv_path, "LATEST_APP_VERSION_CODE")
+            .and_then(|raw| raw.parse::<i32>().ok())
+            .unwrap_or(self.latest_app_version_code);
+
+        let max_version_lag = read_nonempty_key_from_dotenv(&self.dotenv_path, "MAX_VERSION_LAG")
+            .and_then(|raw| raw.parse::<i32>().ok())
+            .unwrap_or(self.max_version_lag);
+
+        let update_url = read_nonempty_key_from_dotenv(&self.dotenv_path, "APP_UPDATE_URL")
+            .unwrap_or_else(|| self.app_update_url.clone());
+
+        let force_update_message =
+            read_nonempty_key_from_dotenv(&self.dotenv_path, "APP_FORCE_UPDATE_MESSAGE")
+                .unwrap_or_else(|| self.app_force_update_message.clone());
+
+        let policy = AppVersionPolicy::new(
+            latest_version_code,
+            max_version_lag,
+            update_url,
+            force_update_message,
+        );
+
+        if let Ok(mut guard) = self.version_policy_cache.write() {
+            guard.policy = policy.clone();
+            guard.refreshed_at = Instant::now();
+        }
+
+        policy
+    }
+
+    pub fn socket_addr(&self) -> AppResult<SocketAddr> {
+        let ip: IpAddr = self
+            .host
+            .parse()
+            .map_err(|err| AppError::Config(format!("invalid HOST IP '{}': {err}", self.host)))?;
+        Ok(SocketAddr::new(ip, self.port))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_and_appends_admin_master_key_when_missing() {
+        let temp_env = std::env::temp_dir().join(format!(
+            "soullink_test_env_{}.env",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&temp_env, "PORT=8080").expect("write temp env");
+
+        // Đảm bảo trường hợp env var đang trống sẽ tự sinh và ghi nối vào file tạm
+        let prev = std::env::var("ADMIN_MASTER_KEY").ok();
+        if prev.is_none() {
+            let (key, generated) =
+                resolve_or_generate_admin_master_key_at(&temp_env).expect("generate key");
+            assert!(generated);
+            assert!(key.starts_with("slm_"));
+            let content = std::fs::read_to_string(&temp_env).expect("read temp env");
+            assert!(content.contains(&format!("PORT=8080\nADMIN_MASTER_KEY={key}")));
+        }
+
+        let _ = std::fs::remove_file(&temp_env);
+    }
+}

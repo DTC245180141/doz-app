@@ -1,0 +1,5190 @@
+package com.soullink.android.ui.components
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Log
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DynamicFeed
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import coil3.ImageLoader
+import coil3.compose.AsyncImage
+import com.soullink.android.hardware.LocalDeviceHardwareProfile
+import com.soullink.android.location.LocationPermissionDialog
+import com.soullink.android.location.LocationTracker
+import com.soullink.android.service.SoulLinkRealtimeHub
+import com.soullink.android.ui.SoulLinkStateViewModel
+import com.soullink.android.ui.diagnostic.AppDiagnosticError
+import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText
+import com.soullink.android.ui.diagnostic.SystemErrorPopupDialog
+import com.soullink.android.ui.diagnostic.diagnosticError
+import com.soullink.android.ui.diagnostic.isSessionExpiredError
+import com.soullink.android.ui.diagnostic.toAppDiagnosticError
+import com.soullink.android.ui.diagnostic.toDiagnosticError
+import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
+import com.soullink.android.ui.media.BackgroundMediaJobKind
+import com.soullink.android.ui.media.ConnectionType
+import com.soullink.android.ui.media.EffectiveQuality
+import com.soullink.android.ui.media.EncryptedMediaModel
+import com.soullink.android.ui.media.GlobalVideoUploadState
+import com.soullink.android.ui.media.ImageFilterProcessor
+import com.soullink.android.ui.media.LocalFeedImageLoader
+import com.soullink.android.ui.media.LocalSoulLinkImageLoader
+import com.soullink.android.ui.media.MediaDownloadManager
+import com.soullink.android.ui.media.MediaTaskCoordinator
+import com.soullink.android.ui.media.NetworkStateMonitor
+import com.soullink.android.ui.media.PhotoEditSpec
+import com.soullink.android.ui.media.ProtectedRemoteImageModel
+import com.soullink.android.ui.media.SoulLinkFilterPreset
+import com.soullink.android.ui.media.SpeedTier
+import com.soullink.android.ui.media.VideoDownloadEligibility
+import com.soullink.android.ui.media.VideoEditSpec
+import com.soullink.android.ui.media.VideoExportQuality
+import com.soullink.android.ui.media.VideoProcessor
+import com.soullink.android.ui.media.rememberFeedCardImageRequest
+import com.soullink.android.ui.media.rememberSizedImageRequest
+import com.soullink.android.ui.model.FeedPostUiModel
+import com.soullink.android.ui.model.FriendLocationUiModel
+import com.soullink.android.ui.model.GroupSummaryUiModel
+import com.soullink.android.ui.model.HomeFeedMode
+import com.soullink.android.ui.model.PostCommentUiModel
+import com.soullink.android.ui.model.UserSearchUiModel
+import com.soullink.android.ui.model.isAllowedNotificationType
+import com.soullink.android.ui.model.toUiModel
+import com.soullink.android.ui.theme.LocalAppDimens
+import com.soullink.android.ui.theme.LocalCouplePalette
+import com.soullink.android.ui.theme.glass.LiquidGlassCard
+import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
+import com.soullink.android.ui.theme.glass.liquidGlassScrollMotion
+import com.soullink.android.ui.theme.glass.rememberLiquidGlassMotionState
+import com.soullink.android.ui.theme.glass.rememberLiquidGlassScrollConnection
+import com.soullink.android.ui.util.formatPostTimestamp
+import java.util.Locale
+import kotlinx.collections.immutable.ImmutableList
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.soullink_core.DiagnosticScope
+import uniffi.soullink_core.SoulLinkEngine
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+@Immutable
+internal data class FeedImageViewerTarget(
+    val post: FeedPostUiModel,
+    val initialIndex: Int,
+)
+
+@Immutable
+internal data class FeedVideoViewerTarget(
+    val post: FeedPostUiModel,
+    val videoUrl: String,
+    val initialPositionMs: Long,
+)
+
+internal fun isOwnFeedPost(
+    post: FeedPostUiModel,
+    currentUserId: String,
+    currentUserUsername: String,
+): Boolean {
+    if (post.isMine) return true
+    val normalizedCurrentId = currentUserId.trim()
+    val normalizedAuthorId = post.authorId.trim()
+    if (normalizedCurrentId.isNotEmpty() &&
+        normalizedAuthorId.isNotEmpty() &&
+        normalizedAuthorId.equals(normalizedCurrentId, ignoreCase = true)
+    ) {
+        return true
+    }
+    val normalizedCurrentUsername = currentUserUsername.trim().removePrefix("@")
+    val normalizedAuthorUsername = post.authorUsername.trim().removePrefix("@")
+    return normalizedCurrentUsername.isNotEmpty() &&
+        normalizedAuthorUsername.isNotEmpty() &&
+        normalizedAuthorUsername.equals(normalizedCurrentUsername, ignoreCase = true)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FeedTabContent(
+    stateViewModel: SoulLinkStateViewModel,
+    engine: SoulLinkEngine,
+    contentPadding: PaddingValues,
+    currentUserId: String = "",
+    currentUserName: String = "Bạn",
+    currentUserUsername: String = "",
+    currentUserAvatarUrl: String? = null,
+    onOpenCommunityGroup: (GroupSummaryUiModel) -> Unit = {},
+    onUserQuickMessage: ((UserSearchUiModel) -> Unit)? = null,
+    onOpenQrOrLinkScanner: (() -> Unit)? = null,
+    onOpenMessages: () -> Unit = {},
+    onOpenFriendsTab: () -> Unit = {},
+    onOpenCoupleTab: () -> Unit = {},
+    onOpenUserProfile: (String) -> Unit = {},
+) {
+    val context = LocalContext.current
+    val hardwareProfile = LocalDeviceHardwareProfile.current
+    val dimens = LocalAppDimens.current
+    val haptics = LocalSoulLinkHaptics.current
+    val palette = LocalCouplePalette.current
+    val imageLoader = LocalSoulLinkImageLoader.current
+    val feedImageLoader = LocalFeedImageLoader.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+
+    // Giữ danh sách bài viết & Story trong ViewModel để không tải lại khi chuyển tab hay thoát Home
+    val posts = stateViewModel.feedPosts
+    val storyBuckets = stateViewModel.storyBuckets
+
+    var isLoadingFeed by rememberSaveable { mutableStateOf(false) }
+    val draftContent = stateViewModel.feedDraftContent
+    val editingMedia = stateViewModel.feedEditingMedia
+    val rawPickedDraft = stateViewModel.feedRawPickedDraft
+    val selectedMedia = stateViewModel.feedSelectedMedia
+    val selectedFilter = stateViewModel.feedSelectedFilter
+    val cachedMediaFilePath = stateViewModel.feedCachedMediaFilePath
+    val selectedMediaType = stateViewModel.feedSelectedMediaType
+    val cachedVideoSizeBytes = stateViewModel.feedCachedVideoSizeBytes
+    val cachedVideoDurationMs = stateViewModel.feedCachedVideoDurationMs
+    val isPublishing = stateViewModel.isPublishingFeedPost
+    val publishButtonLabel = stateViewModel.feedPublishButtonLabel
+    val publishProgress = stateViewModel.feedPublishProgress
+    val statusMessage = stateViewModel.feedPublishStatusMessage
+    val showStoryCreator = stateViewModel.feedShowStoryCreator
+    val showInAppCamera = stateViewModel.feedShowInAppCamera
+    var viewerTarget by remember { mutableStateOf<FeedImageViewerTarget?>(null) }
+    var fullScreenVideoTarget by remember { mutableStateOf<FeedVideoViewerTarget?>(null) }
+    var commentingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var sharingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var postPendingDelete by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var isDeletingPost by rememberSaveable { mutableStateOf(false) }
+    var isSearchSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var isComposerDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var viewingStoryBucketIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+
+    val feedListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = stateViewModel.feedScrollIndex,
+        initialFirstVisibleItemScrollOffset = stateViewModel.feedScrollOffset,
+    )
+    LaunchedEffect(feedListState) {
+        snapshotFlow {
+            feedListState.firstVisibleItemIndex to feedListState.firstVisibleItemScrollOffset
+        }
+            .distinctUntilChanged()
+            .collect { (idx, offset) ->
+                stateViewModel.updateFeedScroll(idx, offset)
+            }
+    }
+
+    // Chỉ giữ tối đa 1 ExoPlayer active trên Feed tại một thời điểm;
+    // stop() + release() dứt điểm khi cuộn ra khỏi viewport, chuyển video, mở overlay hoặc vào nền.
+    var activeFeedExoPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
+    var activeFeedPlayerListener by remember { mutableStateOf<Player.Listener?>(null) }
+    var isFeedVideoMuted by rememberSaveable { mutableStateOf(true) }
+    var currentPreparedPostId by remember { mutableStateOf<String?>(null) }
+    var currentPreparedVideoUrl by remember { mutableStateOf<String?>(null) }
+    var pendingRestoreVideoPosition by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    var isFeedVideoBuffering by remember { mutableStateOf(false) }
+    var isFeedVideoFirstFrameRendered by remember { mutableStateOf(false) }
+    var isFeedVideoManuallyPaused by remember { mutableStateOf(false) }
+    var feedVideoErrorMessage by remember { mutableStateOf<String?>(null) }
+    var feedVideoRetryNonce by remember { mutableIntStateOf(0) }
+    var handledFeedRetryNonce by remember { mutableIntStateOf(0) }
+    var feedSoftwareFallbackPostIds by remember { mutableStateOf(emptySet<String>()) }
+    var isLifecycleActive by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+
+    fun releaseActiveFeedExoPlayer(savePosition: Boolean) {
+        val existing = activeFeedExoPlayer
+        if (existing != null) {
+            if (savePosition) {
+                val preparedId = currentPreparedPostId
+                val posMs = runCatching { existing.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                if (preparedId != null && posMs > 0L) {
+                    pendingRestoreVideoPosition = preparedId to posMs
+                }
+            }
+            activeFeedPlayerListener?.let { listener ->
+                runCatching { existing.removeListener(listener) }
+            }
+            runCatching { existing.clearVideoSurface() }
+            runCatching { existing.stop() }
+            runCatching { existing.release() }
+        }
+        activeFeedPlayerListener = null
+        activeFeedExoPlayer = null
+        currentPreparedPostId = null
+        currentPreparedVideoUrl = null
+        isFeedVideoBuffering = false
+        isFeedVideoFirstFrameRendered = false
+    }
+
+    val videoUrlsByPostId = remember(posts, engine) {
+        buildMap {
+            for (post in posts) {
+                val path = resolvePostVideoPath(post) ?: continue
+                put(post.id, engine.resolveServerUrl(path))
+            }
+        }
+    }
+
+    val isModalOverlayOpen = editingMedia != null ||
+        showInAppCamera ||
+        viewerTarget != null ||
+        fullScreenVideoTarget != null ||
+        commentingPost != null ||
+        isSearchSheetOpen ||
+        isComposerDialogOpen ||
+        showStoryCreator ||
+        viewingStoryBucketIndex != null
+    val isPlaybackSuppressed = !isLifecycleActive || isModalOverlayOpen
+
+    LaunchedEffect(activeFeedExoPlayer, isFeedVideoMuted) {
+        activeFeedExoPlayer?.volume = if (isFeedVideoMuted) 0f else 1f
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    isLifecycleActive = false
+                    activeFeedExoPlayer?.pause()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    isLifecycleActive = false
+                    releaseActiveFeedExoPlayer(savePosition = true)
+                }
+                Lifecycle.Event.ON_START,
+                Lifecycle.Event.ON_RESUME -> {
+                    isLifecycleActive = true
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            releaseActiveFeedExoPlayer(savePosition = false)
+        }
+    }
+
+    val activeVideoPostId by remember(feedListState, videoUrlsByPostId) {
+        derivedStateOf {
+            if (videoUrlsByPostId.isEmpty()) {
+                null
+            } else {
+                // Theo dõi firstVisibleItemIndex & layoutInfo trong derivedStateOf để chỉ tính & phát tín hiệu
+                // khi bài viết video đạt ngưỡng >= 60% hiển thị thực sự thay đổi, tránh recompose theo từng pixel cuộn
+                val firstIdx = feedListState.firstVisibleItemIndex
+                if (firstIdx < 0) null
+                else findMostVisibleVideoPostId(
+                    layoutInfo = feedListState.layoutInfo,
+                    videoPostIds = videoUrlsByPostId.keys,
+                )
+            }
+        }
+    }
+
+    // Pre-caching thông minh: Khi người dùng đang xem bài viết số i trên Feed,
+    // tự động chạy coroutine tải trước 1.5MB đầu tiên (~3–4 giây đầu) của video ở bài viết i + 1 và i + 2
+    // (cùng 2 bài video kế tiếp) vào Singleton SimpleCache bằng CacheWriter để phát tức thì 0ms độ trễ.
+    val currentViewingPostIndex by remember(feedListState, posts, activeVideoPostId) {
+        derivedStateOf {
+            if (posts.isEmpty()) return@derivedStateOf -1
+            val activeIdx = activeVideoPostId?.let { id -> posts.indexOfFirst { it.id == id } } ?: -1
+            if (activeIdx >= 0) return@derivedStateOf activeIdx
+            val visibleKeys = feedListState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
+            for (k in visibleKeys) {
+                val idx = posts.indexOfFirst { it.id == k }
+                if (idx >= 0) return@derivedStateOf idx
+            }
+            -1
+        }
+    }
+
+    LaunchedEffect(currentViewingPostIndex, posts, videoUrlsByPostId, currentPreparedVideoUrl, hardwareProfile) {
+        val idx = currentViewingPostIndex
+        val maxPrecache = hardwareProfile.precacheVideoCount.coerceAtLeast(1)
+        if (idx < 0 || videoUrlsByPostId.isEmpty()) return@LaunchedEffect
+        val urlsToPrecache = linkedSetOf<String>()
+        // Bài viết i + 1 và i + 2 trực tiếp (giới hạn theo ngân sách SoC: Exynos/Lite = 1, Snapdragon/MTK/Tensor = 2)
+        posts.getOrNull(idx + 1)?.id?.let { videoUrlsByPostId[it] }?.takeIf { it.isNotBlank() }?.let(urlsToPrecache::add)
+        if (urlsToPrecache.size < maxPrecache) {
+            posts.getOrNull(idx + 2)?.id?.let { videoUrlsByPostId[it] }?.takeIf { it.isNotBlank() }?.let(urlsToPrecache::add)
+        }
+        // Bổ sung tối đa maxPrecache video kế tiếp phía dưới nếu i + 1 hoặc i + 2 là bài viết chữ/ảnh
+        var cursor = idx + 1
+        while (cursor < posts.size && urlsToPrecache.size < maxPrecache) {
+            val nextUrl = videoUrlsByPostId[posts[cursor].id]
+            if (!nextUrl.isNullOrBlank()) {
+                urlsToPrecache.add(nextUrl)
+            }
+            cursor++
+        }
+        if (urlsToPrecache.isNotEmpty()) {
+            VideoProcessor.precacheUpcomingVideos(
+                context = context,
+                engine = engine,
+                videoUrls = urlsToPrecache.toList(),
+                currentlyPlayingUrl = currentPreparedVideoUrl,
+            )
+        }
+    }
+
+    LaunchedEffect(activeVideoPostId, videoUrlsByPostId, isPlaybackSuppressed, feedVideoRetryNonce) {
+        val targetId = activeVideoPostId
+        val targetUrl = targetId?.let { videoUrlsByPostId[it] }
+
+        if (targetId == null || targetUrl.isNullOrBlank()) {
+            isFeedVideoManuallyPaused = false
+            feedVideoErrorMessage = null
+            releaseActiveFeedExoPlayer(savePosition = false)
+            return@LaunchedEffect
+        }
+
+        if (isPlaybackSuppressed) {
+            releaseActiveFeedExoPlayer(savePosition = fullScreenVideoTarget == null)
+            return@LaunchedEffect
+        }
+
+        val isRetryRequested = handledFeedRetryNonce != feedVideoRetryNonce
+        val needsNewPlayer = activeFeedExoPlayer == null ||
+            currentPreparedPostId != targetId ||
+            currentPreparedVideoUrl != targetUrl ||
+            isRetryRequested
+
+        if (needsNewPlayer) {
+            handledFeedRetryNonce = feedVideoRetryNonce
+            // Giải phóng dứt điểm player cũ trước khi chờ debounce hoặc tạo player mới
+            releaseActiveFeedExoPlayer(savePosition = false)
+            if (!isRetryRequested) {
+                // Debounce ngắn 80ms khi lướt nhanh qua các video để tránh mở HTTP Range request & codec thừa
+                delay(80L)
+            }
+            val restorePosMs = pendingRestoreVideoPosition?.takeIf { it.first == targetId }?.second ?: 0L
+            if (pendingRestoreVideoPosition?.first == targetId) {
+                pendingRestoreVideoPosition = null
+            }
+
+            isFeedVideoManuallyPaused = false
+            feedVideoErrorMessage = null
+            isFeedVideoFirstFrameRendered = false
+            isFeedVideoBuffering = true
+
+            val preferSoftware = targetId in feedSoftwareFallbackPostIds
+            val player = VideoProcessor.createLowRamExoPlayer(
+                context = context,
+                engine = engine,
+                useFeedDiskCache = true,
+                preferSoftwareDecoders = preferSoftware,
+            ).apply {
+                volume = if (isFeedVideoMuted) 0f else 1f
+                repeatMode = Player.REPEAT_MODE_ONE
+            }
+
+            var audioFallbackAttempted = false
+            val listener = object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (activeFeedExoPlayer !== player) return
+                    isFeedVideoBuffering = playbackState == Player.STATE_BUFFERING
+                }
+
+                override fun onRenderedFirstFrame() {
+                    if (activeFeedExoPlayer !== player) return
+                    isFeedVideoFirstFrameRendered = true
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    if (activeFeedExoPlayer !== player) return
+                    if (!audioFallbackAttempted && VideoProcessor.isAudioDecodingError(error)) {
+                        audioFallbackAttempted = true
+                        if (
+                            VideoProcessor.tryDisableAudioTrackAndReprepare(
+                                player = player,
+                                logTag = "SoulLinkFeedVideo",
+                                sourceLabel = targetUrl,
+                                error = error,
+                            )
+                        ) {
+                            feedVideoErrorMessage = null
+                            isFeedVideoBuffering = true
+                            if (stateViewModel.feedDiagnosticError?.featureName == "Feed_Video_Player") {
+                                stateViewModel.feedDiagnosticError = null
+                            }
+                            return
+                        }
+                    }
+                    if (!preferSoftware && VideoProcessor.isVideoDecodingError(error)) {
+                        Log.w(
+                            "SoulLinkFeedVideo",
+                            "Hardware video decoder failed (${error.errorCodeName}) on Feed [$targetUrl]; falling back to standard Android software decoder",
+                            error,
+                        )
+                        val resumePos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                        if (resumePos > 0L) {
+                            pendingRestoreVideoPosition = targetId to resumePos
+                        }
+                        feedSoftwareFallbackPostIds = feedSoftwareFallbackPostIds + targetId
+                        feedVideoErrorMessage = null
+                        if (stateViewModel.feedDiagnosticError?.featureName == "Feed_Video_Player") {
+                            stateViewModel.feedDiagnosticError = null
+                        }
+                        feedVideoRetryNonce += 1
+                        return
+                    }
+                    val isSessionExpired = error.isSessionExpiredError() ||
+                        (error.cause?.isSessionExpiredError() == true)
+                    if (isSessionExpired) {
+                        isFeedVideoBuffering = false
+                        feedVideoErrorMessage = null
+                        if (stateViewModel.feedDiagnosticError?.featureName == "Feed_Video_Player") {
+                            stateViewModel.feedDiagnosticError = null
+                        }
+                        SoulLinkRealtimeHub.notifySessionExpired(context, error.message)
+                        return
+                    }
+                    if (VideoProcessor.isVideoNotFoundError(error)) {
+                        Log.w(
+                            "SoulLinkFeedVideo",
+                            "Video trên Feed trả về 404/410 [$targetUrl]: ${error.message}",
+                        )
+                        isFeedVideoBuffering = false
+                        feedVideoErrorMessage = "Video này không còn tồn tại hoặc đã bị xóa"
+                        if (stateViewModel.feedDiagnosticError?.featureName == "Feed_Video_Player") {
+                            stateViewModel.feedDiagnosticError = null
+                        }
+                        return
+                    }
+                    Log.e(
+                        "SoulLinkFeedVideo",
+                        "Lỗi phát video trên Feed (mã=${error.errorCodeName}): ${error.message}",
+                        error,
+                    )
+                    isFeedVideoBuffering = false
+                    feedVideoErrorMessage = "Không thể phát video (${error.errorCodeName}). Bấm để thử lại."
+                    stateViewModel.feedDiagnosticError = diagnosticError(
+                        featureName = "Feed_Video_Player",
+                        reason = "Media3 PlaybackException (${error.errorCodeName})",
+                        endpointOrSource = targetUrl,
+                        rawDetail = error.cause?.message ?: error.message,
+                    )
+                }
+            }
+
+            player.addListener(listener)
+            activeFeedPlayerListener = listener
+            activeFeedExoPlayer = player
+            currentPreparedPostId = targetId
+            currentPreparedVideoUrl = targetUrl
+
+            player.setMediaItem(MediaItem.fromUri(targetUrl))
+            if (restorePosMs > 0L) {
+                player.seekTo(restorePosMs)
+            }
+            player.prepare()
+            player.playWhenReady = true
+        } else if (!isFeedVideoManuallyPaused && feedVideoErrorMessage == null) {
+            val existing = activeFeedExoPlayer ?: return@LaunchedEffect
+            val restorePosMs = pendingRestoreVideoPosition?.takeIf { it.first == targetId }?.second
+            if (restorePosMs != null) {
+                pendingRestoreVideoPosition = null
+                existing.seekTo(restorePosMs)
+            }
+            existing.volume = if (isFeedVideoMuted) 0f else 1f
+            existing.playWhenReady = true
+            existing.play()
+        }
+    }
+
+    val activeFeedMode = stateViewModel.homeFeedMode
+    var hasLocationPermission by remember {
+        mutableStateOf(LocationTracker.hasAnyLocationPermission(context))
+    }
+    var showLocationPermissionBanner by remember { mutableStateOf(false) }
+    var showLocationPermissionDialog by remember { mutableStateOf(false) }
+    var isLocationPermanentlyDenied by remember { mutableStateOf(false) }
+    var isSyncingLocationForNearby by remember { mutableStateOf(false) }
+
+    suspend fun syncCoordinatesForNearby() {
+        val granted = LocationTracker.hasAnyLocationPermission(context)
+        hasLocationPermission = granted
+        if (!granted) {
+            showLocationPermissionBanner = true
+            return
+        }
+        showLocationPermissionBanner = false
+        isSyncingLocationForNearby = true
+        val coords = LocationTracker.resolveCurrentCoordinates(context)
+        if (coords != null) {
+            stateViewModel.homeLocationCoords = coords.latitude to coords.longitude
+            stateViewModel.homeLocationAreaLabel = coords.areaName
+            if (stateViewModel.myLocationState.isSharingEnabled) {
+                scope.launch(Dispatchers.IO) {
+                    runCatching {
+                        val updated = engine.updateMyLocation(
+                            lat = coords.latitude,
+                            lng = coords.longitude,
+                            cityDistrict = coords.areaName,
+                            isSharing = true,
+                        )
+                        withContext(Dispatchers.Main) {
+                            stateViewModel.myLocationState = updated.toUiModel()
+                        }
+                    }
+                }
+            }
+        }
+        isSyncingLocationForNearby = false
+    }
+
+    suspend fun refreshStories() {
+        val storiesRes = stateViewModel.refreshStoryBuckets(
+            mode = stateViewModel.homeFeedMode,
+            lat = stateViewModel.homeLocationCoords?.first,
+            lng = stateViewModel.homeLocationCoords?.second,
+            province = stateViewModel.homeLocationAreaLabel
+                ?: stateViewModel.myLocationState.cityDistrict.takeIf { it.isNotBlank() },
+        )
+        storiesRes.onSuccess {
+            if (stateViewModel.feedDiagnosticError?.featureName == "Stories") {
+                stateViewModel.feedDiagnosticError = null
+            }
+        }.onFailure { err ->
+            if (err.isSessionExpiredError()) {
+                SoulLinkRealtimeHub.notifySessionExpired(context, err.message)
+                return
+            }
+            val baseUrl = withContext(Dispatchers.IO) {
+                runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+            }
+            stateViewModel.feedDiagnosticError = err.toDiagnosticError(
+                featureName = "Stories",
+                endpointOrSource = "$baseUrl/api/v1/stories/feed",
+            )
+        }
+    }
+
+    suspend fun refreshNotifications() {
+        val snapRes = withContext(Dispatchers.IO) {
+            runCatching {
+                val snap = engine.fetchNotifications()
+                val list = snap.notifications
+                    .filter { isAllowedNotificationType(it.notificationType) }
+                    .map { it.toUiModel() }
+                    .toImmutableList()
+                Triple(
+                    list,
+                    snap.unreadNotificationsCount.toInt().coerceAtLeast(0),
+                    snap.unreadMessagesCount.toInt().coerceAtLeast(0),
+                )
+            }
+        }
+        snapRes.onSuccess { mapped ->
+            stateViewModel.notifications = mapped.first
+            stateViewModel.unreadNotificationsCount = mapped.second
+            stateViewModel.unreadMessagesCount = mapped.third
+            stateViewModel.notificationsDiagnosticError = null
+        }.onFailure { err ->
+            if (err.isSessionExpiredError()) {
+                SoulLinkRealtimeHub.notifySessionExpired(context, err.message)
+                return
+            }
+            val baseUrl = withContext(Dispatchers.IO) {
+                runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+            }
+            stateViewModel.notificationsDiagnosticError = err.toDiagnosticError(
+                featureName = "Notifications",
+                endpointOrSource = "$baseUrl/api/v1/notifications",
+            )
+        }
+    }
+
+    suspend fun refreshFeed() {
+        isLoadingFeed = true
+        if (stateViewModel.feedPosts.isEmpty() && stateViewModel.homeFeedMode == HomeFeedMode.RECOMMENDED) {
+            val cachedFeed = withContext(Dispatchers.IO) {
+                runCatching { engine.getCachedFeedPosts("FEED").map { it.toUiModel() }.toImmutableList() }.getOrNull()
+            }
+            if (!cachedFeed.isNullOrEmpty()) {
+                stateViewModel.feedPosts = cachedFeed
+            }
+        }
+        if (stateViewModel.homeFeedMode == HomeFeedMode.NEARBY) {
+            syncCoordinatesForNearby()
+        }
+        val fetched = stateViewModel.refreshHomeFeed(
+            mode = stateViewModel.homeFeedMode,
+            lat = stateViewModel.homeLocationCoords?.first,
+            lng = stateViewModel.homeLocationCoords?.second,
+            province = stateViewModel.homeLocationAreaLabel
+                ?: stateViewModel.myLocationState.cityDistrict.takeIf { it.isNotBlank() },
+        )
+        fetched.onSuccess {
+            if (stateViewModel.feedDiagnosticError?.featureName == "Feed_List") {
+                stateViewModel.feedDiagnosticError = null
+            }
+        }.onFailure { err ->
+            if (err.isSessionExpiredError()) {
+                isLoadingFeed = false
+                SoulLinkRealtimeHub.notifySessionExpired(context, err.message)
+                return
+            }
+            val baseUrl = withContext(Dispatchers.IO) {
+                runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+            }
+            stateViewModel.feedDiagnosticError = err.toDiagnosticError(
+                featureName = "Feed_List",
+                endpointOrSource = "$baseUrl/api/v1/feed",
+            )
+        }
+        refreshStories()
+        refreshNotifications()
+        isLoadingFeed = false
+    }
+
+    fun openLocationPermissionPrompt() {
+        isLocationPermanentlyDenied = LocationTracker.isLocationPermissionPermanentlyDenied(context)
+        showLocationPermissionDialog = true
+    }
+
+    fun switchHomeFeedMode(targetMode: HomeFeedMode) {
+        if (stateViewModel.homeFeedMode == targetMode) return
+        haptics.onSegmentTick()
+        stateViewModel.homeFeedMode = targetMode
+        if (targetMode != HomeFeedMode.NEARBY) {
+            showLocationPermissionBanner = false
+            showLocationPermissionDialog = false
+        } else if (!LocationTracker.hasAnyLocationPermission(context)) {
+            openLocationPermissionPrompt()
+        }
+        scope.launch {
+            refreshFeed()
+        }
+    }
+
+    val homeLocationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        val granted = grants.values.any { it }
+        hasLocationPermission = granted
+        if (granted) {
+            haptics.onPinUnlockSuccess()
+            showLocationPermissionBanner = false
+            showLocationPermissionDialog = false
+            scope.launch {
+                refreshFeed()
+            }
+        } else {
+            haptics.onPinUnlockError()
+            showLocationPermissionBanner = true
+            if (LocationTracker.isLocationPermissionPermanentlyDenied(context)) {
+                isLocationPermanentlyDenied = true
+                showLocationPermissionDialog = true
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nowGranted = LocationTracker.hasAnyLocationPermission(context)
+                if (nowGranted && !hasLocationPermission) {
+                    hasLocationPermission = true
+                    showLocationPermissionBanner = false
+                    showLocationPermissionDialog = false
+                    if (stateViewModel.homeFeedMode == HomeFeedMode.NEARBY) {
+                        scope.launch { refreshFeed() }
+                    }
+                } else {
+                    hasLocationPermission = nowGranted
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(engine) {
+        if (!stateViewModel.hasLoadedFeedOnce || posts.isEmpty()) {
+            refreshFeed()
+        }
+    }
+
+    LaunchedEffect(stateViewModel.homeReselectTrigger) {
+        if (stateViewModel.homeReselectTrigger > 0) {
+            feedListState.animateScrollToItem(0)
+            refreshFeed()
+        }
+    }
+
+    fun handleFeedImageSelected(uri: Uri) {
+        haptics.onSegmentTick()
+        stateViewModel.selectFeedImage(uri)
+    }
+
+    fun handleFeedVideoSelected(uri: Uri) {
+        haptics.onSegmentTick()
+        stateViewModel.selectFeedVideo(
+            uri = uri,
+            onInspectFailureHaptic = { haptics.onPinUnlockError() },
+        )
+    }
+
+    // Tách riêng 2 launcher độc lập cho Ảnh và Video -> mở ngay MediaEditorOverlay để chỉnh sửa trước khi đăng bài
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            handleFeedImageSelected(uri)
+        }
+    }
+
+    val videoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            handleFeedVideoSelected(uri)
+        }
+    }
+
+    fun publishPost() {
+        stateViewModel.publishFeedPost(
+            onSyncLocationForNearby = { syncCoordinatesForNearby() },
+            onCompletedHaptic = { haptics.onPinUnlockSuccess() },
+            onFailedHaptic = { haptics.onPinUnlockError() },
+        )
+    }
+
+    var wasPublishingPost by remember { mutableStateOf(false) }
+    LaunchedEffect(isPublishing, draftContent, selectedMedia) {
+        if (wasPublishingPost && !isPublishing && draftContent.isBlank() && selectedMedia == null) {
+            isComposerDialogOpen = false
+        }
+        wasPublishingPost = isPublishing
+    }
+
+    fun buildOptimisticReactionsMap(
+        currentMap: Map<String, Long>,
+        prevReaction: String?,
+        nextReaction: String?,
+    ): Map<String, Long> {
+        val next = currentMap.toMutableMap()
+        if (!prevReaction.isNullOrBlank()) {
+            val prevKey = FeedReaction.fromKey(prevReaction)?.key ?: prevReaction.lowercase()
+            val cur = next[prevKey] ?: 0L
+            if (cur <= 1L) next.remove(prevKey) else next[prevKey] = cur - 1L
+        }
+        if (!nextReaction.isNullOrBlank()) {
+            val nextKey = FeedReaction.fromKey(nextReaction)?.key ?: nextReaction.lowercase()
+            next[nextKey] = (next[nextKey] ?: 0L) + 1L
+        }
+        return next
+    }
+
+    fun toggleFeedPostLike(post: FeedPostUiModel) {
+        val prevLiked = post.isLiked
+        val prevLikesCount = post.likesCount
+        val prevUserReaction = post.userReaction
+        val prevReactionsCount = post.reactionsCount
+
+        val nextLiked = !prevLiked
+        val nextCount = if (prevLiked) (prevLikesCount - 1).coerceAtLeast(0L) else prevLikesCount + 1
+        val nextUserReaction = if (nextLiked) "heart" else null
+        val nextReactionsCount = buildOptimisticReactionsMap(
+            currentMap = prevReactionsCount,
+            prevReaction = if (prevLiked) (prevUserReaction ?: "heart") else null,
+            nextReaction = nextUserReaction,
+        )
+
+        haptics.onHeartReaction(nextLiked)
+        stateViewModel.applyPostLikeState(
+            post = post,
+            nextLiked = nextLiked,
+            nextLikesCount = nextCount,
+            nextUserReaction = nextUserReaction,
+            nextReactionsCount = nextReactionsCount,
+        )
+        scope.launch {
+            val reactionArg = if (prevLiked) null else "heart"
+            stateViewModel.reactToPost(post, reactionArg)
+                .onSuccess {
+                    if (stateViewModel.feedDiagnosticError?.featureName == "Feed_Like") {
+                        stateViewModel.feedDiagnosticError = null
+                    }
+                }
+                .onFailure { err ->
+                    val baseUrl = withContext(Dispatchers.IO) {
+                        runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                    }
+                    stateViewModel.applyPostLikeState(
+                        post = post,
+                        nextLiked = prevLiked,
+                        nextLikesCount = prevLikesCount,
+                        nextUserReaction = prevUserReaction,
+                        nextReactionsCount = prevReactionsCount,
+                    )
+                    stateViewModel.feedDiagnosticError = err.toDiagnosticError(
+                        featureName = "Feed_Like",
+                        endpointOrSource = "$baseUrl/api/v1/posts/${post.id}/react",
+                    )
+                }
+        }
+    }
+
+    fun selectFeedPostReaction(post: FeedPostUiModel, reaction: FeedReaction) {
+        val prevLiked = post.isLiked
+        val prevLikesCount = post.likesCount
+        val prevUserReaction = post.userReaction
+        val prevReactionsCount = post.reactionsCount
+
+        val isSameReaction = prevLiked && (FeedReaction.fromKey(prevUserReaction) == reaction)
+        val nextLiked = !isSameReaction
+        val nextCount = when {
+            isSameReaction -> (prevLikesCount - 1).coerceAtLeast(0L)
+            prevLiked -> prevLikesCount
+            else -> prevLikesCount + 1
+        }
+        val nextUserReaction = if (isSameReaction) null else reaction.key
+        val nextReactionsCount = buildOptimisticReactionsMap(
+            currentMap = prevReactionsCount,
+            prevReaction = if (prevLiked) (prevUserReaction ?: "heart") else null,
+            nextReaction = nextUserReaction,
+        )
+
+        haptics.onHeartReaction(nextLiked)
+        stateViewModel.applyPostLikeState(
+            post = post,
+            nextLiked = nextLiked,
+            nextLikesCount = nextCount,
+            nextUserReaction = nextUserReaction,
+            nextReactionsCount = nextReactionsCount,
+        )
+        scope.launch {
+            stateViewModel.reactToPost(post, reaction.key)
+                .onSuccess {
+                    if (stateViewModel.feedDiagnosticError?.featureName == "Feed_Like") {
+                        stateViewModel.feedDiagnosticError = null
+                    }
+                }
+                .onFailure { err ->
+                    val baseUrl = withContext(Dispatchers.IO) {
+                        runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                    }
+                    stateViewModel.applyPostLikeState(
+                        post = post,
+                        nextLiked = prevLiked,
+                        nextLikesCount = prevLikesCount,
+                        nextUserReaction = prevUserReaction,
+                        nextReactionsCount = prevReactionsCount,
+                    )
+                    stateViewModel.feedDiagnosticError = err.toDiagnosticError(
+                        featureName = "Feed_Like",
+                        endpointOrSource = "$baseUrl/api/v1/posts/${post.id}/react",
+                    )
+                }
+        }
+    }
+
+    fun toggleFeedPostBookmark(post: FeedPostUiModel) {
+        val prevBookmarked = post.isBookmarked
+        val nextBookmarked = !prevBookmarked
+        haptics.onSegmentTick()
+        stateViewModel.applyPostBookmarkState(post, nextBookmarked)
+        scope.launch(Dispatchers.IO) {
+            runCatching { engine.togglePostBookmark(post.id) }
+                .onSuccess { authoritative ->
+                    withContext(Dispatchers.Main) {
+                        stateViewModel.applyPostBookmarkState(post, authoritative)
+                        if (stateViewModel.feedDiagnosticError?.featureName == "Feed_Bookmark") {
+                            stateViewModel.feedDiagnosticError = null
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                    withContext(Dispatchers.Main) {
+                        stateViewModel.applyPostBookmarkState(post, prevBookmarked)
+                        stateViewModel.feedDiagnosticError = err.toDiagnosticError(
+                            featureName = "Feed_Bookmark",
+                            endpointOrSource = "$baseUrl/api/v1/feed/posts/${post.id}/bookmark",
+                        )
+                    }
+                }
+        }
+    }
+
+    suspend fun deletePost(targetPost: FeedPostUiModel): Result<Unit> {
+        if (isDeletingPost) return Result.failure(IllegalStateException("Đang xóa bài viết"))
+        isDeletingPost = true
+        val res = stateViewModel.deleteFeedPost(targetPost, featureName = "Feed_Delete")
+        isDeletingPost = false
+        res.onSuccess {
+            haptics.onPinUnlockSuccess()
+            if (currentPreparedPostId == targetPost.id) {
+                releaseActiveFeedExoPlayer(savePosition = false)
+            }
+            if (pendingRestoreVideoPosition?.first == targetPost.id) {
+                pendingRestoreVideoPosition = null
+            }
+            postPendingDelete = null
+            stateViewModel.feedPublishStatusMessage = "Đã xóa bài viết"
+        }.onFailure {
+            haptics.onPinUnlockError()
+            postPendingDelete = null
+        }
+        return res
+    }
+
+    val globalUploadState by stateViewModel.globalUploadState.collectAsState()
+
+    val storyUploadProgress: Float? = when (val st = globalUploadState) {
+        is GlobalVideoUploadState.Compressing ->
+            if (st.kind == BackgroundMediaJobKind.STORY) st.progressPercent.coerceIn(0, 100) / 100f else null
+        is GlobalVideoUploadState.Uploading ->
+            if (st.kind == BackgroundMediaJobKind.STORY) st.progressPercent.coerceIn(0, 100) / 100f else null
+        else -> null
+    }
+    val storyUploadStatusLabel: String? = when (val st = globalUploadState) {
+        is GlobalVideoUploadState.Compressing ->
+            if (st.kind == BackgroundMediaJobKind.STORY) "Đang nén Story (${st.progressPercent}%)..." else null
+        is GlobalVideoUploadState.Uploading ->
+            if (st.kind == BackgroundMediaJobKind.STORY) "Đang tải Story lên (${st.progressPercent}%)..." else null
+        else -> null
+    }
+
+    val postUploadProgress: Float? = when (val st = globalUploadState) {
+        is GlobalVideoUploadState.Compressing ->
+            if (st.kind == BackgroundMediaJobKind.FEED_POST) st.progressPercent.coerceIn(0, 100) / 100f else null
+        is GlobalVideoUploadState.Uploading ->
+            if (st.kind == BackgroundMediaJobKind.FEED_POST) st.progressPercent.coerceIn(0, 100) / 100f else null
+        else -> null
+    }
+    val isPostUploadingOrPublishing = isPublishing || postUploadProgress != null
+
+    LaunchedEffect(globalUploadState) {
+        val current = globalUploadState
+        if (current is GlobalVideoUploadState.Success) {
+            when (current.kind) {
+                BackgroundMediaJobKind.FEED_POST -> {
+                    current.createdFeedPost?.let { post ->
+                        stateViewModel.applyBackgroundFeedPostSuccess(post)
+                    }
+                    haptics.onPinUnlockSuccess()
+                    refreshFeed()
+                }
+                BackgroundMediaJobKind.STORY -> {
+                    stateViewModel.hasLoadedArchiveOnce = false
+                    haptics.onPinUnlockSuccess()
+                    refreshStories()
+                }
+                BackgroundMediaJobKind.GROUP_POST -> Unit
+            }
+        }
+    }
+
+    val failedUploadState = globalUploadState as? GlobalVideoUploadState.Failed
+    if (failedUploadState != null) {
+        SystemErrorPopupDialog(
+            title = "Không thể đăng ${failedUploadState.kind.label}",
+            message = failedUploadState.errorMsg.ifBlank { "Quá trình tải lên bị gián đoạn. Vui lòng thử lại." },
+            technicalDetail = "taskId=${failedUploadState.taskId}\nkind=${failedUploadState.kind.name}\nerror=${failedUploadState.errorMsg}",
+            onDismiss = {
+                haptics.onSegmentTick()
+                MediaTaskCoordinator.cancelOrDismissGlobalUpload(context)
+            },
+            onRetry = if (failedUploadState.canRetry) {
+                {
+                    haptics.onSegmentTick()
+                    MediaTaskCoordinator.retryFailedBackgroundJob(context)
+                }
+            } else {
+                null
+            },
+        )
+    }
+
+    val feedMotionState = rememberLiquidGlassMotionState()
+    val feedScrollConnection = rememberLiquidGlassScrollConnection(feedMotionState, scope)
+
+    LazyColumn(
+        state = feedListState,
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .liquidGlassScrollMotion(feedScrollConnection),
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(dimens.sectionSpacing),
+    ) {
+        item(key = "feed_header", contentType = "header") {
+            val unreadMsgCount = stateViewModel.unreadMessagesCount
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "DoffZuck",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (isLoadingFeed) {
+                            DoffZuckRefreshIndicator(
+                                size = 22.dp,
+                            )
+                        }
+                    }
+                    if (isPostUploadingOrPublishing) {
+                        if (postUploadProgress != null) {
+                            val animatedPostProgress by animateFloatAsState(
+                                targetValue = postUploadProgress.coerceIn(0f, 1f),
+                                label = "feedPostUploadProgress",
+                            )
+                            LinearProgressIndicator(
+                                progress = { animatedPostProgress },
+                                modifier = Modifier
+                                    .width(110.dp)
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(999.dp)),
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .width(110.dp)
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(999.dp)),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    QuickActionsHeaderButton(
+                        onOpenTextComposer = {
+                            haptics.onSegmentTick()
+                            isComposerDialogOpen = true
+                        },
+                        onPickPostImage = {
+                            haptics.onSegmentTick()
+                            imagePickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        onPickPostVideo = {
+                            haptics.onSegmentTick()
+                            videoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                            )
+                        },
+                        onOpenPostCamera = {
+                            haptics.onSegmentTick()
+                            stateViewModel.updateFeedShowInAppCamera(true)
+                        },
+                    )
+                    SearchHeaderButton(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            isSearchSheetOpen = true
+                        },
+                    )
+                    ModernMessagesHeaderButton(
+                        unreadCount = unreadMsgCount,
+                        badgeColor = palette.heartColor,
+                        onClick = {
+                            haptics.onSegmentTick()
+                            onOpenMessages()
+                        },
+                    )
+                }
+            }
+        }
+
+        item(key = "feed_mode_selector", contentType = "mode_selector") {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HomeFeedMode.entries.forEach { mode ->
+                        val selected = activeFeedMode == mode
+                        FilterChip(
+                            selected = selected,
+                            onClick = { switchHomeFeedMode(mode) },
+                            label = {
+                                Text(
+                                    text = mode.label,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (mode == HomeFeedMode.RECOMMENDED) {
+                                        Icons.Rounded.AutoAwesome
+                                    } else {
+                                        Icons.Rounded.LocationOn
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.primary,
+                            ),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    if (activeFeedMode == HomeFeedMode.NEARBY) {
+                        val areaText = stateViewModel.homeLocationAreaLabel
+                            ?: stateViewModel.myLocationState.cityDistrict.takeIf { it.isNotBlank() }
+                        if (isSyncingLocationForNearby) {
+                            DoffZuckRefreshIndicator(
+                                size = 18.dp,
+                            )
+                        } else if (!areaText.isNullOrBlank()) {
+                            Text(
+                                text = areaText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = activeFeedMode == HomeFeedMode.NEARBY && showLocationPermissionBanner && !hasLocationPermission) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LocationOn,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Cấp quyền vị trí để xem bài đăng và Story gần bạn hơn.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    haptics.onSegmentTick()
+                                    openLocationPermissionPrompt()
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = if (LocationTracker.isLocationPermissionPermanentlyDenied(context)) {
+                                        "Mở Cài đặt"
+                                    } else {
+                                        "Cấp quyền"
+                                    },
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "feed_stories", contentType = "stories") {
+            StoryHorizontalStrip(
+                buckets = storyBuckets,
+                myDisplayName = currentUserName,
+                myAvatarUrl = currentUserAvatarUrl,
+                imageLoader = imageLoader,
+                motionState = feedMotionState,
+                onCreateStoryClick = {
+                    if (stateViewModel.homeLocationCoords == null &&
+                        LocationTracker.hasAnyLocationPermission(context) &&
+                        stateViewModel.myLocationState.isSharingEnabled
+                    ) {
+                        scope.launch { runCatching { syncCoordinatesForNearby() } }
+                    }
+                    stateViewModel.updateFeedShowStoryCreator(true)
+                },
+                onOpenBucket = { idx -> viewingStoryBucketIndex = idx },
+                storyUploadProgress = storyUploadProgress,
+                storyUploadStatusLabel = storyUploadStatusLabel,
+                onCancelStoryUpload = {
+                    haptics.onSegmentTick()
+                    MediaTaskCoordinator.cancelOrDismissGlobalUpload(context)
+                },
+            )
+        }
+
+        if (posts.isEmpty()) {
+            item(key = "feed_empty", contentType = "empty") {
+                LiquidGlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    motionState = feedMotionState,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DynamicFeed,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                        Text(
+                            text = "Chưa có bài viết nào",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = "Hãy chia sẻ dòng trạng thái hoặc video đầu tiên (tự động chuẩn hóa HD 720p nét cao) lên bảng tin.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        } else {
+            items(
+                items = posts,
+                key = { it.id },
+                contentType = { feedPostContentType(it) },
+            ) { post ->
+                val isActiveVideo = post.id == activeVideoPostId
+                val isOwnPost = remember(
+                    post.id,
+                    post.authorId,
+                    post.authorUsername,
+                    post.isMine,
+                    currentUserId,
+                    currentUserUsername,
+                ) {
+                    isOwnFeedPost(
+                        post = post,
+                        currentUserId = currentUserId,
+                        currentUserUsername = currentUserUsername,
+                    )
+                }
+                FeedPostCard(
+                    post = post,
+                    preResolvedVideoUrl = videoUrlsByPostId[post.id],
+                    isOwnPost = isOwnPost,
+                    engine = engine,
+                    imageLoader = imageLoader,
+                    feedImageLoader = feedImageLoader,
+                    heartColor = palette.heartColor,
+                    motionState = feedMotionState,
+                    sharedPlayer = activeFeedExoPlayer,
+                    isActiveVideo = isActiveVideo,
+                    isVideoMuted = isFeedVideoMuted,
+                    isVideoBuffering = if (isActiveVideo) isFeedVideoBuffering else false,
+                    isVideoFirstFrameRendered = if (isActiveVideo) isFeedVideoFirstFrameRendered else false,
+                    isVideoManuallyPaused = if (isActiveVideo) isFeedVideoManuallyPaused else false,
+                    videoErrorMessage = if (isActiveVideo) feedVideoErrorMessage else null,
+                    onToggleVideoMute = { isFeedVideoMuted = !isFeedVideoMuted },
+                    onToggleVideoPlayPause = {
+                        if (isActiveVideo) {
+                            val player = activeFeedExoPlayer
+                            if (player != null) {
+                                if (player.isPlaying) {
+                                    player.pause()
+                                    isFeedVideoManuallyPaused = true
+                                } else {
+                                    isFeedVideoManuallyPaused = false
+                                    player.playWhenReady = true
+                                    player.play()
+                                }
+                            }
+                        }
+                    },
+                    onOpenVideoFullScreen = { fullVideoUrl ->
+                        val startPosMs = if (currentPreparedPostId == post.id || isActiveVideo) {
+                            runCatching { activeFeedExoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L }
+                                .getOrDefault(0L)
+                        } else {
+                            0L
+                        }
+                        releaseActiveFeedExoPlayer(savePosition = false)
+                        fullScreenVideoTarget = FeedVideoViewerTarget(
+                            post = post,
+                            videoUrl = fullVideoUrl,
+                            initialPositionMs = startPosMs,
+                        )
+                    },
+                    onRetryVideo = {
+                        if (isActiveVideo) {
+                            feedVideoErrorMessage = null
+                            feedVideoRetryNonce += 1
+                        }
+                    },
+                    onToggleLike = { toggleFeedPostLike(post) },
+                    onSelectReaction = { rx -> selectFeedPostReaction(post, rx) },
+                    onToggleBookmark = { toggleFeedPostBookmark(post) },
+                    onImageClick = { imageIndex ->
+                        haptics.onSegmentTick()
+                        viewerTarget = FeedImageViewerTarget(
+                            post = post,
+                            initialIndex = imageIndex,
+                        )
+                    },
+                    onOpenComments = {
+                        haptics.onSegmentTick()
+                        commentingPost = post
+                    },
+                    onSharePost = {
+                        haptics.onSegmentTick()
+                        sharingPost = post
+                    },
+                    onRequestDeletePost = {
+                        haptics.onSegmentTick()
+                        postPendingDelete = post
+                    },
+                    onReportDiagnosticError = { err ->
+                        stateViewModel.feedDiagnosticError = err
+                    },
+                    onAuthorClick = onOpenUserProfile,
+                )
+            }
+        }
+    }
+
+    if (showInAppCamera) {
+        InAppCameraScreen(
+            initialMode = InAppCameraMode.PHOTO,
+            onDismiss = { stateViewModel.updateFeedShowInAppCamera(false) },
+            onMediaCaptured = { uri, isVideo ->
+                stateViewModel.updateFeedShowInAppCamera(false)
+                if (isVideo) {
+                    handleFeedVideoSelected(uri)
+                } else {
+                    handleFeedImageSelected(uri)
+                }
+            },
+        )
+    }
+
+    editingMedia?.let { draftToEdit ->
+        MediaEditorOverlay(
+            draft = draftToEdit,
+            engine = engine,
+            editorContext = MediaEditorContext.POST,
+            initialPhotoSpec = stateViewModel.feedLastPhotoSpec,
+            initialVideoSpec = stateViewModel.feedLastVideoSpec,
+            initialMusicTrackId = stateViewModel.feedSelectedMusicTrackId,
+            confirmLabel = "Xong",
+            onDismiss = { stateViewModel.openFeedMediaEditor(null) },
+            onConfirm = { result ->
+                stateViewModel.applyFeedMediaEditorResult(result)
+                isComposerDialogOpen = true
+            },
+        )
+    }
+
+    if (isComposerDialogOpen) {
+        Dialog(
+            onDismissRequest = { if (!isPublishing) isComposerDialogOpen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(24.dp),
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .imePadding(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .padding(16.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Tạo bài viết",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        IconButton(
+                            onClick = { if (!isPublishing) isComposerDialogOpen = false },
+                            enabled = !isPublishing,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Đóng",
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = draftContent,
+                        onValueChange = {
+                            stateViewModel.updateFeedDraft(it)
+                            if (stateViewModel.feedDiagnosticError != null) {
+                                stateViewModel.feedDiagnosticError = null
+                            }
+                            if (stateViewModel.networkError != null) {
+                                stateViewModel.networkError = null
+                            }
+                        },
+                        placeholder = { Text("Chia sẻ khoảnh khắc hôm nay...") },
+                        minLines = 3,
+                        maxLines = 6,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    AnimatedVisibility(visible = selectedMedia != null) {
+                        val activeMedia = selectedMedia
+                        val isVideoDraft = selectedMediaType == "video" || activeMedia?.isVideo == true
+                        val liveNetworkStatus by NetworkStateMonitor.networkStatus.collectAsState()
+                        val liveEffectiveQuality by NetworkStateMonitor.effectiveQuality.collectAsState()
+                        val selectedVideoQuality = stateViewModel.feedSelectedVideoQuality
+
+                        LaunchedEffect(liveEffectiveQuality, isVideoDraft, activeMedia?.uri) {
+                            if (isVideoDraft && !stateViewModel.feedHasManualVideoQualityOverride) {
+                                val autoTarget = if (liveEffectiveQuality == EffectiveQuality.HIGH) {
+                                    VideoExportQuality.FHD_1080P
+                                } else {
+                                    VideoExportQuality.HD_720P
+                                }
+                                if (stateViewModel.feedSelectedVideoQuality != autoTarget) {
+                                    stateViewModel.updateFeedVideoExportQuality(
+                                        quality = autoTarget,
+                                        isManualOverride = false,
+                                    )
+                                }
+                            }
+                        }
+
+                        val previewThumbBitmap by produceState<Bitmap?>(
+                            initialValue = null,
+                            key1 = activeMedia?.uri,
+                            key2 = isVideoDraft,
+                        ) {
+                            val targetUri = activeMedia?.uri ?: return@produceState
+                            value = if (isVideoDraft) {
+                                VideoProcessor.extractThumbnailBitmap(context, targetUri)
+                            } else {
+                                ImageFilterProcessor.loadPreviewBitmap(context, targetUri)
+                            }
+                        }
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(58.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color.Black),
+                                    ) {
+                                        val thumb = previewThumbBitmap
+                                        if (thumb != null) {
+                                            Image(
+                                                bitmap = thumb.asImageBitmap(),
+                                                contentDescription = "Xem trước media",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = if (isVideoDraft) {
+                                                    Icons.Default.VideoLibrary
+                                                } else {
+                                                    Icons.Default.PhotoLibrary
+                                                },
+                                                contentDescription = null,
+                                                tint = Color.White.copy(alpha = 0.75f),
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                        }
+                                        if (isVideoDraft) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(26.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.Black.copy(alpha = 0.72f)),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.PlayArrow,
+                                                    contentDescription = "Video đã sẵn sàng",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = if (isVideoDraft) {
+                                                val parts = buildList {
+                                                    if (cachedVideoSizeBytes > 0L) {
+                                                        add(VideoProcessor.formatFileSizeLabel(cachedVideoSizeBytes))
+                                                    }
+                                                    if (cachedVideoDurationMs > 0L) {
+                                                        add(VideoProcessor.formatDurationLabel(cachedVideoDurationMs))
+                                                    }
+                                                }
+                                                if (parts.isEmpty()) {
+                                                    "Video đã chọn"
+                                                } else {
+                                                    "Video đã chọn (${parts.joinToString(" · ")})"
+                                                }
+                                            } else {
+                                                "Ảnh đã chọn"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "Bộ lọc: ${selectedFilter.label}${if (isVideoDraft) " · Xuất ${selectedVideoQuality.badgeLabel} MP4" else ""}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        OutlinedButton(
+                                            onClick = { stateViewModel.openFeedMediaEditor(rawPickedDraft ?: activeMedia) },
+                                            enabled = !isPublishing,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(30.dp),
+                                        ) {
+                                            Text("Chỉnh sửa", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        IconButton(
+                                            onClick = {
+                                                stateViewModel.clearFeedMediaDraft(deleteCachedTempFile = true)
+                                            },
+                                            enabled = !isPublishing,
+                                            modifier = Modifier.size(24.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Gỡ media",
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (isVideoDraft) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "Độ phân giải xuất:",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surface,
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.outlineVariant,
+                                            ),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(3.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                listOf(
+                                                    VideoExportQuality.FHD_1080P,
+                                                    VideoExportQuality.HD_720P,
+                                                ).forEach { option ->
+                                                    val isSelected = selectedVideoQuality == option
+                                                    Surface(
+                                                        color = if (isSelected) {
+                                                            MaterialTheme.colorScheme.primary
+                                                        } else {
+                                                            Color.Transparent
+                                                        },
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(999.dp))
+                                                            .clickable(enabled = !isPublishing) {
+                                                                haptics.onSegmentTick()
+                                                                stateViewModel.updateFeedVideoExportQuality(
+                                                                    quality = option,
+                                                                    isManualOverride = true,
+                                                                )
+                                                            },
+                                                    ) {
+                                                        Text(
+                                                            text = option.chipLabel,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                            color = if (isSelected) {
+                                                                MaterialTheme.colorScheme.onPrimary
+                                                            } else {
+                                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                                            },
+                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    val showCellularOrWeakWarning = selectedVideoQuality == VideoExportQuality.FHD_1080P && (
+                                        liveNetworkStatus.connectionType == ConnectionType.CELLULAR ||
+                                            liveNetworkStatus.speedTier == SpeedTier.WEAK ||
+                                            liveNetworkStatus.connectionType == ConnectionType.OFFLINE
+                                        )
+                                    AnimatedVisibility(visible = showCellularOrWeakWarning) {
+                                        Text(
+                                            text = "Đang dùng mạng di động/mạng yếu, chọn 720p sẽ đăng nhanh và tiết kiệm data hơn",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Color(0xFFE67E22),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (isPublishing) {
+                        val progressValue = publishProgress
+                        if (progressValue != null) {
+                            LinearProgressIndicator(
+                                progress = { progressValue.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+
+                    val rustDiagnostics by stateViewModel.diagnosticErrors.collectAsState()
+                    val activeFeedRustDiag = rustDiagnostics[DiagnosticScope.FEED]
+                        ?: rustDiagnostics[DiagnosticScope.BOOKMARKS]
+                        ?: rustDiagnostics[DiagnosticScope.LIKES]
+                    val activeFeedError = stateViewModel.networkError
+                        ?: activeFeedRustDiag?.toAppDiagnosticError()
+                        ?: stateViewModel.feedDiagnosticError
+
+                    if (activeFeedError != null) {
+                        InlineErrorDiagnosticText(
+                            error = activeFeedError,
+                            modifier = Modifier.fillMaxWidth(),
+                            onDismiss = {
+                                stateViewModel.networkError = null
+                                stateViewModel.feedDiagnosticError = null
+                                stateViewModel.clearDiagnosticError(DiagnosticScope.FEED)
+                                stateViewModel.clearDiagnosticError(DiagnosticScope.BOOKMARKS)
+                                stateViewModel.clearDiagnosticError(DiagnosticScope.LIKES)
+                            },
+                            onRetry = {
+                                scope.launch {
+                                    refreshFeed()
+                                }
+                            },
+                        )
+                    }
+
+                    if (!statusMessage.isNullOrBlank()) {
+                        Text(
+                            text = statusMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                haptics.onSegmentTick()
+                                imagePickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            enabled = !isPublishing,
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PhotoLibrary,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Ảnh", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                haptics.onSegmentTick()
+                                videoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                )
+                            },
+                            enabled = !isPublishing,
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VideoLibrary,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Video", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                haptics.onSegmentTick()
+                                stateViewModel.updateFeedShowInAppCamera(true)
+                            },
+                            enabled = !isPublishing,
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoCamera,
+                                contentDescription = "Mở Camera chụp ảnh hoặc quay video",
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Camera", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
+
+                        Button(
+                            onClick = {
+                                publishPost()
+                                if (!stateViewModel.isPublishingFeedPost &&
+                                    stateViewModel.feedDraftContent.isBlank() &&
+                                    stateViewModel.feedSelectedMedia == null
+                                ) {
+                                    isComposerDialogOpen = false
+                                }
+                            },
+                            enabled = !isPublishing && (draftContent.isNotBlank() || selectedMedia != null),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (isPublishing) (publishButtonLabel ?: "Đang xử lý...") else "Đăng bài",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    viewerTarget?.let { target ->
+        val isOwnTargetPost = isOwnFeedPost(
+            post = target.post,
+            currentUserId = currentUserId,
+            currentUserUsername = currentUserUsername,
+        )
+        FullScreenImageViewerDialog(
+            post = target.post,
+            initialIndex = target.initialIndex,
+            engine = engine,
+            imageLoader = feedImageLoader,
+            isOwnPost = isOwnTargetPost,
+            isDeletingPost = isDeletingPost,
+            onDeletePost = {
+                val res = deletePost(target.post)
+                if (res.isSuccess) {
+                    viewerTarget = null
+                }
+                res
+            },
+            onDismiss = { viewerTarget = null },
+        )
+    }
+
+    fullScreenVideoTarget?.let { target ->
+        val feedVideoPosts = remember(posts, target.post) {
+            val filtered = posts.filter { !resolvePostVideoPath(it).isNullOrBlank() }
+            if (filtered.any { it.id == target.post.id }) {
+                filtered.toImmutableList()
+            } else {
+                (listOf(target.post) + filtered).toImmutableList()
+            }
+        }
+        VerticalVideoFeedScreen(
+            videoPosts = feedVideoPosts,
+            initialPostId = target.post.id,
+            initialPositionMs = target.initialPositionMs,
+            currentUserId = currentUserId,
+            currentUserUsername = currentUserUsername,
+            isDeletingPost = isDeletingPost,
+            engine = engine,
+            imageLoader = imageLoader,
+            onToggleLike = { postItem -> toggleFeedPostLike(postItem) },
+            onSelectReaction = { postItem, rx -> selectFeedPostReaction(postItem, rx) },
+            onToggleBookmark = { postItem -> toggleFeedPostBookmark(postItem) },
+            onOpenComments = { postItem ->
+                haptics.onSegmentTick()
+                commentingPost = postItem
+            },
+            onAuthorClick = { uid ->
+                fullScreenVideoTarget = null
+                onOpenUserProfile(uid)
+            },
+            onDeletePost = { postItem ->
+                val res = deletePost(postItem)
+                if (res.isSuccess && stateViewModel.feedPosts.none { !resolvePostVideoPath(it).isNullOrBlank() }) {
+                    fullScreenVideoTarget = null
+                }
+                res
+            },
+            onDismiss = { lastPostId, lastPositionMs ->
+                val safePos = lastPositionMs.coerceAtLeast(0L)
+                pendingRestoreVideoPosition = lastPostId to safePos
+                if (currentPreparedPostId == lastPostId) {
+                    activeFeedExoPlayer?.seekTo(safePos)
+                    isFeedVideoManuallyPaused = false
+                }
+                fullScreenVideoTarget = null
+            },
+        )
+    }
+
+    commentingPost?.let { activePost ->
+        CommentsBottomSheet(
+            post = activePost,
+            engine = engine,
+            imageLoader = imageLoader,
+            friends = stateViewModel.cachedFriends,
+            onDismiss = { commentingPost = null },
+            onAuthorClick = { uid ->
+                commentingPost = null
+                onOpenUserProfile(uid)
+            },
+            onCommentAdded = {
+                stateViewModel.feedPosts = posts.map { item ->
+                    if (item.id == activePost.id) {
+                        val updated = item.copy(commentsCount = item.commentsCount + 1)
+                        commentingPost = updated
+                        updated
+                    } else {
+                        item
+                    }
+                }.toImmutableList()
+            },
+            onFetchComments = {
+                stateViewModel.fetchCommentsDetailed(activePost.id)
+                    .getOrNull()?.toImmutableList()
+                    ?: engine.fetchPostComments(activePost.id).map { it.toUiModel() }.toImmutableList()
+            },
+            onCreateCommentWithParent = { content, parentId ->
+                stateViewModel.createCommentDetailed(activePost.id, content, parentId)
+                    .getOrNull()
+                    ?: engine.createPostComment(activePost.id, content).toUiModel()
+            },
+            onReactComment = { comment, rxKey ->
+                stateViewModel.reactToComment(comment, rxKey).getOrNull() ?: comment
+            },
+        )
+    }
+
+    sharingPost?.let { targetPost ->
+        val sharePreview = buildPostShareSummaryLine(targetPost)
+        SharePostToFriendsBottomSheet(
+            titleText = "Chia sẻ qua tin nhắn",
+            previewLabel = sharePreview,
+            engine = engine,
+            imageLoader = imageLoader,
+            cachedFriends = stateViewModel.cachedFriends,
+            onSendToFriend = { friend ->
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val payload = buildPostShareMessagePayload(targetPost, engine)
+                        engine.sendDirectMessage(
+                            peerId = friend.userId,
+                            messageType = "TEXT",
+                            content = payload,
+                            imageUrls = emptyList(),
+                            videoUrl = null,
+                            videoThumbnailMediaId = null,
+                            replyToId = null,
+                            replyPreview = null,
+                        )
+                        Unit
+                    }
+                }
+            },
+            onDismiss = { sharingPost = null },
+        )
+    }
+
+    postPendingDelete?.let { targetPost ->
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingPost) postPendingDelete = null },
+            title = { Text("Xóa bài viết") },
+            text = {
+                Text("Bạn có chắc muốn xóa bài viết này không? Hành động này không thể hoàn tác.")
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isDeletingPost,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                    onClick = {
+                        scope.launch {
+                            deletePost(targetPost)
+                        }
+                    },
+                ) {
+                    Text(if (isDeletingPost) "Đang xóa..." else "Xóa")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isDeletingPost,
+                    onClick = { postPendingDelete = null },
+                ) {
+                    Text("Hủy")
+                }
+            },
+        )
+    }
+
+    if (isSearchSheetOpen) {
+        val searchSheetState = rememberBottomSheetState(
+            SheetValue.Hidden,
+            setOf(SheetValue.Hidden, SheetValue.Expanded),
+        )
+        ModalBottomSheet(
+            onDismissRequest = { isSearchSheetOpen = false },
+            sheetState = searchSheetState,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "Tìm kiếm Mọi người & Nhóm",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    IconButton(onClick = { isSearchSheetOpen = false }) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Đóng tìm kiếm",
+                        )
+                    }
+                }
+
+                UnifiedSearchBarCard(
+                    engine = engine,
+                    imageLoader = imageLoader,
+                    motionState = feedMotionState,
+                    onOpenCommunityGroup = { group ->
+                        isSearchSheetOpen = false
+                        onOpenCommunityGroup(group)
+                    },
+                    onUserQuickMessage = onUserQuickMessage?.let { callback ->
+                        { user ->
+                            isSearchSheetOpen = false
+                            callback(user)
+                        }
+                    },
+                    onOpenUserProfile = { uid ->
+                        isSearchSheetOpen = false
+                        onOpenUserProfile(uid)
+                    },
+                    onOpenQrOrLinkScanner = onOpenQrOrLinkScanner?.let { callback ->
+                        {
+                            isSearchSheetOpen = false
+                            callback()
+                        }
+                    },
+                    onStatusFeedback = { msg -> stateViewModel.feedPublishStatusMessage = msg },
+                )
+            }
+        }
+    }
+
+    if (showStoryCreator) {
+        StoryCreatorDialog(
+            engine = engine,
+            authorId = currentUserId,
+            authorName = currentUserName,
+            authorUsername = currentUserUsername,
+            authorAvatarUrl = currentUserAvatarUrl,
+            onDismiss = { stateViewModel.updateFeedShowStoryCreator(false) },
+            onStoryCreated = {
+                stateViewModel.updateFeedShowStoryCreator(false)
+                stateViewModel.hasLoadedArchiveOnce = false
+                scope.launch { refreshStories() }
+            },
+        )
+    }
+
+    LocationPermissionDialog(
+        visible = showLocationPermissionDialog,
+        isPermanentlyDenied = isLocationPermanentlyDenied,
+        onConfirm = {
+            haptics.onSegmentTick()
+            showLocationPermissionDialog = false
+            if (isLocationPermanentlyDenied) {
+                LocationTracker.openAppLocationSettings(context)
+            } else {
+                LocationTracker.markPermissionRequested(context)
+                homeLocationPermissionLauncher.launch(LocationTracker.REQUIRED_PERMISSIONS)
+            }
+        },
+        onDismiss = { showLocationPermissionDialog = false },
+    )
+
+    viewingStoryBucketIndex?.let { initialIdx ->
+        if (storyBuckets.isNotEmpty()) {
+            StoryViewerDialog(
+                buckets = storyBuckets,
+                initialBucketIndex = initialIdx,
+                engine = engine,
+                onDismiss = {
+                    viewingStoryBucketIndex = null
+                    scope.launch { refreshStories() }
+                },
+                onStoryViewed = { storyId ->
+                    stateViewModel.markStoryViewed(storyId)
+                },
+                onStoryReacted = { storyId, reactionKey, total ->
+                    stateViewModel.updateStoryReactionInMemory(storyId, reactionKey, total)
+                },
+                onDeleteStory = { storyId ->
+                    scope.launch {
+                        stateViewModel.deleteArchivedStory(storyId)
+                        if (stateViewModel.storyBuckets.isEmpty()) {
+                            viewingStoryBucketIndex = null
+                        }
+                    }
+                },
+                onAuthorClick = onOpenUserProfile,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun FeedPostCard(
+    post: FeedPostUiModel,
+    preResolvedVideoUrl: String? = null,
+    isOwnPost: Boolean,
+    engine: SoulLinkEngine,
+    imageLoader: ImageLoader,
+    feedImageLoader: ImageLoader,
+    heartColor: Color,
+    motionState: LiquidGlassMotionState,
+    sharedPlayer: ExoPlayer?,
+    isActiveVideo: Boolean,
+    isVideoMuted: Boolean,
+    isVideoBuffering: Boolean,
+    isVideoFirstFrameRendered: Boolean,
+    isVideoManuallyPaused: Boolean,
+    videoErrorMessage: String?,
+    onToggleVideoMute: () -> Unit,
+    onToggleVideoPlayPause: () -> Unit = {},
+    onOpenVideoFullScreen: (String) -> Unit,
+    onRetryVideo: () -> Unit,
+    onToggleLike: () -> Unit,
+    onSelectReaction: ((FeedReaction) -> Unit)? = null,
+    onToggleBookmark: () -> Unit,
+    onImageClick: (Int) -> Unit,
+    onOpenComments: () -> Unit,
+    onSharePost: (() -> Unit)? = null,
+    onRequestDeletePost: () -> Unit,
+    onReportDiagnosticError: (AppDiagnosticError) -> Unit = {},
+    onAuthorClick: (String) -> Unit = {},
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    var showLocalShareSheet by remember { mutableStateOf(false) }
+    var showReportPostSheet by remember { mutableStateOf(false) }
+    var reportPostSuccessNotice by remember { mutableStateOf<String?>(null) }
+    var isDownloadingVideo by remember(post.id) { mutableStateOf(false) }
+    var videoDownloadProgress by remember(post.id) { mutableStateOf<Float?>(null) }
+    val cardContext = LocalContext.current
+    val cardScope = rememberCoroutineScope()
+    val localHaptics = LocalSoulLinkHaptics.current
+
+    val resolvedVideoPath = remember(post.videoUrl, post.imageUrls, post.mediaType) {
+        resolvePostVideoPath(post)
+    }
+    val photoUrls = remember(post.imageUrls, resolvedVideoPath) {
+        post.imageUrls.filterNot { isVideoMediaUrl(it) || it == resolvedVideoPath }
+    }
+    val shouldRenderVideo = !resolvedVideoPath.isNullOrBlank()
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(enabled = post.authorId.isNotBlank()) {
+                            onAuthorClick(post.authorId)
+                        },
+                ) {
+                    FeedAuthorAvatar(
+                        avatarUrl = post.authorAvatarUrl,
+                        displayName = post.authorDisplayName.ifBlank { post.authorUsername },
+                        imageLoader = imageLoader,
+                        sizeDp = 40,
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = post.authorDisplayName.ifBlank { post.authorUsername },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clickable(enabled = post.authorId.isNotBlank()) {
+                                    onAuthorClick(post.authorId)
+                                },
+                        )
+                        if (post.authorIsVerifiedRealUser) {
+                            VerifiedRealUserBadge(compact = true)
+                        }
+                    }
+                    PostAuthorTimestampRow(
+                        authorUsername = post.authorUsername,
+                        createdAtIso = post.createdAt,
+                        visibility = post.visibility,
+                        locationLabel = formatPostLocationBadge(post.distanceKm, post.province),
+                    )
+                }
+
+                Box(modifier = Modifier.zIndex(10f)) {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .zIndex(10f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Tùy chọn bài viết",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        if (shouldRenderVideo && !resolvedVideoPath.isNullOrBlank()) {
+                            val downloadEligibility = MediaDownloadManager.evaluatePostVideoDownload(post)
+                            val isDownloadAllowed = downloadEligibility == VideoDownloadEligibility.ALLOWED
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (isDownloadingVideo) "Đang tải video..." else "Tải video về máy",
+                                        color = if (isDownloadAllowed || isDownloadingVideo) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                },
+                                leadingIcon = {
+                                    if (isDownloadingVideo) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Download,
+                                            contentDescription = null,
+                                            tint = if (isDownloadAllowed) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                    }
+                                },
+                                enabled = !isDownloadingVideo,
+                                onClick = {
+                                    menuExpanded = false
+                                    localHaptics.onSegmentTick()
+                                    when (downloadEligibility) {
+                                        VideoDownloadEligibility.BLOCKED_SYSTEM_MUSIC -> {
+                                            localHaptics.onPinUnlockError()
+                                            onReportDiagnosticError(
+                                                diagnosticError(
+                                                    featureName = "Feed_Video_Download",
+                                                    reason = "Bản quyền âm thanh",
+                                                    endpointOrSource = "post:${post.id}",
+                                                    rawDetail = downloadEligibility.blockMessage,
+                                                ),
+                                            )
+                                        }
+                                        VideoDownloadEligibility.BLOCKED_AUTHOR_DISABLED -> {
+                                            localHaptics.onPinUnlockError()
+                                            onReportDiagnosticError(
+                                                diagnosticError(
+                                                    featureName = "Feed_Video_Download",
+                                                    reason = "Tải xuống bị tắt",
+                                                    endpointOrSource = "post:${post.id}",
+                                                    rawDetail = downloadEligibility.blockMessage,
+                                                ),
+                                            )
+                                        }
+                                        VideoDownloadEligibility.ALLOWED -> {
+                                            isDownloadingVideo = true
+                                            videoDownloadProgress = null
+                                            cardScope.launch {
+                                                val res = runCatching {
+                                                    MediaDownloadManager.downloadPostVideoToGallery(
+                                                        context = cardContext,
+                                                        engine = engine,
+                                                        rawVideoPath = resolvedVideoPath,
+                                                        onProgress = { videoDownloadProgress = it },
+                                                    )
+                                                }
+                                                isDownloadingVideo = false
+                                                videoDownloadProgress = null
+                                                res.onSuccess {
+                                                    localHaptics.onPinUnlockSuccess()
+                                                    android.widget.Toast.makeText(
+                                                        cardContext,
+                                                        "Đã lưu video vào Movies/DoffZuck",
+                                                        android.widget.Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }.onFailure { err ->
+                                                    localHaptics.onPinUnlockError()
+                                                    onReportDiagnosticError(
+                                                        err.toDiagnosticError(
+                                                            featureName = "Feed_Video_Download",
+                                                            endpointOrSource = "MediaStore.Video.Media",
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        if (isOwnPost) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Xóa bài viết",
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRequestDeletePost()
+                                },
+                            )
+                        } else {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Báo cáo bài viết / video",
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Flag,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    showReportPostSheet = true
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isDownloadingVideo) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val progress = videoDownloadProgress
+                    if (progress != null) {
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.weight(1f))
+                    }
+                    Text(
+                        text = "Đang tải video...",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (post.content.isNotBlank()) {
+                Text(
+                    text = post.content,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+
+            when (photoUrls.size) {
+                0 -> Unit
+                1 -> {
+                    val imagePath = photoUrls[0]
+                    val imageRequest = rememberFeedCardImageRequest(
+                        model = resolveFeedImageModel(imagePath),
+                        heightDp = 220.dp,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(role = Role.Image) { onImageClick(0) },
+                    ) {
+                        AsyncImage(
+                            model = imageRequest,
+                            imageLoader = feedImageLoader,
+                            contentDescription = "Ảnh bài viết",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+                else -> {
+                    val pagerState = rememberPagerState(pageCount = { photoUrls.size })
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(230.dp)
+                            .clip(RoundedCornerShape(16.dp)),
+                    ) {
+                        HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier.fillMaxSize(),
+                        ) { page ->
+                            val imagePath = photoUrls[page]
+                            val pageRequest = rememberFeedCardImageRequest(
+                                model = resolveFeedImageModel(imagePath),
+                                heightDp = 230.dp,
+                            )
+                            AsyncImage(
+                                model = pageRequest,
+                                imageLoader = feedImageLoader,
+                                contentDescription = "Ảnh bài viết ${page + 1}/${photoUrls.size}",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clickable(role = Role.Image) { onImageClick(page) },
+                            )
+                        }
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.56f),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp),
+                        ) {
+                            Text(
+                                text = "${pagerState.currentPage + 1}/${photoUrls.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (shouldRenderVideo && !resolvedVideoPath.isNullOrBlank()) {
+                val fullVideoUrl = preResolvedVideoUrl ?: remember(resolvedVideoPath, engine) {
+                    engine.resolveServerUrl(resolvedVideoPath)
+                }
+                FeedAutoPlayVideoCard(
+                    videoUrl = fullVideoUrl,
+                    thumbnailMediaId = post.videoThumbnailMediaId,
+                    videoThumbnailUrl = post.videoThumbnailUrl,
+                    engine = engine,
+                    sharedPlayer = sharedPlayer,
+                    isActive = isActiveVideo,
+                    isMuted = isVideoMuted,
+                    isBuffering = isVideoBuffering,
+                    isFirstFrameRendered = isVideoFirstFrameRendered,
+                    isManuallyPaused = isVideoManuallyPaused,
+                    playbackErrorMessage = videoErrorMessage,
+                    onToggleMute = onToggleVideoMute,
+                    onTogglePlayPause = onToggleVideoPlayPause,
+                    onOpenFullScreen = { onOpenVideoFullScreen(fullVideoUrl) },
+                    onRetry = onRetryVideo,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ReactionButton(
+                    reactionKey = post.userReaction,
+                    isReacted = post.isLiked,
+                    reactionsCount = post.reactionsCount,
+                    totalCount = post.likesCount,
+                    defaultHeartColor = heartColor,
+                    onQuickTap = onToggleLike,
+                    onReactionSelect = { rx ->
+                        if (onSelectReaction != null) {
+                            onSelectReaction(rx)
+                        } else {
+                            onToggleLike()
+                        }
+                    },
+                    compact = false,
+                    showSummaryCluster = true,
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(role = Role.Button, onClick = onOpenComments)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Chat,
+                        contentDescription = "Bình luận bài viết",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "${post.commentsCount}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(role = Role.Button) {
+                            if (onSharePost != null) {
+                                onSharePost()
+                            } else {
+                                localHaptics.onSegmentTick()
+                                showLocalShareSheet = true
+                            }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = "Chia sẻ bài viết",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "Chia sẻ",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                IconButton(
+                    onClick = onToggleBookmark,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Icon(
+                        imageVector = if (post.isBookmarked) {
+                            Icons.Rounded.Bookmark
+                        } else {
+                            Icons.Rounded.BookmarkBorder
+                        },
+                        contentDescription = if (post.isBookmarked) "Bỏ lưu bài viết" else "Lưu bài viết",
+                        tint = if (post.isBookmarked) heartColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    if (showReportPostSheet) {
+        ReportBottomSheet(
+            engine = engine,
+            reportedUserId = post.authorId,
+            reportedDisplayName = post.authorDisplayName.ifBlank { post.authorUsername },
+            targetType = if (!resolvePostVideoPath(post).isNullOrBlank()) "public_video" else "public_post",
+            onDismiss = { showReportPostSheet = false },
+            onSubmitted = { msg ->
+                showReportPostSheet = false
+                reportPostSuccessNotice = msg
+            },
+        )
+    }
+
+    reportPostSuccessNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = { reportPostSuccessNotice = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Đã gửi báo cáo") },
+            text = { Text(notice) },
+            confirmButton = {
+                TextButton(onClick = { reportPostSuccessNotice = null }) {
+                    Text("Đóng")
+                }
+            },
+        )
+    }
+
+    if (showLocalShareSheet) {
+        SharePostToFriendsBottomSheet(
+            titleText = "Chia sẻ qua tin nhắn",
+            previewLabel = buildPostShareSummaryLine(post),
+            engine = engine,
+            imageLoader = imageLoader,
+            onSendToFriend = { friend ->
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val payload = buildPostShareMessagePayload(post, engine)
+                        engine.sendDirectMessage(
+                            peerId = friend.userId,
+                            messageType = "TEXT",
+                            content = payload,
+                            imageUrls = emptyList(),
+                            videoUrl = null,
+                            videoThumbnailMediaId = null,
+                            replyToId = null,
+                            replyPreview = null,
+                        )
+                        Unit
+                    }
+                }
+            },
+            onDismiss = { showLocalShareSheet = false },
+        )
+    }
+}
+
+internal fun postPrivacyIconAndLabel(visibility: String): Pair<ImageVector, String> =
+    when (visibility.trim().uppercase()) {
+        "COUPLE" -> Icons.Rounded.Favorite to "Chỉ dành cho Couple"
+        "FRIENDS" -> Icons.Rounded.Group to "Bạn bè"
+        "PRIVATE", "ONLY_ME" -> Icons.Rounded.Lock to "Riêng tư"
+        else -> Icons.Rounded.Public to "Công khai"
+    }
+
+internal fun formatPostLocationBadge(distanceKm: Double?, province: String?): String? {
+    if (distanceKm != null && distanceKm.isFinite() && distanceKm >= 0.0) {
+        return when {
+            distanceKm < 1.0 -> {
+                val meters = (distanceKm * 1000.0).roundToInt().coerceAtLeast(1)
+                "Cách $meters m"
+            }
+            distanceKm < 10.0 -> String.format(Locale.US, "Cách %.1f km", distanceKm)
+            else -> "Cách ${distanceKm.roundToInt()} km"
+        }
+    }
+    return province?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+@Composable
+internal fun PostAuthorTimestampRow(
+    authorUsername: String,
+    createdAtIso: String,
+    visibility: String,
+    modifier: Modifier = Modifier,
+    locationLabel: String? = null,
+    textColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    showUsername: Boolean = true,
+) {
+    val timeLabel = remember(createdAtIso) { formatPostTimestamp(createdAtIso) }
+    val (privacyIcon, privacyDescription) = remember(visibility) {
+        postPrivacyIconAndLabel(visibility)
+    }
+    val cleanUsername = authorUsername.trim().removePrefix("@")
+    val cleanLocation = locationLabel?.trim()?.takeIf { it.isNotEmpty() }
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (showUsername && cleanUsername.isNotBlank()) {
+            Text(
+                text = "@$cleanUsername",
+                style = MaterialTheme.typography.labelSmall,
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(
+                text = "·",
+                style = MaterialTheme.typography.labelSmall,
+                color = textColor,
+                maxLines = 1,
+            )
+        }
+        if (timeLabel.isNotBlank()) {
+            Text(
+                text = timeLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = textColor,
+                maxLines = 1,
+            )
+            Text(
+                text = "·",
+                style = MaterialTheme.typography.labelSmall,
+                color = textColor,
+                maxLines = 1,
+            )
+        }
+        if (cleanLocation != null) {
+            Text(
+                text = cleanLocation,
+                style = MaterialTheme.typography.labelSmall,
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(
+                text = "·",
+                style = MaterialTheme.typography.labelSmall,
+                color = textColor,
+                maxLines = 1,
+            )
+        }
+        Icon(
+            imageVector = privacyIcon,
+            contentDescription = privacyDescription,
+            tint = textColor,
+            modifier = Modifier.size(13.dp),
+        )
+    }
+}
+
+@Composable
+internal fun FeedAuthorAvatar(
+    avatarUrl: String?,
+    displayName: String,
+    imageLoader: ImageLoader,
+    sizeDp: Int,
+) {
+    val cleanUrl = avatarUrl?.trim().takeIf { !it.isNullOrBlank() }
+    val avatarPx = with(LocalDensity.current) { sizeDp.dp.roundToPx() }.coerceAtLeast(32)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primaryContainer),
+    ) {
+        Text(
+            text = displayName.trim().take(1).uppercase().ifBlank { "?" },
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+        if (cleanUrl != null) {
+            val request = rememberSizedImageRequest(
+                model = resolveFeedImageModel(cleanUrl),
+                widthPx = avatarPx,
+                heightPx = avatarPx,
+            )
+            AsyncImage(
+                model = request,
+                imageLoader = imageLoader,
+                contentDescription = displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun FullScreenImageViewerDialog(
+    post: FeedPostUiModel,
+    initialIndex: Int,
+    engine: SoulLinkEngine,
+    imageLoader: ImageLoader,
+    isOwnPost: Boolean = false,
+    isDeletingPost: Boolean = false,
+    onDeletePost: (suspend () -> Result<Unit>)? = null,
+    onDismiss: () -> Unit,
+) {
+    val images = post.imageUrls
+    if (images.isEmpty()) {
+        onDismiss()
+        return
+    }
+
+    val context = LocalContext.current
+    val hardwareProfile = LocalDeviceHardwareProfile.current
+    val dimens = LocalAppDimens.current
+    val haptics = LocalSoulLinkHaptics.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val safeInitial = initialIndex.coerceIn(0, images.lastIndex)
+    val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { images.size })
+
+    var isZoomed by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+    var saveFeedback by remember { mutableStateOf<String?>(null) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var dismissOffsetY by remember { mutableFloatStateOf(0f) }
+    val dismissThresholdPx = with(density) { 120.dp.toPx() }
+
+    LaunchedEffect(saveFeedback) {
+        if (saveFeedback != null) {
+            delay(2500)
+            saveFeedback = null
+        }
+    }
+
+    LaunchedEffect(pagerState.currentPage) {
+        isZoomed = false
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val dragProgress = (dismissOffsetY / 700f).coerceIn(0f, 0.55f)
+                        alpha = 1f - dragProgress
+                    }
+                    .background(Color.Black),
+            ) {
+                HorizontalPager(
+                    state = pagerState,
+                    userScrollEnabled = !isZoomed && images.size > 1,
+                    modifier = Modifier.fillMaxSize(),
+                ) { page ->
+                    val imagePath = images[page]
+                    ZoomableFeedImagePage(
+                        imagePath = imagePath,
+                        imageLoader = imageLoader,
+                        dismissOffsetYProvider = { dismissOffsetY },
+                        onDismissOffsetChange = { nextY -> dismissOffsetY = nextY },
+                        dismissThresholdPx = dismissThresholdPx,
+                        onZoomChanged = { zoomed ->
+                            if (page == pagerState.currentPage) {
+                                isZoomed = zoomed
+                            }
+                        },
+                        onDismiss = onDismiss,
+                    )
+                }
+            }
+
+            // Top overlay: author info + time + Download + Close
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(Color.Black.copy(alpha = 0.52f))
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                FeedAuthorAvatar(
+                    avatarUrl = post.authorAvatarUrl,
+                    displayName = post.authorDisplayName.ifBlank { post.authorUsername },
+                    imageLoader = imageLoader,
+                    sizeDp = 36,
+                )
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = post.authorDisplayName.ifBlank { post.authorUsername },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (post.authorIsVerifiedRealUser) {
+                            VerifiedRealUserBadge(compact = true)
+                        }
+                    }
+                    PostAuthorTimestampRow(
+                        authorUsername = post.authorUsername,
+                        createdAtIso = post.createdAt,
+                        visibility = post.visibility,
+                        textColor = Color.White.copy(alpha = 0.78f),
+                        showUsername = false,
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        if (isSaving) return@IconButton
+                        haptics.onSegmentTick()
+                        val currentPath = images[pagerState.currentPage]
+                        scope.launch {
+                            isSaving = true
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val bytes = loadFeedImageBytesForSave(context, engine, currentPath)
+                                    saveImageBytesToGallery(context, bytes)
+                                }
+                            }
+                            result.onSuccess {
+                                haptics.onPinUnlockSuccess()
+                                saveFeedback = "Đã lưu ảnh vào Thư viện"
+                            }.onFailure { err ->
+                                haptics.onPinUnlockError()
+                                saveFeedback = err.message ?: "Không thể lưu ảnh"
+                            }
+                            isSaving = false
+                        }
+                    },
+                    enabled = !isSaving,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.14f)),
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Tải ảnh về máy",
+                            tint = Color.White,
+                        )
+                    }
+                }
+
+                if (isOwnPost && onDeletePost != null) {
+                    IconButton(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            showDeleteConfirm = true
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .zIndex(5f),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFD32F2F).copy(alpha = 0.82f)),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Xóa bài viết",
+                                tint = Color.White,
+                            )
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.14f)),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Đóng trình xem ảnh",
+                        tint = Color.White,
+                    )
+                }
+            }
+
+            if (showDeleteConfirm && onDeletePost != null) {
+                AlertDialog(
+                    onDismissRequest = { if (!isDeletingPost) showDeleteConfirm = false },
+                    title = { Text("Xóa bài viết") },
+                    text = {
+                        Text("Bạn có chắc muốn xóa bài viết này không? Hành động này không thể hoàn tác.")
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = !isDeletingPost,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error,
+                            ),
+                            onClick = {
+                                scope.launch {
+                                    val res = onDeletePost()
+                                    showDeleteConfirm = false
+                                    res.onFailure { err ->
+                                        if (!err.isSessionExpiredError()) {
+                                            saveFeedback = err.message ?: "Không thể xóa bài viết"
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(if (isDeletingPost) "Đang xóa..." else "Xóa")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            enabled = !isDeletingPost,
+                            onClick = { showDeleteConfirm = false },
+                        ) {
+                            Text("Hủy")
+                        }
+                    },
+                )
+            }
+
+            // Bottom overlay: page indicator (1/N) and download feedback
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 20.dp, start = 16.dp, end = 16.dp),
+            ) {
+                if (!saveFeedback.isNullOrBlank()) {
+                    Surface(
+                        color = Color.White.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            text = saveFeedback!!,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+
+                if (images.size > 1) {
+                    Surface(
+                        color = Color.White.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            text = "${pagerState.currentPage + 1}/${images.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoomableFeedImagePage(
+    imagePath: String,
+    imageLoader: ImageLoader,
+    dismissOffsetYProvider: () -> Float,
+    onDismissOffsetChange: (Float) -> Unit,
+    dismissThresholdPx: Float,
+    onZoomChanged: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var zoomScale by remember(imagePath) { mutableFloatStateOf(1f) }
+    var offsetX by remember(imagePath) { mutableFloatStateOf(0f) }
+    var offsetY by remember(imagePath) { mutableFloatStateOf(0f) }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { containerSize = it }
+            .pointerInput(imagePath) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        if (zoomScale > 1.05f) {
+                            zoomScale = 1f
+                            offsetX = 0f
+                            offsetY = 0f
+                            onZoomChanged(false)
+                        } else {
+                            zoomScale = 2.5f
+                            offsetX = 0f
+                            offsetY = 0f
+                            onZoomChanged(true)
+                        }
+                    },
+                )
+            }
+            .pointerInput(imagePath, containerSize) {
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    var totalPanX = 0f
+                    var totalPanY = 0f
+                    var isVerticalDismiss = false
+                    var isHorizontalSwipe = false
+
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        val zoomChange = event.calculateZoom()
+                        val pan = event.calculatePan()
+
+                        if (pressedCount >= 2 || zoomScale > 1.02f || abs(zoomChange - 1f) > 0.005f) {
+                            val nextScale = (zoomScale * zoomChange).coerceIn(1f, 4f)
+                            zoomScale = nextScale
+                            if (nextScale > 1.02f) {
+                                val maxOffsetX = (containerSize.width * (nextScale - 1f)) / 2f
+                                val maxOffsetY = (containerSize.height * (nextScale - 1f)) / 2f
+                                offsetX = (offsetX + pan.x).coerceIn(-maxOffsetX, maxOffsetX)
+                                offsetY = (offsetY + pan.y).coerceIn(-maxOffsetY, maxOffsetY)
+                                onZoomChanged(true)
+                            } else {
+                                zoomScale = 1f
+                                offsetX = 0f
+                                offsetY = 0f
+                                onZoomChanged(false)
+                            }
+                            event.changes.forEach { it.consume() }
+                        } else if (!isHorizontalSwipe && pressedCount == 1) {
+                            totalPanX += pan.x
+                            totalPanY += pan.y
+
+                            if (!isVerticalDismiss && (abs(totalPanX) > touchSlop || abs(totalPanY) > touchSlop)) {
+                                if (abs(totalPanY) > abs(totalPanX) && totalPanY > 0f) {
+                                    isVerticalDismiss = true
+                                } else {
+                                    isHorizontalSwipe = true
+                                }
+                            }
+
+                            if (isVerticalDismiss) {
+                                val nextY = (dismissOffsetYProvider() + pan.y).coerceAtLeast(0f)
+                                onDismissOffsetChange(nextY)
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+
+                    if (isVerticalDismiss) {
+                        val currentDragY = dismissOffsetYProvider()
+                        if (currentDragY >= dismissThresholdPx) {
+                            onDismiss()
+                        } else {
+                            scope.launch {
+                                animate(
+                                    initialValue = currentDragY,
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMedium,
+                                    ),
+                                ) { value, _ ->
+                                    onDismissOffsetChange(value)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+    ) {
+        AsyncImage(
+            model = resolveFeedImageModel(imagePath),
+            imageLoader = imageLoader,
+            contentDescription = "Ảnh toàn màn hình",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = zoomScale
+                    scaleY = zoomScale
+                    translationX = offsetX
+                    translationY = offsetY + dismissOffsetYProvider()
+                },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+internal fun CommentsBottomSheet(
+    post: FeedPostUiModel,
+    engine: SoulLinkEngine,
+    imageLoader: ImageLoader,
+    friends: List<FriendLocationUiModel> = emptyList(),
+    onDismiss: () -> Unit,
+    onCommentAdded: () -> Unit,
+    onFetchComments: (suspend () -> ImmutableList<PostCommentUiModel>)? = null,
+    onCreateComment: (suspend (String) -> PostCommentUiModel)? = null,
+    onCreateCommentWithParent: (suspend (String, String?) -> PostCommentUiModel)? = null,
+    onReactComment: (suspend (PostCommentUiModel, String?) -> PostCommentUiModel?)? = null,
+    onAuthorClick: (String) -> Unit = {},
+) {
+    val context = LocalContext.current
+    val haptics = LocalSoulLinkHaptics.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val sheetState = rememberBottomSheetState(
+        SheetValue.Hidden,
+        setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+
+    var comments by remember(post.id) {
+        mutableStateOf<ImmutableList<PostCommentUiModel>>(persistentListOf())
+    }
+    var replyingToComment by remember(post.id) { mutableStateOf<PostCommentUiModel?>(null) }
+    var isLoading by remember(post.id) { mutableStateOf(true) }
+    var isSending by remember(post.id) { mutableStateOf(false) }
+    var diagnosticError by remember(post.id) { mutableStateOf<AppDiagnosticError?>(null) }
+    var commentDraftField by remember(post.id) { mutableStateOf(TextFieldValue("")) }
+    var loadedFriends by remember(friends) { mutableStateOf(friends) }
+
+    LaunchedEffect(friends, engine) {
+        if (friends.isNotEmpty()) {
+            loadedFriends = friends
+        } else {
+            val cached = withContext(Dispatchers.IO) {
+                runCatching { engine.getCachedFriendsByArea(null).map { it.toUiModel() } }
+                    .getOrDefault(emptyList())
+            }
+            if (cached.isNotEmpty()) {
+                loadedFriends = cached
+            }
+        }
+    }
+
+    val activeMentionRangeAndQuery = remember(commentDraftField) {
+        val text = commentDraftField.text
+        val cursor = commentDraftField.selection.start.coerceIn(0, text.length)
+        val prefix = text.substring(0, cursor)
+        val match = Regex("(?:^|\\s)@([A-Za-z0-9_]*)$").find(prefix)
+        if (match != null) {
+            val atIndex = prefix.lastIndexOf('@')
+            val query = match.groupValues.getOrNull(1).orEmpty()
+            atIndex to query
+        } else {
+            null
+        }
+    }
+
+    val mentionSuggestions = remember(activeMentionRangeAndQuery, loadedFriends) {
+        val (_, query) = activeMentionRangeAndQuery ?: return@remember emptyList()
+        loadedFriends
+            .filter { friend ->
+                val handle = friend.username.trim().removePrefix("@")
+                handle.isNotBlank() && (
+                    query.isBlank() ||
+                        handle.contains(query, ignoreCase = true) ||
+                        friend.displayName.contains(query, ignoreCase = true)
+                    )
+            }
+            .take(8)
+    }
+
+    suspend fun loadComments(showSpinner: Boolean) {
+        if (showSpinner) isLoading = true
+        val fetched = withContext(Dispatchers.IO) {
+            runCatching {
+                onFetchComments?.invoke()
+                    ?: engine.fetchPostComments(post.id).map { it.toUiModel() }.toImmutableList()
+            }
+        }
+        fetched.onSuccess { loaded ->
+            comments = loaded
+            diagnosticError = null
+        }.onFailure { err ->
+            if (showSpinner) {
+                val baseUrl = withContext(Dispatchers.IO) {
+                    runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                }
+                diagnosticError = err.toDiagnosticError(
+                    featureName = "Feed_Comments",
+                    endpointOrSource = "$baseUrl/api/v1/feed/posts/${post.id}/comments",
+                )
+            }
+        }
+        if (showSpinner) isLoading = false
+    }
+
+    LaunchedEffect(post.id) {
+        loadComments(showSpinner = true)
+        while (true) {
+            delay(5000)
+            if (!isSending) {
+                loadComments(showSpinner = false)
+            }
+        }
+    }
+
+    fun submitComment() {
+        val text = commentDraftField.text.trim()
+        if (text.isEmpty() || isSending) return
+        val parentId = replyingToComment?.id
+        scope.launch {
+            isSending = true
+            diagnosticError = null
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    onCreateCommentWithParent?.invoke(text, parentId)
+                        ?: onCreateComment?.invoke(text)
+                        ?: engine.createPostComment(post.id, text).toUiModel()
+                }
+            }
+            result.onSuccess { created ->
+                comments = (comments + created).toImmutableList()
+                commentDraftField = TextFieldValue("")
+                replyingToComment = null
+                onCommentAdded()
+                haptics.onPinUnlockSuccess()
+                if (comments.isNotEmpty()) {
+                    listState.animateScrollToItem(comments.lastIndex)
+                }
+            }.onFailure { err ->
+                haptics.onPinUnlockError()
+                val baseUrl = withContext(Dispatchers.IO) {
+                    runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                }
+                diagnosticError = err.toDiagnosticError(
+                    featureName = "Feed_Comments_Send",
+                    endpointOrSource = "$baseUrl/api/v1/feed/posts/${post.id}/comments",
+                )
+            }
+            isSending = false
+        }
+    }
+
+    fun submitCommentMedia(uri: Uri) {
+        if (isSending) return
+        val parentId = replyingToComment?.id
+        scope.launch {
+            isSending = true
+            diagnosticError = null
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val webpBytes = ImageFilterProcessor.renderFilteredWebpBytes(
+                        context = context,
+                        uri = uri,
+                        filter = SoulLinkFilterPreset.ORIGINAL,
+                    )
+                    val uploadedUrl = engine.uploadPostImageBytes(webpBytes)
+                    val payload = "[img]$uploadedUrl"
+                    onCreateCommentWithParent?.invoke(payload, parentId)
+                        ?: onCreateComment?.invoke(payload)
+                        ?: engine.createPostComment(post.id, payload).toUiModel()
+                }
+            }
+            result.onSuccess { created ->
+                comments = (comments + created).toImmutableList()
+                replyingToComment = null
+                onCommentAdded()
+                haptics.onPinUnlockSuccess()
+                if (comments.isNotEmpty()) {
+                    listState.animateScrollToItem(comments.lastIndex)
+                }
+            }.onFailure { err ->
+                haptics.onPinUnlockError()
+                val baseUrl = withContext(Dispatchers.IO) {
+                    runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                }
+                diagnosticError = err.toDiagnosticError(
+                    featureName = "Feed_Comments_Send_Media",
+                    endpointOrSource = "$baseUrl/api/v1/posts/upload-image",
+                )
+            }
+            isSending = false
+        }
+    }
+
+    fun buildCommentReactionsMap(
+        currentMap: Map<String, Long>,
+        prevReaction: String?,
+        nextReaction: String?,
+    ): Map<String, Long> {
+        val next = currentMap.toMutableMap()
+        if (!prevReaction.isNullOrBlank()) {
+            val prevKey = FeedReaction.fromKey(prevReaction)?.key ?: prevReaction.lowercase()
+            val cur = next[prevKey] ?: 0L
+            if (cur <= 1L) next.remove(prevKey) else next[prevKey] = cur - 1L
+        }
+        if (!nextReaction.isNullOrBlank()) {
+            val nextKey = FeedReaction.fromKey(nextReaction)?.key ?: nextReaction.lowercase()
+            next[nextKey] = (next[nextKey] ?: 0L) + 1L
+        }
+        return next
+    }
+
+    fun onToggleCommentLike(comment: PostCommentUiModel) {
+        val prevLiked = comment.isLiked
+        val nextLiked = !prevLiked
+        val nextCount = if (prevLiked) (comment.likesCount - 1).coerceAtLeast(0L) else comment.likesCount + 1
+        val nextReaction = if (nextLiked) "heart" else null
+        val nextMap = buildCommentReactionsMap(
+            currentMap = comment.reactionsCount,
+            prevReaction = if (prevLiked) (comment.userReaction ?: "heart") else null,
+            nextReaction = nextReaction,
+        )
+        haptics.onHeartReaction(nextLiked)
+        comments = comments.map {
+            if (it.id == comment.id) {
+                it.copy(
+                    isLiked = nextLiked,
+                    likesCount = nextCount,
+                    userReaction = nextReaction,
+                    reactionsCount = nextMap,
+                )
+            } else it
+        }.toImmutableList()
+
+        scope.launch(Dispatchers.IO) {
+            val res = onReactComment?.invoke(comment, nextReaction)
+            withContext(Dispatchers.Main) {
+                comments = comments.map {
+                    if (it.id == comment.id) (res ?: comment) else it
+                }.toImmutableList()
+            }
+        }
+    }
+
+    fun onSelectCommentReaction(comment: PostCommentUiModel, reaction: FeedReaction) {
+        val prevLiked = comment.isLiked
+        val isSameReaction = prevLiked && (FeedReaction.fromKey(comment.userReaction) == reaction)
+        val nextLiked = !isSameReaction
+        val nextCount = when {
+            isSameReaction -> (comment.likesCount - 1).coerceAtLeast(0L)
+            prevLiked -> comment.likesCount
+            else -> comment.likesCount + 1
+        }
+        val nextReaction = if (isSameReaction) null else reaction.key
+        val nextMap = buildCommentReactionsMap(
+            currentMap = comment.reactionsCount,
+            prevReaction = if (prevLiked) (comment.userReaction ?: "heart") else null,
+            nextReaction = nextReaction,
+        )
+        haptics.onHeartReaction(nextLiked)
+        comments = comments.map {
+            if (it.id == comment.id) {
+                it.copy(
+                    isLiked = nextLiked,
+                    likesCount = nextCount,
+                    userReaction = nextReaction,
+                    reactionsCount = nextMap,
+                )
+            } else it
+        }.toImmutableList()
+
+        scope.launch(Dispatchers.IO) {
+            val res = onReactComment?.invoke(comment, reaction.key)
+            withContext(Dispatchers.Main) {
+                comments = comments.map {
+                    if (it.id == comment.id) (res ?: comment) else it
+                }.toImmutableList()
+            }
+        }
+    }
+
+    val displayItems = remember(comments) {
+        val result = mutableListOf<Pair<PostCommentUiModel, Int>>()
+        val rootComments = comments.filter { it.parentId.isNullOrBlank() || comments.none { c -> c.id == it.parentId } }
+        val childCommentsByParent = comments.filter { !it.parentId.isNullOrBlank() }.groupBy { it.parentId!! }
+
+        fun addChildren(parentId: String, currentDepth: Int) {
+            val children = childCommentsByParent[parentId] ?: return
+            for (child in children) {
+                result.add(child to currentDepth)
+                addChildren(child.id, currentDepth + 1)
+            }
+        }
+
+        for (root in rootComments) {
+            result.add(root to 0)
+            addChildren(root.id, 1)
+        }
+        result
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Bình luận (${maxOf(post.commentsCount.toInt(), comments.size)})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Bài viết của ${post.authorDisplayName.ifBlank { post.authorUsername }}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Đóng bình luận",
+                    )
+                }
+            }
+
+            HorizontalDivider()
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .heightIn(min = 180.dp, max = 380.dp),
+            ) {
+                when {
+                    isLoading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            DoffZuckRefreshIndicator(size = 36.dp)
+                        }
+                    }
+                    comments.isEmpty() && diagnosticError != null -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            InlineErrorDiagnosticText(
+                                error = diagnosticError,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            TextButton(onClick = { scope.launch { loadComments(showSpinner = true) } }) {
+                                Text("Thử lại")
+                            }
+                        }
+                    }
+                    comments.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp)
+                                .padding(horizontal = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Chưa có bình luận nào. Hãy gửi lời nhắn đầu tiên!",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            items(
+                                items = displayItems,
+                                key = { it.first.id },
+                                contentType = { "post_comment" },
+                            ) { (comment, depth) ->
+                                val startIndent = if (depth > 0) 32.dp else 0.dp
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = startIndent),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable(enabled = comment.authorId.isNotBlank()) {
+                                                haptics.onSegmentTick()
+                                                onAuthorClick(comment.authorId)
+                                            },
+                                    ) {
+                                        FeedAuthorAvatar(
+                                            avatarUrl = comment.authorAvatarUrl,
+                                            displayName = comment.authorDisplayName.ifBlank { comment.authorUsername },
+                                            imageLoader = imageLoader,
+                                            sizeDp = if (depth > 0) 28 else 34,
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = comment.authorDisplayName.ifBlank { comment.authorUsername },
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier
+                                                            .weight(1f, fill = false)
+                                                            .clickable(enabled = comment.authorId.isNotBlank()) {
+                                                                haptics.onSegmentTick()
+                                                                onAuthorClick(comment.authorId)
+                                                            },
+                                                    )
+                                                    if (comment.authorIsVerifiedRealUser) {
+                                                        VerifiedRealUserBadge(compact = true)
+                                                    }
+                                                }
+                                                val trimmedContent = comment.content.trim()
+                                                if (trimmedContent.startsWith("[img]")) {
+                                                    val mediaPath = trimmedContent.removePrefix("[img]").trim()
+                                                    AsyncImage(
+                                                        model = resolveFeedImageModel(mediaPath),
+                                                        imageLoader = imageLoader,
+                                                        contentDescription = "Ảnh / GIF bình luận",
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .heightIn(max = 220.dp)
+                                                            .clip(RoundedCornerShape(12.dp)),
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = comment.content,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                    )
+                                                }
+                                                val commentTimeLabel = comment.relativeTimeLabel.ifBlank {
+                                                    remember(comment.createdAt) {
+                                                        uniffi.soullink_core.formatRelativeTimeViShared(comment.createdAt)
+                                                    }
+                                                }
+                                                Text(
+                                                    text = "@${comment.authorUsername} · $commentTimeLabel",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+
+                                        // Actions row: Thích (tap/long-press + drag) + Trả lời + Reaction count badge
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.padding(start = 6.dp),
+                                        ) {
+                                            ReactionButton(
+                                                reactionKey = comment.userReaction,
+                                                isReacted = comment.isLiked,
+                                                reactionsCount = comment.reactionsCount,
+                                                totalCount = comment.likesCount,
+                                                defaultHeartColor = MaterialTheme.colorScheme.primary,
+                                                onQuickTap = { onToggleCommentLike(comment) },
+                                                onReactionSelect = { reaction ->
+                                                    onSelectCommentReaction(comment, reaction)
+                                                },
+                                                compact = true,
+                                                showSummaryCluster = false,
+                                            )
+
+                                            Text(
+                                                text = "Trả lời",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .clickable {
+                                                        haptics.onSegmentTick()
+                                                        replyingToComment = comment
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+
+                                            if (comment.likesCount > 0) {
+                                                val topCommentEmojis = remember(comment.reactionsCount, comment.userReaction) {
+                                                    FeedReaction.topReactionEmojis(
+                                                        reactionsCount = comment.reactionsCount,
+                                                        fallbackReaction = comment.userReaction,
+                                                        maxCount = 3,
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.weight(1f))
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                    modifier = Modifier.padding(end = 4.dp),
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy((-3).dp),
+                                                        ) {
+                                                            topCommentEmojis.forEach { emoji ->
+                                                                Text(text = emoji, fontSize = 11.sp)
+                                                            }
+                                                        }
+                                                        Text(
+                                                            text = "${comment.likesCount}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (diagnosticError != null && comments.isNotEmpty()) {
+                InlineErrorDiagnosticText(
+                    error = diagnosticError,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+
+            HorizontalDivider()
+
+            AnimatedVisibility(visible = replyingToComment != null) {
+                replyingToComment?.let { target ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f),
+                        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Đang trả lời @${target.authorDisplayName.ifBlank { target.authorUsername }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = { replyingToComment = null },
+                                modifier = Modifier.size(24.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Hủy trả lời",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = activeMentionRangeAndQuery != null && mentionSuggestions.isNotEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 180.dp),
+                    ) {
+                        items(
+                            items = mentionSuggestions,
+                            key = { "mention_${it.userId}" },
+                        ) { friend ->
+                            val cleanHandle = friend.username.trim().removePrefix("@")
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        haptics.onSegmentTick()
+                                        val atPos = activeMentionRangeAndQuery?.first ?: return@clickable
+                                        val curText = commentDraftField.text
+                                        val cursor = commentDraftField.selection.start.coerceIn(0, curText.length)
+                                        val safeAt = atPos.coerceIn(0, cursor)
+                                        val inserted = "@$cleanHandle "
+                                        val nextText = curText.substring(0, safeAt) +
+                                            inserted +
+                                            curText.substring(cursor)
+                                        val nextCursor = safeAt + inserted.length
+                                        commentDraftField = TextFieldValue(
+                                            text = nextText,
+                                            selection = TextRange(nextCursor),
+                                        )
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                FeedAuthorAvatar(
+                                    avatarUrl = friend.avatarUrl,
+                                    displayName = friend.displayName,
+                                    imageLoader = imageLoader,
+                                    sizeDp = 32,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = friend.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "@$cleanHandle",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val commentReceiveContentListener = remember(isSending) {
+                ReceiveContentListener { transferableContent ->
+                    if (!transferableContent.hasMediaType(MediaType.Image)) {
+                        return@ReceiveContentListener transferableContent
+                    }
+                    transferableContent.consume { item ->
+                        val uri = item.uri
+                        if (uri != null) {
+                            submitCommentMedia(uri)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = commentDraftField,
+                    onValueChange = { commentDraftField = it },
+                    placeholder = {
+                        Text(
+                            if (replyingToComment != null) {
+                                "Trả lời @${replyingToComment!!.authorDisplayName.ifBlank { replyingToComment!!.authorUsername }}..."
+                            } else {
+                                "Viết bình luận... (gõ @ để nhắc bạn bè)"
+                            }
+                        )
+                    },
+                    enabled = !isSending,
+                    maxLines = 4,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (!isSending && commentDraftField.text.isNotBlank()) {
+                                submitComment()
+                            }
+                        },
+                    ),
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .contentReceiver(commentReceiveContentListener),
+                )
+                FilledIconButton(
+                    onClick = { submitComment() },
+                    enabled = !isSending && commentDraftField.text.isNotBlank(),
+                    modifier = Modifier.size(46.dp),
+                ) {
+                    if (isSending) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Gửi bình luận",
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun resolveFeedImageModel(rawPath: String): Any {
+    val trimmed = rawPath.trim()
+    return when {
+        trimmed.startsWith("http://") || trimmed.startsWith("https://") -> {
+            if (trimmed.contains("/uploads/") || trimmed.contains("/media/") || trimmed.contains("/api/")) {
+                ProtectedRemoteImageModel(path = trimmed)
+            } else {
+                trimmed
+            }
+        }
+        trimmed.startsWith("content://") || trimmed.startsWith("file://") -> trimmed
+        trimmed.startsWith("/") -> ProtectedRemoteImageModel(path = trimmed)
+        else -> EncryptedMediaModel(mediaId = trimmed)
+    }
+}
+
+internal fun isVideoMediaUrl(rawUrl: String): Boolean {
+    val clean = rawUrl.trim().substringBefore('?').substringBefore('#').lowercase()
+    return clean.endsWith(".mp4") || clean.endsWith(".mov") || clean.endsWith(".webm")
+}
+
+internal fun resolvePostVideoPath(post: FeedPostUiModel): String? {
+    val explicitVideo = post.videoUrl?.trim().takeIf { !it.isNullOrBlank() }
+    val candidate = explicitVideo ?: post.imageUrls.firstOrNull { isVideoMediaUrl(it) }
+    val hasVideo = post.mediaType.equals("video", ignoreCase = true) || !candidate.isNullOrBlank()
+    return if (hasVideo) candidate else null
+}
+
+internal fun feedPostContentType(post: FeedPostUiModel): String {
+    val resolvedVideo = resolvePostVideoPath(post)
+    return when {
+        !resolvedVideo.isNullOrBlank() -> "feed_post_video"
+        post.imageUrls.isNotEmpty() -> "feed_post_image"
+        else -> "feed_post_text"
+    }
+}
+
+/**
+ * Thuật toán phát hiện bài viết video nằm rõ nhất trong vùng nhìn thấy của `LazyColumn`:
+ * - Tính chiều cao thực tế lọt trong `[viewportStartOffset, viewportEndOffset]`.
+ * - Chỉ chọn 1 `postId` có tỷ lệ hiển thị >= 60% lớn nhất (ưu tiên gần tâm màn hình khi ngang nhau).
+ * - Trả về `null` nếu không có bài viết video nào đạt ngưỡng >= 60%.
+ */
+private fun findMostVisibleVideoPostId(
+    layoutInfo: LazyListLayoutInfo,
+    videoPostIds: Set<String>,
+): String? {
+    if (videoPostIds.isEmpty()) return null
+    val visibleItems = layoutInfo.visibleItemsInfo
+    if (visibleItems.isEmpty()) return null
+
+    val viewportStart = layoutInfo.viewportStartOffset
+    val viewportEnd = layoutInfo.viewportEndOffset
+    if (viewportEnd <= viewportStart) return null
+    val viewportCenter = (viewportStart + viewportEnd) / 2f
+
+    var bestPostId: String? = null
+    var bestVisibleRatio = 0f
+    var bestCenterDistance = Float.MAX_VALUE
+
+    for (item in visibleItems) {
+        val postId = item.key as? String ?: continue
+        if (postId !in videoPostIds || item.size <= 0) continue
+
+        val itemTop = item.offset
+        val itemBottom = item.offset + item.size
+        val visibleTop = maxOf(itemTop, viewportStart)
+        val visibleBottom = minOf(itemBottom, viewportEnd)
+        val visibleHeight = (visibleBottom - visibleTop).coerceAtLeast(0)
+        val visibleRatio = visibleHeight.toFloat() / item.size.toFloat()
+        if (visibleRatio < 0.60f) continue
+
+        val itemCenter = (itemTop + itemBottom) / 2f
+        val centerDistance = abs(itemCenter - viewportCenter)
+
+        val isBetterRatio = visibleRatio > bestVisibleRatio + 0.01f
+        val isTiedCloserToCenter =
+            abs(visibleRatio - bestVisibleRatio) <= 0.01f && centerDistance < bestCenterDistance
+        if (bestPostId == null || isBetterRatio || isTiedCloserToCenter) {
+            bestPostId = postId
+            bestVisibleRatio = visibleRatio
+            bestCenterDistance = centerDistance
+        }
+    }
+    return bestPostId
+}
+
+private suspend fun loadFeedImageBytesForSave(
+    context: Context,
+    engine: SoulLinkEngine,
+    rawPath: String,
+): ByteArray {
+    val trimmed = rawPath.trim()
+    return when {
+        trimmed.startsWith("content://") || trimmed.startsWith("file://") -> {
+            context.contentResolver.openInputStream(Uri.parse(trimmed))?.use { it.readBytes() }
+                ?: error("Không thể đọc ảnh từ thiết bị")
+        }
+        trimmed.startsWith("http://") ||
+            trimmed.startsWith("https://") ||
+            trimmed.startsWith("/") -> engine.fetchExternalOrProtectedBytes(trimmed)
+        else -> engine.decryptAndDownsampleImage(
+            mediaId = trimmed,
+            targetWidth = 2048u,
+            targetHeight = 2048u,
+        )
+    }
+}
+
+private fun saveImageBytesToGallery(context: Context, bytes: ByteArray) {
+    if (bytes.isEmpty()) error("Dữ liệu ảnh trống")
+    val (mimeType, ext) = when {
+        bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() &&
+            bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() &&
+            bytes[11] == 'P'.code.toByte() -> "image/webp" to "webp"
+        bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() &&
+            bytes[1] == 0xD8.toByte() &&
+            bytes[2] == 0xFF.toByte() -> "image/jpeg" to "jpg"
+        bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte() -> "image/png" to "png"
+        else -> "image/webp" to "webp"
+    }
+
+    val filename = "SoulLink_${System.currentTimeMillis()}.$ext"
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+        put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/SoulLink")
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+    }
+
+    val resolver = context.contentResolver
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        ?: error("Không thể tạo tệp ảnh trong Thư viện")
+
+    try {
+        resolver.openOutputStream(uri)?.use { stream ->
+            stream.write(bytes)
+            stream.flush()
+        } ?: error("Không thể ghi dữ liệu ảnh")
+        values.clear()
+        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+    } catch (e: Exception) {
+        resolver.delete(uri, null, null)
+        throw e
+    }
+}
+
+@Composable
+private fun QuickActionsHeaderButton(
+    onOpenTextComposer: () -> Unit,
+    onPickPostImage: () -> Unit,
+    onPickPostVideo: () -> Unit,
+    onOpenPostCamera: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.90f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "quickActionsHeaderBtnScale",
+    )
+    var isQuickActionMenuOpen by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier.graphicsLayer {
+            scaleX = pressScale
+            scaleY = pressScale
+        },
+    ) {
+        Surface(
+            onClick = { isQuickActionMenuOpen = true },
+            interactionSource = interactionSource,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+            border = BorderStroke(
+                width = 0.8.dp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+            ),
+            modifier = Modifier.size(42.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "Đăng bài",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = isQuickActionMenuOpen,
+            onDismissRequest = { isQuickActionMenuOpen = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(18.dp),
+        ) {
+            DropdownMenuItem(
+                text = { Text("Đăng trạng thái / Văn bản", fontWeight = FontWeight.Medium) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                onClick = {
+                    isQuickActionMenuOpen = false
+                    onOpenTextComposer()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Đăng Ảnh", fontWeight = FontWeight.Medium) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.PhotoLibrary,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                onClick = {
+                    isQuickActionMenuOpen = false
+                    onPickPostImage()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Đăng Video", fontWeight = FontWeight.Medium) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.VideoLibrary,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                onClick = {
+                    isQuickActionMenuOpen = false
+                    onPickPostVideo()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Mở Camera", fontWeight = FontWeight.Medium) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.PhotoCamera,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                onClick = {
+                    isQuickActionMenuOpen = false
+                    onOpenPostCamera()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchHeaderButton(
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.90f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "searchHeaderBtnScale",
+    )
+
+    Box(
+        modifier = Modifier.graphicsLayer {
+            scaleX = pressScale
+            scaleY = pressScale
+        },
+    ) {
+        Surface(
+            onClick = onClick,
+            interactionSource = interactionSource,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+            border = BorderStroke(
+                width = 0.8.dp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+            ),
+            modifier = Modifier.size(42.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "Tìm kiếm",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModernMessagesHeaderButton(
+    unreadCount: Int,
+    badgeColor: Color,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.90f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "msgHeaderBtnScale",
+    )
+    val iconTint = MaterialTheme.colorScheme.onSurface
+
+    BadgedBox(
+        badge = {
+            if (unreadCount > 0) {
+                Badge(
+                    containerColor = badgeColor,
+                    contentColor = Color.White,
+                ) {
+                    Text(
+                        text = if (unreadCount > 99) "99+" else unreadCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        },
+        modifier = Modifier.graphicsLayer {
+            scaleX = pressScale
+            scaleY = pressScale
+        },
+    ) {
+        Surface(
+            onClick = onClick,
+            interactionSource = interactionSource,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+            border = BorderStroke(
+                width = 0.8.dp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+            ),
+            modifier = Modifier.size(42.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                MessengerBubbleLightningIcon(
+                    tint = iconTint,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessengerBubbleLightningIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier = modifier.graphicsLayer {
+            compositingStrategy = CompositingStrategy.Offscreen
+        },
+    ) {
+        val w = size.width
+        val h = size.height
+
+        // Bong bóng chat bo tròn kiểu Messenger với đuôi nhỏ góc dưới trái
+        val bubbleTop = h * 0.08f
+        val bubbleHeight = h * 0.76f
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.08f, bubbleTop),
+            size = Size(w * 0.84f, bubbleHeight),
+            cornerRadius = CornerRadius(w * 0.40f, w * 0.40f),
+        )
+
+        val tailPath = Path().apply {
+            moveTo(w * 0.22f, h * 0.73f)
+            lineTo(w * 0.19f, h * 0.93f)
+            lineTo(w * 0.41f, h * 0.81f)
+            close()
+        }
+        drawPath(path = tailPath, color = tint)
+
+        // Tia sét ở giữa bong bóng (cắt rỗng bằng BlendMode.Clear để nổi bật trên nền nút tròn mờ)
+        val boltPath = Path().apply {
+            moveTo(w * 0.28f, h * 0.52f)
+            lineTo(w * 0.46f, h * 0.34f)
+            lineTo(w * 0.55f, h * 0.45f)
+            lineTo(w * 0.73f, h * 0.37f)
+            lineTo(w * 0.54f, h * 0.57f)
+            lineTo(w * 0.45f, h * 0.46f)
+            close()
+        }
+        drawPath(
+            path = boltPath,
+            color = Color.Transparent,
+            blendMode = BlendMode.Clear,
+        )
+    }
+}
+
+/**
+ * Thẻ tiến trình nổi toàn cục (Global Upload Banner) hiển thị ngay dưới header Trang chủ (và trong Nhóm),
+ * cho phép người dùng tự do lướt Feed, xem Story hay nhắn tin trong khi video đang nén & tải lên ở nền.
+ */
+@Composable
+internal fun GlobalVideoUploadBanner(
+    state: GlobalVideoUploadState,
+    motionState: LiquidGlassMotionState,
+    onRetry: () -> Unit,
+    onCancelOrDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (state is GlobalVideoUploadState.Idle) return
+
+    val isError = state is GlobalVideoUploadState.Failed
+    val isSuccess = state is GlobalVideoUploadState.Success
+    val tint = when {
+        isError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.24f)
+        isSuccess -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
+        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    }
+
+    LiquidGlassCard(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        tintColor = tint,
+        motionState = motionState,
+        pressScaleEnabled = false,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when (state) {
+                is GlobalVideoUploadState.Compressing -> {
+                    val pct = state.progressPercent.coerceIn(0, 100)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Đang xuất & nén ${state.title} ($pct%)...",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "Bạn có thể tiếp tục lướt bảng tin hoặc nhắn tin bình thường",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        TextButton(
+                            onClick = onCancelOrDismiss,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("Hủy", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { pct / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                    )
+                }
+
+                is GlobalVideoUploadState.Uploading -> {
+                    val pct = state.progressPercent.coerceIn(0, 100)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Đang tải ${state.title} lên ($pct%)...",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "Tiến trình nền đang chạy — có thể chuyển tab tự do",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        TextButton(
+                            onClick = onCancelOrDismiss,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("Hủy", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { pct / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                    )
+                }
+
+                is GlobalVideoUploadState.Success -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = "Đã đăng ${state.kind.label} thành công!",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        IconButton(
+                            onClick = onCancelOrDismiss,
+                            modifier = Modifier.size(24.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Đóng thông báo",
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+
+                is GlobalVideoUploadState.Failed -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Không thể đăng ${state.kind.label}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = state.errorMsg,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = onCancelOrDismiss) {
+                            Text("Hủy")
+                        }
+                        if (state.canRetry) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Button(
+                                onClick = onRetry,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Thử lại", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+
+                GlobalVideoUploadState.Idle -> Unit
+            }
+        }
+    }
+}
+
+internal const val POST_SHARE_MARKER = "\u200B__SL_POST_SHARE__:"
+
+internal fun buildPostShareSummaryLine(post: FeedPostUiModel): String {
+    val hasVideo = !resolvePostVideoPath(post).isNullOrBlank()
+    val author = post.authorDisplayName.ifBlank { post.authorUsername }.ifBlank { "DoffZuck" }
+    val snippet = post.content.trim().replace('\n', ' ').take(48)
+    return when {
+        hasVideo && snippet.isNotBlank() -> "🎬 Video từ $author · $snippet"
+        hasVideo -> "🎬 Video từ $author"
+        snippet.isNotBlank() -> "📝 Bài viết của $author · $snippet"
+        else -> "📝 Bài viết của $author"
+    }
+}
+
+internal fun buildPostShareMessagePayload(
+    post: FeedPostUiModel,
+    engine: SoulLinkEngine,
+): String {
+    val resolvedVideo = resolvePostVideoPath(post)
+    val fullVideoUrl = resolvedVideo?.let { engine.resolveServerUrl(it) }.orEmpty()
+    val thumbRaw = post.videoThumbnailUrl?.takeIf { it.isNotBlank() }
+        ?: post.videoThumbnailMediaId?.takeIf { it.isNotBlank() }
+        ?: post.imageUrls.firstOrNull { !isVideoMediaUrl(it) }.orEmpty()
+    val authorName = post.authorDisplayName.ifBlank { post.authorUsername }.ifBlank { "DoffZuck" }
+    val titleText = post.content.trim().ifBlank {
+        if (fullVideoUrl.isNotBlank()) "Video của $authorName" else "Bài viết của $authorName"
+    }
+    val shortTitle = titleText.replace('\n', ' ').take(44)
+    val prefix = if (fullVideoUrl.isNotBlank()) {
+        "🎬 Đã chia sẻ video: $shortTitle"
+    } else {
+        "📝 Đã chia sẻ bài viết: $shortTitle"
+    }
+    val json = JSONObject().apply {
+        put("type", "post_share")
+        put("post_id", post.id)
+        put("title", titleText.take(240))
+        put("author_id", post.authorId)
+        put("author_name", authorName)
+        put("author_username", post.authorUsername)
+        put("author_avatar", post.authorAvatarUrl.orEmpty())
+        put("thumbnail_url", thumbRaw)
+        put("video_url", fullVideoUrl)
+        put("media_type", if (fullVideoUrl.isNotBlank()) "video" else post.mediaType)
+        put(
+            "image_urls",
+            JSONArray().apply {
+                post.imageUrls.filterNot { isVideoMediaUrl(it) }.take(4).forEach { put(it) }
+            },
+        )
+    }.toString()
+    return "$prefix\n$POST_SHARE_MARKER$json"
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SharePostToFriendsBottomSheet(
+    titleText: String = "Chia sẻ qua tin nhắn",
+    previewLabel: String,
+    engine: SoulLinkEngine,
+    imageLoader: ImageLoader,
+    cachedFriends: List<FriendLocationUiModel> = emptyList(),
+    onSendToFriend: suspend (FriendLocationUiModel) -> Result<Unit>,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val haptics = LocalSoulLinkHaptics.current
+    val scope = rememberCoroutineScope()
+    val sheetState = rememberBottomSheetState(
+        SheetValue.Hidden,
+        setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+
+    var searchQuery by remember { mutableStateOf("") }
+    var friends by remember(cachedFriends) { mutableStateOf(cachedFriends) }
+    var isLoadingFriends by remember { mutableStateOf(cachedFriends.isEmpty()) }
+    var sendingUserIds by remember { mutableStateOf(emptySet<String>()) }
+    var sentUserIds by remember { mutableStateOf(emptySet<String>()) }
+    var sendError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(engine, cachedFriends) {
+        if (cachedFriends.isNotEmpty()) {
+            friends = cachedFriends
+            isLoadingFriends = false
+        } else {
+            isLoadingFriends = true
+            val cached = withContext(Dispatchers.IO) {
+                runCatching { engine.getCachedFriendsByArea(null).map { it.toUiModel() } }
+                    .getOrDefault(emptyList())
+            }
+            friends = cached
+            isLoadingFriends = false
+        }
+    }
+
+    val filteredFriends = remember(friends, searchQuery) {
+        val q = searchQuery.trim()
+        friends.filter { f ->
+            f.userId.isNotBlank() && (
+                q.isEmpty() ||
+                    f.displayName.contains(q, ignoreCase = true) ||
+                    f.username.contains(q, ignoreCase = true)
+                )
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(imageVector = Icons.Default.Close, contentDescription = "Đóng")
+                }
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = previewLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                )
+            }
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Tìm bạn bè theo tên hoặc @handle...") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(imageVector = Icons.Default.Close, contentDescription = "Xóa tìm kiếm")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            if (!sendError.isNullOrBlank()) {
+                Text(
+                    text = sendError!!,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 140.dp, max = 340.dp),
+            ) {
+                when {
+                    isLoadingFriends -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(140.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(strokeWidth = 2.5.dp)
+                        }
+                    }
+                    filteredFriends.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(140.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (friends.isEmpty()) {
+                                    "Chưa có bạn bè nào trong danh sách."
+                                } else {
+                                    "Không tìm thấy bạn bè phù hợp."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            items(
+                                items = filteredFriends,
+                                key = { "share_friend_${it.userId}" },
+                            ) { friend ->
+                                val isSendingFriend = friend.userId in sendingUserIds
+                                val isSentFriend = friend.userId in sentUserIds
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        FeedAuthorAvatar(
+                                            avatarUrl = friend.avatarUrl,
+                                            displayName = friend.displayName,
+                                            imageLoader = imageLoader,
+                                            sizeDp = 42,
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = friend.displayName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "@${friend.username}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Button(
+                                            onClick = {
+                                                if (isSendingFriend || isSentFriend) return@Button
+                                                haptics.onSegmentTick()
+                                                sendError = null
+                                                sendingUserIds = sendingUserIds + friend.userId
+                                                scope.launch {
+                                                    val res = onSendToFriend(friend)
+                                                    sendingUserIds = sendingUserIds - friend.userId
+                                                    res.onSuccess {
+                                                        haptics.onPinUnlockSuccess()
+                                                        sentUserIds = sentUserIds + friend.userId
+                                                    }.onFailure { err ->
+                                                        haptics.onPinUnlockError()
+                                                        sendError = err.message ?: "Không thể gửi tới ${friend.displayName}"
+                                                    }
+                                                }
+                                            },
+                                            enabled = !isSendingFriend && !isSentFriend,
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                            modifier = Modifier.height(34.dp),
+                                        ) {
+                                            if (isSendingFriend) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(14.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = MaterialTheme.colorScheme.onPrimary,
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = if (isSentFriend) "Đã gửi" else "Gửi",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,5788 @@
+package com.soullink.android.ui.components
+
+import android.content.ContentValues
+import android.content.Intent
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.rounded.CallMade
+import androidx.compose.material.icons.automirrored.rounded.CallMissed
+import androidx.compose.material.icons.automirrored.rounded.CallReceived
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Directions
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.layout.onVisibilityChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import coil3.ImageLoader
+import coil3.compose.AsyncImage
+import com.soullink.android.call.CallActivity
+import com.soullink.android.call.CallTriggerMode
+import com.soullink.android.call.WebRtcCallManager
+import com.soullink.android.call.rememberCallPermissionRequester
+import com.soullink.android.location.LocationTracker
+import com.soullink.android.service.CallForegroundService
+import com.soullink.android.service.CallSessionStatus
+import com.soullink.android.service.SoulLinkRealtimeHub
+import com.soullink.android.ui.SoulLinkStateViewModel
+import com.soullink.android.ui.media.EncryptedMediaModel
+import com.soullink.android.ui.media.ProtectedRemoteImageModel
+import com.soullink.android.ui.media.VideoProcessor
+import org.json.JSONObject
+import java.text.NumberFormat
+import java.util.Locale
+import com.soullink.android.ui.diagnostic.AppDiagnosticError
+import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText
+import com.soullink.android.ui.diagnostic.diagnosticError
+import com.soullink.android.ui.diagnostic.isSessionExpiredBanner
+import com.soullink.android.ui.diagnostic.isSessionExpiredError
+import com.soullink.android.ui.diagnostic.toDiagnosticError
+import kotlinx.coroutines.flow.collectLatest
+import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
+import com.soullink.android.ui.haptics.SoulLinkHaptics
+import com.soullink.android.ui.media.LocalChatImageLoader
+import com.soullink.android.ui.media.LocalSoulLinkImageLoader
+import com.soullink.android.ui.media.SoulLinkFilterPreset
+import com.soullink.android.ui.media.rememberFeedCardImageRequest
+import com.soullink.android.ui.model.ActiveConversationTarget
+import com.soullink.android.ui.model.ArchivedConversationUiModel
+import com.soullink.android.ui.model.ChatMessageType
+import com.soullink.android.ui.model.ChatPartnerUiModel
+import com.soullink.android.ui.model.ConversationFilter
+import com.soullink.android.ui.model.GroupSummaryUiModel
+import com.soullink.android.ui.model.MessageDeliveryStatus
+import com.soullink.android.ui.model.MessageUiModel
+import com.soullink.android.ui.model.StoryReplyQuoteUiModel
+import com.soullink.android.ui.theme.CouplePalette
+import com.soullink.android.ui.theme.LocalCouplePalette
+import com.soullink.android.ui.theme.glass.LiquidBottomSheet
+import com.soullink.android.ui.theme.glass.LiquidGlassCard
+import com.soullink.android.ui.theme.glass.LiquidGlassContainer
+import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
+import com.soullink.android.ui.theme.glass.LiquidTopAppBar
+import com.soullink.android.ui.theme.glass.ProvideLiquidGlassBackdrop
+import com.soullink.android.ui.theme.glass.liquidGlass
+import com.soullink.android.ui.theme.glass.liquidGlassBackdropSource
+import com.soullink.android.ui.theme.glass.liquidGlassScrollMotion
+import com.soullink.android.ui.theme.glass.rememberLiquidGlassBackdropState
+import com.soullink.android.ui.theme.glass.rememberLiquidGlassMotionState
+import com.soullink.android.ui.theme.glass.rememberLiquidGlassScrollConnection
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import uniffi.soullink_core.MessageReactionRecord
+import uniffi.soullink_core.SoulLinkEngine
+
+private val MESSENGER_QUICK_REACTIONS = listOf("❤️", "😆", "😮", "😢", "😡", "👍")
+private val ONLINE_GREEN = Color(0xFF22C55E)
+private const val FILE_ATTACHMENT_MARKER = "[[SOULLINK_FILE]]"
+private const val MAX_CHAT_FILE_BYTES = 50L * 1024L * 1024L
+
+@Immutable
+private data class FileAttachmentPayload(
+    val fileUrl: String,
+    val fileName: String,
+    val fileSize: Long,
+    val mimeType: String,
+)
+
+private fun parseFileAttachmentCard(rawContent: String): FileAttachmentPayload? {
+    val jsonStr = when {
+        rawContent.contains(FILE_ATTACHMENT_MARKER) ->
+            rawContent.substringAfter(FILE_ATTACHMENT_MARKER, "").trim()
+        rawContent.trim().startsWith("{") && rawContent.contains("\"file_url\"") ->
+            rawContent.trim()
+        else -> ""
+    }
+    if (jsonStr.isBlank()) return null
+    return runCatching {
+        val obj = JSONObject(jsonStr)
+        if (!obj.optString("type").equals("file", ignoreCase = true)) return null
+        val fileUrl = obj.optString("file_url", "").trim()
+        if (fileUrl.isEmpty()) return null
+        FileAttachmentPayload(
+            fileUrl = fileUrl,
+            fileName = obj.optString("file_name", "Tệp đính kèm").trim().ifBlank { "Tệp đính kèm" },
+            fileSize = obj.optLong("file_size", 0L).coerceAtLeast(0L),
+            mimeType = obj.optString("mime_type", "application/octet-stream").trim()
+                .ifBlank { "application/octet-stream" },
+        )
+    }.getOrNull()
+}
+
+private fun formatFileSizeLabel(bytes: Long): String {
+    if (bytes <= 0L) return "0 KB"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) {
+        return String.format(Locale.US, "%.1f KB", kb.coerceAtLeast(0.1))
+    }
+    val mb = kb / 1024.0
+    return String.format(Locale.US, "%.2f MB", mb)
+}
+
+private fun readPickedFileMetaAndBytes(
+    context: android.content.Context,
+    uri: Uri,
+): Triple<String, String, ByteArray> {
+    val resolver = context.contentResolver
+    var fileName = "attachment.bin"
+    var fileSize = -1L
+    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+        ?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIdx >= 0) {
+                    cursor.getString(nameIdx)?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                        fileName = it
+                    }
+                }
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                    fileSize = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+    if (fileSize > MAX_CHAT_FILE_BYTES) {
+        throw IllegalArgumentException("Tệp vượt quá giới hạn dung lượng 50 MB")
+    }
+    val mimeType = resolver.getType(uri)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: "application/octet-stream"
+    val bytes = resolver.openInputStream(uri)?.use { input ->
+        val buffer = java.io.ByteArrayOutputStream()
+        val chunk = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val read = input.read(chunk)
+            if (read <= 0) break
+            total += read
+            if (total > MAX_CHAT_FILE_BYTES) {
+                throw IllegalArgumentException("Tệp vượt quá giới hạn dung lượng 50 MB")
+            }
+            buffer.write(chunk, 0, read)
+        }
+        buffer.toByteArray()
+    } ?: throw IllegalStateException("Không thể đọc nội dung tệp đã chọn")
+    return Triple(fileName, mimeType, bytes)
+}
+
+private suspend fun downloadAndOpenChatFile(
+    context: android.content.Context,
+    engine: SoulLinkEngine,
+    payload: FileAttachmentPayload,
+): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+        val bytes = engine.fetchProtectedMediaBytes(payload.fileUrl)
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, payload.fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, payload.mimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/DoffZuck")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("Không thể tạo tệp trong Download/DoffZuck")
+        try {
+            resolver.openOutputStream(itemUri)?.use { out ->
+                out.write(bytes)
+            } ?: throw IllegalStateException("Không thể ghi dữ liệu tệp")
+            val doneValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(itemUri, doneValues, null, null)
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(itemUri, null, null) }
+            throw t
+        }
+
+        withContext(Dispatchers.Main) {
+            val openIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(itemUri, payload.mimeType)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val chooser = Intent.createChooser(openIntent, "Mở tệp với").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(openIntent) }
+                .onFailure { context.startActivity(chooser) }
+            Unit
+        }
+    }
+}
+
+@Immutable
+private data class PostShareCardPayload(
+    val postId: String,
+    val title: String,
+    val authorId: String,
+    val authorName: String,
+    val authorUsername: String,
+    val authorAvatar: String?,
+    val thumbnailUrl: String?,
+    val videoUrl: String?,
+    val mediaType: String,
+    val imageUrls: List<String>,
+) {
+    val isVideo: Boolean
+        get() = !videoUrl.isNullOrBlank() || mediaType.equals("video", ignoreCase = true)
+}
+
+private fun parsePostShareCard(rawContent: String): PostShareCardPayload? {
+    val jsonStr = when {
+        rawContent.contains(POST_SHARE_MARKER) ->
+            rawContent.substringAfter(POST_SHARE_MARKER, "").trim()
+        rawContent.trim().startsWith("{") && rawContent.contains("\"post_share\"") ->
+            rawContent.trim()
+        else -> ""
+    }
+    if (jsonStr.isBlank()) return null
+    return runCatching {
+        val obj = JSONObject(jsonStr)
+        if (!obj.optString("type").equals("post_share", ignoreCase = true)) return null
+        val imgsArr = obj.optJSONArray("image_urls")
+        val imgs = buildList {
+            if (imgsArr != null) {
+                for (i in 0 until imgsArr.length()) {
+                    val item = imgsArr.optString(i, "").trim()
+                    if (item.isNotEmpty()) add(item)
+                }
+            }
+        }
+        PostShareCardPayload(
+            postId = obj.optString("post_id", "").trim(),
+            title = obj.optString("title", "").trim(),
+            authorId = obj.optString("author_id", "").trim(),
+            authorName = obj.optString("author_name", "DoffZuck").trim().ifBlank { "DoffZuck" },
+            authorUsername = obj.optString("author_username", "").trim(),
+            authorAvatar = obj.optString("author_avatar", "").trim().takeIf { it.isNotEmpty() },
+            thumbnailUrl = obj.optString("thumbnail_url", "").trim().takeIf { it.isNotEmpty() },
+            videoUrl = obj.optString("video_url", "").trim().takeIf { it.isNotEmpty() },
+            mediaType = obj.optString("media_type", "text").trim(),
+            imageUrls = imgs,
+        )
+    }.getOrNull()
+}
+
+private fun sanitizeChatSharePreview(raw: String): String {
+    parseFileAttachmentCard(raw)?.let { fileCard ->
+        return "📎 ${fileCard.fileName}"
+    }
+    if (raw.contains(POST_SHARE_MARKER)) {
+        return raw.substringBefore(POST_SHARE_MARKER).trim().ifBlank { "📝 Đã chia sẻ bài viết" }
+    }
+    val parsed = parsePostShareCard(raw)
+    if (parsed != null) {
+        return if (parsed.isVideo) {
+            "🎬 Đã chia sẻ video: ${parsed.title.take(40)}"
+        } else {
+            "📝 Đã chia sẻ bài viết: ${parsed.title.take(40)}"
+        }
+    }
+    return raw
+}
+
+@Immutable
+private data class PreviewMediaTarget(
+    val sharedKey: String,
+    val mediaId: String,
+    val caption: String,
+)
+
+/**
+ * Messenger-style unified MessagesScreen (1-1 E2EE Chat + Real-time Group Chat):
+ * - Unified conversation list merging 1-1 Direct Chats and Group Chats with quick filters
+ *   (`Tất cả`, `Cá nhân`, `Nhóm`).
+ * - TopBar `+` action to create a Group Chat directly from the user's Friends list.
+ * - `LazyColumn(reverseLayout = true)` with primitive `key` and distinct `contentType` per message type.
+ * - Synchronized frame-by-frame soft keyboard sliding via `WindowInsets.ime`.
+ * - GPU-only Swipe-to-Reply + `SharedTransitionLayout` fullscreen image viewer + Media3 1080p video.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun MessagesScreen(
+    stateViewModel: SoulLinkStateViewModel,
+    engine: SoulLinkEngine,
+    currentUserId: String,
+    messages: ImmutableList<MessageUiModel>,
+    replyingTo: MessageUiModel?,
+    scaffoldInnerPadding: PaddingValues,
+    activeConversation: ActiveConversationTarget? = null,
+    availablePartners: ImmutableList<ChatPartnerUiModel> = persistentListOf(),
+    chatGroups: ImmutableList<GroupSummaryUiModel> = persistentListOf(),
+    archivedConversations: ImmutableList<ArchivedConversationUiModel> = persistentListOf(),
+    showMessageArchive: Boolean = false,
+    scrollToMessageId: String? = null,
+    wsConnected: Boolean = false,
+    typingSubtitle: String? = null,
+    isLoadingMessages: Boolean = false,
+    isUploadingVideo: Boolean = false,
+    videoUploadStatus: String? = null,
+    diagnosticError: AppDiagnosticError? = null,
+    onSelectPartner: (ChatPartnerUiModel) -> Unit = {},
+    onSelectGroup: (GroupSummaryUiModel) -> Unit = {},
+    onClearActiveConversation: () -> Unit = {},
+    onOpenMessageArchive: () -> Unit = {},
+    onCloseMessageArchive: () -> Unit = {},
+    onArchiveDirectConversation: (ChatPartnerUiModel) -> Unit = {},
+    onArchiveGroupConversation: (GroupSummaryUiModel) -> Unit = {},
+    onUnarchiveConversation: (ArchivedConversationUiModel) -> Unit = {},
+    onOpenArchivedConversation: (conversationType: String, targetId: String, scrollToMsgId: String?) -> Unit = { _, _, _ -> },
+    onConsumeScrollToMessage: () -> Unit = {},
+    onCreateGroupChat: suspend (name: String, memberIds: List<String>) -> Result<GroupSummaryUiModel> = { _, _ ->
+        Result.failure(IllegalStateException("Chưa cấu hình tạo nhóm"))
+    },
+    onGroupUpdated: (GroupSummaryUiModel) -> Unit = {},
+    onFindFriendsClick: () -> Unit = {},
+    onPairCoupleClick: () -> Unit = {},
+    onSelectReply: (MessageUiModel) -> Unit,
+    onClearReply: () -> Unit,
+    onToggleHeart: (String) -> Unit,
+    onSetMessageReaction: (messageId: String, emoji: String?) -> Unit = { _, _ -> },
+    onDeleteMessageLocally: (String) -> Unit = {},
+    onRecallMessage: (String) -> Unit = {},
+    onSendMessage: (String) -> Unit,
+    onSendFilteredPhoto: (Uri, SoulLinkFilterPreset) -> Unit,
+    onSendFilteredVideo: (Uri, SoulLinkFilterPreset) -> Unit,
+    onSendEditedPhoto: (MediaEditorResult.Photo) -> Unit = { res ->
+        onSendFilteredPhoto(res.exportedUri, SoulLinkFilterPreset.ORIGINAL)
+    },
+    onSendEditedVideo: (MediaEditorResult.Video) -> Unit = { res ->
+        onSendFilteredVideo(res.exportedUri, SoulLinkFilterPreset.ORIGINAL)
+    },
+    onTypingChanged: (Boolean) -> Unit = {},
+    onOpenPinLock: () -> Unit,
+    onOpenUserProfile: (String) -> Unit = {},
+    onClearConversation: suspend (target: ActiveConversationTarget, scope: String) -> Result<Unit> = { _, _ ->
+        Result.success(Unit)
+    },
+    onBackFromMessages: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val haptics = LocalSoulLinkHaptics.current
+    val palette = LocalCouplePalette.current
+    val imageLoader = LocalSoulLinkImageLoader.current
+    val chatImageLoader = LocalChatImageLoader.current
+    val callPermissionRequester = rememberCallPermissionRequester()
+
+    val validActiveTarget = remember(activeConversation, currentUserId) {
+        when (activeConversation) {
+            is ActiveConversationTarget.Direct -> {
+                if (activeConversation.partner.userId.isNotBlank() &&
+                    !activeConversation.partner.userId.equals(currentUserId, ignoreCase = true)
+                ) {
+                    activeConversation
+                } else {
+                    null
+                }
+            }
+            is ActiveConversationTarget.Group -> activeConversation
+            null -> null
+        }
+    }
+
+    fun startDirectCall(partner: ChatPartnerUiModel, isVideoCall: Boolean) {
+        val triggerMode = if (isVideoCall) CallTriggerMode.VIDEO_CALL else CallTriggerMode.VOICE_CALL
+        callPermissionRequester.ensurePermissions(triggerMode) { snapshot ->
+            if (snapshot.canStartCall(triggerMode)) {
+                val callId = java.util.UUID.randomUUID().toString()
+                WebRtcCallManager.startOutgoingCall(
+                    context = context,
+                    callId = callId,
+                    peerId = partner.userId,
+                    peerName = partner.displayName,
+                    peerAvatar = partner.avatarUrl,
+                    isVideoCall = isVideoCall,
+                )
+                CallForegroundService.startCallService(
+                    context = context,
+                    callId = callId,
+                    peerId = partner.userId,
+                    peerName = partner.displayName,
+                    peerAvatar = partner.avatarUrl,
+                    isVideoCall = isVideoCall,
+                    isIncoming = false,
+                    status = CallSessionStatus.CONNECTING,
+                )
+                context.startActivity(
+                    CallActivity.createIntent(
+                        context = context,
+                        callId = callId,
+                        peerId = partner.userId,
+                        peerName = partner.displayName,
+                        peerAvatar = partner.avatarUrl,
+                        isVideoCall = isVideoCall,
+                        isIncoming = false,
+                    ),
+                )
+            }
+        }
+    }
+
+    if (validActiveTarget == null && showMessageArchive) {
+        val coreDiagnosticMap by stateViewModel.diagnosticErrors.collectAsState()
+        ArchivedMessagesScreen(
+            engine = engine,
+            imageLoader = imageLoader,
+            archivedConversations = archivedConversations,
+            scaffoldInnerPadding = scaffoldInnerPadding,
+            diagnosticError = stateViewModel.resolveArchiveDiagnosticError(coreDiagnosticMap),
+            onBack = onCloseMessageArchive,
+            onOpenConversation = onOpenArchivedConversation,
+            onUnarchiveConversation = onUnarchiveConversation,
+        )
+        return
+    }
+
+    // Khôi phục đúng bản nháp & vị trí cuộn của từng phòng chat qua SavedStateHandle
+    val convKey = stateViewModel.conversationKey(validActiveTarget)
+    val initialChatScroll = remember(convKey) { stateViewModel.getChatScroll(convKey) }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialChatScroll.first,
+        initialFirstVisibleItemScrollOffset = initialChatScroll.second,
+    )
+    LaunchedEffect(listState, convKey) {
+        if (convKey.isNotBlank()) {
+            snapshotFlow {
+                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+            }
+                .distinctUntilChanged()
+                .collect { (idx, offset) ->
+                    stateViewModel.setChatScroll(convKey, idx, offset)
+                }
+        }
+    }
+
+    val pickerListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = stateViewModel.pickerScrollIndex,
+        initialFirstVisibleItemScrollOffset = stateViewModel.pickerScrollOffset,
+    )
+    LaunchedEffect(pickerListState) {
+        snapshotFlow {
+            pickerListState.firstVisibleItemIndex to pickerListState.firstVisibleItemScrollOffset
+        }
+            .distinctUntilChanged()
+            .collect { (idx, offset) ->
+                stateViewModel.updatePickerScroll(idx, offset)
+            }
+    }
+
+    var draft by remember(convKey) { mutableStateOf(stateViewModel.getChatDraft(convKey)) }
+    var selectedFilter by rememberSaveable { mutableStateOf(ConversationFilter.ALL) }
+    var previewTarget by remember { mutableStateOf<PreviewMediaTarget?>(null) }
+    var viewingSharedPost by remember { mutableStateOf<PostShareCardPayload?>(null) }
+    var viewingReplyStory by remember { mutableStateOf<StoryItemUiModel?>(null) }
+    var unavailableStoryIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingFilterDraft by rememberSaveable(stateSaver = MediaFilterDraftSaver) {
+        mutableStateOf<MediaFilterDraft?>(null)
+    }
+    var showInAppCamera by rememberSaveable { mutableStateOf(false) }
+    var showCreateGroupChatDialog by rememberSaveable { mutableStateOf(false) }
+    var showGroupMembersDialog by rememberSaveable { mutableStateOf(false) }
+    var showActiveChatMenu by remember { mutableStateOf(false) }
+    var conversationPendingClear by remember { mutableStateOf<ActiveConversationTarget?>(null) }
+    var reportDirectTarget by remember { mutableStateOf<ActiveConversationTarget.Direct?>(null) }
+    var reportSuccessNotice by remember { mutableStateOf<String?>(null) }
+    var isClearingConversation by remember { mutableStateOf(false) }
+    var clearConversationError by remember { mutableStateOf<String?>(null) }
+    var selectedActionMessage by remember { mutableStateOf<MessageUiModel?>(null) }
+    var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+    var highlightJob by remember { mutableStateOf<Job?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val screenScope = rememberCoroutineScope()
+
+    fun scrollToAndHighlightMessage(targetId: String?) {
+        val cleanId = targetId?.takeIf { it.isNotBlank() } ?: return
+        val idx = messages.indexOfFirst { it.id == cleanId }
+        if (idx < 0) return
+        highlightJob?.cancel()
+        highlightJob = screenScope.launch {
+            listState.animateScrollToItem(idx)
+            highlightedMessageId = cleanId
+            delay(1500L)
+            if (highlightedMessageId == cleanId) {
+                highlightedMessageId = null
+            }
+        }
+    }
+
+    var hasMissingChatKey by remember { mutableStateOf(false) }
+    var showUnlockChatKeyDialog by rememberSaveable { mutableStateOf(false) }
+    var unlockKeyPassphrase by rememberSaveable { mutableStateOf("") }
+    var unlockKeyError by remember { mutableStateOf<String?>(null) }
+    var isUnlockingChatKey by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentUserId) {
+        if (currentUserId.isNotBlank()) {
+            val cloudStatus = withContext(Dispatchers.IO) {
+                runCatching { engine.fetchCloudStatus() }.getOrNull()
+            }
+            val hasLocal = com.soullink.android.security.ChatBackupKeyManager.hasLocalKey(
+                context = context,
+                userId = currentUserId,
+            )
+            hasMissingChatKey = (cloudStatus?.hasChatKey == true) && !hasLocal
+        }
+    }
+
+    val nonSelfPartners = remember(availablePartners, currentUserId) {
+        availablePartners.filter {
+            it.userId.isNotBlank() && !it.userId.equals(currentUserId, ignoreCase = true)
+        }
+    }
+
+    val archivedDirectIds = remember(archivedConversations) {
+        archivedConversations
+            .filter { it.isDirect }
+            .map { it.targetId.lowercase() }
+            .toSet()
+    }
+    val archivedGroupIds = remember(archivedConversations) {
+        archivedConversations
+            .filterNot { it.isDirect }
+            .map { it.targetId.lowercase() }
+            .toSet()
+    }
+    val visiblePartners = remember(nonSelfPartners, archivedDirectIds) {
+        nonSelfPartners.filterNot { it.userId.lowercase() in archivedDirectIds }
+    }
+    val visibleGroups = remember(chatGroups, archivedGroupIds) {
+        chatGroups.filterNot { it.id.lowercase() in archivedGroupIds }
+    }
+
+    BackHandler(enabled = validActiveTarget != null && previewTarget == null) {
+        onClearActiveConversation()
+    }
+
+    BackHandler(
+        enabled = validActiveTarget == null &&
+            !showMessageArchive &&
+            previewTarget == null &&
+            onBackFromMessages != null,
+    ) {
+        onBackFromMessages?.invoke()
+    }
+
+    var isSendingLocation by remember { mutableStateOf(false) }
+
+    fun dispatchCurrentLocationToPartner(partnerId: String) {
+        if (isSendingLocation) return
+        screenScope.launch {
+            isSendingLocation = true
+            try {
+                val coords = withContext(Dispatchers.IO) {
+                    LocationTracker.resolveCurrentCoordinates(context)
+                }
+                if (coords != null) {
+                    haptics.onPinUnlockSuccess()
+                    stateViewModel.sendDirectLocationMessage(
+                        partnerId = partnerId,
+                        latitude = coords.latitude,
+                        longitude = coords.longitude,
+                        address = coords.areaName,
+                    )
+                } else {
+                    haptics.onPinUnlockError()
+                    snackbarHostState.showSnackbar("Không thể lấy vị trí GPS hiện tại. Vui lòng bật định vị và thử lại.")
+                }
+            } finally {
+                isSendingLocation = false
+            }
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        val granted = grants.values.any { it } || LocationTracker.hasAnyLocationPermission(context)
+        val partnerId = (validActiveTarget as? ActiveConversationTarget.Direct)?.partner?.userId
+        if (granted && !partnerId.isNullOrBlank()) {
+            dispatchCurrentLocationToPartner(partnerId)
+        } else if (!granted) {
+            screenScope.launch {
+                snackbarHostState.showSnackbar("Cần cấp quyền vị trí để gửi tọa độ hẹn gặp.")
+            }
+        }
+    }
+
+    var pendingMediaUris by remember(convKey) { mutableStateOf<List<Uri>>(emptyList()) }
+    var isUploadingFile by remember { mutableStateOf(false) }
+    val syncedReactions = remember(convKey) { mutableStateMapOf<String, List<MessageReactionRecord>>() }
+
+    LaunchedEffect(validActiveTarget) {
+        val active = validActiveTarget ?: return@LaunchedEffect
+        val (convType, targetId) = when (active) {
+            is ActiveConversationTarget.Direct -> "DIRECT" to active.partner.userId
+            is ActiveConversationTarget.Group -> "GROUP" to active.group.id
+        }
+        while (true) {
+            val fetched = withContext(Dispatchers.IO) {
+                runCatching { engine.fetchConversationReactions(convType, targetId) }.getOrNull()
+            }
+            if (fetched != null) {
+                val activeIds = fetched.map { it.messageId }.toSet()
+                val toRemove = syncedReactions.keys.filter { it !in activeIds }
+                toRemove.forEach { syncedReactions.remove(it) }
+                fetched.forEach { update ->
+                    syncedReactions[update.messageId] = update.reactions
+                }
+            }
+            delay(2000L)
+        }
+    }
+
+    fun dispatchReaction(messageId: String, emoji: String?) {
+        onSetMessageReaction(messageId, emoji)
+        val currentList = syncedReactions[messageId].orEmpty().toMutableList()
+        currentList.removeAll { it.userId.equals(currentUserId, ignoreCase = true) }
+        if (!emoji.isNullOrBlank()) {
+            currentList.add(
+                MessageReactionRecord(
+                    userId = currentUserId,
+                    emoji = emoji,
+                    createdAt = null,
+                )
+            )
+        }
+        if (currentList.isEmpty()) {
+            syncedReactions.remove(messageId)
+        } else {
+            syncedReactions[messageId] = currentList
+        }
+        if (!messageId.startsWith("local-")) {
+            screenScope.launch {
+                val serverList = withContext(Dispatchers.IO) {
+                    runCatching { engine.sendMessageReaction(messageId, emoji) }.getOrNull()
+                }
+                if (serverList != null) {
+                    if (serverList.isEmpty()) {
+                        syncedReactions.remove(messageId)
+                    } else {
+                        syncedReactions[messageId] = serverList
+                    }
+                }
+            }
+        }
+    }
+
+    val multiMediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            haptics.onSegmentTick()
+            pendingMediaUris = (pendingMediaUris + uris).distinct().take(10)
+        }
+    }
+
+    val documentPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            haptics.onSegmentTick()
+            screenScope.launch {
+                isUploadingFile = true
+                try {
+                    val (fileName, mimeType, bytes) = withContext(Dispatchers.IO) {
+                        readPickedFileMetaAndBytes(context, uri)
+                    }
+                    val uploaded = withContext(Dispatchers.IO) {
+                        engine.uploadChatFileBytes(fileName, mimeType, bytes)
+                    }
+                    val payloadJson = JSONObject().apply {
+                        put("type", "file")
+                        put("file_url", uploaded.fileUrl)
+                        put("file_name", uploaded.fileName)
+                        put("file_size", uploaded.fileSize)
+                        put("mime_type", uploaded.mimeType)
+                    }.toString()
+                    onSendMessage("$FILE_ATTACHMENT_MARKER$payloadJson")
+                    haptics.onPinUnlockSuccess()
+                } catch (err: Throwable) {
+                    haptics.onPinUnlockError()
+                    snackbarHostState.showSnackbar(
+                        err.message ?: "Không thể tải tệp tin lên máy chủ"
+                    )
+                } finally {
+                    isUploadingFile = false
+                }
+            }
+        }
+    }
+
+    val videoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            haptics.onSegmentTick()
+            pendingFilterDraft = MediaFilterDraft.Video(uri)
+        }
+    }
+
+    val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val latestImeBottomPx by rememberUpdatedState(imeBottomPx)
+    val latestMessagesSize by rememberUpdatedState(messages.size)
+    val latestScrollToMessageId by rememberUpdatedState(scrollToMessageId)
+    var prevTopMessageId by remember(validActiveTarget) { mutableStateOf(messages.firstOrNull()?.id) }
+
+    // Cuộn xuống tin nhắn mới nhất (index 0 trong reverseLayout) khi có tin nhắn mới gửi/nhận
+    LaunchedEffect(validActiveTarget, messages.firstOrNull()?.id, messages.size) {
+        val newestMsg = messages.firstOrNull() ?: return@LaunchedEffect
+        val isNewTop = newestMsg.id != prevTopMessageId
+        prevTopMessageId = newestMsg.id
+        if (scrollToMessageId.isNullOrBlank() && isNewTop) {
+            if (newestMsg.isMine || listState.firstVisibleItemIndex <= 2) {
+                listState.animateScrollToItem(0)
+            }
+        }
+    }
+
+    // Tự động cuộn xuống tin nhắn mới nhất sau khi bàn phím mở hoàn tất
+    LaunchedEffect(validActiveTarget, listState) {
+        if (validActiveTarget == null) return@LaunchedEffect
+        var wasImeOpen = latestImeBottomPx > 0
+        snapshotFlow { latestImeBottomPx }
+            .collectLatest { currentPx ->
+                val isOpenNow = currentPx > 0
+                if (isOpenNow && !wasImeOpen) {
+                    delay(120L)
+                    if (latestScrollToMessageId.isNullOrBlank() && latestMessagesSize > 0) {
+                        listState.animateScrollToItem(0)
+                    }
+                    wasImeOpen = true
+                } else if (!isOpenNow) {
+                    wasImeOpen = false
+                }
+            }
+    }
+
+    // Tự động cuộn xuống cuối khung chat khi đối phương bắt đầu gõ ("Đang nhắn...")
+    LaunchedEffect(validActiveTarget, typingSubtitle) {
+        if (validActiveTarget != null && !typingSubtitle.isNullOrBlank() && messages.isNotEmpty()) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
+    // Nhảy thẳng tới vị trí tin nhắn tìm được từ Kho lưu trữ
+    LaunchedEffect(messages, scrollToMessageId, validActiveTarget) {
+        val targetId = scrollToMessageId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (validActiveTarget == null || messages.isEmpty()) return@LaunchedEffect
+        val idx = messages.indexOfFirst { it.id == targetId }
+        if (idx >= 0) {
+            listState.animateScrollToItem(idx)
+            highlightedMessageId = targetId
+            onConsumeScrollToMessage()
+            delay(1500L)
+            if (highlightedMessageId == targetId) {
+                highlightedMessageId = null
+            }
+        }
+    }
+
+    SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+        val sharedScope = this
+
+        AnimatedVisibility(
+            visible = previewTarget == null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            val animatedVisibilityScope = this
+            val scope = rememberCoroutineScope()
+            val chatBackdropState = rememberLiquidGlassBackdropState()
+            val chatMotionState = rememberLiquidGlassMotionState()
+            val chatScrollConnection = rememberLiquidGlassScrollConnection(chatMotionState, scope)
+            val bottomNavInset = WindowInsets(bottom = scaffoldInnerPadding.calculateBottomPadding())
+            val composerBottomInsets = WindowInsets.ime.union(bottomNavInset)
+            var composerContentHeightPx by remember { mutableIntStateOf(0) }
+            val composerClearanceDp = if (composerContentHeightPx > 0) {
+                with(density) { composerContentHeightPx.toDp() }
+            } else {
+                96.dp
+            }
+            val navBottomInsetPx = with(density) { scaffoldInnerPadding.calculateBottomPadding().roundToPx() }
+            val navClearingImeDp = with(density) { (navBottomInsetPx - imeBottomPx).coerceAtLeast(0).toDp() }
+            var topBarHeightPx by remember { mutableIntStateOf(0) }
+            val listTopPadding = if (topBarHeightPx > 0) {
+                with(density) { topBarHeightPx.toDp() } + 8.dp
+            } else {
+                scaffoldInnerPadding.calculateTopPadding() + 92.dp
+            }
+            val listBottomPadding = navClearingImeDp + composerClearanceDp
+            val baseBgColor = MaterialTheme.colorScheme.background
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.ime.only(WindowInsetsSides.Horizontal)),
+            ) {
+                // Messages or Unified Conversation List scroll underneath the floating Liquid TopAppBar
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .liquidGlassBackdropSource(chatBackdropState)
+                        .background(baseBgColor),
+                ) {
+                    when {
+                        validActiveTarget == null && visiblePartners.isEmpty() && visibleGroups.isEmpty() && archivedConversations.isEmpty() -> {
+                            NoConversationsEmptyState(
+                                onFindFriendsClick = {
+                                    haptics.onSegmentTick()
+                                    onFindFriendsClick()
+                                },
+                                onPairCoupleClick = {
+                                    haptics.onSegmentTick()
+                                    onPairCoupleClick()
+                                },
+                                onCreateGroupClick = {
+                                    haptics.onSegmentTick()
+                                    showCreateGroupChatDialog = true
+                                },
+                                motionState = chatMotionState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(
+                                        top = listTopPadding,
+                                        bottom = scaffoldInnerPadding.calculateBottomPadding() + 24.dp,
+                                    ),
+                            )
+                        }
+                        validActiveTarget == null -> {
+                            UnifiedConversationPickerList(
+                                partners = visiblePartners,
+                                chatGroups = visibleGroups,
+                                archivedCount = archivedConversations.size,
+                                selectedFilter = selectedFilter,
+                                listState = pickerListState,
+                                palette = palette,
+                                haptics = haptics,
+                                imageLoader = imageLoader,
+                                motionState = chatMotionState,
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = listTopPadding,
+                                    bottom = scaffoldInnerPadding.calculateBottomPadding() + 24.dp,
+                                ),
+                                onOpenMessageArchive = {
+                                    haptics.onSegmentTick()
+                                    onOpenMessageArchive()
+                                },
+                                onSelectFilter = { filter ->
+                                    haptics.onSegmentTick()
+                                    selectedFilter = filter
+                                },
+                                onSelectPartner = { chosen ->
+                                    haptics.onSegmentTick()
+                                    onSelectPartner(chosen)
+                                },
+                                onSelectGroup = { chosen ->
+                                    haptics.onSegmentTick()
+                                    onSelectGroup(chosen)
+                                },
+                                onArchivePartner = { partner ->
+                                    onArchiveDirectConversation(partner)
+                                    scope.launch {
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        val res = snackbarHostState.showSnackbar(
+                                            message = "Đã lưu trữ cuộc trò chuyện với ${partner.displayName}",
+                                            actionLabel = "Hoàn tác",
+                                            duration = SnackbarDuration.Short,
+                                        )
+                                        if (res == SnackbarResult.ActionPerformed) {
+                                            onUnarchiveConversation(
+                                                ArchivedConversationUiModel(
+                                                    conversationType = "DIRECT",
+                                                    targetId = partner.userId,
+                                                    title = partner.displayName,
+                                                    subtitle = "@${partner.username}",
+                                                    avatarUrl = partner.avatarUrl,
+                                                    lastMessagePreview = null,
+                                                    archivedAt = "",
+                                                )
+                                            )
+                                        }
+                                    }
+                                },
+                                onArchiveGroup = { group ->
+                                    onArchiveGroupConversation(group)
+                                    scope.launch {
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        val res = snackbarHostState.showSnackbar(
+                                            message = "Đã lưu trữ nhóm \"${group.name}\"",
+                                            actionLabel = "Hoàn tác",
+                                            duration = SnackbarDuration.Short,
+                                        )
+                                        if (res == SnackbarResult.ActionPerformed) {
+                                            onUnarchiveConversation(
+                                                ArchivedConversationUiModel(
+                                                    conversationType = "GROUP",
+                                                    targetId = group.id,
+                                                    title = group.name,
+                                                    subtitle = "Nhóm Chat",
+                                                    avatarUrl = group.avatarUrl,
+                                                    lastMessagePreview = group.lastMessagePreview,
+                                                    archivedAt = "",
+                                                )
+                                            )
+                                        }
+                                    }
+                                },
+                                onOpenUserProfile = onOpenUserProfile,
+                                onRequestClearConversation = { target ->
+                                    clearConversationError = null
+                                    conversationPendingClear = target
+                                },
+                                onCreateGroupClick = {
+                                    haptics.onSegmentTick()
+                                    showCreateGroupChatDialog = true
+                                },
+                                onFindFriendsClick = {
+                                    haptics.onSegmentTick()
+                                    onFindFriendsClick()
+                                },
+                                onPairCoupleClick = {
+                                    haptics.onSegmentTick()
+                                    onPairCoupleClick()
+                                },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .liquidGlassScrollMotion(chatScrollConnection),
+                            )
+                        }
+                        isLoadingMessages && messages.isEmpty() -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .imePadding()
+                                    .dismissKeyboardOnEmptyTap(focusManager, keyboardController)
+                                    .padding(top = listTopPadding, bottom = listBottomPadding),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator()
+                            }
+                        }
+                        messages.isEmpty() -> {
+                            ChatRoomReadyEmptyState(
+                                activeTarget = validActiveTarget,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .imePadding()
+                                    .dismissKeyboardOnEmptyTap(focusManager, keyboardController)
+                                    .padding(top = listTopPadding, bottom = listBottomPadding),
+                            )
+                        }
+                        else -> {
+                            val isGroupRoom = validActiveTarget is ActiveConversationTarget.Group
+                            ChatMessagesLazyList(
+                                engine = engine,
+                                messages = messages,
+                                syncedReactions = syncedReactions,
+                                unavailableStoryIds = unavailableStoryIds,
+                                showSenderName = isGroupRoom,
+                                highlightedMessageId = highlightedMessageId,
+                                listState = listState,
+                                haptics = haptics,
+                                palette = palette,
+                                imageLoader = chatImageLoader,
+                                sharedTransitionScope = sharedScope,
+                                animatedVisibilityScope = animatedVisibilityScope,
+                                motionState = chatMotionState,
+                                contentPadding = PaddingValues(
+                                    start = 12.dp,
+                                    end = 12.dp,
+                                    top = listTopPadding,
+                                    bottom = listBottomPadding,
+                                ),
+                                onSelectReply = onSelectReply,
+                                onToggleHeart = { msgId ->
+                                    val target = messages.firstOrNull { it.id == msgId }
+                                    val nextEmoji = if (target?.isLiked == true || target?.reactionEmoji == "❤️") {
+                                        null
+                                    } else {
+                                        "❤️"
+                                    }
+                                    onToggleHeart(msgId)
+                                    dispatchReaction(msgId, nextEmoji)
+                                },
+                                onLongPressMessage = { msg -> selectedActionMessage = msg },
+                                onClickReplyTarget = { replyId -> scrollToAndHighlightMessage(replyId) },
+                                onOpenReplyStory = { quote ->
+                                    val nowMs = System.currentTimeMillis()
+                                    if (quote.storyId.isBlank() ||
+                                        quote.storyId in unavailableStoryIds ||
+                                        (quote.expiresAtMs > 0L && nowMs >= quote.expiresAtMs)
+                                    ) {
+                                        if (quote.storyId.isNotBlank()) {
+                                            unavailableStoryIds = unavailableStoryIds + quote.storyId
+                                        }
+                                        screenScope.launch {
+                                            snackbarHostState.currentSnackbarData?.dismiss()
+                                            snackbarHostState.showSnackbar("Tin (Story) này không còn khả dụng")
+                                        }
+                                    } else {
+                                        screenScope.launch {
+                                            val fetched = withContext(Dispatchers.IO) {
+                                                runCatching { engine.fetchStoryById(quote.storyId).toUiModel() }
+                                            }
+                                            val story = fetched.getOrNull()
+                                            if (story == null ||
+                                                story.isExpired ||
+                                                (story.expiresAtMs > 0L && System.currentTimeMillis() >= story.expiresAtMs)
+                                            ) {
+                                                unavailableStoryIds = unavailableStoryIds + quote.storyId
+                                                snackbarHostState.currentSnackbarData?.dismiss()
+                                                snackbarHostState.showSnackbar("Tin (Story) này không còn khả dụng")
+                                            } else {
+                                                viewingReplyStory = story
+                                            }
+                                        }
+                                    }
+                                },
+                                onOpenSharedPost = { sharedPayload -> viewingSharedPost = sharedPayload },
+                                onDownloadFile = { filePayload ->
+                                    screenScope.launch {
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        snackbarHostState.showSnackbar(
+                                            message = "Đang tải ${filePayload.fileName} vào Download/DoffZuck...",
+                                            duration = SnackbarDuration.Short,
+                                        )
+                                        val res = downloadAndOpenChatFile(context, engine, filePayload)
+                                        res.onFailure { err ->
+                                            snackbarHostState.showSnackbar(
+                                                err.message ?: "Không thể tải hoặc mở tệp tin"
+                                            )
+                                        }
+                                    }
+                                },
+                                onOpenImage = { target ->
+                                    haptics.onSegmentTick()
+                                    previewTarget = target
+                                },
+                                onCallBack = { isVideo ->
+                                    val direct = validActiveTarget as? ActiveConversationTarget.Direct
+                                    if (direct != null) {
+                                        haptics.onSegmentTick()
+                                        startDirectCall(direct.partner, isVideo)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .imePadding()
+                                    .dismissKeyboardOnEmptyTap(focusManager, keyboardController)
+                                    .liquidGlassScrollMotion(chatScrollConnection),
+                            )
+                        }
+                    }
+                    if (validActiveTarget == null && diagnosticError != null && !diagnosticError.isSessionExpiredBanner()) {
+                        InlineErrorDiagnosticText(
+                            error = diagnosticError,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .padding(top = listTopPadding, start = 16.dp, end = 16.dp),
+                        )
+                    }
+                    if (hasMissingChatKey) {
+                        Card(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .padding(top = listTopPadding, start = 16.dp, end = 16.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Tin nhắn đã được mã hóa đầu cuối",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = "Nhập Mã khóa đoạn chat để giải mã & khôi phục lịch sử tin nhắn",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        )
+                                    }
+                                }
+                                Button(
+                                    onClick = { showUnlockChatKeyDialog = true },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Nhập Mã khóa đoạn chat")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                ProvideLiquidGlassBackdrop(chatBackdropState) {
+                    // Floating Edge-to-Edge Liquid Glass TopBar with statusBarsPadding inside container
+                    LiquidTopAppBar(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .onSizeChanged { topBarHeightPx = it.height },
+                        motionState = chatMotionState,
+                        tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                        navigationIcon = when {
+                            validActiveTarget != null -> {
+                                {
+                                    IconButton(
+                                        onClick = {
+                                            haptics.onSegmentTick()
+                                            onClearActiveConversation()
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = "Danh sách hội thoại",
+                                        )
+                                    }
+                                }
+                            }
+                            onBackFromMessages != null -> {
+                                {
+                                    IconButton(
+                                        onClick = {
+                                            haptics.onSegmentTick()
+                                            onBackFromMessages()
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = "Quay lại",
+                                        )
+                                    }
+                                }
+                            }
+                            else -> null
+                        },
+                        title = {
+                            val directPartner = (validActiveTarget as? ActiveConversationTarget.Direct)?.partner
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = if (directPartner != null) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            haptics.onSegmentTick()
+                                            onOpenUserProfile(directPartner.userId)
+                                        }
+                                        .padding(vertical = 2.dp, horizontal = 2.dp)
+                                } else {
+                                    Modifier
+                                },
+                            ) {
+                                if (directPartner != null) {
+                                    FeedAuthorAvatar(
+                                        avatarUrl = directPartner.avatarUrl,
+                                        displayName = directPartner.displayName,
+                                        imageLoader = imageLoader,
+                                        sizeDp = 30,
+                                    )
+                                }
+                                Text(
+                                    text = when (validActiveTarget) {
+                                        is ActiveConversationTarget.Direct -> validActiveTarget.partner.displayName
+                                        is ActiveConversationTarget.Group -> validActiveTarget.group.name
+                                        null -> "Tin nhắn"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                when (validActiveTarget) {
+                                    is ActiveConversationTarget.Direct -> {
+                                        if (validActiveTarget.partner.isVerifiedRealUser) {
+                                            VerifiedRealUserBadge(compact = true)
+                                        }
+                                        if (validActiveTarget.partner.sellerTier.equals("pro", ignoreCase = true)) {
+                                            ProSellerBadge(compact = true)
+                                        }
+                                    }
+                                    is ActiveConversationTarget.Group -> {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            shape = RoundedCornerShape(999.dp),
+                                        ) {
+                                            Text(
+                                                text = "Nhóm · ${validActiveTarget.group.membersCount}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                    null -> Unit
+                                }
+                            }
+                        },
+                        subtitle = {
+                            val isDirectOnline = (validActiveTarget as? ActiveConversationTarget.Direct)
+                                ?.partner?.isOnline == true
+                            val subText = when (validActiveTarget) {
+                                is ActiveConversationTarget.Direct -> {
+                                    if (isDirectOnline) {
+                                        "● Đang hoạt động"
+                                    } else {
+                                        "@${validActiveTarget.partner.username} · E2EE · Vuốt để trả lời"
+                                    }
+                                }
+                                is ActiveConversationTarget.Group -> {
+                                    "Nhóm Chat · ${if (wsConnected) "Trực tuyến" else "Đang kết nối..."}"
+                                }
+                                null -> {
+                                    val totalConv = visiblePartners.size + visibleGroups.size
+                                    if (totalConv > 0) {
+                                        "${visiblePartners.size} cá nhân · ${visibleGroups.size} nhóm chat" +
+                                            if (wsConnected) " · Trực tuyến" else ""
+                                    } else if (archivedConversations.isNotEmpty()) {
+                                        "${archivedConversations.size} cuộc trò chuyện trong Kho lưu trữ"
+                                    } else {
+                                        "Chat 1-1 E2EE & Nhóm Chat thời gian thực"
+                                    }
+                                }
+                            }
+                            Text(
+                                text = subText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isDirectOnline) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isDirectOnline) {
+                                    ONLINE_GREEN
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        actions = {
+                            if (validActiveTarget == null) {
+                                IconButton(
+                                    onClick = {
+                                        haptics.onSegmentTick()
+                                        onOpenMessageArchive()
+                                    },
+                                ) {
+                                    if (archivedConversations.isNotEmpty()) {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge {
+                                                    Text("${archivedConversations.size}")
+                                                }
+                                            },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Archive,
+                                                contentDescription = "Kho lưu trữ tin nhắn",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Archive,
+                                            contentDescription = "Kho lưu trữ tin nhắn",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                                FilledTonalIconButton(
+                                    onClick = {
+                                        haptics.onSegmentTick()
+                                        showCreateGroupChatDialog = true
+                                    },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Tạo Nhóm Chat",
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(4.dp))
+                            } else if (validActiveTarget is ActiveConversationTarget.Direct) {
+                                IconButton(
+                                    onClick = {
+                                        haptics.onSegmentTick()
+                                        startDirectCall(validActiveTarget.partner, isVideoCall = false)
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Call,
+                                        contentDescription = "Gọi thoại",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        haptics.onSegmentTick()
+                                        startDirectCall(validActiveTarget.partner, isVideoCall = true)
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Videocam,
+                                        contentDescription = "Gọi video",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            } else if (validActiveTarget is ActiveConversationTarget.Group) {
+                                IconButton(
+                                    onClick = {
+                                        haptics.onSegmentTick()
+                                        showGroupMembersDialog = true
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Group,
+                                        contentDescription = "Thành viên nhóm chat",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                            IconButton(onClick = {
+                                haptics.onSegmentTick()
+                                onOpenPinLock()
+                            }) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = "Mở khóa PIN",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            if (validActiveTarget != null) {
+                                Box {
+                                    IconButton(
+                                        onClick = {
+                                            haptics.onSegmentTick()
+                                            showActiveChatMenu = true
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.MoreVert,
+                                            contentDescription = "Tùy chọn cuộc trò chuyện",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = showActiveChatMenu,
+                                        onDismissRequest = { showActiveChatMenu = false },
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Xóa đoạn chat",
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                )
+                                            },
+                                            onClick = {
+                                                showActiveChatMenu = false
+                                                clearConversationError = null
+                                                conversationPendingClear = validActiveTarget
+                                            },
+                                        )
+                                        if (validActiveTarget is ActiveConversationTarget.Direct) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = "Báo cáo vi phạm",
+                                                        color = MaterialTheme.colorScheme.error,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Flag,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showActiveChatMenu = false
+                                                    reportDirectTarget = validActiveTarget
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    )
+
+                    // Render message composer when either a 1-1 partner or a Group Chat is active
+                    if (validActiveTarget != null) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .windowInsetsPadding(composerBottomInsets),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onSizeChanged { composerContentHeightPx = it.height }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                            AnimatedVisibility(visible = diagnosticError != null && !diagnosticError.isSessionExpiredBanner()) {
+                                InlineErrorDiagnosticText(
+                                    error = diagnosticError,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+
+                            AnimatedVisibility(visible = !typingSubtitle.isNullOrBlank()) {
+                                val typingLabel = if (validActiveTarget is ActiveConversationTarget.Group) {
+                                    typingSubtitle.orEmpty().replace("đang nhập", "đang nhắn")
+                                } else {
+                                    "Đang nhắn..."
+                                }
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary),
+                                        )
+                                        Text(
+                                            text = typingLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(visible = isUploadingVideo || isUploadingFile || !videoUploadStatus.isNullOrBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        val statusLabel = when {
+                                            isUploadingFile -> "Đang tải tệp đính kèm lên..."
+                                            !videoUploadStatus.isNullOrBlank() -> videoUploadStatus
+                                            else -> null
+                                        }
+                                        if (!statusLabel.isNullOrBlank()) {
+                                            Text(
+                                                text = statusLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                        if (isUploadingVideo || isUploadingFile) {
+                                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        }
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(visible = pendingMediaUris.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "Đã chọn ${pendingMediaUris.size}/10 ảnh/video",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Text(
+                                                text = "Xóa tất cả",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.clickable {
+                                                    pendingMediaUris = emptyList()
+                                                },
+                                            )
+                                        }
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            items(
+                                                items = pendingMediaUris,
+                                                key = { it.toString() },
+                                            ) { uri ->
+                                                val isVideo = context.contentResolver
+                                                    .getType(uri)
+                                                    ?.startsWith("video/") == true
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(72.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                                                ) {
+                                                    AsyncImage(
+                                                        model = uri,
+                                                        imageLoader = imageLoader,
+                                                        contentDescription = null,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                    )
+                                                    if (isVideo) {
+                                                        Box(
+                                                            contentAlignment = Alignment.Center,
+                                                            modifier = Modifier
+                                                                .align(Alignment.Center)
+                                                                .size(26.dp)
+                                                                .clip(CircleShape)
+                                                                .background(Color.Black.copy(alpha = 0.6f)),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.PlayArrow,
+                                                                contentDescription = null,
+                                                                tint = Color.White,
+                                                                modifier = Modifier.size(16.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                    Surface(
+                                                        onClick = {
+                                                            haptics.onSegmentTick()
+                                                            pendingMediaUris = pendingMediaUris.filterNot { it == uri }
+                                                        },
+                                                        shape = CircleShape,
+                                                        color = Color.Black.copy(alpha = 0.7f),
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(4.dp)
+                                                            .size(20.dp),
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Close,
+                                                                contentDescription = "Xóa ảnh",
+                                                                tint = Color.White,
+                                                                modifier = Modifier.size(13.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(visible = replyingTo != null) {
+                                replyingTo?.let { target ->
+                                    ReplyPreviewBanner(
+                                        target = target,
+                                        motionState = chatMotionState,
+                                        onClearReply = onClearReply,
+                                    )
+                                }
+                            }
+
+                            ChatMessageComposer(
+                                draft = draft,
+                                hasPendingMedia = pendingMediaUris.isNotEmpty(),
+                                isUploadingVideo = isUploadingVideo || isUploadingFile,
+                                motionState = chatMotionState,
+                                onDraftChange = { next ->
+                                    val wasEmpty = draft.isBlank()
+                                    val nowEmpty = next.isBlank()
+                                    draft = next
+                                    stateViewModel.setChatDraft(convKey, next)
+                                    if (wasEmpty != nowEmpty) {
+                                        onTypingChanged(!nowEmpty)
+                                    }
+                                },
+                                onPickPhoto = {
+                                    haptics.onSegmentTick()
+                                    multiMediaPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                    )
+                                },
+                                onPickVideo = {
+                                    haptics.onSegmentTick()
+                                    videoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                    )
+                                },
+                                onPickDocument = {
+                                    haptics.onSegmentTick()
+                                    documentPicker.launch(arrayOf("*/*"))
+                                },
+                                onOpenCamera = {
+                                    haptics.onSegmentTick()
+                                    showInAppCamera = true
+                                },
+                                onSendLocation = if (validActiveTarget is ActiveConversationTarget.Direct) {
+                                    {
+                                        haptics.onSegmentTick()
+                                        val pid = validActiveTarget.partner.userId
+                                        if (LocationTracker.hasAnyLocationPermission(context)) {
+                                            dispatchCurrentLocationToPartner(pid)
+                                        } else {
+                                            LocationTracker.markPermissionRequested(context)
+                                            locationPermissionLauncher.launch(LocationTracker.REQUIRED_PERMISSIONS)
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                                isSendingLocation = isSendingLocation,
+                                onCommitContentUri = { uri ->
+                                    haptics.onPinDigitTap()
+                                    onSendFilteredPhoto(uri, SoulLinkFilterPreset.ORIGINAL)
+                                },
+                                onSend = {
+                                    val trimmed = draft.trim()
+                                    val mediaBatch = pendingMediaUris
+                                    if (trimmed.isNotEmpty() || mediaBatch.isNotEmpty()) {
+                                        haptics.onPinDigitTap()
+                                        if (trimmed.isNotEmpty()) {
+                                            onSendMessage(trimmed)
+                                            draft = ""
+                                            stateViewModel.setChatDraft(convKey, "")
+                                            onTypingChanged(false)
+                                        }
+                                        if (mediaBatch.isNotEmpty()) {
+                                            pendingMediaUris = emptyList()
+                                            mediaBatch.forEach { uri ->
+                                                val isVideo = context.contentResolver
+                                                    .getType(uri)
+                                                    ?.startsWith("video/") == true
+                                                if (isVideo) {
+                                                    onSendFilteredVideo(uri, SoulLinkFilterPreset.ORIGINAL)
+                                                } else {
+                                                    onSendFilteredPhoto(uri, SoulLinkFilterPreset.ORIGINAL)
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                            }
+                        }
+                    }
+                }
+
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            bottom = scaffoldInnerPadding.calculateBottomPadding() + 12.dp,
+                        ),
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = previewTarget != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            val viewerScope = this
+            previewTarget?.let { target ->
+                FullscreenEncryptedImageViewer(
+                    target = target,
+                    imageLoader = chatImageLoader,
+                    sharedTransitionScope = sharedScope,
+                    animatedVisibilityScope = viewerScope,
+                    onClose = { previewTarget = null },
+                )
+            }
+        }
+    }
+
+    if (showInAppCamera) {
+        InAppCameraScreen(
+            initialMode = InAppCameraMode.PHOTO,
+            onDismiss = { showInAppCamera = false },
+            onMediaCaptured = { uri, isVideo ->
+                showInAppCamera = false
+                pendingFilterDraft = if (isVideo) {
+                    MediaFilterDraft.Video(uri)
+                } else {
+                    MediaFilterDraft.Photo(uri)
+                }
+            },
+        )
+    }
+
+    pendingFilterDraft?.let { mediaDraft ->
+        MediaEditorOverlay(
+            draft = mediaDraft,
+            engine = engine,
+            editorContext = MediaEditorContext.CHAT,
+            confirmLabel = "Gửi",
+            onDismiss = { pendingFilterDraft = null },
+            onConfirm = { result ->
+                pendingFilterDraft = null
+                when (result) {
+                    is MediaEditorResult.Photo -> onSendEditedPhoto(result)
+                    is MediaEditorResult.Video -> onSendEditedVideo(result)
+                }
+            },
+        )
+    }
+
+    if (showCreateGroupChatDialog) {
+        CreateGroupChatDialog(
+            partners = nonSelfPartners,
+            imageLoader = imageLoader,
+            onDismiss = { showCreateGroupChatDialog = false },
+            onCreate = onCreateGroupChat,
+            onCreated = { created ->
+                showCreateGroupChatDialog = false
+                onSelectGroup(created)
+            },
+        )
+    }
+
+    val activeGroupTarget = validActiveTarget as? ActiveConversationTarget.Group
+    if (showGroupMembersDialog && activeGroupTarget != null) {
+        GroupMembersDialog(
+            group = activeGroupTarget.group,
+            engine = engine,
+            imageLoader = imageLoader,
+            onDismiss = { showGroupMembersDialog = false },
+            onMemberInvited = {
+                onGroupUpdated(
+                    activeGroupTarget.group.copy(
+                        membersCount = activeGroupTarget.group.membersCount + 1,
+                    )
+                )
+            },
+        )
+    }
+
+    viewingSharedPost?.let { sharedPayload ->
+        SharedPostViewerDialog(
+            payload = sharedPayload,
+            engine = engine,
+            imageLoader = chatImageLoader,
+            onAuthorClick = { uid ->
+                viewingSharedPost = null
+                onOpenUserProfile(uid)
+            },
+            onDismiss = { viewingSharedPost = null },
+        )
+    }
+
+    viewingReplyStory?.let { storyItem ->
+        val bucket = remember(storyItem) {
+            StoryUserBucketUiModel(
+                authorId = storyItem.authorId,
+                authorName = if (storyItem.isMine) "Tin của bạn" else storyItem.authorName.ifBlank { storyItem.authorUsername },
+                authorUsername = storyItem.authorUsername,
+                authorAvatarUrl = storyItem.authorAvatarUrl,
+                isMine = storyItem.isMine,
+                stories = persistentListOf(storyItem),
+                hasUnviewed = false,
+            )
+        }
+        StoryViewerDialog(
+            buckets = persistentListOf(bucket),
+            initialBucketIndex = 0,
+            initialStoryIndex = 0,
+            engine = engine,
+            archiveMode = false,
+            onDismiss = { viewingReplyStory = null },
+            onStoryViewed = { sid ->
+                screenScope.launch(Dispatchers.IO) {
+                    runCatching { engine.markStoryViewedRemote(sid) }
+                }
+            },
+            onDeleteStory = { sid ->
+                viewingReplyStory = null
+                unavailableStoryIds = unavailableStoryIds + sid
+                screenScope.launch(Dispatchers.IO) {
+                    runCatching { engine.deleteArchivedStory(sid) }
+                }
+            },
+            onAuthorClick = { uid ->
+                viewingReplyStory = null
+                onOpenUserProfile(uid)
+            },
+        )
+    }
+
+    selectedActionMessage?.let { targetMsg ->
+        ModalBottomSheet(
+            onDismissRequest = { selectedActionMessage = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (!targetMsg.isRecalled) {
+                    val activeEmoji = targetMsg.reactionEmoji
+                        ?: if (targetMsg.isLiked) "❤️" else null
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            MESSENGER_QUICK_REACTIONS.forEach { emoji ->
+                                val isSelected = activeEmoji == emoji
+                                Surface(
+                                    onClick = {
+                                        haptics.onHeartReaction(!isSelected)
+                                        dispatchReaction(
+                                            targetMsg.id,
+                                            if (isSelected) null else emoji,
+                                        )
+                                        selectedActionMessage = null
+                                    },
+                                    shape = CircleShape,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    modifier = Modifier.size(42.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = emoji,
+                                            style = MaterialTheme.typography.titleLarge,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = if (targetMsg.isRecalled) {
+                        "Tin nhắn đã bị thu hồi"
+                    } else {
+                        sanitizeChatSharePreview(targetMsg.content).ifBlank {
+                            when (targetMsg.type) {
+                                ChatMessageType.VIDEO -> "🎬 Tin nhắn video"
+                                ChatMessageType.IMAGE_GROUP -> "📷 Tin nhắn hình ảnh"
+                                else -> "Tin nhắn"
+                            }
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                if (!targetMsg.isRecalled) {
+                    Surface(
+                        color = Color.Transparent,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptics.onSegmentTick()
+                                selectedActionMessage = null
+                                onSelectReply(targetMsg)
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Reply,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "Trả lời",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    color = Color.Transparent,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptics.onSegmentTick()
+                            selectedActionMessage = null
+                            onDeleteMessageLocally(targetMsg.id)
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Xóa ở phía tôi",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+
+                val isSenderMe = targetMsg.isMine ||
+                    (currentUserId.isNotBlank() && targetMsg.senderId.equals(currentUserId, ignoreCase = true))
+                if (isSenderMe && !targetMsg.isRecalled && !targetMsg.id.startsWith("local-")) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptics.onSegmentTick()
+                                selectedActionMessage = null
+                                onRecallMessage(targetMsg.id)
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Replay,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                            Text(
+                                text = "Thu hồi với mọi người",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    reportDirectTarget?.let { target ->
+        ReportBottomSheet(
+            engine = engine,
+            reportedUserId = target.partner.userId,
+            reportedDisplayName = target.partner.displayName.ifBlank { target.partner.username },
+            targetType = "private_chat",
+            onDismiss = { reportDirectTarget = null },
+            onSubmitted = { msg ->
+                reportDirectTarget = null
+                reportSuccessNotice = msg
+            },
+        )
+    }
+
+    reportSuccessNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = { reportSuccessNotice = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Đã gửi báo cáo") },
+            text = { Text(notice) },
+            confirmButton = {
+                TextButton(onClick = { reportSuccessNotice = null }) {
+                    Text("Đóng")
+                }
+            },
+        )
+    }
+
+    conversationPendingClear?.let { clearTarget ->
+        ClearConversationDialog(
+            target = clearTarget,
+            isClearing = isClearingConversation,
+            errorMessage = clearConversationError,
+            onDismiss = {
+                if (!isClearingConversation) {
+                    conversationPendingClear = null
+                    clearConversationError = null
+                }
+            },
+            onConfirmClear = { selectedScope ->
+                screenScope.launch {
+                    isClearingConversation = true
+                    clearConversationError = null
+                    val res = onClearConversation(clearTarget, selectedScope.wireValue)
+                    isClearingConversation = false
+                    res.onSuccess {
+                        haptics.onPinUnlockSuccess()
+                        conversationPendingClear = null
+                        val label = when (clearTarget) {
+                            is ActiveConversationTarget.Direct -> clearTarget.partner.displayName
+                            is ActiveConversationTarget.Group -> clearTarget.group.name
+                        }
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        snackbarHostState.showSnackbar(
+                            message = if (selectedScope == ConversationClearScope.EVERYONE) {
+                                "Đã xóa toàn bộ đoạn chat với $label cho cả 2 bên"
+                            } else {
+                                "Đã xóa đoạn chat với $label ở phía bạn"
+                            },
+                            duration = SnackbarDuration.Short,
+                        )
+                    }.onFailure { err ->
+                        haptics.onPinUnlockError()
+                        clearConversationError = err.message ?: "Không thể xóa lịch sử cuộc trò chuyện"
+                    }
+                }
+            },
+        )
+    }
+
+    if (showUnlockChatKeyDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!isUnlockingChatKey) showUnlockChatKeyDialog = false
+            },
+            title = { Text("Khôi phục lịch sử tin nhắn", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Nhập Mã khóa đoạn chat để giải mã & khôi phục lịch sử tin nhắn từ Cloud.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = unlockKeyPassphrase,
+                        onValueChange = {
+                            unlockKeyPassphrase = it
+                            unlockKeyError = null
+                        },
+                        label = { Text("Mã khóa đoạn chat") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (unlockKeyError != null) {
+                        Text(
+                            text = unlockKeyError.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isUnlockingChatKey && unlockKeyPassphrase.isNotBlank(),
+                    onClick = {
+                        screenScope.launch {
+                            isUnlockingChatKey = true
+                            unlockKeyError = null
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val bundle = com.soullink.android.security.ChatBackupKeyManager.deriveAndSaveKey(
+                                        context = context,
+                                        userId = currentUserId,
+                                        passphrase = unlockKeyPassphrase.trim(),
+                                    )
+                                    val status = engine.fetchCloudStatus()
+                                    engine.updateCloudSettings(
+                                        cloudBackupEnabled = status.enabled,
+                                        chatKeySalt = null,
+                                        chatKeyVerifier = null,
+                                        activeDeviceId = engine.getCoreStatus().deviceId,
+                                    )
+                                    bundle
+                                }
+                            }
+                            res.onSuccess {
+                                hasMissingChatKey = false
+                                showUnlockChatKeyDialog = false
+                                unlockKeyPassphrase = ""
+                                snackbarHostState.showSnackbar("Đã mở khóa Mã khóa đoạn chat thành công.")
+                            }.onFailure { err ->
+                                unlockKeyError = err.message ?: "Không thể mở khóa đoạn chat."
+                            }
+                            isUnlockingChatKey = false
+                        }
+                    },
+                ) {
+                    Text(if (isUnlockingChatKey) "Đang giải mã..." else "Xác nhận")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isUnlockingChatKey,
+                    onClick = { showUnlockChatKeyDialog = false },
+                ) {
+                    Text("Để sau")
+                }
+            },
+        )
+    }
+}
+
+internal enum class ConversationClearScope(
+    val wireValue: String,
+    val title: String,
+    val description: String,
+) {
+    SELF(
+        wireValue = "self",
+        title = "Xóa ở phía tôi",
+        description = "Chỉ xóa lịch sử trò chuyện trên thiết bị của bạn. Người kia vẫn thấy toàn bộ tin nhắn.",
+    ),
+    EVERYONE(
+        wireValue = "everyone",
+        title = "Xóa toàn bộ (Cả 2 bên)",
+        description = "Xóa vĩnh viễn toàn bộ tin nhắn và file đính kèm trong cuộc trò chuyện này cho cả bạn và người kia.",
+    ),
+}
+
+@Composable
+private fun ClearConversationDialog(
+    target: ActiveConversationTarget,
+    isClearing: Boolean,
+    errorMessage: String?,
+    onDismiss: () -> Unit,
+    onConfirmClear: (ConversationClearScope) -> Unit,
+) {
+    var selectedScope by remember(target) { mutableStateOf(ConversationClearScope.SELF) }
+    val targetLabel = when (target) {
+        is ActiveConversationTarget.Direct -> target.partner.displayName
+        is ActiveConversationTarget.Group -> target.group.name
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Xóa đoạn chat",
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Chọn phạm vi xóa lịch sử cuộc trò chuyện với $targetLabel:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                ConversationClearScope.entries.forEach { option ->
+                    val selected = selectedScope == option
+                    Surface(
+                        color = if (selected) {
+                            if (option == ConversationClearScope.EVERYONE) {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            }
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(enabled = !isClearing) { selectedScope = option },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                enabled = !isClearing,
+                                onClick = { selectedScope = option },
+                            )
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    text = option.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (option == ConversationClearScope.EVERYONE) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                                Text(
+                                    text = option.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !isClearing,
+                onClick = { onConfirmClear(selectedScope) },
+            ) {
+                if (isClearing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text(
+                    text = if (isClearing) "Đang xóa..." else "Xóa",
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                enabled = !isClearing,
+                onClick = onDismiss,
+            ) {
+                Text("Hủy")
+            }
+        },
+    )
+}
+
+@Composable
+private fun NoConversationsEmptyState(
+    onFindFriendsClick: () -> Unit,
+    onPairCoupleClick: () -> Unit,
+    onCreateGroupClick: () -> Unit,
+    motionState: LiquidGlassMotionState,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.padding(horizontal = 20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        LiquidGlassCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            motionState = motionState,
+            pressScaleEnabled = false,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Chat,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+
+                Text(
+                    text = "Chưa có cuộc trò chuyện nào",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                )
+
+                Text(
+                    text = "Kết bạn hoặc ghép đôi để nhắn tin E2EE, hoặc nhấn Tạo Nhóm Chat để trò chuyện cùng bạn bè.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onFindFriendsClick,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PersonAdd,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Tìm & Kết bạn",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+
+                    Button(
+                        onClick = onPairCoupleClick,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Favorite,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Ghép đôi ngay",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onCreateGroupClick,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.GroupAdd,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Tạo Nhóm Chat mới")
+                }
+            }
+        }
+    }
+}
+
+@Immutable
+private sealed interface UnifiedConversationRow {
+    val key: String
+
+    @Immutable
+    data class DirectRow(val partner: ChatPartnerUiModel) : UnifiedConversationRow {
+        override val key: String get() = "direct-${partner.userId}"
+    }
+
+    @Immutable
+    data class GroupRow(val group: GroupSummaryUiModel) : UnifiedConversationRow {
+        override val key: String get() = "group-${group.id}"
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun UnifiedConversationPickerList(
+    partners: List<ChatPartnerUiModel>,
+    chatGroups: List<GroupSummaryUiModel>,
+    archivedCount: Int,
+    selectedFilter: ConversationFilter,
+    listState: LazyListState,
+    palette: CouplePalette,
+    haptics: SoulLinkHaptics,
+    imageLoader: ImageLoader,
+    motionState: LiquidGlassMotionState,
+    contentPadding: PaddingValues,
+    onOpenMessageArchive: () -> Unit,
+    onSelectFilter: (ConversationFilter) -> Unit,
+    onSelectPartner: (ChatPartnerUiModel) -> Unit,
+    onSelectGroup: (GroupSummaryUiModel) -> Unit,
+    onArchivePartner: (ChatPartnerUiModel) -> Unit,
+    onArchiveGroup: (GroupSummaryUiModel) -> Unit,
+    onOpenUserProfile: (String) -> Unit,
+    onRequestClearConversation: (ActiveConversationTarget) -> Unit,
+    onCreateGroupClick: () -> Unit,
+    onFindFriendsClick: () -> Unit,
+    onPairCoupleClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val rows = remember(partners, chatGroups, selectedFilter) {
+        fun rowActivityMs(row: UnifiedConversationRow): Long = when (row) {
+            is UnifiedConversationRow.DirectRow -> row.partner.lastMessageAtMs
+            is UnifiedConversationRow.GroupRow -> row.group.lastMessageAtMs
+        }
+        fun rowUnread(row: UnifiedConversationRow): Int = when (row) {
+            is UnifiedConversationRow.DirectRow -> row.partner.unreadCount
+            is UnifiedConversationRow.GroupRow -> row.group.unreadCount
+        }
+        fun isCoupleDirect(row: UnifiedConversationRow): Boolean =
+            row is UnifiedConversationRow.DirectRow &&
+                row.partner.relationType.equals("couple", ignoreCase = true)
+
+        val raw = when (selectedFilter) {
+            ConversationFilter.ALL -> {
+                partners.map { UnifiedConversationRow.DirectRow(it) } +
+                    chatGroups.map { UnifiedConversationRow.GroupRow(it) }
+            }
+            ConversationFilter.DIRECT -> partners.map { UnifiedConversationRow.DirectRow(it) }
+            ConversationFilter.GROUP -> chatGroups.map { UnifiedConversationRow.GroupRow(it) }
+        }
+        raw.sortedWith(
+            compareByDescending<UnifiedConversationRow> { rowActivityMs(it) }
+                .thenByDescending { rowUnread(it) > 0 }
+                .thenByDescending { isCoupleDirect(it) },
+        )
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = modifier,
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "conv_filter_bar", contentType = "filter_bar") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ConversationFilter.entries.forEach { filter ->
+                    val count = when (filter) {
+                        ConversationFilter.ALL -> partners.size + chatGroups.size
+                        ConversationFilter.DIRECT -> partners.size
+                        ConversationFilter.GROUP -> chatGroups.size
+                    }
+                    FilterChip(
+                        selected = selectedFilter == filter,
+                        onClick = { onSelectFilter(filter) },
+                        label = { Text("${filter.label} ($count)") },
+                    )
+                }
+            }
+        }
+
+        if (archivedCount > 0) {
+            item(key = "conv_archive_banner", contentType = "archive_banner") {
+                LiquidGlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                    motionState = motionState,
+                    onClick = onOpenMessageArchive,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Archive,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = "Kho lưu trữ tin nhắn",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(
+                                text = "$archivedCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (rows.isEmpty()) {
+            item(key = "conv_filtered_empty", contentType = "empty") {
+                LiquidGlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    motionState = motionState,
+                    pressScaleEnabled = false,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (selectedFilter == ConversationFilter.GROUP) {
+                                Icons.Default.Groups
+                            } else {
+                                Icons.AutoMirrored.Filled.Chat
+                            },
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(32.dp),
+                        )
+                        Text(
+                            text = if (selectedFilter == ConversationFilter.GROUP) {
+                                "Chưa có Nhóm Chat nào"
+                            } else {
+                                "Chưa có hội thoại cá nhân nào"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (selectedFilter == ConversationFilter.GROUP) {
+                                "Nhấn nút (+) trên thanh tiêu đề hoặc bên dưới để chọn bạn bè và tạo Nhóm Chat nhanh."
+                            } else {
+                                "Tìm kiếm bạn bè hoặc ghép đôi để bắt đầu cuộc trò chuyện E2EE."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        if (selectedFilter == ConversationFilter.GROUP) {
+                            Button(onClick = onCreateGroupClick) {
+                                Icon(
+                                    imageVector = Icons.Default.GroupAdd,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Tạo Nhóm Chat ngay")
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = onFindFriendsClick,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Explore,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Tìm bạn bè")
+                                }
+                                Button(
+                                    onClick = onPairCoupleClick,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Favorite,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Ghép đôi")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            items(
+                items = rows,
+                key = { it.key },
+                contentType = { row ->
+                    when (row) {
+                        is UnifiedConversationRow.DirectRow -> "conversation_partner_row"
+                        is UnifiedConversationRow.GroupRow -> "conversation_group_row"
+                    }
+                },
+            ) { row ->
+                when (row) {
+                    is UnifiedConversationRow.DirectRow -> {
+                        val partner = row.partner
+                        val isCouple = partner.relationType.equals("couple", ignoreCase = true)
+                        val isUnread = partner.unreadCount > 0
+                        SwipeToArchiveRow(
+                            itemKey = row.key,
+                            haptics = haptics,
+                            onSwipeArchive = { onArchivePartner(partner) },
+                        ) {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .combinedClickable(
+                                    onClick = {
+                                        haptics.onSegmentTick()
+                                        onSelectPartner(partner)
+                                    },
+                                    onLongClick = {
+                                        haptics.onLongPress()
+                                        onRequestClearConversation(ActiveConversationTarget.Direct(partner))
+                                    },
+                                ),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isUnread) {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                            ),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isUnread) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                },
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(50.dp)
+                                        .clickable {
+                                            haptics.onSegmentTick()
+                                            onOpenUserProfile(partner.userId)
+                                        },
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                    ) {
+                                        if (!partner.avatarUrl.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = resolveFeedImageModel(partner.avatarUrl),
+                                                imageLoader = imageLoader,
+                                                contentDescription = partner.displayName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        } else {
+                                            Text(
+                                                text = partner.displayName.trim().take(1).uppercase().ifBlank { "?" },
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            )
+                                        }
+                                    }
+                                    if (partner.isOnline) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .size(14.dp)
+                                                .clip(CircleShape)
+                                                .background(ONLINE_GREEN)
+                                                .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                                        )
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = partner.displayName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (partner.isVerifiedRealUser) {
+                                            VerifiedRealUserBadge(compact = true)
+                                        }
+                                        if (isCouple) {
+                                            Surface(
+                                                color = palette.heartColor.copy(alpha = 0.14f),
+                                                shape = RoundedCornerShape(999.dp),
+                                            ) {
+                                                Text(
+                                                    text = "Người thương",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.heartColor,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (partner.isOnline) {
+                                        Text(
+                                            text = "Đang hoạt động",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = ONLINE_GREEN,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    val timeSuffix = remember(partner.lastMessageAt) {
+                                        partner.lastMessageAt?.takeIf { it.isNotBlank() }?.let {
+                                            " · ${uniffi.soullink_core.formatRelativeTimeViShared(it)}"
+                                        }.orEmpty()
+                                    }
+                                    val previewLine = partner.lastMessagePreview?.takeIf { it.isNotBlank() }?.let {
+                                        "${sanitizeChatSharePreview(it)}$timeSuffix"
+                                    } ?: buildString {
+                                        append("@${partner.username}")
+                                        if (partner.moodSummary.isNotBlank()) {
+                                            append(" · ${partner.moodSummary}")
+                                        }
+                                    }
+                                    Text(
+                                        text = previewLine,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (isUnread) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isUnread) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+
+                                if (isUnread) {
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    ) {
+                                        Text(
+                                            text = if (partner.unreadCount > 99) "99+" else "${partner.unreadCount}",
+                                        )
+                                    }
+                                }
+
+                                Button(
+                                    onClick = {
+                                        haptics.onSegmentTick()
+                                        onSelectPartner(partner)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.height(34.dp),
+                                ) {
+                                    Text("Nhắn tin", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                        }
+                    }
+
+                    is UnifiedConversationRow.GroupRow -> {
+                        val group = row.group
+                        val isGroupUnread = group.unreadCount > 0
+                        SwipeToArchiveRow(
+                            itemKey = row.key,
+                            haptics = haptics,
+                            onSwipeArchive = { onArchiveGroup(group) },
+                        ) {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .combinedClickable(
+                                    onClick = {
+                                        haptics.onSegmentTick()
+                                        onSelectGroup(group)
+                                    },
+                                    onLongClick = {
+                                        haptics.onLongPress()
+                                        onRequestClearConversation(ActiveConversationTarget.Group(group))
+                                    },
+                                ),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isGroupUnread) {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                            ),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isGroupUnread) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                },
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(50.dp)
+                                        .clip(RoundedCornerShape(15.dp))
+                                        .background(MaterialTheme.colorScheme.secondaryContainer),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Groups,
+                                        contentDescription = group.name,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                }
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = group.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                            shape = RoundedCornerShape(999.dp),
+                                        ) {
+                                            Text(
+                                                text = "Nhóm · ${group.membersCount}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+
+                                    val timeSuffix = remember(group.lastMessageAt) {
+                                        group.lastMessageAt?.takeIf { it.isNotBlank() }?.let {
+                                            " · ${uniffi.soullink_core.formatRelativeTimeViShared(it)}"
+                                        }.orEmpty()
+                                    }
+                                    val preview = group.lastMessagePreview?.takeIf { it.isNotBlank() }
+                                        ?.let { sanitizeChatSharePreview(it) }
+                                        ?: "Nhóm chat thời gian thực · Nhấn để nhắn tin"
+                                    Text(
+                                        text = "$preview$timeSuffix",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (isGroupUnread) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isGroupUnread) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+
+                                if (isGroupUnread) {
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    ) {
+                                        Text(
+                                            text = if (group.unreadCount > 99) "99+" else "${group.unreadCount}",
+                                        )
+                                    }
+                                }
+
+                                Button(
+                                    onClick = {
+                                        haptics.onSegmentTick()
+                                        onSelectGroup(group)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.height(34.dp),
+                                ) {
+                                    Text("Mở", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwipeToArchiveRow(
+    itemKey: String,
+    haptics: SoulLinkHaptics,
+    onSwipeArchive: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val maxSwipePx = remember(density) { with(density) { 104.dp.toPx() } }
+    val thresholdPx = remember(density) { with(density) { 68.dp.toPx() } }
+    val dragOffset = remember(itemKey) { Animatable(0f) }
+    val latestOnArchive by rememberUpdatedState(onSwipeArchive)
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 16.dp)
+                .graphicsLayer {
+                    val progress = (-dragOffset.value / thresholdPx).coerceIn(0f, 1f)
+                    alpha = progress
+                    val s = 0.8f + 0.2f * progress
+                    scaleX = s
+                    scaleY = s
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Archive,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = "Lưu trữ",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { translationX = dragOffset.value }
+                .pointerInput(itemKey) {
+                    var triggered = false
+                    detectHorizontalDragGestures(
+                        onDragStart = { triggered = false },
+                        onHorizontalDrag = { _, dragAmount ->
+                            val next = (dragOffset.value + dragAmount).coerceIn(-maxSwipePx, 0f)
+                            scope.launch { dragOffset.snapTo(next) }
+                            if (!triggered && next <= -thresholdPx) {
+                                triggered = true
+                                haptics.onSwipeReplyThresholdReached()
+                            }
+                        },
+                        onDragEnd = {
+                            if (dragOffset.value <= -thresholdPx) {
+                                haptics.onSwipeReplyCommitted()
+                                latestOnArchive()
+                            }
+                            scope.launch {
+                                dragOffset.animateTo(
+                                    0f,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                )
+                            }
+                        },
+                        onDragCancel = {
+                            scope.launch { dragOffset.animateTo(0f) }
+                        },
+                    )
+                },
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun CreateGroupChatDialog(
+    partners: List<ChatPartnerUiModel>,
+    imageLoader: ImageLoader,
+    onDismiss: () -> Unit,
+    onCreate: suspend (name: String, memberIds: List<String>) -> Result<GroupSummaryUiModel>,
+    onCreated: (GroupSummaryUiModel) -> Unit,
+) {
+    val context = LocalContext.current
+    val haptics = LocalSoulLinkHaptics.current
+    val scope = rememberCoroutineScope()
+
+    var groupName by remember { mutableStateOf("") }
+    var filterQuery by remember { mutableStateOf("") }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isCreating by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val filteredFriends = remember(partners, filterQuery) {
+        val kw = filterQuery.trim().lowercase()
+        if (kw.isEmpty()) partners
+        else partners.filter {
+            it.displayName.lowercase().contains(kw) || it.username.lowercase().contains(kw)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { if (!isCreating) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.GroupAdd,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "Tạo Nhóm Chat mới",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    IconButton(
+                        onClick = { if (!isCreating) onDismiss() },
+                        enabled = !isCreating,
+                    ) {
+                        Icon(imageVector = Icons.Default.Close, contentDescription = "Đóng")
+                    }
+                }
+
+                OutlinedTextField(
+                    value = groupName,
+                    onValueChange = { if (it.length <= 80) groupName = it },
+                    label = { Text("Tên nhóm chat") },
+                    placeholder = { Text("Ví dụ: Team cuối tuần (hoặc để trống tự đặt tên)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it },
+                    placeholder = { Text("Lọc bạn bè nhanh...") },
+                    leadingIcon = { Icon(imageVector = Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Text(
+                    text = "Chọn bạn bè tham gia (${selectedIds.size} đã chọn)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+
+                if (filteredFriends.isEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = if (partners.isEmpty()) {
+                                "Bạn chưa có bạn bè nào. Hãy kết bạn trong tab Bạn bè trước, hoặc đặt tên để tạo phòng nhóm rồi mời sau."
+                            } else {
+                                "Không tìm thấy bạn bè khớp với \"$filterQuery\""
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(
+                            items = filteredFriends,
+                            key = { it.userId },
+                            contentType = { "group_member_candidate" },
+                        ) { friend ->
+                            val isChecked = friend.userId in selectedIds
+                            Surface(
+                                color = if (isChecked) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                },
+                                border = if (isChecked) {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                                } else {
+                                    null
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !isCreating) {
+                                        haptics.onSegmentTick()
+                                        selectedIds = if (isChecked) {
+                                            selectedIds - friend.userId
+                                        } else {
+                                            selectedIds + friend.userId
+                                        }
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    FeedAuthorAvatar(
+                                        avatarUrl = friend.avatarUrl,
+                                        displayName = friend.displayName,
+                                        imageLoader = imageLoader,
+                                        sizeDp = 36,
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = friend.displayName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "@${friend.username}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Checkbox(
+                                        checked = isChecked,
+                                        onCheckedChange = { checked ->
+                                            if (!isCreating) {
+                                                haptics.onSegmentTick()
+                                                selectedIds = if (checked) {
+                                                    selectedIds + friend.userId
+                                                } else {
+                                                    selectedIds - friend.userId
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!errorMsg.isNullOrBlank()) {
+                    Text(
+                        text = errorMsg!!,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        enabled = !isCreating,
+                    ) {
+                        Text("Hủy")
+                    }
+                    Button(
+                        onClick = {
+                            val resolvedName = groupName.trim().ifEmpty {
+                                val pickedNames = partners
+                                    .filter { it.userId in selectedIds }
+                                    .map { it.displayName.ifBlank { it.username } }
+                                if (pickedNames.isEmpty()) "" else pickedNames.take(3).joinToString(", ")
+                            }
+                            if (resolvedName.isEmpty()) {
+                                errorMsg = "Vui lòng nhập tên nhóm hoặc chọn ít nhất 1 bạn bè"
+                                return@Button
+                            }
+                            scope.launch {
+                                isCreating = true
+                                errorMsg = null
+                                val res = onCreate(resolvedName, selectedIds.toList())
+                                isCreating = false
+                                res.onSuccess { created ->
+                                    haptics.onPinUnlockSuccess()
+                                    onCreated(created)
+                                }.onFailure { err ->
+                                    if (err.isSessionExpiredError()) {
+                                        SoulLinkRealtimeHub.notifySessionExpired(context, err.message)
+                                    } else {
+                                        haptics.onPinUnlockError()
+                                        errorMsg = err.message ?: "Không thể tạo nhóm chat"
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !isCreating && (groupName.isNotBlank() || selectedIds.isNotEmpty()),
+                    ) {
+                        if (isCreating) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text(if (isCreating) "Đang tạo..." else "Tạo Nhóm Chat")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatRoomReadyEmptyState(
+    activeTarget: ActiveConversationTarget,
+    modifier: Modifier = Modifier,
+) {
+    val (title, subtitle) = when (activeTarget) {
+        is ActiveConversationTarget.Direct -> {
+            "Phòng chat E2EE với ${activeTarget.partner.displayName}" to
+                "Tin nhắn và hình ảnh gửi tới @${activeTarget.partner.username} được mã hóa đầu cuối X25519 trên thiết bị. Hãy gửi lời chào đầu tiên!"
+        }
+        is ActiveConversationTarget.Group -> {
+            "Nhóm Chat: ${activeTarget.group.name}" to
+                "Nhóm có ${activeTarget.group.membersCount} thành viên. Gửi tin nhắn, ảnh kèm bộ lọc màu hoặc video 1080p thời gian thực!"
+        }
+    }
+    Box(
+        modifier = modifier.padding(horizontal = 32.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+            ) {
+                Icon(
+                    imageVector = if (activeTarget is ActiveConversationTarget.Group) {
+                        Icons.Default.Groups
+                    } else {
+                        Icons.Default.Shield
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun ChatMessagesLazyList(
+    engine: SoulLinkEngine,
+    messages: ImmutableList<MessageUiModel>,
+    syncedReactions: Map<String, List<MessageReactionRecord>> = emptyMap(),
+    unavailableStoryIds: Set<String> = emptySet(),
+    showSenderName: Boolean,
+    highlightedMessageId: String?,
+    listState: LazyListState,
+    haptics: SoulLinkHaptics,
+    palette: CouplePalette,
+    imageLoader: ImageLoader,
+    sharedTransitionScope: SharedTransitionScope,
+    animatedVisibilityScope: AnimatedVisibilityScope,
+    motionState: LiquidGlassMotionState,
+    contentPadding: PaddingValues,
+    onSelectReply: (MessageUiModel) -> Unit,
+    onToggleHeart: (String) -> Unit,
+    onLongPressMessage: (MessageUiModel) -> Unit,
+    onClickReplyTarget: (String) -> Unit,
+    onOpenReplyStory: (StoryReplyQuoteUiModel) -> Unit = {},
+    onOpenSharedPost: (PostShareCardPayload) -> Unit = {},
+    onDownloadFile: (FileAttachmentPayload) -> Unit = {},
+    onOpenImage: (PreviewMediaTarget) -> Unit,
+    onCallBack: (Boolean) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val latestOutgoingMessageId = remember(messages) {
+        messages.firstOrNull {
+            it.isMine &&
+                it.type != ChatMessageType.SYSTEM_NOTICE &&
+                it.type != ChatMessageType.CALL_LOG
+        }?.id
+    }
+
+    LazyColumn(
+        state = listState,
+        reverseLayout = true,
+        modifier = modifier,
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        items(
+            items = messages,
+            key = { it.id },
+            contentType = { if (it.isRecalled) "RECALLED" else it.type },
+        ) { item ->
+            val isHighlighted = item.id == highlightedMessageId
+            val showDeliveryStatus = item.id == latestOutgoingMessageId
+            val itemReactions = syncedReactions[item.id].orEmpty()
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (item.isRecalled) {
+                    RecalledMessageBubble(
+                        message = item,
+                        showSenderName = showSenderName,
+                        isHighlighted = isHighlighted,
+                        haptics = haptics,
+                        onLongPressMenu = { onLongPressMessage(item) },
+                    )
+                } else {
+                    when (item.type) {
+                        ChatMessageType.SYSTEM_NOTICE -> {
+                            SystemNoticeMessageRow(message = item)
+                        }
+                        ChatMessageType.CALL_LOG -> {
+                            CallLogMessageRow(
+                                message = item,
+                                onCallBack = onCallBack,
+                            )
+                        }
+                        ChatMessageType.MEMORY_CARD -> {
+                            SwipeableMessageRow(
+                                messageId = item.id,
+                                haptics = haptics,
+                                onSwipeReply = { onSelectReply(item) },
+                            ) {
+                                MemoryCardMessageBubble(
+                                    message = item,
+                                    haptics = haptics,
+                                    palette = palette,
+                                    imageLoader = imageLoader,
+                                    sharedTransitionScope = sharedTransitionScope,
+                                    animatedVisibilityScope = animatedVisibilityScope,
+                                    motionState = motionState,
+                                    onLongPressReply = { onLongPressMessage(item) },
+                                    onToggleHeart = { onToggleHeart(item.id) },
+                                    onImageClick = { mediaId ->
+                                        onOpenImage(
+                                            PreviewMediaTarget(
+                                                sharedKey = "chat-img-${item.id}-$mediaId",
+                                                mediaId = mediaId,
+                                                caption = item.memoryTitle ?: item.content,
+                                            )
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                        ChatMessageType.IMAGE_GROUP -> {
+                            SwipeableMessageRow(
+                                messageId = item.id,
+                                haptics = haptics,
+                                onSwipeReply = { onSelectReply(item) },
+                            ) {
+                                ImageGroupMessageBubble(
+                                    message = item,
+                                    reactions = itemReactions,
+                                    unavailableStoryIds = unavailableStoryIds,
+                                    showSenderName = showSenderName,
+                                    isHighlighted = isHighlighted,
+                                    haptics = haptics,
+                                    palette = palette,
+                                    imageLoader = imageLoader,
+                                    sharedTransitionScope = sharedTransitionScope,
+                                    animatedVisibilityScope = animatedVisibilityScope,
+                                    onLongPressReply = { onLongPressMessage(item) },
+                                    onToggleHeart = { onToggleHeart(item.id) },
+                                    onClickReplyTarget = onClickReplyTarget,
+                                    onOpenReplyStory = onOpenReplyStory,
+                                    onImageClick = { mediaId ->
+                                        onOpenImage(
+                                            PreviewMediaTarget(
+                                                sharedKey = "chat-img-${item.id}-$mediaId",
+                                                mediaId = mediaId,
+                                                caption = item.content,
+                                            )
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                        ChatMessageType.VIDEO -> {
+                            SwipeableMessageRow(
+                                messageId = item.id,
+                                haptics = haptics,
+                                onSwipeReply = { onSelectReply(item) },
+                            ) {
+                                VideoMessageBubble(
+                                    message = item,
+                                    reactions = itemReactions,
+                                    unavailableStoryIds = unavailableStoryIds,
+                                    showSenderName = showSenderName,
+                                    isHighlighted = isHighlighted,
+                                    engine = engine,
+                                    haptics = haptics,
+                                    palette = palette,
+                                    imageLoader = imageLoader,
+                                    onLongPressReply = { onLongPressMessage(item) },
+                                    onToggleHeart = { onToggleHeart(item.id) },
+                                    onClickReplyTarget = onClickReplyTarget,
+                                    onOpenReplyStory = onOpenReplyStory,
+                                )
+                            }
+                        }
+                        ChatMessageType.LOCATION -> {
+                            SwipeableMessageRow(
+                                messageId = item.id,
+                                haptics = haptics,
+                                onSwipeReply = { onSelectReply(item) },
+                            ) {
+                                LocationMessageBubble(
+                                    message = item,
+                                    reactions = itemReactions,
+                                    unavailableStoryIds = unavailableStoryIds,
+                                    showSenderName = showSenderName,
+                                    isHighlighted = isHighlighted,
+                                    haptics = haptics,
+                                    palette = palette,
+                                    imageLoader = imageLoader,
+                                    onLongPressReply = { onLongPressMessage(item) },
+                                    onToggleHeart = { onToggleHeart(item.id) },
+                                    onClickReplyTarget = onClickReplyTarget,
+                                    onOpenReplyStory = onOpenReplyStory,
+                                )
+                            }
+                        }
+                        ChatMessageType.PRODUCT_INQUIRY -> {
+                            SwipeableMessageRow(
+                                messageId = item.id,
+                                haptics = haptics,
+                                onSwipeReply = { onSelectReply(item) },
+                            ) {
+                                ProductInquiryMessageBubble(
+                                    message = item,
+                                    reactions = itemReactions,
+                                    unavailableStoryIds = unavailableStoryIds,
+                                    showSenderName = showSenderName,
+                                    isHighlighted = isHighlighted,
+                                    haptics = haptics,
+                                    palette = palette,
+                                    imageLoader = imageLoader,
+                                    onLongPressReply = { onLongPressMessage(item) },
+                                    onToggleHeart = { onToggleHeart(item.id) },
+                                    onClickReplyTarget = onClickReplyTarget,
+                                    onOpenReplyStory = onOpenReplyStory,
+                                )
+                            }
+                        }
+                        ChatMessageType.TEXT -> {
+                            SwipeableMessageRow(
+                                messageId = item.id,
+                                haptics = haptics,
+                                onSwipeReply = { onSelectReply(item) },
+                            ) {
+                                TextMessageBubble(
+                                    message = item,
+                                    reactions = itemReactions,
+                                    unavailableStoryIds = unavailableStoryIds,
+                                    showSenderName = showSenderName,
+                                    isHighlighted = isHighlighted,
+                                    haptics = haptics,
+                                    palette = palette,
+                                    imageLoader = imageLoader,
+                                    onLongPressReply = { onLongPressMessage(item) },
+                                    onToggleHeart = { onToggleHeart(item.id) },
+                                    onClickReplyTarget = onClickReplyTarget,
+                                    onOpenReplyStory = onOpenReplyStory,
+                                    onOpenSharedPost = onOpenSharedPost,
+                                    onDownloadFile = onDownloadFile,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (showDeliveryStatus) {
+                    OutgoingDeliveryStatusRow(status = item.deliveryStatus)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OutgoingDeliveryStatusRow(status: MessageDeliveryStatus) {
+    val icon = when (status) {
+        MessageDeliveryStatus.SENDING -> Icons.Default.Schedule
+        MessageDeliveryStatus.SENT -> Icons.Default.Done
+        MessageDeliveryStatus.DELIVERED,
+        MessageDeliveryStatus.READ,
+        -> Icons.Default.DoneAll
+    }
+    val tint = if (status == MessageDeliveryStatus.READ) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 3.dp, end = 6.dp),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = status.labelVi,
+            tint = tint,
+            modifier = Modifier.size(12.dp),
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+            text = status.labelVi,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+        )
+    }
+}
+
+/**
+ * Zero-recomposition Swipe-to-Reply wrapper:
+ * Reads horizontal drag offset solely inside `Modifier.graphicsLayer { translationX = ... }`.
+ */
+@Composable
+private fun SwipeableMessageRow(
+    messageId: String,
+    haptics: SoulLinkHaptics,
+    onSwipeReply: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val maxSwipePx = remember(density) { with(density) { 84.dp.toPx() } }
+    val thresholdPx = remember(density) { with(density) { 52.dp.toPx() } }
+    val dragOffset = remember { Animatable(0f) }
+    val latestOnReply by rememberUpdatedState(onSwipeReply)
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.Reply,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 10.dp)
+                .graphicsLayer {
+                    val progress = (dragOffset.value / thresholdPx).coerceIn(0f, 1f)
+                    alpha = progress
+                    val scale = 0.72f + 0.28f * progress
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = (dragOffset.value * 0.18f)
+                },
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    // Deferred to GPU RenderNode Draw phase: 0 recompositions while dragging at 120Hz
+                    translationX = dragOffset.value
+                }
+                .pointerInput(messageId) {
+                    var thresholdTriggered = false
+                    detectHorizontalDragGestures(
+                        onDragStart = { thresholdTriggered = false },
+                        onHorizontalDrag = { _, dragAmount ->
+                            val next = (dragOffset.value + dragAmount).coerceIn(0f, maxSwipePx)
+                            scope.launch { dragOffset.snapTo(next) }
+                            if (!thresholdTriggered && next >= thresholdPx) {
+                                thresholdTriggered = true
+                                haptics.onSwipeReplyThresholdReached()
+                            }
+                        },
+                        onDragEnd = {
+                            if (dragOffset.value >= thresholdPx) {
+                                haptics.onSwipeReplyCommitted()
+                                latestOnReply()
+                            }
+                            scope.launch {
+                                dragOffset.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                )
+                            }
+                        },
+                        onDragCancel = {
+                            scope.launch { dragOffset.animateTo(0f) }
+                        },
+                    )
+                },
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun CallLogMessageRow(
+    message: MessageUiModel,
+    onCallBack: (isVideo: Boolean) -> Unit,
+) {
+    val isMissedOrRejected = message.content.contains("nhỡ", ignoreCase = true) ||
+        message.content.contains("từ chối", ignoreCase = true)
+    val isVideo = message.content.contains("video", ignoreCase = true)
+    val accentColor = if (isMissedOrRejected) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val directionIcon = when {
+        isMissedOrRejected -> Icons.AutoMirrored.Rounded.CallMissed
+        message.isMine -> Icons.AutoMirrored.Rounded.CallMade
+        else -> Icons.AutoMirrored.Rounded.CallReceived
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        contentAlignment = if (message.isMine) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Surface(
+            color = if (isMissedOrRejected) {
+                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            },
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.24f)),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(accentColor.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = directionIcon,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.weight(1f, fill = false),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (isVideo) {
+                            Icon(
+                                imageVector = Icons.Rounded.Videocam,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        Text(
+                            text = message.content,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isMissedOrRejected) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        )
+                    }
+                    Text(
+                        text = buildString {
+                            append(if (message.isMine) "Cuộc gọi đi" else "Cuộc gọi đến")
+                            append(" · ")
+                            append(message.sentAt)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Surface(
+                    color = accentColor.copy(alpha = 0.15f),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onCallBack(isVideo) },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isVideo) Icons.Rounded.Videocam else Icons.Rounded.Call,
+                            contentDescription = "Gọi lại",
+                            tint = accentColor,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Gọi lại",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = accentColor,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SystemNoticeMessageRow(message: MessageUiModel) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .liquidGlass(
+                    shape = RoundedCornerShape(999.dp),
+                    blurRadius = 24f,
+                    tintColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.12f),
+                    enableMirrorSwipe = false,
+                    useBackdropBlur = false,
+                ),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Shield,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    text = message.content,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecalledMessageBubble(
+    message: MessageUiModel,
+    showSenderName: Boolean,
+    isHighlighted: Boolean,
+    haptics: SoulLinkHaptics,
+    onLongPressMenu: () -> Unit,
+) {
+    val latestOnMenu by rememberUpdatedState(onLongPressMenu)
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = if (message.isMine) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+            border = BorderStroke(
+                width = if (isHighlighted) 1.8.dp else 1.dp,
+                color = if (isHighlighted) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                },
+            ),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier
+                .widthIn(max = 280.dp)
+                .pointerInput(message.id) {
+                    detectTapGestures(
+                        onLongPress = {
+                            haptics.onLongPress()
+                            latestOnMenu()
+                        },
+                    )
+                },
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
+                if (showSenderName && !message.isMine && message.senderName.isNotBlank()) {
+                    Text(
+                        text = message.senderName,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Block,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Tin nhắn đã bị thu hồi",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontStyle = FontStyle.Italic,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocationMessageBubble(
+    message: MessageUiModel,
+    reactions: List<MessageReactionRecord> = emptyList(),
+    unavailableStoryIds: Set<String> = emptySet(),
+    showSenderName: Boolean,
+    isHighlighted: Boolean,
+    haptics: SoulLinkHaptics,
+    palette: CouplePalette,
+    imageLoader: ImageLoader,
+    onLongPressReply: () -> Unit,
+    onToggleHeart: () -> Unit,
+    onClickReplyTarget: (String) -> Unit = {},
+    onOpenReplyStory: (StoryReplyQuoteUiModel) -> Unit = {},
+) {
+    val context = LocalContext.current
+    val parsed = remember(message.content) {
+        runCatching {
+            val obj = JSONObject(message.content)
+            Triple(
+                obj.optDouble("latitude", 0.0),
+                obj.optDouble("longitude", 0.0),
+                obj.optString("address", "").trim(),
+            )
+        }.getOrNull()
+    }
+    val lat = parsed?.first ?: 0.0
+    val lng = parsed?.second ?: 0.0
+    val address = parsed?.third?.takeIf { it.isNotBlank() }
+        ?: String.format(Locale.US, "%.5f, %.5f", lat, lng)
+
+    BubbleFrame(
+        message = message,
+        reactions = reactions,
+        unavailableStoryIds = unavailableStoryIds,
+        showSenderName = showSenderName,
+        isHighlighted = isHighlighted,
+        haptics = haptics,
+        palette = palette,
+        imageLoader = imageLoader,
+        onLongPressReply = onLongPressReply,
+        onToggleHeart = onToggleHeart,
+        onClickReplyTarget = onClickReplyTarget,
+        onOpenReplyStory = onOpenReplyStory,
+    ) { contentColor ->
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LocationOn,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Vị trí điểm hẹn",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = address,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = String.format(Locale.US, "%.5f, %.5f", lat, lng),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Button(
+                    onClick = {
+                        haptics.onSegmentTick()
+                        val navUri = Uri.parse("google.navigation:q=$lat,$lng")
+                        val navIntent = Intent(Intent.ACTION_VIEW, navUri).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        val launched = runCatching {
+                            context.startActivity(navIntent)
+                            true
+                        }.getOrDefault(false)
+                        if (!launched) {
+                            val encodedLabel = Uri.encode(address)
+                            val geoUri = Uri.parse("geo:$lat,$lng?q=$lat,$lng($encodedLabel)")
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, geoUri).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Directions,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Chỉ đường tới đây", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProductInquiryMessageBubble(
+    message: MessageUiModel,
+    reactions: List<MessageReactionRecord> = emptyList(),
+    unavailableStoryIds: Set<String> = emptySet(),
+    showSenderName: Boolean,
+    isHighlighted: Boolean,
+    haptics: SoulLinkHaptics,
+    palette: CouplePalette,
+    imageLoader: ImageLoader,
+    onLongPressReply: () -> Unit,
+    onToggleHeart: () -> Unit,
+    onClickReplyTarget: (String) -> Unit = {},
+    onOpenReplyStory: (StoryReplyQuoteUiModel) -> Unit = {},
+) {
+    val parsed = remember(message.content) {
+        runCatching {
+            val obj = JSONObject(message.content)
+            val title = obj.optString("title", "Sản phẩm DoffZuck")
+            val price = obj.optLong("price", 0L)
+            val thumb = obj.optString("thumbnail_url", "").trim().takeIf { it.isNotEmpty() }
+            val note = obj.optString("note", "").trim()
+            listOf(title, price, thumb, note)
+        }.getOrNull()
+    }
+    val title = (parsed?.getOrNull(0) as? String) ?: "Sản phẩm DoffZuck"
+    val price = (parsed?.getOrNull(1) as? Long) ?: 0L
+    val thumbUrl = parsed?.getOrNull(2) as? String
+    val note = (parsed?.getOrNull(3) as? String).orEmpty()
+    val priceText = if (price <= 0L) {
+        "Thỏa thuận"
+    } else {
+        "${NumberFormat.getIntegerInstance(Locale.forLanguageTag("vi-VN")).format(price)} đ"
+    }
+
+    BubbleFrame(
+        message = message,
+        reactions = reactions,
+        unavailableStoryIds = unavailableStoryIds,
+        showSenderName = showSenderName,
+        isHighlighted = isHighlighted,
+        haptics = haptics,
+        palette = palette,
+        imageLoader = imageLoader,
+        onLongPressReply = onLongPressReply,
+        onToggleHeart = onToggleHeart,
+        onClickReplyTarget = onClickReplyTarget,
+        onOpenReplyStory = onOpenReplyStory,
+    ) { contentColor ->
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                    ) {
+                        if (thumbUrl != null) {
+                            val model: Any = when {
+                                thumbUrl.startsWith("http") -> thumbUrl
+                                thumbUrl.startsWith("/uploads/") || thumbUrl.startsWith("/media/") ->
+                                    ProtectedRemoteImageModel(path = thumbUrl)
+                                else -> EncryptedMediaModel(mediaId = thumbUrl)
+                            }
+                            AsyncImage(
+                                model = model,
+                                imageLoader = imageLoader,
+                                contentDescription = title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Storefront,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = "Hỏi mua sản phẩm",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = priceText,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+            if (note.isNotBlank()) {
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = contentColor,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TextMessageBubble(
+    message: MessageUiModel,
+    reactions: List<MessageReactionRecord> = emptyList(),
+    unavailableStoryIds: Set<String> = emptySet(),
+    showSenderName: Boolean,
+    isHighlighted: Boolean,
+    haptics: SoulLinkHaptics,
+    palette: CouplePalette,
+    imageLoader: ImageLoader,
+    onLongPressReply: () -> Unit,
+    onToggleHeart: () -> Unit,
+    onClickReplyTarget: (String) -> Unit = {},
+    onOpenReplyStory: (StoryReplyQuoteUiModel) -> Unit = {},
+    onOpenSharedPost: (PostShareCardPayload) -> Unit = {},
+    onDownloadFile: (FileAttachmentPayload) -> Unit = {},
+) {
+    val fileAttachment = remember(message.content) { parseFileAttachmentCard(message.content) }
+    val sharedPost = remember(message.content) { parsePostShareCard(message.content) }
+    BubbleFrame(
+        message = message,
+        reactions = reactions,
+        unavailableStoryIds = unavailableStoryIds,
+        showSenderName = showSenderName,
+        isHighlighted = isHighlighted,
+        haptics = haptics,
+        palette = palette,
+        imageLoader = imageLoader,
+        onLongPressReply = onLongPressReply,
+        onToggleHeart = onToggleHeart,
+        onClickReplyTarget = onClickReplyTarget,
+        onOpenReplyStory = onOpenReplyStory,
+    ) { contentColor ->
+        if (fileAttachment != null) {
+            val fileExt = fileAttachment.fileName.substringAfterLast('.', "").lowercase(Locale.US)
+            val fileIcon = when (fileExt) {
+                "pdf" -> Icons.Default.PictureAsPdf
+                "zip", "rar", "7z", "tar", "gz" -> Icons.Default.FolderZip
+                "doc", "docx", "txt", "md", "rtf", "xls", "xlsx", "csv", "ppt", "pptx" -> Icons.Default.Description
+                else -> Icons.Default.InsertDriveFile
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        haptics.onSegmentTick()
+                        onDownloadFile(fileAttachment)
+                    },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                    ) {
+                        Icon(
+                            imageVector = fileIcon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = fileAttachment.fileName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = formatFileSizeLabel(fileAttachment.fileSize),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.Download,
+                        contentDescription = "Tải xuống",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        } else if (sharedPost != null) {
+            val previewModelPath = sharedPost.thumbnailUrl?.takeIf { it.isNotBlank() }
+                ?: sharedPost.imageUrls.firstOrNull { !it.isNullOrBlank() }
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        haptics.onSegmentTick()
+                        onOpenSharedPost(sharedPost)
+                    },
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!previewModelPath.isNullOrBlank()) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(148.dp)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                        ) {
+                            AsyncImage(
+                                model = resolveFeedImageModel(previewModelPath),
+                                imageLoader = imageLoader,
+                                contentDescription = sharedPost.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            if (sharedPost.isVideo) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.65f)),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = "Xem video",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            FeedAuthorAvatar(
+                                avatarUrl = sharedPost.authorAvatar,
+                                displayName = sharedPost.authorName,
+                                imageLoader = imageLoader,
+                                sizeDp = 22,
+                            )
+                            Text(
+                                text = if (sharedPost.authorUsername.isNotBlank()) {
+                                    "${sharedPost.authorName} (@${sharedPost.authorUsername})"
+                                } else {
+                                    sharedPost.authorName
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (sharedPost.title.isNotBlank()) {
+                            Text(
+                                text = sharedPost.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = if (sharedPost.isVideo) {
+                                "🎬 Nhấn để xem video"
+                            } else {
+                                "📝 Nhấn để xem bài viết"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = message.content,
+                style = MaterialTheme.typography.bodyMedium,
+                color = contentColor,
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoMessageBubble(
+    message: MessageUiModel,
+    reactions: List<MessageReactionRecord> = emptyList(),
+    unavailableStoryIds: Set<String> = emptySet(),
+    showSenderName: Boolean,
+    isHighlighted: Boolean,
+    engine: SoulLinkEngine,
+    haptics: SoulLinkHaptics,
+    palette: CouplePalette,
+    imageLoader: ImageLoader,
+    onLongPressReply: () -> Unit,
+    onToggleHeart: () -> Unit,
+    onClickReplyTarget: (String) -> Unit = {},
+    onOpenReplyStory: (StoryReplyQuoteUiModel) -> Unit = {},
+) {
+    BubbleFrame(
+        message = message,
+        reactions = reactions,
+        unavailableStoryIds = unavailableStoryIds,
+        showSenderName = showSenderName,
+        isHighlighted = isHighlighted,
+        haptics = haptics,
+        palette = palette,
+        imageLoader = imageLoader,
+        onLongPressReply = onLongPressReply,
+        onToggleHeart = onToggleHeart,
+        onClickReplyTarget = onClickReplyTarget,
+        onOpenReplyStory = onOpenReplyStory,
+    ) { contentColor ->
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SoulLinkVideoPlayerCard(
+                videoUrl = message.videoUrl,
+                thumbnailMediaId = message.videoThumbnailMediaId,
+                engine = engine,
+                aspectRatio = message.videoAspectRatio,
+                durationMs = message.videoDurationMs,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (message.content.isNotBlank()) {
+                Text(
+                    text = message.content,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = contentColor,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun ImageGroupMessageBubble(
+    message: MessageUiModel,
+    reactions: List<MessageReactionRecord> = emptyList(),
+    unavailableStoryIds: Set<String> = emptySet(),
+    showSenderName: Boolean,
+    isHighlighted: Boolean,
+    haptics: SoulLinkHaptics,
+    palette: CouplePalette,
+    imageLoader: ImageLoader,
+    sharedTransitionScope: SharedTransitionScope,
+    animatedVisibilityScope: AnimatedVisibilityScope,
+    onLongPressReply: () -> Unit,
+    onToggleHeart: () -> Unit,
+    onClickReplyTarget: (String) -> Unit = {},
+    onOpenReplyStory: (StoryReplyQuoteUiModel) -> Unit = {},
+    onImageClick: (String) -> Unit,
+) {
+    BubbleFrame(
+        message = message,
+        reactions = reactions,
+        unavailableStoryIds = unavailableStoryIds,
+        showSenderName = showSenderName,
+        isHighlighted = isHighlighted,
+        haptics = haptics,
+        palette = palette,
+        imageLoader = imageLoader,
+        onLongPressReply = onLongPressReply,
+        onToggleHeart = onToggleHeart,
+        onClickReplyTarget = onClickReplyTarget,
+        onOpenReplyStory = onOpenReplyStory,
+    ) { contentColor ->
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            message.imageMediaIds.forEach { mediaId ->
+                SharedEncryptedThumbnail(
+                    sharedKey = "chat-img-${message.id}-$mediaId",
+                    mediaId = mediaId,
+                    imageLoader = imageLoader,
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    onClick = { onImageClick(mediaId) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(172.dp),
+                )
+            }
+            if (message.content.isNotBlank()) {
+                Text(
+                    text = message.content,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = contentColor,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun MemoryCardMessageBubble(
+    message: MessageUiModel,
+    haptics: SoulLinkHaptics,
+    palette: CouplePalette,
+    imageLoader: ImageLoader,
+    sharedTransitionScope: SharedTransitionScope,
+    animatedVisibilityScope: AnimatedVisibilityScope,
+    motionState: LiquidGlassMotionState,
+    onLongPressReply: () -> Unit,
+    onToggleHeart: () -> Unit,
+    onImageClick: (String) -> Unit,
+) {
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = if (message.isMine) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        LiquidGlassCard(
+            shape = RoundedCornerShape(22.dp),
+            tintColor = palette.heartColor.copy(alpha = 0.16f),
+            motionState = motionState,
+            pressScaleEnabled = false,
+            modifier = Modifier
+                .widthIn(max = 310.dp)
+                .pointerInput(message.id, message.isLiked) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            haptics.onHeartReaction(!message.isLiked)
+                            onToggleHeart()
+                        },
+                        onLongPress = {
+                            haptics.onLongPress()
+                            onLongPressReply()
+                        },
+                    )
+                },
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Favorite,
+                        contentDescription = null,
+                        tint = palette.heartColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = message.memoryTitle ?: "Kỷ niệm cặp đôi",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (message.memoryDate != null) {
+                    Text(
+                        text = message.memoryDate,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                val firstImage = message.imageMediaIds.firstOrNull()
+                if (firstImage != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SharedEncryptedThumbnail(
+                        sharedKey = "chat-img-${message.id}-$firstImage",
+                        mediaId = firstImage,
+                        imageLoader = imageLoader,
+                        sharedTransitionScope = sharedTransitionScope,
+                        animatedVisibilityScope = animatedVisibilityScope,
+                        onClick = { onImageClick(firstImage) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = message.content,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                BubbleFooterRow(
+                    sentAt = message.sentAt,
+                    isEncrypted = message.isEncrypted,
+                    isLiked = message.isLiked,
+                    reactionEmoji = message.reactionEmoji,
+                    textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    heartColor = palette.heartColor,
+                    onToggleHeart = {
+                        haptics.onHeartReaction(!message.isLiked)
+                        onToggleHeart()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun SharedEncryptedThumbnail(
+    sharedKey: String,
+    mediaId: String,
+    imageLoader: ImageLoader,
+    sharedTransitionScope: SharedTransitionScope,
+    animatedVisibilityScope: AnimatedVisibilityScope,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // Gate sharedElement tracking behind viewport visibility per Compose performance guide
+    var isVisibleInViewport by remember { mutableStateOf(false) }
+
+    with(sharedTransitionScope) {
+        val sharedModifier = if (isVisibleInViewport) {
+            Modifier.sharedElement(
+                sharedContentState = rememberSharedContentState(key = sharedKey),
+                animatedVisibilityScope = animatedVisibilityScope,
+            )
+        } else {
+            Modifier
+        }
+
+        val imageRequest = rememberFeedCardImageRequest(
+            model = resolveFeedImageModel(mediaId),
+            heightDp = 172.dp,
+            horizontalPaddingDp = 96.dp,
+        )
+        AsyncImage(
+            model = imageRequest,
+            imageLoader = imageLoader,
+            contentDescription = "Ảnh mã hóa E2EE",
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .onVisibilityChanged(minFractionVisible = 0.001f) { visible ->
+                    isVisibleInViewport = visible
+                }
+                .then(sharedModifier)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(onClick = onClick),
+        )
+    }
+}
+
+@Composable
+private fun BubbleFrame(
+    message: MessageUiModel,
+    reactions: List<MessageReactionRecord> = emptyList(),
+    unavailableStoryIds: Set<String> = emptySet(),
+    showSenderName: Boolean,
+    isHighlighted: Boolean = false,
+    haptics: SoulLinkHaptics,
+    palette: CouplePalette,
+    imageLoader: ImageLoader,
+    onLongPressReply: () -> Unit,
+    onToggleHeart: () -> Unit,
+    onClickReplyTarget: (String) -> Unit = {},
+    onOpenReplyStory: (StoryReplyQuoteUiModel) -> Unit = {},
+    body: @Composable (contentColor: Color) -> Unit,
+) {
+    val latestOnReply by rememberUpdatedState(onLongPressReply)
+    val latestOnHeart by rememberUpdatedState(onToggleHeart)
+
+    val containerColor = if (message.isMine) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
+    val contentColor = if (message.isMine) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = if (message.isMine) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Surface(
+            color = if (isHighlighted) {
+                MaterialTheme.colorScheme.tertiaryContainer
+            } else {
+                containerColor
+            },
+            contentColor = contentColor,
+            border = if (isHighlighted) {
+                BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+            } else {
+                null
+            },
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier
+                .widthIn(max = 304.dp)
+                .pointerInput(message.id, message.isLiked) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            haptics.onHeartReaction(!message.isLiked)
+                            latestOnHeart()
+                        },
+                        onLongPress = {
+                            haptics.onLongPress()
+                            latestOnReply()
+                        },
+                    )
+                },
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                if (showSenderName && !message.isMine && message.senderName.isNotBlank()) {
+                    Text(
+                        text = message.senderName,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                }
+                val storyQuote = message.replyToStory
+                if (storyQuote != null) {
+                    val isStoryUnavailable = storyQuote.storyId.isBlank() ||
+                        storyQuote.storyId in unavailableStoryIds ||
+                        (storyQuote.expiresAtMs > 0L && System.currentTimeMillis() >= storyQuote.expiresAtMs)
+                    val storyHeaderLabel = if (message.isMine) {
+                        "Bạn đã trả lời tin"
+                    } else {
+                        "Đã trả lời tin của bạn"
+                    }
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = storyHeaderLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = contentColor.copy(alpha = 0.78f),
+                        )
+                        if (isStoryUnavailable) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "Tin (Story) này không còn khả dụng",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontStyle = FontStyle.Italic,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                )
+                            }
+                        } else {
+                            val thumbSource = storyQuote.thumbnailUrl?.takeIf { it.isNotBlank() }
+                                ?: storyQuote.mediaUrl
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        haptics.onSegmentTick()
+                                        onOpenReplyStory(storyQuote)
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .width(56.dp)
+                                            .height(84.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                                    ) {
+                                        if (thumbSource.isNotBlank()) {
+                                            AsyncImage(
+                                                model = ProtectedRemoteImageModel(thumbSource),
+                                                imageLoader = imageLoader,
+                                                contentDescription = "Story đã trả lời",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        }
+                                        if (storyQuote.isVideo) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(24.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.Black.copy(alpha = 0.65f)),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.PlayArrow,
+                                                    contentDescription = "Video Story",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = storyQuote.caption.ifBlank {
+                                            if (storyQuote.isVideo) "Video Story" else "Ảnh Story"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                } else if (message.replyPreview != null) {
+                    val replyId = message.replyToId
+                    Text(
+                        text = "↩ ${message.replyPreview}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = contentColor.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = 0.12f))
+                            .then(
+                                if (!replyId.isNullOrBlank()) {
+                                    Modifier.clickable {
+                                        haptics.onSegmentTick()
+                                        onClickReplyTarget(replyId)
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+
+                body(contentColor)
+
+                message.decryptError?.takeIf { it.isNotBlank() }?.let { decErr ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    InlineErrorDiagnosticText(
+                        error = diagnosticError(
+                            featureName = "E2EE_Decrypt",
+                            reason = "ChaCha20-Poly1305 DecryptError",
+                            endpointOrSource = "decode_direct_message_record(${message.id})",
+                            rawDetail = decErr,
+                        ),
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                BubbleFooterRow(
+                    sentAt = message.sentAt,
+                    isEncrypted = message.isEncrypted,
+                    isLiked = message.isLiked,
+                    reactionEmoji = message.reactionEmoji,
+                    reactions = reactions,
+                    textColor = contentColor.copy(alpha = 0.65f),
+                    heartColor = palette.heartColor,
+                    onToggleHeart = {
+                        haptics.onHeartReaction(!message.isLiked)
+                        onToggleHeart()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BubbleFooterRow(
+    sentAt: String,
+    isEncrypted: Boolean,
+    isLiked: Boolean,
+    reactionEmoji: String? = null,
+    reactions: List<MessageReactionRecord> = emptyList(),
+    textColor: Color,
+    heartColor: Color,
+    onToggleHeart: () -> Unit,
+) {
+    val groupedReactions = remember(reactions) {
+        reactions.groupBy { it.emoji }.mapValues { it.value.size }
+    }
+    val activeReaction = reactionEmoji?.takeIf { it.isNotBlank() }
+        ?: if (isLiked) "❤️" else null
+    val heartScale by animateFloatAsState(
+        targetValue = if (activeReaction != null || groupedReactions.isNotEmpty()) 1.12f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "heart_pop",
+    )
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = if (isEncrypted) "$sentAt · E2EE" else sentAt,
+            style = MaterialTheme.typography.labelSmall,
+            color = textColor,
+        )
+        if (groupedReactions.isNotEmpty()) {
+            Surface(
+                onClick = onToggleHeart,
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                        .graphicsLayer {
+                            scaleX = heartScale
+                            scaleY = heartScale
+                        },
+                ) {
+                    groupedReactions.forEach { (emoji, count) ->
+                        Text(
+                            text = if (count > 1) "$emoji $count" else emoji,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
+        } else if (activeReaction != null) {
+            Surface(
+                onClick = onToggleHeart,
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Text(
+                    text = activeReaction,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier
+                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                        .graphicsLayer {
+                            scaleX = heartScale
+                            scaleY = heartScale
+                        },
+                )
+            }
+        } else {
+            IconButton(
+                onClick = onToggleHeart,
+                modifier = Modifier.size(22.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.FavoriteBorder,
+                    contentDescription = "Thả cảm xúc",
+                    tint = textColor,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReplyPreviewBanner(
+    target: MessageUiModel,
+    motionState: LiquidGlassMotionState,
+    onClearReply: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Reply,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Đang trả lời ${target.senderName}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = sanitizeChatSharePreview(target.content),
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(onClick = onClearReply) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Hủy trả lời",
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChatMessageComposer(
+    draft: String,
+    hasPendingMedia: Boolean = false,
+    isUploadingVideo: Boolean,
+    motionState: LiquidGlassMotionState,
+    onDraftChange: (String) -> Unit,
+    onPickPhoto: () -> Unit,
+    onPickVideo: () -> Unit,
+    onPickDocument: () -> Unit = {},
+    onOpenCamera: () -> Unit,
+    onSendLocation: (() -> Unit)? = null,
+    isSendingLocation: Boolean = false,
+    onCommitContentUri: ((Uri) -> Unit)? = null,
+    onSend: () -> Unit,
+) {
+    var showAttachMenu by remember { mutableStateOf(false) }
+    val canSend = draft.isNotBlank() || hasPendingMedia
+    val receiveContentListener = remember(onCommitContentUri) {
+        ReceiveContentListener { transferableContent ->
+            if (onCommitContentUri == null || !transferableContent.hasMediaType(MediaType.Image)) {
+                return@ReceiveContentListener transferableContent
+            }
+            transferableContent.consume { item ->
+                val uri = item.uri
+                if (uri != null) {
+                    onCommitContentUri(uri)
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box {
+                Surface(
+                    onClick = { showAttachMenu = true },
+                    enabled = !isUploadingVideo,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Đính kèm tệp, video hoặc vị trí",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = showAttachMenu,
+                    onDismissRequest = { showAttachMenu = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Tệp tin / Tài liệu") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.AttachFile,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        },
+                        onClick = {
+                            showAttachMenu = false
+                            onPickDocument()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Video Full HD+") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.VideoLibrary,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        },
+                        onClick = {
+                            showAttachMenu = false
+                            onPickVideo()
+                        },
+                    )
+                    if (onSendLocation != null) {
+                        DropdownMenuItem(
+                            text = { Text("Vị trí hiện tại") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.LocationOn,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            },
+                            enabled = !isSendingLocation,
+                            onClick = {
+                                showAttachMenu = false
+                                onSendLocation()
+                            },
+                        )
+                    }
+                }
+            }
+            Surface(
+                onClick = onOpenCamera,
+                enabled = !isUploadingVideo,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.size(36.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.PhotoCamera,
+                        contentDescription = "Chụp ảnh hoặc quay video trực tiếp",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Surface(
+                onClick = onPickPhoto,
+                enabled = !isUploadingVideo,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.size(36.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.PhotoLibrary,
+                        contentDescription = "Chọn nhiều ảnh/video (tối đa 10)",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = draft,
+                onValueChange = onDraftChange,
+                placeholder = { Text("Nhắn tin mã hóa E2EE...") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(
+                    onSend = {
+                        if (canSend) onSend()
+                    },
+                ),
+                shape = RoundedCornerShape(22.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                    unfocusedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .then(
+                        if (onCommitContentUri != null) {
+                            Modifier.contentReceiver(receiveContentListener)
+                        } else {
+                            Modifier
+                        },
+                    ),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            IconButton(
+                onClick = onSend,
+                enabled = canSend,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (canSend) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        }
+                    ),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Send,
+                    contentDescription = "Gửi tin nhắn",
+                    tint = if (canSend) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Full-screen E2EE image viewer paired with `SharedTransitionLayout` and hardware pinch-to-zoom.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun FullscreenEncryptedImageViewer(
+    target: PreviewMediaTarget,
+    imageLoader: ImageLoader,
+    sharedTransitionScope: SharedTransitionScope,
+    animatedVisibilityScope: AnimatedVisibilityScope,
+    onClose: () -> Unit,
+) {
+    BackHandler(onBack = onClose)
+
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.96f))
+            .safeDrawingPadding()
+            .pointerInput(target.sharedKey) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val nextScale = (zoomScale * zoom).coerceIn(1f, 4f)
+                    zoomScale = nextScale
+                    if (nextScale > 1f) {
+                        offsetX += pan.x
+                        offsetY += pan.y
+                    } else {
+                        offsetX = 0f
+                        offsetY = 0f
+                    }
+                }
+            },
+    ) {
+        with(sharedTransitionScope) {
+            AsyncImage(
+                model = resolveFeedImageModel(target.mediaId),
+                imageLoader = imageLoader,
+                contentDescription = target.caption,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .sharedElement(
+                        sharedContentState = rememberSharedContentState(key = target.sharedKey),
+                        animatedVisibilityScope = animatedVisibilityScope,
+                    )
+                    .graphicsLayer {
+                        scaleX = zoomScale
+                        scaleY = zoomScale
+                        translationX = offsetX
+                        translationY = offsetY
+                    },
+            )
+        }
+
+        IconButton(
+            onClick = onClose,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(16.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.16f)),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "Đóng ảnh",
+                tint = Color.White,
+            )
+        }
+
+        if (target.caption.isNotBlank()) {
+            Text(
+                text = target.caption,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White.copy(alpha = 0.90f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SharedPostViewerDialog(
+    payload: PostShareCardPayload,
+    engine: SoulLinkEngine,
+    imageLoader: ImageLoader,
+    onAuthorClick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val resolvedVideoUrl = remember(payload.videoUrl, engine) {
+        payload.videoUrl?.takeIf { it.isNotBlank() }?.let { raw ->
+            if (raw.startsWith("http://") || raw.startsWith("https://")) raw
+            else engine.resolveServerUrl(raw)
+        }
+    }
+    var exoPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
+
+    if (!resolvedVideoUrl.isNullOrBlank()) {
+        DisposableEffect(resolvedVideoUrl) {
+            val player = VideoProcessor.createLowRamExoPlayer(
+                context = context,
+                engine = engine,
+                useFeedDiskCache = true,
+            ).apply {
+                setMediaItem(MediaItem.fromUri(resolvedVideoUrl))
+                volume = 1.0f
+                repeatMode = Player.REPEAT_MODE_ONE
+                playWhenReady = true
+                prepare()
+            }
+            exoPlayer = player
+            onDispose {
+                exoPlayer = null
+                runCatching {
+                    player.stop()
+                    player.release()
+                }
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = payload.authorId.isNotBlank()) {
+                                onAuthorClick(payload.authorId)
+                            }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FeedAuthorAvatar(
+                            avatarUrl = payload.authorAvatar,
+                            displayName = payload.authorName,
+                            imageLoader = imageLoader,
+                            sizeDp = 36,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = payload.authorName,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (payload.authorUsername.isNotBlank()) {
+                                Text(
+                                    text = "@${payload.authorUsername}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Đóng",
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (!resolvedVideoUrl.isNullOrBlank()) {
+                        Surface(
+                            color = Color.Black,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(360.dp),
+                        ) {
+                            val activePlayer = exoPlayer
+                            if (activePlayer != null) {
+                                AndroidView(
+                                    factory = { ctx ->
+                                        PlayerView(ctx).apply {
+                                            useController = true
+                                            player = activePlayer
+                                        }
+                                    },
+                                    update = { view ->
+                                        if (view.player !== activePlayer) {
+                                            view.player = activePlayer
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CircularProgressIndicator()
+                                }
+                            }
+                        }
+                    } else {
+                        val images = payload.imageUrls.ifEmpty {
+                            listOfNotNull(payload.thumbnailUrl)
+                        }
+                        images.forEach { rawImg ->
+                            AsyncImage(
+                                model = resolveFeedImageModel(rawImg),
+                                imageLoader = imageLoader,
+                                contentDescription = payload.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 200.dp, max = 360.dp)
+                                    .clip(RoundedCornerShape(16.dp)),
+                            )
+                        }
+                    }
+
+                    if (payload.title.isNotBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = payload.title,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(14.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun Modifier.dismissKeyboardOnEmptyTap(
+    focusManager: FocusManager,
+    keyboardController: SoftwareKeyboardController?,
+): Modifier = pointerInput(focusManager, keyboardController) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val downPos = down.position
+        var dragged = false
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Final)
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if ((change.position - downPos).getDistance() > viewConfiguration.touchSlop) {
+                dragged = true
+            }
+            if (!change.pressed) {
+                if (!dragged && !change.isConsumed) {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                }
+                break
+            }
+        }
+    }
+}

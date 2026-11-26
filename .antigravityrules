@@ -1,0 +1,36 @@
+# RÀNG BUỘC KIẾN TRÚC GIAO DIỆN & ĐIỀU HƯỚNG (BẮT BUỘC TUÂN THỦ 100%)
+
+> **Phạm vi áp dụng:** Bắt buộc cho toàn bộ các phiên làm việc hiện tại và tiếp theo trên dự án **Soul-Link** (`SoulLinkAndroid/`).
+> **Tài liệu kỹ thuật bổ trợ:** Kết hợp chặt chẽ với hiến pháp hệ thống tại `.agent/AGENTS.md` và đồng bộ 100% với `AGENTS.md`.
+
+---
+
+## 1. KHÓA CỨNG THANH MENU ĐÁY (BOTTOM NAVIGATION BAR)
+- Thanh điều hướng dưới cùng (Bottom Navigation Bar — `LiquidFloatingNavBar`) đã được chốt thiết kế hoàn chỉnh và **TUYỆT ĐỐI KHÔNG ĐƯỢC PHÉP**:
+  - Thêm bất kỳ tab/mục mới nào vào thanh menu dưới.
+  - Xóa, đổi thứ tự hoặc thay đổi cấu trúc layout hiện tại của thanh menu dưới.
+  - Đưa các tính năng phụ, nút cài đặt nhanh hay tab chức năng mới ra thanh điều hướng chính.
+
+## 2. QUY TẮC PHÂN CẤP CHỨC NĂNG CON (SUB-FEATURES)
+- Mọi tính năng phát triển thêm về sau (bao gồm: kỷ niệm ngày yêu, chuỗi mốc icon, widget, chia tay/kết hôn, nhóm chat, nhóm cộng đồng, tìm kiếm, QR cá nhân, xác thực CCCD, bảo mật, cài đặt, thông báo, v.v.) **BẮT BUỘC phải được thiết kế dưới dạng màn hình con (Sub-screen), thẻ chức năng (Card), BottomSheet hoặc Dialog nằm bên trong các tab chính hiện có** của menu dưới.
+- Sử dụng điều hướng lồng nhau (Nested Navigation / Route con) và ẩn thanh menu dưới khi đi sâu vào màn hình chi tiết nếu cần không gian hiển thị.
+
+## 3. NGUYÊN TẮC BẢO TOÀN UI/UX
+- Mọi thay đổi code mới không được làm phá vỡ hiệu ứng **Liquid Glass** (`LiquidGlassContainer`, `LiquidFloatingNavBar`, `LIQUID_METABALL_INDICATOR_AGSL`), hệ thống màu **Sáng/Tối (Light/Dark Mode)** và bố cục thanh menu dưới đang chạy ổn định.
+- Trước khi thêm bất kỳ màn hình mới nào, Agent **BẮT BUỘC** phải đối chiếu với file `AGENTS.md` này để xác định đúng tab cha chứa chức năng con đó.
+
+---
+
+## 4. DANH SÁCH GỐC THANH MENU ĐÁY (BASELINE — KHÓA CỨNG 5 TAB)
+
+Nguồn tham chiếu mã nguồn:
+- Khai báo tab: `SoulLinkAndroid/app/src/main/java/com/soullink/android/ui/SoulLinkApp.kt` (`MainNavTabs`)
+- Component hiển thị: `SoulLinkAndroid/app/src/main/java/com/soullink/android/ui/theme/glass/LiquidGlassComponents.kt` (`LiquidFloatingNavBar`)
+
+| Thứ tự (Index) | Nhãn hiển thị (Label) | Biểu tượng (Icon) | Composable gốc | Phạm vi chức năng con (Sub-features) thuộc Tab |
+| :---: | :--- | :--- | :--- | :--- |
+| **0** | **Trang chủ** | `Icons.Default.Home` | `FeedTabContent` | Bảng tin xã hội, bài viết, tương tác, bình luận, nhóm cộng đồng (`GroupDetailScreen`), thông báo bảng tin |
+| **1** | **Tin nhắn** | `Icons.Default.ChatBubble` | `MessagesScreen` | Hợp nhất Chat 1-1 & Nhóm chat (kiểu Messenger), gửi ảnh/video/bộ lọc, phòng chat chi tiết |
+| **2** | **Couple** | `Icons.Default.Favorite` | `CoupleTabContent` | Kỷ niệm ngày yêu, chuỗi mốc icon, widget Couple, tâm trạng, ghép đôi (`CouplePairingDialog`), album kỷ niệm (`AlbumMemoriesTabContent`), kết hôn/chia tay/hàn gắn |
+| **3** | **Bạn bè** | `Icons.Default.Explore` | `FriendsAreaScreen` | Danh sách bạn bè, tìm kiếm Mọi người/Nhóm, quét QR/Link kết bạn, GPS lân cận |
+| **4** | **Hồ sơ** | `Icons.Default.Person` | `ProfileTabContent` | Hồ sơ cá nhân, QR cá nhân, xác thực CCCD, bảo mật/mã PIN, cài đặt ứng dụng, giao diện Sáng/Tối, thông báo |

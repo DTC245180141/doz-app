@@ -1,0 +1,1522 @@
+use std::collections::{HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Extension, Query, State,
+    },
+    http::HeaderMap,
+    response::IntoResponse,
+};
+use chrono::{DateTime, Utc};
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use shared_types::{
+    CreateGroupFeedEntryRequest, EncryptedPacket, EncryptionAlgorithm, GroupEntryKind,
+    MessageType, PresenceStatus, WsClientMessage, WsEvent, conversation_redis_channel,
+    direct_conversation_id, group_conversation_id,
+};
+use sqlx::Row;
+use uuid::Uuid;
+
+use crate::{
+    error::{AppError, AppResult},
+    handlers::groups::{
+        persist_and_broadcast_group_entry, publish_event_to_group_members,
+        require_group_membership,
+    },
+    jwt::verify_gate_token,
+    middleware::jwt_auth::AuthenticatedUser,
+    state::AppState,
+};
+
+const PRESENCE_TTL_SECS: u64 = 120;
+const WS_PING_INTERVAL_SECS: u64 = 20;
+const PRESENCE_BROADCAST_CHANNEL: &str = "presence_channel";
+const FEED_BROADCAST_CHANNEL: &str = "feed_channel";
+const MAX_CIPHERTEXT_LEN: usize = 600 * 1024; // Covers <300KB WebP base64 + AEAD overhead
+const CALL_SESSION_TTL_SECS: u64 = 6 * 60 * 60;
+pub const CALL_ICE_GATHERING_TIMEOUT_SECS: u64 = 30;
+pub const CALL_HANDSHAKE_TIMEOUT_SECS: u64 = 30;
+const CALL_LOG_DEDUP_TTL_SECS: u64 = 60 * 60;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CallSessionCache {
+    caller_id: Uuid,
+    callee_id: Uuid,
+    is_video: bool,
+    answered: bool,
+    #[serde(default)]
+    created_at_unix: i64,
+}
+
+fn call_session_key(call_id: &str) -> String {
+    format!("call_session:{call_id}")
+}
+
+fn call_log_dedup_key(call_id: &str) -> String {
+    format!("call_log_dedup:{call_id}")
+}
+
+fn user_channel(user_id: Uuid) -> String {
+    format!("user_channel:{user_id}")
+}
+
+fn presence_key(user_id: Uuid) -> String {
+    format!("presence:{user_id}")
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct WsChatQuery {
+    pub conversation_id: Option<String>,
+    pub token: Option<String>,
+    pub gate_token: Option<String>,
+}
+
+enum WriterCommand {
+    Frame(Message),
+    SubscribeConversation(String),
+}
+
+pub async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+) -> AppResult<impl IntoResponse> {
+    let user_id = auth.user_id;
+    let device_id = auth.device_id.clone();
+    tracing::info!(%user_id, device_id = %device_id, "Upgrading WebSocket connection on /api/v1/ws");
+    Ok(ws.on_upgrade(move |socket| handle_socket(socket, state, user_id, device_id, None)))
+}
+
+pub async fn ws_chat_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    Query(query): Query<WsChatQuery>,
+) -> AppResult<impl IntoResponse> {
+    let gate_candidate = headers
+        .get("x-gate-token")
+        .and_then(|val| val.to_str().ok())
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .or_else(|| {
+            query
+                .gate_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+        });
+
+    if let Some(gate_raw) = gate_candidate {
+        let gate_claims = verify_gate_token(&state.config.jwt_secret, gate_raw).map_err(|err| {
+            tracing::warn!(
+                user_id = %auth.user_id,
+                device_id = %auth.device_id,
+                reason = %err,
+                "WebSocket /api/v1/ws/chat handshake rejected: invalid or expired gate token"
+            );
+            err
+        })?;
+        if gate_claims.device_id != auth.device_id {
+            let err = AppError::GateExpired("Gate token does not match device".to_string());
+            tracing::warn!(
+                user_id = %auth.user_id,
+                device_id = %auth.device_id,
+                gate_device_id = %gate_claims.device_id,
+                reason = %err,
+                "WebSocket /api/v1/ws/chat handshake rejected: gate token device mismatch"
+            );
+            return Err(err);
+        }
+    }
+
+    let authorized_conv = match query
+        .conversation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw_conv_id) => {
+            if validate_conversation_access(&state, auth.user_id, raw_conv_id).await {
+                Some(raw_conv_id.to_string())
+            } else {
+                tracing::warn!(
+                    user_id = %auth.user_id,
+                    device_id = %auth.device_id,
+                    conversation_id = %raw_conv_id,
+                    "WebSocket /api/v1/ws/chat handshake rejected: forbidden conversation"
+                );
+                return Err(AppError::Forbidden(
+                    "Không có quyền truy cập phòng chat này".to_string(),
+                ));
+            }
+        }
+        None => None,
+    };
+
+    let user_id = auth.user_id;
+    let device_id = auth.device_id.clone();
+    tracing::info!(
+        %user_id,
+        device_id = %device_id,
+        conversation_id = ?authorized_conv,
+        "Upgrading WebSocket connection on /api/v1/ws/chat"
+    );
+    Ok(ws.on_upgrade(move |socket| handle_socket(socket, state, user_id, device_id, authorized_conv)))
+}
+
+async fn validate_conversation_access(state: &AppState, user_id: Uuid, raw_conv_id: &str) -> bool {
+    let trimmed = raw_conv_id.trim();
+    if let Some(rest) = trimmed.strip_prefix("direct:") {
+        let mut parts = rest.split('_');
+        let (Some(a_raw), Some(b_raw), None) = (parts.next(), parts.next(), parts.next()) else {
+            return false;
+        };
+        let (Ok(a), Ok(b)) = (Uuid::parse_str(a_raw), Uuid::parse_str(b_raw)) else {
+            return false;
+        };
+        return a == user_id || b == user_id;
+    }
+    if let Some(rest) = trimmed.strip_prefix("group:") {
+        let Ok(gid) = Uuid::parse_str(rest) else {
+            return false;
+        };
+        return require_group_membership(state, gid, user_id)
+            .await
+            .is_ok();
+    }
+    false
+}
+
+async fn load_user_conversation_channels(
+    state: &AppState,
+    user_id: Uuid,
+    initial_conv_id: Option<&str>,
+) -> Vec<String> {
+    let mut channels = HashSet::new();
+    if let Some(conv_id) = initial_conv_id {
+        channels.insert(conversation_redis_channel(conv_id));
+    }
+
+    if let Ok(rows) = sqlx::query(
+        "SELECT requester_id, addressee_id FROM friendships \
+         WHERE status = 'ACCEPTED' AND (requester_id = $1 OR addressee_id = $1)",
+    )
+    .bind(user_id)
+    .fetch_all(&state.db.pg_pool)
+    .await
+    {
+        for row in rows {
+            if let (Ok(r), Ok(a)) = (
+                row.try_get::<Uuid, _>("requester_id"),
+                row.try_get::<Uuid, _>("addressee_id"),
+            ) {
+                channels.insert(conversation_redis_channel(&direct_conversation_id(r, a)));
+            }
+        }
+    }
+
+    if let Ok(rows) = sqlx::query(
+        "SELECT user_1_id, user_2_id FROM couples \
+         WHERE status IN ('ACTIVE', 'MARRIED') AND (user_1_id = $1 OR user_2_id = $1)",
+    )
+    .bind(user_id)
+    .fetch_all(&state.db.pg_pool)
+    .await
+    {
+        for row in rows {
+            if let (Ok(u1), Ok(Some(u2))) = (
+                row.try_get::<Uuid, _>("user_1_id"),
+                row.try_get::<Option<Uuid>, _>("user_2_id"),
+            ) {
+                channels.insert(conversation_redis_channel(&direct_conversation_id(u1, u2)));
+            }
+        }
+    }
+
+    if let Ok(group_ids) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT group_id FROM group_members WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_all(&state.db.pg_pool)
+    .await
+    {
+        for gid in group_ids {
+            channels.insert(conversation_redis_channel(&group_conversation_id(gid)));
+        }
+    }
+
+    channels.into_iter().collect()
+}
+
+async fn set_presence_online(state: &AppState, user_id: Uuid) {
+    crate::middleware::activity_lifecycle::touch_user_activity(state, user_id).await;
+    let now = Utc::now();
+
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    {
+        let _: Result<String, _> = redis::cmd("SET")
+            .arg(presence_key(user_id))
+            .arg("1")
+            .arg("EX")
+            .arg(PRESENCE_TTL_SECS)
+            .query_async(&mut conn)
+            .await;
+
+        let event = WsEvent::PresenceUpdate {
+            user_id,
+            status: PresenceStatus::Online,
+            last_seen_at: now,
+        };
+        if let Ok(payload) = serde_json::to_string(&event) {
+            let _: Result<i64, _> = redis::cmd("PUBLISH")
+                .arg(PRESENCE_BROADCAST_CHANNEL)
+                .arg(payload)
+                .query_async(&mut conn)
+                .await;
+        }
+    }
+
+    let _ = sqlx::query("UPDATE users SET last_seen_at = NOW() WHERE id = $1")
+        .bind(user_id)
+        .execute(&state.db.pg_pool)
+        .await;
+}
+
+async fn refresh_presence_ttl(state: &AppState, user_id: Uuid) {
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    {
+        let _: Result<String, _> = redis::cmd("SET")
+            .arg(presence_key(user_id))
+            .arg("1")
+            .arg("EX")
+            .arg(PRESENCE_TTL_SECS)
+            .query_async(&mut conn)
+            .await;
+    }
+}
+
+async fn set_presence_offline(state: &AppState, user_id: Uuid) {
+    let now = Utc::now();
+
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    {
+        let _: Result<i64, _> = redis::cmd("DEL")
+            .arg(presence_key(user_id))
+            .query_async(&mut conn)
+            .await;
+
+        let event = WsEvent::PresenceUpdate {
+            user_id,
+            status: PresenceStatus::Offline,
+            last_seen_at: now,
+        };
+        if let Ok(payload) = serde_json::to_string(&event) {
+            let _: Result<i64, _> = redis::cmd("PUBLISH")
+                .arg(PRESENCE_BROADCAST_CHANNEL)
+                .arg(payload)
+                .query_async(&mut conn)
+                .await;
+        }
+    }
+
+    let _ = sqlx::query("UPDATE users SET last_seen_at = NOW() WHERE id = $1")
+        .bind(user_id)
+        .execute(&state.db.pg_pool)
+        .await;
+}
+
+async fn handle_socket(
+    socket: WebSocket,
+    state: AppState,
+    user_id: Uuid,
+    device_id: String,
+    initial_conv_id: Option<String>,
+) {
+    tracing::info!(%user_id, conversation_id = ?initial_conv_id, "WebSocket client connected");
+    set_presence_online(&state, user_id).await;
+
+    let (mut ws_sender, mut ws_receiver) = socket.split();
+    let (ctrl_tx, mut ctrl_rx) = tokio::sync::mpsc::channel::<WriterCommand>(32);
+
+    let initial_conv_channels =
+        load_user_conversation_channels(&state, user_id, initial_conv_id.as_deref()).await;
+
+    // Dedicated writer task: subscribes to Redis Pub/Sub channels (user + conversation_id)
+    // and pushes deduplicated JSON frames + Pong replies to the WS client.
+    let writer_state = state.clone();
+    let mut writer_task = tokio::spawn(async move {
+        let mut pubsub = match writer_state.db.redis_client.get_async_pubsub().await {
+            Ok(ps) => ps,
+            Err(err) => {
+                tracing::error!(%user_id, error = %err, "Failed to open Redis PubSub for WS writer");
+                return;
+            }
+        };
+
+        if let Err(err) = pubsub.subscribe(user_channel(user_id)).await {
+            tracing::error!(%user_id, error = %err, "Failed to subscribe to user Redis channel");
+            return;
+        }
+
+        if let Err(err) = pubsub.subscribe(PRESENCE_BROADCAST_CHANNEL).await {
+            tracing::warn!(%user_id, error = %err, "Failed to subscribe to presence Redis channel");
+        }
+
+        if let Err(err) = pubsub.subscribe(FEED_BROADCAST_CHANNEL).await {
+            tracing::warn!(%user_id, error = %err, "Failed to subscribe to feed Redis channel");
+        }
+
+        let device_ban_ch = format!("device_ban:{device_id}");
+        if let Err(err) = pubsub.subscribe(&device_ban_ch).await {
+            tracing::warn!(%user_id, error = %err, "Failed to subscribe to device ban Redis channel");
+        }
+
+        let mut subscribed_conv_channels = HashSet::new();
+        for ch in initial_conv_channels {
+            if pubsub.subscribe(&ch).await.is_ok() {
+                subscribed_conv_channels.insert(ch);
+            }
+        }
+
+        let mut recent_payloads: VecDeque<(Instant, String)> = VecDeque::with_capacity(64);
+        let mut keepalive_interval = tokio::time::interval(Duration::from_secs(WS_PING_INTERVAL_SECS));
+        keepalive_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        keepalive_interval.tick().await;
+
+        loop {
+            let pending_subscribe: Option<String>;
+            {
+                let mut pubsub_stream = pubsub.on_message();
+                loop {
+                    tokio::select! {
+                        _ = keepalive_interval.tick() => {
+                            if let Err(err) = ws_sender.send(Message::Ping(b"sl-ping".to_vec().into())).await {
+                                tracing::debug!(%user_id, error = %err, "Failed to send WS keep-alive Ping");
+                                return;
+                            }
+                        }
+                        maybe_ctrl = ctrl_rx.recv() => {
+                            match maybe_ctrl {
+                                Some(WriterCommand::Frame(frame)) => {
+                                    if ws_sender.send(frame).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                Some(WriterCommand::SubscribeConversation(ch)) => {
+                                    if !subscribed_conv_channels.contains(&ch) {
+                                        pending_subscribe = Some(ch);
+                                        break;
+                                    }
+                                }
+                                None => return,
+                            }
+                        }
+                        maybe_msg = pubsub_stream.next() => {
+                            match maybe_msg {
+                                Some(msg) => {
+                                    if msg.get_channel_name() == device_ban_ch {
+                                        tracing::warn!(%user_id, %device_id, "Closing WebSocket immediately due to permanent device ban");
+                                        let _ = ws_sender.send(Message::Close(None)).await;
+                                        return;
+                                    }
+                                    let Ok(payload) = msg.get_payload::<String>() else {
+                                        continue;
+                                    };
+                                    let now = Instant::now();
+                                    while let Some((ts, _)) = recent_payloads.front() {
+                                        if now.duration_since(*ts) >= Duration::from_millis(500) {
+                                            recent_payloads.pop_front();
+                                        } else {
+                                            break;
+                                        }
+                                    }
+                                    if recent_payloads.iter().any(|(_, seen)| seen == &payload) {
+                                        continue;
+                                    }
+                                    if recent_payloads.len() >= 64 {
+                                        recent_payloads.pop_front();
+                                    }
+                                    recent_payloads.push_back((now, payload.clone()));
+
+                                    if ws_sender.send(Message::Text(payload.into())).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                None => return,
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(ch) = pending_subscribe {
+                if pubsub.subscribe(&ch).await.is_ok() {
+                    subscribed_conv_channels.insert(ch);
+                }
+            }
+        }
+    });
+
+    // Dedicated reader task: receives encrypted packets from WS client, persists & relays via Redis
+    let reader_state = state.clone();
+    let reader_ctrl_tx = ctrl_tx.clone();
+    let mut reader_task = tokio::spawn(async move {
+        while let Some(frame_res) = ws_receiver.next().await {
+            let frame = match frame_res {
+                Ok(frame) => frame,
+                Err(err) => {
+                    tracing::debug!(%user_id, error = %err, "WebSocket read stream closed");
+                    break;
+                }
+            };
+
+            match frame {
+                Message::Text(text) => {
+                    handle_client_text(&reader_state, user_id, text.as_str(), &reader_ctrl_tx)
+                        .await;
+                }
+                Message::Ping(payload) => {
+                    refresh_presence_ttl(&reader_state, user_id).await;
+                    if reader_ctrl_tx
+                        .send(WriterCommand::Frame(Message::Pong(payload)))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Message::Pong(_) => {
+                    refresh_presence_ttl(&reader_state, user_id).await;
+                }
+                Message::Close(_) => break,
+                Message::Binary(_) => {}
+            }
+        }
+    });
+
+    tokio::select! {
+        _ = &mut writer_task => {
+            reader_task.abort();
+        }
+        _ = &mut reader_task => {
+            writer_task.abort();
+        }
+    }
+
+    set_presence_offline(&state, user_id).await;
+    tracing::info!(%user_id, "WebSocket client disconnected");
+}
+
+async fn handle_client_text(
+    state: &AppState,
+    sender_id: Uuid,
+    raw_json: &str,
+    ctrl_tx: &tokio::sync::mpsc::Sender<WriterCommand>,
+) {
+    let Some(client_msg) = parse_ws_client_message(raw_json) else {
+        tracing::warn!(%sender_id, "Ignored malformed WS client payload");
+        return;
+    };
+
+    refresh_presence_ttl(state, sender_id).await;
+
+    match client_msg {
+        WsClientMessage::JoinConversation { conversation_id } => {
+            let clean_id = conversation_id.trim();
+            if !clean_id.is_empty() && validate_conversation_access(state, sender_id, clean_id).await
+            {
+                let _ = ctrl_tx.try_send(WriterCommand::SubscribeConversation(
+                    conversation_redis_channel(clean_id),
+                ));
+            }
+        }
+        WsClientMessage::SendMessage {
+            to_user_id,
+            msg_type,
+            ciphertext,
+            nonce,
+            file_url,
+            file_name,
+            file_size,
+            mime_type,
+        } => {
+            if to_user_id == sender_id
+                || ciphertext.is_empty()
+                || ciphertext.len() > MAX_CIPHERTEXT_LEN
+                || nonce.is_empty()
+                || nonce.len() > 64
+            {
+                tracing::warn!(%sender_id, %to_user_id, "Rejected invalid encrypted message packet");
+                return;
+            }
+
+            let spam_fingerprint = format!("{}:{}", msg_type.as_db_str(), ciphertext);
+            if let Err(err) = crate::spam_guard::check_chat_spam(state, sender_id, &spam_fingerprint).await {
+                let (_, error_code, message) = err.status_and_code();
+                tracing::warn!(%sender_id, %to_user_id, %error_code, "Blocked WS direct message by anti-spam guard");
+                let err_frame = serde_json::json!({
+                    "event": "RATE_LIMITED",
+                    "status": 429,
+                    "error_code": error_code,
+                    "message": message,
+                });
+                let _ = ctrl_tx.try_send(WriterCommand::Frame(Message::Text(
+                    err_frame.to_string().into(),
+                )));
+                return;
+            }
+
+            let conv_id = direct_conversation_id(sender_id, to_user_id);
+            let conv_channel = conversation_redis_channel(&conv_id);
+            let _ = ctrl_tx.try_send(WriterCommand::SubscribeConversation(conv_channel.clone()));
+
+            let clean_file_url = file_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let clean_file_name = file_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(255).collect::<String>());
+            let clean_file_size_i64 = file_size.and_then(|v| i64::try_from(v).ok());
+            let clean_mime_type = mime_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(128).collect::<String>());
+
+            let message_id = Uuid::now_v7();
+            let inserted = sqlx::query(
+                "INSERT INTO messages (id, sender_id, receiver_id, msg_type, ciphertext, nonce, file_url, file_name, file_size, mime_type) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+                 RETURNING created_at",
+            )
+            .bind(message_id)
+            .bind(sender_id)
+            .bind(to_user_id)
+            .bind(msg_type.as_db_str())
+            .bind(&ciphertext)
+            .bind(&nonce)
+            .bind(&clean_file_url)
+            .bind(&clean_file_name)
+            .bind(clean_file_size_i64)
+            .bind(&clean_mime_type)
+            .fetch_one(&state.db.pg_pool)
+            .await;
+
+            let created_at: DateTime<Utc> = match inserted {
+                Ok(row) => row.try_get("created_at").unwrap_or_else(|_| Utc::now()),
+                Err(err) => {
+                    tracing::error!(%sender_id, %to_user_id, error = %err, "Failed to persist encrypted message");
+                    return;
+                }
+            };
+
+            let event = WsEvent::NewMessage {
+                id: message_id,
+                sender_id,
+                receiver_id: to_user_id,
+                msg_type,
+                packet: EncryptedPacket {
+                    ciphertext,
+                    nonce,
+                    sender_public_key: None,
+                    algorithm: EncryptionAlgorithm::ChaCha20Poly1305,
+                },
+                file_url: clean_file_url,
+                file_name: clean_file_name,
+                file_size,
+                mime_type: clean_mime_type,
+                created_at,
+            };
+
+            let Ok(encoded) = serde_json::to_string(&event) else {
+                return;
+            };
+
+            if let Ok(mut conn) = state
+                .db
+                .redis_client
+                .get_multiplexed_async_connection()
+                .await
+            {
+                let _: Result<i64, _> = redis::cmd("PUBLISH")
+                    .arg(&conv_channel)
+                    .arg(&encoded)
+                    .query_async(&mut conn)
+                    .await;
+
+                let _: Result<i64, _> = redis::cmd("PUBLISH")
+                    .arg(user_channel(to_user_id))
+                    .arg(&encoded)
+                    .query_async(&mut conn)
+                    .await;
+
+                // Echo authoritative saved packet to sender's own channel for multi-device / instant confirmation
+                let _: Result<i64, _> = redis::cmd("PUBLISH")
+                    .arg(user_channel(sender_id))
+                    .arg(&encoded)
+                    .query_async(&mut conn)
+                    .await;
+
+                if is_user_online(state, to_user_id).await {
+                    let delivered_event = WsEvent::MessageDelivered {
+                        message_id,
+                        conversation_id: conv_id,
+                        sender_id,
+                        receiver_id: to_user_id,
+                        delivered_at: Utc::now(),
+                    };
+                    if let Ok(delivered_json) = serde_json::to_string(&delivered_event) {
+                        let _: Result<i64, _> = redis::cmd("PUBLISH")
+                            .arg(&conv_channel)
+                            .arg(&delivered_json)
+                            .query_async(&mut conn)
+                            .await;
+                        let _: Result<i64, _> = redis::cmd("PUBLISH")
+                            .arg(user_channel(sender_id))
+                            .arg(&delivered_json)
+                            .query_async(&mut conn)
+                            .await;
+                    }
+                }
+            }
+        }
+        WsClientMessage::ReactMessage { message_id, emoji } => {
+            if let Err(err) = crate::handlers::messages::react_to_message_internal(
+                state,
+                sender_id,
+                message_id,
+                emoji.as_deref(),
+            )
+            .await
+            {
+                tracing::warn!(%sender_id, %message_id, error = %err, "Rejected WS message reaction");
+            }
+        }
+        WsClientMessage::MessageDelivered {
+            message_id,
+            sender_id: original_sender_id,
+        } => {
+            if original_sender_id == sender_id {
+                return;
+            }
+            let exists: Option<i32> = sqlx::query_scalar(
+                "SELECT 1 FROM messages WHERE id = $1 AND sender_id = $2 AND receiver_id = $3",
+            )
+            .bind(message_id)
+            .bind(original_sender_id)
+            .bind(sender_id)
+            .fetch_optional(&state.db.pg_pool)
+            .await
+            .ok()
+            .flatten();
+            if exists.is_none() {
+                return;
+            }
+            let conv_id = direct_conversation_id(original_sender_id, sender_id);
+            let event = WsEvent::MessageDelivered {
+                message_id,
+                conversation_id: conv_id.clone(),
+                sender_id: original_sender_id,
+                receiver_id: sender_id,
+                delivered_at: Utc::now(),
+            };
+            if let Ok(encoded) = serde_json::to_string(&event) {
+                if let Ok(mut conn) = state
+                    .db
+                    .redis_client
+                    .get_multiplexed_async_connection()
+                    .await
+                {
+                    let _: Result<i64, _> = redis::cmd("PUBLISH")
+                        .arg(conversation_redis_channel(&conv_id))
+                        .arg(&encoded)
+                        .query_async(&mut conn)
+                        .await;
+                    let _: Result<i64, _> = redis::cmd("PUBLISH")
+                        .arg(user_channel(original_sender_id))
+                        .arg(&encoded)
+                        .query_async(&mut conn)
+                        .await;
+                }
+            }
+        }
+        WsClientMessage::MarkRead {
+            peer_id,
+            message_id,
+        } => {
+            if peer_id == sender_id {
+                return;
+            }
+            let result = sqlx::query(
+                "UPDATE messages \
+                 SET is_read = TRUE \
+                 WHERE sender_id = $1 AND receiver_id = $2 AND is_read = FALSE",
+            )
+            .bind(peer_id)
+            .bind(sender_id)
+            .execute(&state.db.pg_pool)
+            .await;
+
+            if let Ok(res) = result {
+                if res.rows_affected() > 0 || message_id.is_some() {
+                    let read_at = Utc::now();
+                    let conv_id = direct_conversation_id(sender_id, peer_id);
+                    let room_event = WsEvent::MessageRead {
+                        conversation_id: conv_id.clone(),
+                        reader_id: sender_id,
+                        peer_id,
+                        message_id,
+                        read_at,
+                    };
+                    let legacy_event = WsEvent::MessagesRead {
+                        reader_id: sender_id,
+                        peer_id,
+                        read_at,
+                    };
+                    if let Ok(mut conn) = state
+                        .db
+                        .redis_client
+                        .get_multiplexed_async_connection()
+                        .await
+                    {
+                        if let Ok(room_json) = serde_json::to_string(&room_event) {
+                            let _: Result<i64, _> = redis::cmd("PUBLISH")
+                                .arg(conversation_redis_channel(&conv_id))
+                                .arg(&room_json)
+                                .query_async(&mut conn)
+                                .await;
+                        }
+                        if let Ok(legacy_json) = serde_json::to_string(&legacy_event) {
+                            for target in [peer_id, sender_id] {
+                                let _: Result<i64, _> = redis::cmd("PUBLISH")
+                                    .arg(user_channel(target))
+                                    .arg(&legacy_json)
+                                    .query_async(&mut conn)
+                                    .await;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        WsClientMessage::SendGroupMessage {
+            group_id,
+            content,
+            image_urls,
+            video_url,
+            video_thumbnail_url,
+            file_url,
+            file_name,
+            file_size,
+            mime_type,
+            reply_to_id,
+            reply_preview,
+        } => {
+            let req = CreateGroupFeedEntryRequest {
+                entry_kind: GroupEntryKind::Chat,
+                content,
+                image_urls,
+                video_url,
+                video_thumbnail_url,
+                file_url,
+                file_name,
+                file_size,
+                mime_type,
+                reply_to_id,
+                reply_preview,
+            };
+            if let Err(err) =
+                persist_and_broadcast_group_entry(state, sender_id, group_id, req).await
+            {
+                tracing::warn!(%sender_id, %group_id, error = %err, "Rejected WS group message");
+                if matches!(err, AppError::TooManyRequests(_)) {
+                    let (_, error_code, message) = err.status_and_code();
+                    let err_frame = serde_json::json!({
+                        "event": "RATE_LIMITED",
+                        "status": 429,
+                        "error_code": error_code,
+                        "message": message,
+                    });
+                    let _ = ctrl_tx.try_send(WriterCommand::Frame(Message::Text(
+                        err_frame.to_string().into(),
+                    )));
+                }
+            }
+        }
+        WsClientMessage::GroupTyping {
+            group_id,
+            is_typing,
+        } => {
+            if require_group_membership(state, group_id, sender_id)
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let sender_name: String = sqlx::query_scalar(
+                "SELECT display_name FROM users WHERE id = $1",
+            )
+            .bind(sender_id)
+            .fetch_optional(&state.db.pg_pool)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "Thành viên".to_string());
+
+            let event = WsEvent::GroupTyping {
+                group_id,
+                sender_id,
+                sender_name,
+                is_typing,
+            };
+            publish_event_to_group_members(state, group_id, Some(sender_id), &event).await;
+        }
+        WsClientMessage::Typing {
+            to_user_id,
+            is_typing,
+        } => {
+            if to_user_id == sender_id {
+                return;
+            }
+
+            let conv_id = direct_conversation_id(sender_id, to_user_id);
+            let event = WsEvent::Typing {
+                sender_id,
+                receiver_id: to_user_id,
+                is_typing,
+            };
+
+            if let Ok(encoded) = serde_json::to_string(&event) {
+                if let Ok(mut conn) = state
+                    .db
+                    .redis_client
+                    .get_multiplexed_async_connection()
+                    .await
+                {
+                    let _: Result<i64, _> = redis::cmd("PUBLISH")
+                        .arg(conversation_redis_channel(&conv_id))
+                        .arg(&encoded)
+                        .query_async(&mut conn)
+                        .await;
+                    let _: Result<i64, _> = redis::cmd("PUBLISH")
+                        .arg(user_channel(to_user_id))
+                        .arg(&encoded)
+                        .query_async(&mut conn)
+                        .await;
+                }
+            }
+        }
+        WsClientMessage::UpdateMood { emoji, status_text } => {
+            let _ = crate::handlers::users::save_and_broadcast_user_mood(
+                state,
+                sender_id,
+                &emoji,
+                &status_text,
+            )
+            .await;
+        }
+        WsClientMessage::CallInvite {
+            target_user_id,
+            call_id,
+            caller_name,
+            caller_avatar,
+            is_video,
+            sdp_offer,
+            ..
+        } => {
+            handle_call_invite(
+                state,
+                sender_id,
+                target_user_id,
+                call_id,
+                caller_name,
+                caller_avatar,
+                is_video,
+                sdp_offer,
+            )
+            .await;
+        }
+        WsClientMessage::CallAnswer {
+            target_user_id,
+            call_id,
+            sdp_answer,
+        } => {
+            handle_call_answer(state, sender_id, target_user_id, call_id, sdp_answer).await;
+        }
+        WsClientMessage::CallIceCandidate {
+            target_user_id,
+            call_id,
+            candidate,
+            sdp_mid,
+            sdp_mline_index,
+        } => {
+            handle_call_ice_candidate(
+                state,
+                sender_id,
+                target_user_id,
+                call_id,
+                candidate,
+                sdp_mid,
+                sdp_mline_index,
+            )
+            .await;
+        }
+        WsClientMessage::CallReject {
+            target_user_id,
+            call_id,
+            duration_sec,
+        } => {
+            handle_call_termination(
+                state,
+                sender_id,
+                target_user_id,
+                call_id,
+                duration_sec,
+                CallTerminationKind::Reject,
+            )
+            .await;
+        }
+        WsClientMessage::CallEnd {
+            target_user_id,
+            call_id,
+            duration_sec,
+        } => {
+            handle_call_termination(
+                state,
+                sender_id,
+                target_user_id,
+                call_id,
+                duration_sec,
+                CallTerminationKind::End,
+            )
+            .await;
+        }
+        WsClientMessage::CallBusy {
+            target_user_id,
+            call_id,
+            duration_sec,
+        } => {
+            handle_call_termination(
+                state,
+                sender_id,
+                target_user_id,
+                call_id,
+                duration_sec,
+                CallTerminationKind::Busy,
+            )
+            .await;
+        }
+        WsClientMessage::Heartbeat => {}
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallTerminationKind {
+    Reject,
+    End,
+    Busy,
+}
+
+fn parse_ws_client_message(raw_json: &str) -> Option<WsClientMessage> {
+    if let Ok(parsed) = serde_json::from_str::<WsClientMessage>(raw_json) {
+        return Some(parsed);
+    }
+
+    // Fallback compatibility for lowercase or alias signaling envelopes (`call_offer`, `ice_candidate`, `hangup`, ...)
+    let value: serde_json::Value = serde_json::from_str(raw_json).ok()?;
+    let obj = value.as_object()?;
+    let raw_tag = obj
+        .get("action")
+        .or_else(|| obj.get("event"))
+        .or_else(|| obj.get("type"))
+        .and_then(|v| v.as_str())?
+        .trim()
+        .to_ascii_uppercase();
+    let normalized_tag = match raw_tag.as_str() {
+        "CALL_OFFER" | "OFFER" => "CALL_INVITE",
+        "ANSWER" => "CALL_ANSWER",
+        "ICE_CANDIDATE" => "CALL_ICE_CANDIDATE",
+        "HANGUP" | "CALL_HANGUP" => "CALL_END",
+        other => other,
+    };
+
+    let payload = obj
+        .get("payload")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| value.clone());
+
+    let normalized = serde_json::json!({
+        "action": normalized_tag,
+        "payload": payload,
+    });
+    serde_json::from_value::<WsClientMessage>(normalized).ok()
+}
+
+async fn is_user_online(state: &AppState, user_id: Uuid) -> bool {
+    let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    else {
+        return false;
+    };
+    let exists: i64 = redis::cmd("EXISTS")
+        .arg(presence_key(user_id))
+        .query_async(&mut conn)
+        .await
+        .unwrap_or(0);
+    exists > 0
+}
+
+async fn publish_ws_event_to_user(state: &AppState, target_user_id: Uuid, event: &WsEvent) {
+    let Ok(encoded) = serde_json::to_string(event) else {
+        return;
+    };
+    let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    else {
+        return;
+    };
+    let _: Result<i64, _> = redis::cmd("PUBLISH")
+        .arg(user_channel(target_user_id))
+        .arg(encoded)
+        .query_async(&mut conn)
+        .await;
+}
+
+async fn save_call_session(state: &AppState, call_id: &str, session: &CallSessionCache) {
+    let Ok(encoded) = serde_json::to_string(session) else {
+        return;
+    };
+    let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    else {
+        return;
+    };
+    let _: Result<String, _> = redis::cmd("SET")
+        .arg(call_session_key(call_id))
+        .arg(encoded)
+        .arg("EX")
+        .arg(CALL_SESSION_TTL_SECS)
+        .query_async(&mut conn)
+        .await;
+}
+
+async fn load_call_session(state: &AppState, call_id: &str) -> Option<CallSessionCache> {
+    let mut conn = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+        .ok()?;
+    let raw: Option<String> = redis::cmd("GET")
+        .arg(call_session_key(call_id))
+        .query_async(&mut conn)
+        .await
+        .ok()?;
+    raw.and_then(|json| serde_json::from_str::<CallSessionCache>(&json).ok())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_call_invite(
+    state: &AppState,
+    sender_id: Uuid,
+    target_user_id: Uuid,
+    call_id: String,
+    fallback_caller_name: Option<String>,
+    fallback_caller_avatar: Option<String>,
+    is_video: bool,
+    sdp_offer: String,
+) {
+    let trimmed_call_id = call_id.trim();
+    if target_user_id == sender_id || trimmed_call_id.is_empty() || sdp_offer.trim().is_empty() {
+        return;
+    }
+
+    let caller_row = sqlx::query(
+        "SELECT display_name, avatar_url FROM users WHERE id = $1",
+    )
+    .bind(sender_id)
+    .fetch_optional(&state.db.pg_pool)
+    .await
+    .ok()
+    .flatten();
+
+    let resolved_name = caller_row
+        .as_ref()
+        .and_then(|r| r.try_get::<String, _>("display_name").ok())
+        .filter(|s| !s.trim().is_empty())
+        .or(fallback_caller_name)
+        .unwrap_or_else(|| "Người dùng SoulLink".to_string());
+    let resolved_avatar = caller_row
+        .as_ref()
+        .and_then(|r| r.try_get::<Option<String>, _>("avatar_url").ok())
+        .flatten()
+        .or(fallback_caller_avatar);
+
+    save_call_session(
+        state,
+        trimmed_call_id,
+        &CallSessionCache {
+            caller_id: sender_id,
+            callee_id: target_user_id,
+            is_video,
+            answered: false,
+            created_at_unix: Utc::now().timestamp(),
+        },
+    )
+    .await;
+
+    let target_online = is_user_online(state, target_user_id).await;
+    tracing::info!(
+        %sender_id,
+        %target_user_id,
+        call_id = %trimmed_call_id,
+        is_video,
+        target_online,
+        ice_handshake_timeout_secs = CALL_ICE_GATHERING_TIMEOUT_SECS,
+        "Handling CallInvite"
+    );
+
+    if target_online {
+        let event = WsEvent::CallInvite {
+            call_id: trimmed_call_id.to_string(),
+            caller_id: sender_id,
+            caller_name: resolved_name,
+            caller_avatar: resolved_avatar,
+            is_video,
+            sdp_offer,
+        };
+        publish_ws_event_to_user(state, target_user_id, &event).await;
+    } else {
+        tracing::warn!(
+            %sender_id,
+            %target_user_id,
+            call_id = %trimmed_call_id,
+            "Target user offline in Redis presence; returning CallEnd to caller"
+        );
+        // Target user is currently offline: notify caller and persist missed call log
+        let end_event = WsEvent::CallEnd {
+            call_id: trimmed_call_id.to_string(),
+            sender_id: target_user_id,
+            duration_sec: 0,
+        };
+        publish_ws_event_to_user(state, sender_id, &end_event).await;
+        persist_and_broadcast_call_log(
+            state,
+            trimmed_call_id,
+            sender_id,
+            target_user_id,
+            is_video,
+            0,
+            CallTerminationKind::End,
+            false,
+            sender_id,
+        )
+        .await;
+    }
+}
+
+async fn handle_call_answer(
+    state: &AppState,
+    sender_id: Uuid,
+    target_user_id: Uuid,
+    call_id: String,
+    sdp_answer: String,
+) {
+    let trimmed_call_id = call_id.trim();
+    if target_user_id == sender_id || trimmed_call_id.is_empty() || sdp_answer.trim().is_empty() {
+        return;
+    }
+
+    if let Some(mut session) = load_call_session(state, trimmed_call_id).await {
+        session.answered = true;
+        save_call_session(state, trimmed_call_id, &session).await;
+    }
+
+    let target_online = is_user_online(state, target_user_id).await;
+    tracing::info!(
+        %sender_id,
+        %target_user_id,
+        call_id = %trimmed_call_id,
+        target_online,
+        handshake_timeout_secs = CALL_HANDSHAKE_TIMEOUT_SECS,
+        "Handling CallAnswer"
+    );
+
+    // Always relay CallAnswer through Redis Pub/Sub even if presence TTL flickered
+    // during cross-border mobile network transitions.
+    let event = WsEvent::CallAnswer {
+        call_id: trimmed_call_id.to_string(),
+        responder_id: sender_id,
+        sdp_answer,
+    };
+    publish_ws_event_to_user(state, target_user_id, &event).await;
+}
+
+async fn handle_call_ice_candidate(
+    state: &AppState,
+    sender_id: Uuid,
+    target_user_id: Uuid,
+    call_id: String,
+    candidate: String,
+    sdp_mid: Option<String>,
+    sdp_mline_index: i32,
+) {
+    let trimmed_call_id = call_id.trim();
+    if target_user_id == sender_id || trimmed_call_id.is_empty() || candidate.trim().is_empty() {
+        return;
+    }
+
+    // Refresh presence for both signaling peers during up to 30s+ international ICE gathering
+    if let Some(session) = load_call_session(state, trimmed_call_id).await {
+        save_call_session(state, trimmed_call_id, &session).await;
+    }
+
+    let target_online = is_user_online(state, target_user_id).await;
+    tracing::debug!(
+        %sender_id,
+        %target_user_id,
+        call_id = %trimmed_call_id,
+        target_online,
+        ice_gathering_timeout_secs = CALL_ICE_GATHERING_TIMEOUT_SECS,
+        "Relaying CallIceCandidate"
+    );
+
+    // Always relay trickle ICE candidates without dropping on presence flicker
+    let event = WsEvent::CallIceCandidate {
+        call_id: trimmed_call_id.to_string(),
+        sender_id,
+        candidate,
+        sdp_mid,
+        sdp_mline_index,
+    };
+    publish_ws_event_to_user(state, target_user_id, &event).await;
+}
+
+async fn handle_call_termination(
+    state: &AppState,
+    sender_id: Uuid,
+    target_user_id: Uuid,
+    call_id: String,
+    duration_sec: u64,
+    kind: CallTerminationKind,
+) {
+    let trimmed_call_id = call_id.trim();
+    if target_user_id == sender_id || trimmed_call_id.is_empty() {
+        return;
+    }
+
+    let target_online = is_user_online(state, target_user_id).await;
+    tracing::info!(
+        %sender_id,
+        %target_user_id,
+        call_id = %trimmed_call_id,
+        ?kind,
+        duration_sec,
+        target_online,
+        "Handling call termination"
+    );
+
+    let relay_event = match kind {
+        CallTerminationKind::Reject => WsEvent::CallReject {
+            call_id: trimmed_call_id.to_string(),
+            sender_id,
+            duration_sec,
+        },
+        CallTerminationKind::End => WsEvent::CallEnd {
+            call_id: trimmed_call_id.to_string(),
+            sender_id,
+            duration_sec,
+        },
+        CallTerminationKind::Busy => WsEvent::CallBusy {
+            call_id: trimmed_call_id.to_string(),
+            sender_id,
+            duration_sec,
+        },
+    };
+    publish_ws_event_to_user(state, target_user_id, &relay_event).await;
+
+    let session = load_call_session(state, trimmed_call_id).await;
+    let (caller_id, callee_id, is_video, was_answered) = match session {
+        Some(s) => (s.caller_id, s.callee_id, s.is_video, s.answered),
+        None => (sender_id, target_user_id, false, duration_sec > 0),
+    };
+
+    persist_and_broadcast_call_log(
+        state,
+        trimmed_call_id,
+        caller_id,
+        callee_id,
+        is_video,
+        duration_sec,
+        kind,
+        was_answered,
+        sender_id,
+    )
+    .await;
+}
+
+fn format_call_duration_vi(duration_sec: u64) -> String {
+    let hours = duration_sec / 3600;
+    let mins = (duration_sec % 3600) / 60;
+    let secs = duration_sec % 60;
+    if hours > 0 {
+        format!("{hours:02}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins:02}:{secs:02}")
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn persist_and_broadcast_call_log(
+    state: &AppState,
+    call_id: &str,
+    caller_id: Uuid,
+    callee_id: Uuid,
+    is_video: bool,
+    duration_sec: u64,
+    kind: CallTerminationKind,
+    was_answered: bool,
+    actor_id: Uuid,
+) {
+    if caller_id == callee_id {
+        return;
+    }
+
+    // Ensure at most one call_log row per call_id even if both peers send call_end simultaneously
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    {
+        let acquired: Option<String> = redis::cmd("SET")
+            .arg(call_log_dedup_key(call_id))
+            .arg("1")
+            .arg("NX")
+            .arg("EX")
+            .arg(CALL_LOG_DEDUP_TTL_SECS)
+            .query_async(&mut conn)
+            .await
+            .ok()
+            .flatten();
+        if acquired.is_none() {
+            return;
+        }
+        let _: Result<i64, _> = redis::cmd("DEL")
+            .arg(call_session_key(call_id))
+            .query_async(&mut conn)
+            .await;
+    }
+
+    let call_prefix = if is_video {
+        "Cuộc gọi video"
+    } else {
+        "Cuộc gọi thoại"
+    };
+    let log_text = match kind {
+        CallTerminationKind::End if duration_sec > 0 => {
+            format!("{call_prefix} • {}", format_call_duration_vi(duration_sec))
+        }
+        CallTerminationKind::End if was_answered => {
+            format!("{call_prefix} • 00:00")
+        }
+        CallTerminationKind::Busy => {
+            if is_video {
+                "Cuộc gọi video nhỡ • Đang bận".to_string()
+            } else {
+                "Cuộc gọi nhỡ • Đang bận".to_string()
+            }
+        }
+        CallTerminationKind::Reject => {
+            if actor_id == callee_id {
+                format!("{call_prefix} bị từ chối")
+            } else if is_video {
+                "Cuộc gọi video nhỡ".to_string()
+            } else {
+                "Cuộc gọi nhỡ".to_string()
+            }
+        }
+        CallTerminationKind::End => {
+            if is_video {
+                "Cuộc gọi video nhỡ".to_string()
+            } else {
+                "Cuộc gọi nhỡ".to_string()
+            }
+        }
+    };
+
+    let message_id = Uuid::now_v7();
+    let nonce = "CALL_LOG".to_string();
+    let inserted = sqlx::query(
+        "INSERT INTO messages (id, sender_id, receiver_id, msg_type, ciphertext, nonce) \
+         VALUES ($1, $2, $3, $4, $5, $6) \
+         RETURNING created_at",
+    )
+    .bind(message_id)
+    .bind(caller_id)
+    .bind(callee_id)
+    .bind(MessageType::CallLog.as_db_str())
+    .bind(&log_text)
+    .bind(&nonce)
+    .fetch_one(&state.db.pg_pool)
+    .await;
+
+    let created_at: DateTime<Utc> = match inserted {
+        Ok(row) => row.try_get("created_at").unwrap_or_else(|_| Utc::now()),
+        Err(err) => {
+            tracing::error!(%caller_id, %callee_id, error = %err, "Failed to persist call_log message");
+            return;
+        }
+    };
+
+    let event = WsEvent::NewMessage {
+        id: message_id,
+        sender_id: caller_id,
+        receiver_id: callee_id,
+        msg_type: MessageType::CallLog,
+        packet: EncryptedPacket {
+            ciphertext: log_text,
+            nonce,
+            sender_public_key: None,
+            algorithm: EncryptionAlgorithm::ChaCha20Poly1305,
+        },
+        created_at,
+        file_url: None,
+        file_name: None,
+        file_size: None,
+        mime_type: None,
+    };
+
+    publish_ws_event_to_user(state, caller_id, &event).await;
+    publish_ws_event_to_user(state, callee_id, &event).await;
+}

@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "shared-types",
+    "backend-rust",
+    "client-tauri/src-tauri",
+    "SoulLinkAndroid/rust-core",
+]
+
+# Speed-optimized & hardened release profile (removes size-first cap while keeping LTO, DCE, and symbol stripping)
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

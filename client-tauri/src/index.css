@@ -1,0 +1,149 @@
+@import "tailwindcss";
+
+/* ==========================================================================
+ * OLED PURE BLACK THEME (DARK MODE)
+ * True #000000 pitch black: Turns off OLED/AMOLED pixels completely (0 nits)
+ * for infinite contrast and zero battery consumption on dark pixels.
+ * ========================================================================== */
+:root,
+html[data-theme="dark"],
+html.dark,
+html.oled-mode {
+  color-scheme: dark;
+  --color-slate-950: #000000;
+  --color-slate-900: #08080a;
+  --color-slate-800: #18181c;
+  --color-slate-700: #27272e;
+  --color-slate-600: #3f3f46;
+  --color-slate-500: #71717a;
+  --color-slate-400: #a1a1aa;
+  --color-slate-300: #d4d4d8;
+  --color-slate-200: #e4e4e7;
+  --color-slate-100: #f4f4f5;
+  --color-black: #000000;
+  --color-white: #ffffff;
+}
+
+html[data-theme="dark"] body,
+html.dark body,
+html.oled-mode body {
+  background-color: #000000;
+  color: #f4f4f5;
+}
+
+/* ==========================================================================
+ * CLEAN MODERN LIGHT THEME (LIGHT MODE)
+ * Soft slate background, pure white cards, crisp high-contrast dark text
+ * ========================================================================== */
+html[data-theme="light"],
+html.light {
+  color-scheme: light;
+  --color-slate-950: #f8fafc;
+  --color-slate-900: #ffffff;
+  --color-slate-800: #e2e8f0;
+  --color-slate-700: #cbd5e1;
+  --color-slate-600: #94a3b8;
+  --color-slate-500: #64748b;
+  --color-slate-400: #64748b;
+  --color-slate-300: #334155;
+  --color-slate-200: #1e293b;
+  --color-slate-100: #0f172a;
+}
+
+html[data-theme="light"] body,
+html.light body {
+  background-color: #f8fafc;
+  color: #0f172a;
+}
+
+/* In light mode: convert default text-white to dark text except on vibrant colored buttons/badges */
+html[data-theme="light"] .text-white {
+  color: #0f172a;
+}
+
+/* Preserve crisp white text on colored accent containers, buttons, and badges in light mode */
+html[data-theme="light"] button[class*="bg-indigo"],
+html[data-theme="light"] button[class*="bg-rose"],
+html[data-theme="light"] button[class*="bg-emerald"],
+html[data-theme="light"] button[class*="bg-blue"],
+html[data-theme="light"] button[class*="bg-violet"],
+html[data-theme="light"] button[class*="bg-amber"],
+html[data-theme="light"] button[class*="bg-red"],
+html[data-theme="light"] div[class*="bg-indigo-600"],
+html[data-theme="light"] div[class*="bg-rose-600"],
+html[data-theme="light"] div[class*="bg-emerald-600"],
+html[data-theme="light"] div[class*="bg-blue-600"],
+html[data-theme="light"] div[class*="bg-violet-600"],
+html[data-theme="light"] div[class*="bg-amber-600"],
+html[data-theme="light"] div[class*="bg-red-600"],
+html[data-theme="light"] [class*="bg-indigo-600"] .text-white,
+html[data-theme="light"] [class*="bg-rose-600"] .text-white,
+html[data-theme="light"] [class*="bg-emerald-600"] .text-white,
+html[data-theme="light"] [class*="bg-blue-600"] .text-white,
+html[data-theme="light"] [class*="bg-violet-600"] .text-white,
+html[data-theme="light"] [class*="bg-amber-600"] .text-white,
+html[data-theme="light"] [class*="bg-red-600"] .text-white,
+html[data-theme="light"] button[class*="bg-indigo"] *,
+html[data-theme="light"] button[class*="bg-rose"] *,
+html[data-theme="light"] button[class*="bg-emerald"] *,
+html[data-theme="light"] button[class*="bg-blue"] *,
+html[data-theme="light"] button[class*="bg-violet"] *,
+html[data-theme="light"] button[class*="bg-red"] * {
+  color: #ffffff !important;
+}
+
+/* Light mode card elevation & shadows */
+html[data-theme="light"] section,
+html[data-theme="light"] aside,
+html[data-theme="light"] .border-slate-800 {
+  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04), 0 1px 2px -1px rgba(0, 0, 0, 0.03);
+}
+
+/* Light mode input backgrounds & borders */
+html[data-theme="light"] input,
+html[data-theme="light"] textarea,
+html[data-theme="light"] select {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+html[data-theme="light"] input::placeholder,
+html[data-theme="light"] textarea::placeholder {
+  color: #94a3b8 !important;
+}
+
+/* Light mode modal overlays */
+html[data-theme="light"] .bg-black\/80,
+html[data-theme="light"] .bg-black\/85 {
+  background-color: rgba(15, 23, 42, 0.5) !important;
+}
+
+/* PIN Lock Screen Shake Animation on Error */
+@keyframes pin-shake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  20%, 60% {
+    transform: translateX(-10px);
+  }
+  40%, 80% {
+    transform: translateX(10px);
+  }
+}
+.animate-pin-shake {
+  animation: pin-shake 0.4s ease-in-out;
+}
+
+/* ==========================================================================
+ * Low-End Device Optimization (< 4GB RAM):
+ * Disables expensive GPU backdrop-blur compositing & CSS animations
+ * so scrolling and typing remain locked at 60 FPS on entry-level Android devices.
+ * ========================================================================== */
+html[data-perf-tier="LOW_END"] *,
+html[data-perf-tier="LOW_END"] *::before,
+html[data-perf-tier="LOW_END"] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  transition-duration: 0ms !important;
+  animation-duration: 0ms !important;
+}

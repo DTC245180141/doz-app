@@ -1,0 +1,3835 @@
+package com.soullink.android.ui
+
+import android.Manifest
+import android.app.Activity
+import android.app.ActivityManager
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import coil3.compose.AsyncImage
+import com.soullink.android.R
+import com.soullink.android.call.CallSignalingClient
+import com.soullink.android.security.BiometricAccountEntry
+import com.soullink.android.security.BiometricKeyManager
+import com.soullink.android.security.DeviceFingerprintProvider
+import com.soullink.android.security.DeviceTelemetryCollector
+import com.soullink.android.service.AuthState
+import com.soullink.android.service.SoulLinkNotificationHelper
+import com.soullink.android.service.SoulLinkRealtimeHub
+import com.soullink.android.service.SoulLinkSyncService
+import com.soullink.android.ui.components.AlbumMemoriesTabContent
+import com.soullink.android.ui.components.AppPinLockOverlay
+import com.soullink.android.ui.components.CouplePairingDialog
+import com.soullink.android.ui.components.CoupleTabContent
+import com.soullink.android.ui.components.DeviceBannedScreen
+import com.soullink.android.ui.components.DoffZuckSplashOverlay
+import com.soullink.android.ui.components.FeedTabContent
+import com.soullink.android.ui.components.ForceUpdateBlockingScreen
+import com.soullink.android.ui.components.FriendsAreaScreen
+import com.soullink.android.ui.legal.TermsContent
+import com.soullink.android.ui.legal.TermsDetailBottomSheet
+import com.soullink.android.ui.components.GracePeriodScreen
+import com.soullink.android.ui.components.GroupDetailScreen
+import com.soullink.android.ui.components.MarketScreen
+import com.soullink.android.ui.components.MediaEditorResult
+import com.soullink.android.ui.components.MessagesScreen
+import com.soullink.android.ui.components.NotificationsTabContent
+import com.soullink.android.ui.components.ProfileTabContent
+import com.soullink.android.ui.components.SavedAccountSlot
+import com.soullink.android.ui.components.SavedAccountSlotsStore
+import com.soullink.android.ui.components.ServerUrlConfigDialog
+import com.soullink.android.ui.components.UserProfileScreen
+import com.soullink.android.ui.diagnostic.AppDiagnosticError
+import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText
+import com.soullink.android.ui.diagnostic.diagnosticError
+import com.soullink.android.ui.diagnostic.isGateExpiredOrRequiredError
+import com.soullink.android.ui.diagnostic.isGateRequiredOnlyError
+import com.soullink.android.ui.diagnostic.isSessionExpiredBanner
+import com.soullink.android.ui.diagnostic.isSessionExpiredError
+import com.soullink.android.ui.diagnostic.isNetworkOrGatewayError
+import com.soullink.android.ui.diagnostic.toAppDiagnosticError
+import com.soullink.android.ui.diagnostic.toDiagnosticError
+import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
+import com.soullink.android.ui.media.ConnectionType
+import com.soullink.android.ui.media.ImageFilterProcessor
+import com.soullink.android.ui.media.LocalSoulLinkImageLoader
+import com.soullink.android.ui.media.ManageImageMemoryLifecycle
+import com.soullink.android.ui.media.NetworkStateMonitor
+import com.soullink.android.ui.media.SoulLinkFilterPreset
+import com.soullink.android.ui.media.VideoProcessor
+import com.soullink.android.ui.model.ActiveConversationTarget
+import com.soullink.android.ui.model.ArchivedConversationUiModel
+import com.soullink.android.ui.model.ChatMessageType
+import com.soullink.android.ui.model.ChatPartnerUiModel
+import com.soullink.android.ui.model.GroupSummaryUiModel
+import com.soullink.android.ui.model.MessageUiModel
+import com.soullink.android.ui.model.MoodUiModel
+import com.soullink.android.ui.model.isAllowedNotificationType
+import com.soullink.android.ui.model.isInteractionNotificationType
+import com.soullink.android.ui.model.parseIsoTimestampMillisShared
+import com.soullink.android.ui.model.toUiModel
+import com.soullink.android.ui.model.toUiState
+import com.soullink.android.ui.preferences.SoulLinkPreferences
+import uniffi.soullink_core.PinAutoLockTimeout
+import com.soullink.android.ui.theme.CoupleThemeAccent
+import com.soullink.android.ui.theme.ThemeModePreference
+import com.soullink.android.ui.theme.glass.LiquidFloatingNavBar
+import com.soullink.android.ui.theme.glass.LiquidGlassCard
+import com.soullink.android.ui.theme.glass.LiquidGlassGyroTracker
+import com.soullink.android.ui.theme.glass.LiquidNavTabItem
+import com.soullink.android.widget.pushCoupleWidgetState
+import com.soullink.android.ui.theme.glass.LocalAppInForeground
+import com.soullink.android.ui.theme.glass.LocalLiquidGlassDarkTheme
+import com.soullink.android.ui.theme.glass.ProvideLiquidGlassBackdrop
+import com.soullink.android.ui.theme.glass.liquidGlassBackdropSource
+import com.soullink.android.ui.theme.glass.rememberLiquidGlassBackdropState
+import com.soullink.android.ui.theme.glass.rememberLiquidGlassMotionState
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.soullink_core.CoreStatusDto
+import uniffi.soullink_core.DiagnosticScope
+import uniffi.soullink_core.SoulLinkEngine
+import uniffi.soullink_core.WsConnectionState
+
+private val MainNavTabs: ImmutableList<LiquidNavTabItem> = persistentListOf(
+    LiquidNavTabItem("Trang chủ", Icons.Default.Home),
+    LiquidNavTabItem(
+        label = "Thông báo",
+        icon = Icons.Outlined.Notifications,
+        selectedIcon = Icons.Rounded.Notifications,
+    ),
+    LiquidNavTabItem(
+        label = "Cửa hàng",
+        icon = Icons.Outlined.Storefront,
+        selectedIcon = Icons.Rounded.Storefront,
+    ),
+    LiquidNavTabItem("Bạn bè", Icons.Default.Explore),
+    LiquidNavTabItem("Hồ sơ", Icons.Default.Person),
+)
+
+@Composable
+fun SoulLinkApp(
+    stateViewModel: SoulLinkStateViewModel,
+    engine: SoulLinkEngine,
+    themeMode: ThemeModePreference,
+    onThemeModeChange: (ThemeModePreference) -> Unit,
+    dynamicColorEnabled: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
+    coupleAccent: CoupleThemeAccent,
+    onCoupleAccentChange: (CoupleThemeAccent) -> Unit,
+    incomingProfileLink: String? = null,
+    onConsumeIncomingProfileLink: () -> Unit = {},
+    incomingGroupInviteCode: String? = null,
+    onConsumeIncomingGroupInviteCode: () -> Unit = {},
+    incomingOpenCoupleTab: Boolean = false,
+    onConsumeIncomingOpenCoupleTab: () -> Unit = {},
+    incomingOpenTab: Int? = null,
+    onConsumeIncomingOpenTab: () -> Unit = {},
+    incomingOpenDirectPeerId: String? = null,
+    onConsumeIncomingOpenDirectPeerId: () -> Unit = {},
+    incomingOpenGroupId: String? = null,
+    onConsumeIncomingOpenGroupId: () -> Unit = {},
+) {
+    var status by remember { mutableStateOf<CoreStatusDto?>(null) }
+    var showSplash by remember { mutableStateOf(true) }
+    var sessionExpiredNotice by remember { mutableStateOf<String?>(null) }
+    var gateRequiredNotice by remember { mutableStateOf<String?>(null) }
+    var isLockedGracePeriod by rememberSaveable { mutableStateOf(false) }
+    var graceExpiresAtIso by rememberSaveable { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val imageLoader = LocalSoulLinkImageLoader.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val appScope = rememberCoroutineScope()
+    val forceUpdateState by SoulLinkRealtimeHub.forceUpdateState.collectAsState()
+    val deviceBannedReason by SoulLinkRealtimeHub.deviceBannedReason.collectAsState()
+
+    LaunchedEffect(Unit) {
+        delay(1500L)
+        showSplash = false
+    }
+
+    LaunchedEffect(engine) {
+        status = withContext(Dispatchers.IO) {
+            val preferredUrl = SoulLinkPreferences.getCustomServerUrl(context)
+            val current = engine.getCoreStatus()
+            if (current.apiBaseUrl != preferredUrl) {
+                runCatching { engine.setApiBaseUrl(preferredUrl) }
+                engine.getCoreStatus()
+            } else {
+                current
+            }
+        }
+    }
+
+    LaunchedEffect(engine, context) {
+        SoulLinkRealtimeHub.authStateEvents.collect { authState ->
+            when (authState) {
+                is AuthState.Authenticated -> {
+                    sessionExpiredNotice = null
+                    status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
+                }
+                is AuthState.Unauthenticated -> {
+                    withContext(Dispatchers.IO) {
+                        runCatching { engine.logout() }
+                    }
+                    SoulLinkSyncService.stop(context)
+                    SoulLinkRealtimeHub.stopOnLogout(context)
+                    stateViewModel.resetOnLogout()
+                    sessionExpiredNotice = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
+                    status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
+                }
+                is AuthState.GateRequired -> {
+                    withContext(Dispatchers.IO) {
+                        runCatching { engine.clearGateSession() }
+                    }
+                    SoulLinkSyncService.stop(context)
+                    SoulLinkRealtimeHub.stopOnLogout(context)
+                    sessionExpiredNotice = null
+                    gateRequiredNotice = authState.reason?.takeIf { it.isNotBlank() }
+                        ?: "Phiên Developer Gate cũ không khớp thiết bị hiện tại. Vui lòng nhập lại Developer Access Key."
+                    status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
+                }
+            }
+        }
+    }
+
+    fun refreshCoreStatusAsync() {
+        appScope.launch {
+            status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
+        }
+    }
+
+    // Theo dõi trạng thái Foreground/Background (ON_START / ON_STOP) cho toàn cây Compose:
+    // Tạm dừng shader kính lỏng, cảm biến nghiêng và bộ phát ExoPlayer khi thoát ra màn hình chính.
+    var isAppInForeground by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    isAppInForeground = true
+                    LiquidGlassGyroTracker.setAppInForeground(true, context)
+                    SoulLinkRealtimeHub.checkAppVersionPolicy(context)
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    isAppInForeground = false
+                    LiquidGlassGyroTracker.setAppInForeground(false, context)
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Thu thập thông số phần cứng & đồng bộ độ lệch thời gian server chạy ngầm mỗi khi mở app / đổi Server URL
+    val currentStatus = status
+    LaunchedEffect(engine, currentStatus?.apiBaseUrl) {
+        if (currentStatus == null) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            runCatching { engine.syncServerClock() }
+            runCatching { engine.checkDeviceBanStatus() }
+        }
+        DeviceTelemetryCollector.collectAndSendInBackground(
+            context = context,
+            engine = engine,
+        )
+        SoulLinkRealtimeHub.checkAppVersionPolicy(context)
+    }
+
+    ManageImageMemoryLifecycle(
+        routeKey = currentStatus?.stage ?: "LOADING",
+        imageLoader = imageLoader,
+    )
+
+    CompositionLocalProvider(LocalAppInForeground provides isAppInForeground) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            when (currentStatus?.stage) {
+                null -> Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background),
+                )
+                "GATE" -> DeveloperGateScreen(
+                    engine = engine,
+                    status = currentStatus,
+                    gateNotice = gateRequiredNotice,
+                    onUnlocked = {
+                        gateRequiredNotice = null
+                        refreshCoreStatusAsync()
+                    },
+                )
+                "AUTH" -> AuthScreen(
+                    engine = engine,
+                    status = currentStatus,
+                    sessionExpiredNotice = sessionExpiredNotice,
+                    onServerUrlUpdated = { refreshCoreStatusAsync() },
+                    onRequireGate = { notice ->
+                        appScope.launch {
+                            withContext(Dispatchers.IO) {
+                                runCatching { engine.clearGateSession() }
+                            }
+                            sessionExpiredNotice = null
+                            gateRequiredNotice = notice
+                            status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
+                        }
+                    },
+                    onAuthenticated = { graceActive, graceExpires ->
+                        sessionExpiredNotice = null
+                        gateRequiredNotice = null
+                        isLockedGracePeriod = graceActive
+                        graceExpiresAtIso = graceExpires
+                        SoulLinkRealtimeHub.notifyAuthenticated()
+                        refreshCoreStatusAsync()
+                    },
+                )
+                else -> if (isLockedGracePeriod) {
+                    GracePeriodScreen(
+                        engine = engine,
+                        userId = stateViewModel.profile.id,
+                        graceExpiresAtIso = graceExpiresAtIso,
+                        onReactivated = {
+                            isLockedGracePeriod = false
+                            graceExpiresAtIso = null
+                            refreshCoreStatusAsync()
+                        },
+                        onLogout = {
+                            appScope.launch {
+                                withContext(Dispatchers.IO) { runCatching { engine.logout() } }
+                                isLockedGracePeriod = false
+                                graceExpiresAtIso = null
+                                SoulLinkSyncService.stop(context)
+                                SoulLinkRealtimeHub.stopOnLogout(context)
+                                stateViewModel.resetOnLogout()
+                                status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
+                            }
+                        },
+                    )
+                } else MainHomeScreen(
+                    stateViewModel = stateViewModel,
+                    engine = engine,
+                    status = currentStatus,
+                    themeMode = themeMode,
+                    onThemeModeChange = onThemeModeChange,
+                    dynamicColorEnabled = dynamicColorEnabled,
+                    onDynamicColorChange = onDynamicColorChange,
+                    coupleAccent = coupleAccent,
+                    onCoupleAccentChange = onCoupleAccentChange,
+                    incomingProfileLink = incomingProfileLink,
+                    onConsumeIncomingProfileLink = onConsumeIncomingProfileLink,
+                    incomingGroupInviteCode = incomingGroupInviteCode,
+                    onConsumeIncomingGroupInviteCode = onConsumeIncomingGroupInviteCode,
+                    incomingOpenCoupleTab = incomingOpenCoupleTab,
+                    onConsumeIncomingOpenCoupleTab = onConsumeIncomingOpenCoupleTab,
+                    incomingOpenTab = incomingOpenTab,
+                    onConsumeIncomingOpenTab = onConsumeIncomingOpenTab,
+                    incomingOpenDirectPeerId = incomingOpenDirectPeerId,
+                    onConsumeIncomingOpenDirectPeerId = onConsumeIncomingOpenDirectPeerId,
+                    incomingOpenGroupId = incomingOpenGroupId,
+                    onConsumeIncomingOpenGroupId = onConsumeIncomingOpenGroupId,
+                    onRefreshStatus = { refreshCoreStatusAsync() },
+                    onLoggedOut = {
+                        appScope.launch {
+                            sessionExpiredNotice = null
+                            SoulLinkSyncService.stop(context)
+                            SoulLinkRealtimeHub.stopOnLogout(context)
+                            stateViewModel.resetOnLogout()
+                            status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
+                        }
+                    },
+                )
+            }
+            forceUpdateState?.let { activeForceUpdate ->
+                ForceUpdateBlockingScreen(state = activeForceUpdate)
+            }
+            deviceBannedReason?.let { activeBanReason ->
+                DeviceBannedScreen(reason = activeBanReason)
+            }
+            AnimatedVisibility(
+                visible = showSplash,
+                enter = EnterTransition.None,
+                exit = fadeOut(animationSpec = tween(durationMillis = 400)),
+            ) {
+                DoffZuckSplashOverlay()
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeveloperGateScreen(
+    engine: SoulLinkEngine,
+    status: CoreStatusDto,
+    gateNotice: String? = null,
+    onUnlocked: () -> Unit,
+) {
+    val context = LocalContext.current
+    val haptics = LocalSoulLinkHaptics.current
+    val scope = rememberCoroutineScope()
+    var apiUrl by rememberSaveable(status.apiBaseUrl) {
+        mutableStateOf(SoulLinkPreferences.normalizeServerUrlOrDefault(status.apiBaseUrl))
+    }
+    var accessKey by rememberSaveable { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+    var diagnosticError by remember { mutableStateOf<AppDiagnosticError?>(null) }
+
+    // Đưa app xuống nền thay vì finish() khi bấm Back ở màn hình gốc
+    BackHandler {
+        context.findActivity()?.moveTaskToBack(true)
+    }
+
+    Scaffold(contentWindowInsets = WindowInsets.safeDrawing) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Shield,
+                contentDescription = "Zero-Trust Gate",
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "DoffZuck Developer Gate",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "Rust Core v${status.coreVersion} · UniFFI · 120Hz Edge-to-Edge",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!gateNotice.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = gateNotice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+
+            LiquidGlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "Device ID: ${status.deviceId}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "X25519 Key: ${status.publicKeyX25519.take(24)}...",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            OutlinedTextField(
+                value = apiUrl,
+                onValueChange = { apiUrl = it.replace("\r", "").replace("\n", "") },
+                label = { Text("Backend URL (Axum / Cloudflare Tunnel)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = accessKey,
+                onValueChange = { accessKey = it.replace("\r", "").replace("\n", "").trim() },
+                label = { Text("Developer Access Key") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            if (diagnosticError != null && !diagnosticError!!.isSessionExpiredBanner()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                InlineErrorDiagnosticText(
+                    error = diagnosticError,
+                    modifier = Modifier.fillMaxWidth(),
+                    forceVisible = true,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Button(
+                onClick = {
+                    scope.launch {
+                        loading = true
+                        diagnosticError = null
+                        val cleanUrl = apiUrl.trim().trimEnd('/')
+                        try {
+                            withContext(Dispatchers.IO) {
+                                engine.setApiBaseUrl(cleanUrl)
+                                SoulLinkPreferences.setCustomServerUrl(context, cleanUrl)
+                                runCatching { engine.syncServerClock() }
+                                val totalRamMb = readTotalRamMb(context)
+                                engine.verifyAccessKey(
+                                    accessKey = accessKey.trim(),
+                                    deviceModel = Build.MODEL,
+                                    manufacturer = Build.MANUFACTURER,
+                                    androidSdk = Build.VERSION.SDK_INT,
+                                    totalRamMb = totalRamMb,
+                                )
+                            }
+                            haptics.onPinUnlockSuccess()
+                            onUnlocked()
+                        } catch (e: Exception) {
+                            haptics.onPinUnlockError()
+                            diagnosticError = e.toDiagnosticError(
+                                featureName = "Developer_Gate",
+                                endpointOrSource = "$cleanUrl/api/v1/gate/verify-access-key",
+                            )
+                        } finally {
+                            loading = false
+                        }
+                    }
+                },
+                enabled = !loading && accessKey.isNotBlank(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(strokeWidth = 2.dp)
+                } else {
+                    Text("Mở khóa Zero-Trust Gate")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuthScreen(
+    engine: SoulLinkEngine,
+    status: CoreStatusDto,
+    sessionExpiredNotice: String? = null,
+    onServerUrlUpdated: () -> Unit,
+    onRequireGate: (String) -> Unit,
+    onAuthenticated: (Boolean, String?) -> Unit,
+) {
+    val context = LocalContext.current
+    val haptics = LocalSoulLinkHaptics.current
+    val scope = rememberCoroutineScope()
+    var isRegister by rememberSaveable { mutableStateOf(false) }
+    var username by rememberSaveable { mutableStateOf("") }
+    var displayName by rememberSaveable { mutableStateOf("") }
+    val passwordState = rememberTextFieldState()
+    var loading by remember { mutableStateOf(false) }
+    var diagnosticError by remember { mutableStateOf<AppDiagnosticError?>(null) }
+    var showServerUrlDialog by rememberSaveable { mutableStateOf(false) }
+    var showForgotPasswordDialog by rememberSaveable { mutableStateOf(false) }
+    var biometricNotice by remember { mutableStateOf<String?>(null) }
+    var quickLoginNotice by remember { mutableStateOf<String?>(null) }
+    var savedBiometricAccounts by remember {
+        mutableStateOf(BiometricKeyManager.getSavedAccounts(context))
+    }
+    var savedQuickAccounts by remember {
+        mutableStateOf(
+            SavedAccountSlotsStore.loadSlots(context).filter {
+                it.handle.isNotBlank() || it.userId.isNotBlank()
+            }
+        )
+    }
+    var termsCheckLoaded by remember { mutableStateOf(false) }
+    var hasAcceptedTermsBefore by remember { mutableStateOf(false) }
+    var termsAcceptedChecked by rememberSaveable { mutableStateOf(false) }
+    var showTermsSheet by rememberSaveable { mutableStateOf(false) }
+    var tempLockedGeoInfo by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    LaunchedEffect(Unit) {
+        val accepted = SoulLinkPreferences.hasAcceptedCurrentTerms(
+            context = context,
+            currentVersion = TermsContent.CURRENT_TERMS_VERSION,
+        )
+        hasAcceptedTermsBefore = accepted
+        if (accepted) {
+            termsAcceptedChecked = true
+        }
+        termsCheckLoaded = true
+    }
+
+    fun triggerQuickTokenLogin(account: SavedAccountSlot) {
+        if (loading) return
+        val normalizedHandle = account.handle.lowercase().filter { c -> c in 'a'..'z' || c in '0'..'9' }
+        if (account.refreshToken.isBlank()) {
+            username = normalizedHandle
+            quickLoginNotice = "Phiên đăng nhập của @${account.handle} đã hết hạn. Vui lòng nhập lại mật khẩu."
+            haptics.onPinUnlockError()
+            return
+        }
+        scope.launch {
+            loading = true
+            diagnosticError = null
+            quickLoginNotice = null
+            try {
+                val sessionDto = withContext(Dispatchers.IO) {
+                    engine.loginWithSavedRefreshToken(account.refreshToken)
+                }
+                val rotatedRefresh = withContext(Dispatchers.IO) {
+                    runCatching { engine.getCurrentRefreshToken().orEmpty() }.getOrDefault("")
+                }
+                savedQuickAccounts = SavedAccountSlotsStore.saveCurrentAccount(
+                    context = context,
+                    slot = account.copy(
+                        userId = sessionDto.userId,
+                        handle = sessionDto.username,
+                        displayName = sessionDto.displayName.ifBlank { account.displayName },
+                        token = sessionDto.accessToken,
+                        refreshToken = rotatedRefresh.ifBlank { account.refreshToken },
+                    ),
+                )
+                DeviceTelemetryCollector.collectAndSendInBackground(
+                    context = context,
+                    engine = engine,
+                )
+                haptics.onPinUnlockSuccess()
+                onAuthenticated(sessionDto.isLockedGracePeriod, sessionDto.graceExpiresAt)
+            } catch (e: Exception) {
+                if (e.isGateExpiredOrRequiredError()) {
+                    onRequireGate(
+                        "Phiên Developer Gate đã hết hạn. Vui lòng nhập lại Developer Access Key.",
+                    )
+                    return@launch
+                }
+                haptics.onPinUnlockError()
+                val rawErr = e.message.orEmpty()
+                val isTokenExpiredOrRevoked = e.isSessionExpiredError() ||
+                    rawErr.contains("ERR_SESSION_EXPIRED", ignoreCase = true) ||
+                    rawErr.contains("ERR_TOKEN_EXPIRED", ignoreCase = true) ||
+                    rawErr.contains("ERR_UNAUTHORIZED", ignoreCase = true) ||
+                    rawErr.contains("HTTP_401", ignoreCase = true) ||
+                    rawErr.contains("HTTP_403", ignoreCase = true) ||
+                    rawErr.contains("expired", ignoreCase = true) ||
+                    rawErr.contains("revoked", ignoreCase = true)
+                if (isTokenExpiredOrRevoked) {
+                    username = normalizedHandle
+                    savedQuickAccounts = SavedAccountSlotsStore.saveCurrentAccount(
+                        context = context,
+                        slot = account.copy(token = "", refreshToken = ""),
+                    )
+                    quickLoginNotice = "Phiên đăng nhập của @${account.handle} đã hết hạn hoặc bị thu hồi. Vui lòng nhập lại mật khẩu."
+                } else {
+                    val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                    diagnosticError = e.toDiagnosticError(
+                        featureName = "Quick_Token_Login",
+                        endpointOrSource = "$baseUrl/api/v1/auth/refresh",
+                    )
+                }
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    fun triggerBiometricLogin(account: BiometricAccountEntry) {
+        if (loading) return
+        scope.launch {
+            loading = true
+            diagnosticError = null
+            biometricNotice = null
+            try {
+                val challenge = withContext(Dispatchers.IO) {
+                    engine.requestBiometricChallenge()
+                }
+                BiometricKeyManager.authenticateAndSign(
+                    context = context,
+                    username = account.username,
+                    challengeB64 = challenge.challenge,
+                    title = "Đăng nhập nhanh DoffZuck",
+                    subtitle = "Xác thực sinh trắc học cho @${account.username}",
+                    onSuccess = { signatureB64 ->
+                        scope.launch {
+                            try {
+                                val sessionDto = withContext(Dispatchers.IO) {
+                                    engine.biometricLogin(
+                                        username = account.username,
+                                        challengeId = challenge.challengeId,
+                                        signatureB64 = signatureB64,
+                                    )
+                                }
+                                DeviceTelemetryCollector.collectAndSendInBackground(
+                                    context = context,
+                                    engine = engine,
+                                )
+                                haptics.onPinUnlockSuccess()
+                                onAuthenticated(sessionDto.isLockedGracePeriod, sessionDto.graceExpiresAt)
+                            } catch (e: Exception) {
+                                if (e.isGateExpiredOrRequiredError()) {
+                                    onRequireGate(
+                                        "Phiên Developer Gate đã hết hạn. Vui lòng nhập lại Developer Access Key.",
+                                    )
+                                    return@launch
+                                }
+                                haptics.onPinUnlockError()
+                                val rawErr = e.message.orEmpty()
+                                if (rawErr.contains("TEMP_LOCKED_GEO", ignoreCase = true) ||
+                                    rawErr.contains("HTTP_423", ignoreCase = true)
+                                ) {
+                                    val unlockAt = DeviceFingerprintProvider.extractUnlockAtFromError(rawErr)
+                                    val remaining = unlockAt?.let {
+                                        "Còn ${DeviceFingerprintProvider.formatRemainingDuration(it)} (mở khóa lúc ${DeviceFingerprintProvider.formatLocalUnlockTime(it)})"
+                                    } ?: "Tài khoản sẽ tự động mở khóa sau 24 giờ."
+                                    tempLockedGeoInfo =
+                                        "Phát hiện đăng nhập bất thường từ thiết bị lạ ở quốc gia khác. Để bảo vệ tài khoản, hệ thống tạm khóa đăng nhập trong 24 giờ." to remaining
+                                    return@launch
+                                }
+                                val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                                diagnosticError = e.toDiagnosticError(
+                                    featureName = "Biometric_Login",
+                                    endpointOrSource = "$baseUrl/api/v1/auth/biometric/login",
+                                )
+                            } finally {
+                                loading = false
+                            }
+                        }
+                    },
+                    onCancelled = {
+                        loading = false
+                    },
+                    onError = { errMsg ->
+                        loading = false
+                        savedBiometricAccounts = BiometricKeyManager.getSavedAccounts(context)
+                        biometricNotice = errMsg
+                        haptics.onPinUnlockError()
+                    },
+                )
+            } catch (e: Exception) {
+                loading = false
+                haptics.onPinUnlockError()
+                val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                diagnosticError = e.toDiagnosticError(
+                    featureName = "Biometric_Challenge",
+                    endpointOrSource = "$baseUrl/api/v1/auth/biometric/challenge",
+                )
+            }
+        }
+    }
+
+    // Đưa app xuống nền thay vì finish() khi bấm Back ở màn hình Auth
+    BackHandler {
+        context.findActivity()?.moveTaskToBack(true)
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Image(
+            painter = painterResource(id = R.drawable.bg_doffzuck),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f)),
+        )
+        Scaffold(
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets.safeDrawing,
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(24.dp),
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "E2EE Auth",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = if (isRegister) "Tạo tài khoản DoffZuck" else "Đăng nhập DoffZuck",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+            Text(
+                text = "Khóa E2EE X25519 đã sẵn sàng trên thiết bị",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!sessionExpiredNotice.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = sessionExpiredNotice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+
+            if (!isRegister && savedQuickAccounts.isNotEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Tài khoản đã lưu trên thiết bị",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        savedQuickAccounts.forEach { account ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !loading) {
+                                        haptics.onSegmentTick()
+                                        triggerQuickTokenLogin(account)
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                    ) {
+                                        if (!account.avatarUrl.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = account.avatarUrl,
+                                                contentDescription = account.displayName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        } else {
+                                            Text(
+                                                text = account.displayName.take(1).uppercase(),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = account.displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "@${account.handle}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            haptics.onSegmentTick()
+                                            savedQuickAccounts = SavedAccountSlotsStore.removeSlot(
+                                                context = context,
+                                                userId = account.userId,
+                                                handle = account.handle,
+                                            )
+                                        },
+                                        enabled = !loading,
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Gỡ tài khoản khỏi thiết bị",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (!quickLoginNotice.isNullOrBlank()) {
+                            Text(
+                                text = quickLoginNotice!!,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Hoặc đăng nhập bằng tài khoản khác",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            } else if (!isRegister && !quickLoginNotice.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = quickLoginNotice!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            if (!isRegister && savedBiometricAccounts.isNotEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Fingerprint,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = "Đăng nhập nhanh trên thiết bị này",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        savedBiometricAccounts.forEach { account ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !loading) {
+                                        haptics.onSegmentTick()
+                                        triggerBiometricLogin(account)
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                    ) {
+                                        if (!account.avatarUrl.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = account.avatarUrl,
+                                                contentDescription = account.displayName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        } else {
+                                            Text(
+                                                text = account.displayName.take(1).uppercase(),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = account.displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "@${account.username}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Default.Fingerprint,
+                                        contentDescription = "Đăng nhập 1 chạm",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                        if (!biometricNotice.isNullOrBlank()) {
+                            Text(
+                                text = biometricNotice!!,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
+            OutlinedTextField(
+                value = username,
+                onValueChange = { input ->
+                    username = input.lowercase().filter { c -> c in 'a'..'z' || c in '0'..'9' }
+                },
+                label = { Text("Tên đăng nhập") },
+                supportingText = { Text("Chỉ gồm chữ thường và số, dùng riêng để đăng nhập") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (isRegister) {
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = displayName,
+                    onValueChange = { displayName = it },
+                    label = { Text("Tên hiển thị") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedSecureTextField(
+                state = passwordState,
+                label = { Text("Mật khẩu") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (isRegister || passwordState.text.isNotEmpty()) {
+                val pwd = passwordState.text.toString()
+                val hasMinLen = pwd.length >= 8
+                val hasUpper = pwd.any { it.isUpperCase() }
+                val hasLower = pwd.any { it.isLowerCase() }
+                val hasDigit = pwd.any { it.isDigit() }
+                val hasSpecial = pwd.any { !it.isLetterOrDigit() }
+                val score = listOf(hasMinLen, hasUpper, hasLower, hasDigit, hasSpecial).count { it }
+                val strengthProgress = (score / 5f).coerceIn(0f, 1f)
+                val (strengthLabel, strengthColor) = when {
+                    pwd.isEmpty() -> "Tối thiểu 8 ký tự (chữ hoa, thường, số, ký tự đặc biệt)" to MaterialTheme.colorScheme.onSurfaceVariant
+                    !hasMinLen || score <= 2 -> "Yếu (cần tối thiểu 8 ký tự)" to MaterialTheme.colorScheme.error
+                    score == 3 -> "Trung bình" to MaterialTheme.colorScheme.tertiary
+                    score == 4 -> "Khá" to MaterialTheme.colorScheme.primary
+                    else -> "Mạnh" to Color(0xFF2E7D32)
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { if (pwd.isEmpty()) 0f else strengthProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = strengthColor,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (pwd.isEmpty()) strengthLabel else "Độ mạnh mật khẩu: $strengthLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = strengthColor,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (diagnosticError != null && !diagnosticError!!.isSessionExpiredBanner()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                InlineErrorDiagnosticText(
+                    error = diagnosticError,
+                    modifier = Modifier.fillMaxWidth(),
+                    forceVisible = true,
+                )
+            }
+
+            if (termsCheckLoaded && !hasAcceptedTermsBefore) {
+                Spacer(modifier = Modifier.height(14.dp))
+                val termsAnnotatedText = buildAnnotatedString {
+                    append("Tôi đồng ý với ")
+                    withLink(
+                        LinkAnnotation.Clickable(
+                            tag = "terms_of_service",
+                            styles = TextLinkStyles(
+                                style = SpanStyle(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textDecoration = TextDecoration.Underline,
+                                ),
+                            ),
+                        ) {
+                            haptics.onSegmentTick()
+                            showTermsSheet = true
+                        },
+                    ) {
+                        append("Điều khoản sử dụng & Chính sách bảo mật")
+                    }
+                    append(" của DoffZuck.")
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Checkbox(
+                        checked = termsAcceptedChecked,
+                        onCheckedChange = { checked ->
+                            haptics.onSegmentTick()
+                            termsAcceptedChecked = checked
+                        },
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(top = 6.dp),
+                    ) {
+                        Text(
+                            text = termsAnnotatedText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        TextButton(
+                            onClick = {
+                                haptics.onSegmentTick()
+                                showTermsSheet = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "Xem chi tiết",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+            Button(
+                onClick = {
+                    scope.launch {
+                        loading = true
+                        diagnosticError = null
+                        val rawPassword = passwordState.text.toString()
+                        suspend fun executeAuthCall(): uniffi.soullink_core.AuthSessionDto =
+                            withContext(Dispatchers.IO) {
+                                if (isRegister) {
+                                    engine.register(
+                                        username = username,
+                                        displayName = displayName,
+                                        password = rawPassword,
+                                        acceptedTermsVersion = TermsContent.CURRENT_TERMS_VERSION,
+                                    )
+                                } else {
+                                    engine.login(
+                                        username = username,
+                                        password = rawPassword,
+                                        acceptedTermsVersion = TermsContent.CURRENT_TERMS_VERSION,
+                                    )
+                                }
+                            }
+                        try {
+                            val sessionDto = try {
+                                executeAuthCall()
+                            } catch (firstErr: Exception) {
+                                if (!firstErr.isGateExpiredOrRequiredError()) {
+                                    throw firstErr
+                                }
+                                if (firstErr.isGateRequiredOnlyError()) {
+                                    onRequireGate(
+                                        "Phiên Developer Gate đã hết hạn. Vui lòng nhập lại Developer Access Key.",
+                                    )
+                                    return@launch
+                                }
+                                // Thử làm mới gate_token ngầm bằng thông số thiết bị thật rồi tự động retry đăng nhập/đăng ký
+                                val refreshed = runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        engine.refreshGateSession(
+                                            deviceModel = Build.MODEL,
+                                            manufacturer = Build.MANUFACTURER,
+                                            androidSdk = Build.VERSION.SDK_INT,
+                                            totalRamMb = readTotalRamMb(context),
+                                        )
+                                    }
+                                }
+                                val refreshFailure = refreshed.exceptionOrNull()
+                                if (refreshFailure != null) {
+                                    if (refreshFailure.isGateExpiredOrRequiredError()) {
+                                        onRequireGate(
+                                            "Phiên Developer Gate đã hết hạn. Vui lòng nhập lại Developer Access Key.",
+                                        )
+                                        return@launch
+                                    }
+                                    throw refreshFailure
+                                }
+                                executeAuthCall()
+                            }
+                            if (!hasAcceptedTermsBefore) {
+                                SoulLinkPreferences.setAcceptedTermsVersion(
+                                    context = context,
+                                    version = TermsContent.CURRENT_TERMS_VERSION,
+                                )
+                                hasAcceptedTermsBefore = true
+                            }
+                            val existingSaved = savedQuickAccounts.firstOrNull { item ->
+                                item.userId.equals(sessionDto.userId, ignoreCase = true) ||
+                                    item.handle.equals(sessionDto.username, ignoreCase = true)
+                            }
+                            if (existingSaved != null) {
+                                val freshRefresh = withContext(Dispatchers.IO) {
+                                    runCatching { engine.getCurrentRefreshToken().orEmpty() }.getOrDefault("")
+                                }
+                                SavedAccountSlotsStore.saveCurrentAccount(
+                                    context = context,
+                                    slot = existingSaved.copy(
+                                        userId = sessionDto.userId,
+                                        handle = sessionDto.username,
+                                        displayName = sessionDto.displayName.ifBlank { existingSaved.displayName },
+                                        token = sessionDto.accessToken,
+                                        refreshToken = freshRefresh.ifBlank { existingSaved.refreshToken },
+                                    ),
+                                )
+                            }
+                            // Gửi ngầm gói telemetry kèm user_id lên backend ngay sau khi đăng nhập/đăng ký thành công
+                            DeviceTelemetryCollector.collectAndSendInBackground(
+                                context = context,
+                                engine = engine,
+                            )
+                            haptics.onPinUnlockSuccess()
+                            onAuthenticated(sessionDto.isLockedGracePeriod, sessionDto.graceExpiresAt)
+                        } catch (e: Exception) {
+                            if (e.isGateExpiredOrRequiredError()) {
+                                onRequireGate(
+                                    "Phiên Developer Gate đã hết hạn. Vui lòng nhập lại Developer Access Key.",
+                                )
+                                return@launch
+                            }
+                            haptics.onPinUnlockError()
+                            val rawErr = e.message.orEmpty()
+                            if (rawErr.contains("TEMP_LOCKED_GEO", ignoreCase = true) ||
+                                rawErr.contains("HTTP_423", ignoreCase = true)
+                            ) {
+                                val unlockAt = DeviceFingerprintProvider.extractUnlockAtFromError(rawErr)
+                                val remaining = unlockAt?.let {
+                                    "Còn ${DeviceFingerprintProvider.formatRemainingDuration(it)} (mở khóa lúc ${DeviceFingerprintProvider.formatLocalUnlockTime(it)})"
+                                } ?: "Tài khoản sẽ tự động mở khóa sau 24 giờ."
+                                tempLockedGeoInfo =
+                                    "Phát hiện đăng nhập bất thường từ thiết bị lạ ở quốc gia khác. Để bảo vệ tài khoản, hệ thống tạm khóa đăng nhập trong 24 giờ." to remaining
+                                return@launch
+                            }
+                            val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                            diagnosticError = e.toDiagnosticError(
+                                featureName = if (isRegister) "Auth_Register" else "Auth_Login",
+                                endpointOrSource = if (isRegister) {
+                                    "$baseUrl/api/v1/auth/register"
+                                } else {
+                                    "$baseUrl/api/v1/auth/login"
+                                },
+                            )
+                        } finally {
+                            loading = false
+                        }
+                    }
+                },
+                enabled = !loading &&
+                    username.isNotBlank() &&
+                    passwordState.text.isNotBlank() &&
+                    termsCheckLoaded &&
+                    (hasAcceptedTermsBefore || termsAcceptedChecked),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(strokeWidth = 2.dp)
+                } else {
+                    Text(if (isRegister) "Đăng ký E2EE" else "Đăng nhập")
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = {
+                    haptics.onSegmentTick()
+                    isRegister = !isRegister
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    if (isRegister) "Đã có tài khoản? Đăng nhập"
+                    else "Chưa có tài khoản? Đăng ký ngay"
+                )
+            }
+            if (!isRegister) {
+                TextButton(
+                    onClick = {
+                        haptics.onSegmentTick()
+                        showForgotPasswordDialog = true
+                    },
+                ) {
+                    Text("Quên mật khẩu?")
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "API: ${status.apiBaseUrl}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(
+                onClick = {
+                    haptics.onSegmentTick()
+                    showServerUrlDialog = true
+                },
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Cloud,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Cấu hình Server URL (Tunnel mới)")
+            }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showServerUrlDialog) {
+        ServerUrlConfigDialog(
+            engine = engine,
+            currentUrl = SoulLinkPreferences.normalizeServerUrlOrDefault(status.apiBaseUrl),
+            onDismiss = { showServerUrlDialog = false },
+            onUrlSaved = {
+                showServerUrlDialog = false
+                diagnosticError = null
+                onServerUrlUpdated()
+            },
+        )
+    }
+
+    if (showTermsSheet) {
+        TermsDetailBottomSheet(
+            onDismiss = { showTermsSheet = false },
+            onAccept = {
+                haptics.onSegmentTick()
+                termsAcceptedChecked = true
+                showTermsSheet = false
+            },
+        )
+    }
+
+    tempLockedGeoInfo?.let { (reasonText, remainingText) ->
+        AlertDialog(
+            onDismissRequest = { tempLockedGeoInfo = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Shield,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = {
+                Text(
+                    text = "Tài khoản tạm khóa bảo mật (24h)",
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = reasonText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = remainingText,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { tempLockedGeoInfo = null }) {
+                    Text("Đã hiểu")
+                }
+            },
+        )
+    }
+
+    if (showForgotPasswordDialog) {
+        ForgotPasswordDialog(
+            engine = engine,
+            initialUsername = username.trim(),
+            onDismiss = {
+                showForgotPasswordDialog = false
+                savedBiometricAccounts = BiometricKeyManager.getSavedAccounts(context)
+            },
+        )
+    }
+}
+
+@Composable
+private fun ForgotPasswordDialog(
+    engine: SoulLinkEngine,
+    initialUsername: String,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val haptics = LocalSoulLinkHaptics.current
+    val scope = rememberCoroutineScope()
+
+    var targetUsername by rememberSaveable(initialUsername) { mutableStateOf(initialUsername) }
+    val newPasswordState = rememberTextFieldState()
+    val confirmPasswordState = rememberTextFieldState()
+    var emailInput by rememberSaveable { mutableStateOf("") }
+    var isProcessing by remember { mutableStateOf(false) }
+    var feedbackMessage by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
+
+    val hasBiometricKeyForUser = remember(targetUsername) {
+        BiometricKeyManager.isAccountEnabled(context, targetUsername)
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!isProcessing) onDismiss() },
+        title = { Text("Khôi phục mật khẩu") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = targetUsername,
+                    onValueChange = {
+                        targetUsername = it.trim()
+                        feedbackMessage = null
+                    },
+                    label = { Text("Tên đăng nhập (Username)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (hasBiometricKeyForUser) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Tài khoản @$targetUsername đã bật Khóa sinh trắc học trên máy này.",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            OutlinedSecureTextField(
+                                state = newPasswordState,
+                                label = { Text("Mật khẩu mới (8–128 ký tự)") },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedSecureTextField(
+                                state = confirmPasswordState,
+                                label = { Text("Nhập lại mật khẩu mới") },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                enabled = !isProcessing,
+                                onClick = {
+                                    val newPass = newPasswordState.text.toString()
+                                    val confirmPass = confirmPasswordState.text.toString()
+                                    if (newPass.length < 8) {
+                                        isError = true
+                                        feedbackMessage = "Mật khẩu mới phải có ít nhất 8 ký tự."
+                                        haptics.onPinUnlockError()
+                                        return@Button
+                                    }
+                                    if (newPass != confirmPass) {
+                                        isError = true
+                                        feedbackMessage = "Mật khẩu xác nhận không khớp."
+                                        haptics.onPinUnlockError()
+                                        return@Button
+                                    }
+                                    scope.launch {
+                                        isProcessing = true
+                                        feedbackMessage = null
+                                        try {
+                                            val challenge = withContext(Dispatchers.IO) {
+                                                engine.requestBiometricChallenge()
+                                            }
+                                            BiometricKeyManager.authenticateAndSign(
+                                                context = context,
+                                                username = targetUsername,
+                                                challengeB64 = challenge.challenge,
+                                                title = "Đặt lại mật khẩu",
+                                                subtitle = "Xác thực sinh trắc học cho @$targetUsername",
+                                                onSuccess = { signatureB64 ->
+                                                    scope.launch {
+                                                        val res = withContext(Dispatchers.IO) {
+                                                            runCatching {
+                                                                engine.biometricResetPassword(
+                                                                    username = targetUsername,
+                                                                    challengeId = challenge.challengeId,
+                                                                    signatureB64 = signatureB64,
+                                                                    newPassword = newPass,
+                                                                )
+                                                            }
+                                                        }
+                                                        res.onSuccess { msg ->
+                                                            isError = false
+                                                            feedbackMessage = msg
+                                                            haptics.onPinUnlockSuccess()
+                                                        }.onFailure { err ->
+                                                            isError = true
+                                                            feedbackMessage = err.message ?: "Đặt lại mật khẩu thất bại."
+                                                            haptics.onPinUnlockError()
+                                                        }
+                                                        isProcessing = false
+                                                    }
+                                                },
+                                                onCancelled = {
+                                                    isProcessing = false
+                                                },
+                                                onError = { errMsg ->
+                                                    isProcessing = false
+                                                    isError = true
+                                                    feedbackMessage = errMsg
+                                                    haptics.onPinUnlockError()
+                                                },
+                                            )
+                                        } catch (err: Exception) {
+                                            isProcessing = false
+                                            isError = true
+                                            feedbackMessage = err.message ?: "Không thể kết nối máy chủ."
+                                            haptics.onPinUnlockError()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Fingerprint,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Xác thực bằng Vân tay / Khuôn mặt để đặt lại mật khẩu ngay")
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
+
+                Text(
+                    text = "Hoặc nhận mã OTP khôi phục qua Email đã đăng ký:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = emailInput,
+                    onValueChange = { emailInput = it.trim() },
+                    label = { Text("Email") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedButton(
+                    enabled = !isProcessing && emailInput.contains("@"),
+                    onClick = {
+                        scope.launch {
+                            isProcessing = true
+                            feedbackMessage = null
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching { engine.requestForgotPasswordOtp(emailInput) }
+                            }
+                            res.onSuccess { msg ->
+                                isError = false
+                                feedbackMessage = msg
+                                haptics.onPinUnlockSuccess()
+                            }.onFailure { err ->
+                                isError = true
+                                feedbackMessage = err.message ?: "Không thể gửi OTP qua Email."
+                                haptics.onPinUnlockError()
+                            }
+                            isProcessing = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Gửi OTP qua Email")
+                }
+
+                if (!feedbackMessage.isNullOrBlank()) {
+                    Text(
+                        text = feedbackMessage!!,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !isProcessing,
+                onClick = onDismiss,
+            ) {
+                Text("Đóng")
+            }
+        },
+    )
+}
+
+@Composable
+private fun MainHomeScreen(
+    stateViewModel: SoulLinkStateViewModel,
+    engine: SoulLinkEngine,
+    status: CoreStatusDto,
+    themeMode: ThemeModePreference,
+    onThemeModeChange: (ThemeModePreference) -> Unit,
+    dynamicColorEnabled: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
+    coupleAccent: CoupleThemeAccent,
+    onCoupleAccentChange: (CoupleThemeAccent) -> Unit,
+    incomingProfileLink: String? = null,
+    onConsumeIncomingProfileLink: () -> Unit = {},
+    incomingGroupInviteCode: String? = null,
+    onConsumeIncomingGroupInviteCode: () -> Unit = {},
+    incomingOpenCoupleTab: Boolean = false,
+    onConsumeIncomingOpenCoupleTab: () -> Unit = {},
+    incomingOpenTab: Int? = null,
+    onConsumeIncomingOpenTab: () -> Unit = {},
+    incomingOpenDirectPeerId: String? = null,
+    onConsumeIncomingOpenDirectPeerId: () -> Unit = {},
+    incomingOpenGroupId: String? = null,
+    onConsumeIncomingOpenGroupId: () -> Unit = {},
+    onRefreshStatus: () -> Unit,
+    onLoggedOut: () -> Unit,
+) {
+    val haptics = LocalSoulLinkHaptics.current
+    val context = LocalContext.current
+    val imageLoader = LocalSoulLinkImageLoader.current
+    val isAppInForeground = LocalAppInForeground.current
+    val scope = rememberCoroutineScope()
+
+    // Toàn bộ trạng thái điều hướng chính đọc từ ViewModel + SavedStateHandle để giữ nguyên
+    // tab, phòng chat, nhóm đang mở ngay cả khi Activity bị hủy hoặc Process Death.
+    val selectedTab = stateViewModel.selectedTab
+    val activeConversation = stateViewModel.activeConversation
+    val activeCommunityGroup = stateViewModel.activeCommunityGroup
+    val showAlbumOverlay = stateViewModel.showAlbumOverlay
+    val showProfileSettings = stateViewModel.showProfileSettings
+    val showStoryArchive = stateViewModel.showStoryArchive
+    val showSavedAndLiked = stateViewModel.showSavedAndLiked
+    val showCoupleSubScreen = stateViewModel.showCoupleSubScreen
+    val showMessageArchive = stateViewModel.showMessageArchive
+    val showMessagesScreen = stateViewModel.showMessagesScreen
+
+    // Badge chỉ tính thông báo từ Tim (POST_LIKE) và Bình luận (POST_COMMENT),
+    // tuyệt đối không tính hành động Lưu bài viết.
+    val unreadInteractionNotificationsCount = remember(stateViewModel.notifications) {
+        stateViewModel.notifications.count {
+            !it.isRead && isInteractionNotificationType(it.notificationType)
+        }
+    }
+
+    var isAppLocked by rememberSaveable {
+        mutableStateOf(
+            runCatching {
+                val sec = engine.getPinSecurityState()
+                if (sec.migratedFromLegacy) {
+                    engine.shouldLockOnForeground(System.currentTimeMillis())
+                } else {
+                    SoulLinkPreferences.hasLegacyCustomPinQuickCheck(context)
+                }
+            }.getOrDefault(false),
+        )
+    }
+    var isBiometricUnlockEnabled by remember {
+        mutableStateOf(runCatching { engine.getPinSecurityState().biometricEnabled }.getOrDefault(false))
+    }
+    // Bộ đếm phiên khóa để kích hoạt BiometricPrompt đúng 1 lần mỗi lần mở app/quay lại từ nền
+    var biometricPromptEpoch by rememberSaveable {
+        mutableIntStateOf(if (isAppLocked) 1 else 0)
+    }
+    var hasRequestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    var hasCheckedInitialColdLock by rememberSaveable { mutableStateOf(false) }
+    var wasBackgrounded by rememberSaveable { mutableStateOf(false) }
+    var couplePairingDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var isUploadingChatVideo by remember { mutableStateOf(false) }
+    var chatVideoStatus by remember { mutableStateOf<String?>(null) }
+    var isLoadingActiveMessages by remember { mutableStateOf(false) }
+    val wsState by stateViewModel.wsState.collectAsState()
+    val wsConnected = wsState is WsConnectionState.Connected
+    val typingByConversation by stateViewModel.typingByConversation.collectAsState()
+    val coreDiagnosticErrors by stateViewModel.diagnosticErrors.collectAsState()
+    val typingSubtitle = stateViewModel.typingSubtitleFor(activeConversation, typingByConversation)
+
+    val navController = rememberNavController()
+    val currentNavBackStackEntry by navController.currentBackStackEntryAsState()
+    val isOnProfileDetailRoute = currentNavBackStackEntry?.destination?.route?.startsWith("profile/") == true
+
+    fun navigateToUserProfile(targetUserId: String) {
+        val cleanId = targetUserId.trim()
+        if (cleanId.isBlank()) return
+        if (cleanId.equals(stateViewModel.profile.id, ignoreCase = true)) {
+            stateViewModel.updateShowMessagesScreen(false)
+            stateViewModel.updateActiveCommunityGroup(null)
+            stateViewModel.updateShowAlbumOverlay(false)
+            stateViewModel.updateShowProfileSettings(false)
+            stateViewModel.updateShowStoryArchive(false)
+            stateViewModel.updateShowSavedAndLiked(false)
+            stateViewModel.updateShowCoupleSubScreen(false)
+            navController.popBackStack(route = "main", inclusive = false)
+            stateViewModel.selectTab(4)
+        } else {
+            navController.navigate("profile/$cleanId") {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    // Xử lý nút Back ở màn hình chính:
+    // - Nếu đang ở màn hình con "Cài đặt & Bảo mật" trong Hồ sơ, BackHandler của màn hình con đó sẽ xử lý.
+    // - Nếu đang ở tab khác Trang chủ (tab 0): quay về tab trước đó trong lịch sử.
+    // - Nếu đang ở Trang chủ: đưa app xuống nền bằng moveTaskToBack(true) thay vì gọi finish().
+    BackHandler(
+        enabled = !isAppLocked &&
+            !isOnProfileDetailRoute &&
+            activeCommunityGroup == null &&
+            !showMessagesScreen &&
+            !(selectedTab == 2 && stateViewModel.selectedMarketItem != null) &&
+            !(selectedTab == 4 && (showProfileSettings || showStoryArchive || showSavedAndLiked || showCoupleSubScreen)),
+    ) {
+        if (!stateViewModel.popTabBackOrReturnFalseIfHome()) {
+            context.findActivity()?.moveTaskToBack(true)
+        }
+    }
+
+    // Tự động cắt bớt cache RAM bitmap khi chuyển giữa các tab
+    ManageImageMemoryLifecycle(
+        routeKey = selectedTab,
+        imageLoader = imageLoader,
+    )
+
+    // Android 13+ (minSdk 33) POST_NOTIFICATIONS runtime permission check & prompt
+    var hasNotificationPermission by remember {
+        mutableStateOf(hasPostNotificationsPermission(context))
+    }
+    var showNotificationBlockedBanner by remember { mutableStateOf(false) }
+    var isNotificationBannerDismissed by rememberSaveable { mutableStateOf(false) }
+
+    // Kiểm tra tối ưu hóa pin (Doze/App Standby trên Pixel 4 Android 13+)
+    var isIgnoringBatteryOptimizations by remember {
+        mutableStateOf(SoulLinkNotificationHelper.isIgnoringBatteryOptimizations(context))
+    }
+    var isBatteryBannerDismissed by remember {
+        mutableStateOf(SoulLinkPreferences.isBatteryOptPromptDismissed(context))
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasNotificationPermission = granted
+        if (!granted) {
+            showNotificationBlockedBanner = true
+        }
+    }
+
+    val batteryOptLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        isIgnoringBatteryOptimizations = SoulLinkNotificationHelper.isIgnoringBatteryOptimizations(context)
+    }
+
+    LaunchedEffect(Unit) {
+        val (biometricEnabled, shouldLock) = withContext(Dispatchers.IO) {
+            val sec = SoulLinkPreferences.migratePinSecurityToRustIfNeeded(context, engine)
+            val bio = sec.biometricEnabled
+            val lock = if (!hasCheckedInitialColdLock) {
+                runCatching {
+                    engine.shouldLockOnForeground(System.currentTimeMillis())
+                }.getOrDefault(false).also { willLock ->
+                    if (!willLock) {
+                        runCatching { engine.markAppUnlocked() }
+                    }
+                }
+            } else {
+                false
+            }
+            bio to lock
+        }
+        isBiometricUnlockEnabled = biometricEnabled
+        if (!hasCheckedInitialColdLock) {
+            hasCheckedInitialColdLock = true
+            isAppLocked = shouldLock
+            if (shouldLock && biometricPromptEpoch == 0) {
+                biometricPromptEpoch = 1
+            }
+        }
+    }
+
+    // Hoãn xin quyền thông báo khi app đang khóa để không cướp tiêu điểm (window focus) của BiometricPrompt
+    LaunchedEffect(isAppLocked, hasNotificationPermission) {
+        if (!isAppLocked &&
+            !hasRequestedNotificationPermission &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !hasNotificationPermission
+        ) {
+            hasRequestedNotificationPermission = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    val isConfigChange = context.findActivity()?.isChangingConfigurations == true
+                    if (!isConfigChange) {
+                        wasBackgrounded = true
+                        SoulLinkSyncService.start(context)
+                        val sec = runCatching { engine.getPinSecurityState() }.getOrNull()
+                        if (isAppLocked) {
+                            runCatching { engine.markAppLocked() }
+                        } else if (sec?.pinEnabled == true && sec.autoLockEnabled) {
+                            if (sec.timeoutMode == PinAutoLockTimeout.IMMEDIATE) {
+                                isAppLocked = true
+                                runCatching { engine.markAppLocked() }
+                            } else {
+                                runCatching {
+                                    engine.recordUnlockedBackgroundTimestamp(System.currentTimeMillis())
+                                }
+                            }
+                        }
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    val granted = hasPostNotificationsPermission(context)
+                    hasNotificationPermission = granted
+                    if (granted) {
+                        showNotificationBlockedBanner = false
+                    }
+                    isIgnoringBatteryOptimizations =
+                        SoulLinkNotificationHelper.isIgnoringBatteryOptimizations(context)
+                    SoulLinkSyncService.stop(context)
+                    SoulLinkRealtimeHub.ensureStarted(context)
+                    val sec = runCatching { engine.getPinSecurityState() }.getOrNull()
+                    isBiometricUnlockEnabled = sec?.biometricEnabled == true
+                    if (wasBackgrounded) {
+                        wasBackgrounded = false
+                        val shouldLock = runCatching {
+                            engine.shouldLockOnForeground(System.currentTimeMillis())
+                        }.getOrDefault(false)
+                        if (shouldLock) {
+                            isAppLocked = true
+                            biometricPromptEpoch += 1
+                            runCatching { engine.markAppLocked() }
+                        } else if (isAppLocked) {
+                            biometricPromptEpoch += 1
+                        } else {
+                            runCatching { engine.markAppUnlocked() }
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Dữ liệu cache nằm trong SoulLinkStateViewModel (không mất khi xoay màn hình / chuyển tab)
+    val profile = stateViewModel.profile
+    val cachedFriends = stateViewModel.cachedFriends
+    val chatGroups = stateViewModel.chatGroups
+    val archivedConversations = stateViewModel.archivedConversations
+    val directMessagesByPeer by stateViewModel.directMessagesFlow.collectAsState()
+    val groupMessagesById by stateViewModel.groupMessagesFlow.collectAsState()
+    val conversationMeta by stateViewModel.conversationMeta.collectAsState()
+    val messageReactions by stateViewModel.messageReactions.collectAsState()
+    val replyingTo = stateViewModel.replyingTo
+    val coupleState = stateViewModel.coupleState
+    val albumMemories = stateViewModel.albumMemories
+
+    suspend fun refreshChatGroups() {
+        val res = withContext(Dispatchers.IO) {
+            runCatching {
+                val groups = engine.fetchMyGroups()
+                    .map { it.toUiModel() }
+                    .filter { it.isChatGroup }
+                for (g in groups) {
+                    runCatching {
+                        engine.cacheConversationMetadata(
+                            conversationType = "GROUP",
+                            targetId = g.id,
+                            title = g.name,
+                            subtitle = "Nhóm · ${g.membersCount} thành viên",
+                            avatarUrl = g.avatarUrl,
+                            lastMessagePreview = g.lastMessagePreview,
+                        )
+                    }
+                }
+                groups.toImmutableList()
+            }
+        }
+        res.onSuccess {
+            stateViewModel.chatGroups = it
+            if (stateViewModel.chatDiagnosticError?.featureName == "Chat_Groups") {
+                stateViewModel.chatDiagnosticError = null
+            }
+        }.onFailure { err ->
+            val baseUrl = withContext(Dispatchers.IO) {
+                runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+            }
+            stateViewModel.chatDiagnosticError = err.toDiagnosticError(
+                featureName = "Chat_Groups",
+                endpointOrSource = "$baseUrl/api/v1/groups",
+            )
+        }
+    }
+
+    suspend fun refreshArchivedConversations() {
+        val res = withContext(Dispatchers.IO) {
+            runCatching {
+                engine.syncArchivedConversations().map { it.toUiModel() }.toImmutableList()
+            }
+        }
+        res.onSuccess {
+            stateViewModel.archivedConversations = it
+            if (stateViewModel.archiveDiagnosticError?.featureName == "Chat_Archive") {
+                stateViewModel.archiveDiagnosticError = null
+            }
+        }.onFailure { err ->
+            val baseUrl = withContext(Dispatchers.IO) {
+                runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+            }
+            stateViewModel.archiveDiagnosticError = err.toDiagnosticError(
+                featureName = "Chat_Archive",
+                endpointOrSource = "$baseUrl/api/v1/messages/archive",
+            )
+        }
+    }
+
+    suspend fun refreshNotificationsAndUnread() {
+        val res = withContext(Dispatchers.IO) {
+            runCatching { engine.fetchNotifications() }
+        }
+        res.onSuccess { snapshot ->
+            stateViewModel.notifications = snapshot.notifications
+                .filter { isAllowedNotificationType(it.notificationType) }
+                .map { it.toUiModel() }
+                .toImmutableList()
+            stateViewModel.unreadNotificationsCount = snapshot.unreadNotificationsCount.toInt().coerceAtLeast(0)
+            stateViewModel.unreadMessagesCount = snapshot.unreadMessagesCount.toInt().coerceAtLeast(0)
+            stateViewModel.notificationsDiagnosticError = null
+        }.onFailure { err ->
+            val baseUrl = withContext(Dispatchers.IO) {
+                runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+            }
+            stateViewModel.notificationsDiagnosticError = err.toDiagnosticError(
+                featureName = "Notifications",
+                endpointOrSource = "$baseUrl/api/v1/notifications",
+            )
+        }
+    }
+
+    suspend fun refreshDashboardAndFriends() {
+        val profileRes = withContext(Dispatchers.IO) {
+            runCatching {
+                val fetchedProfile = engine.fetchMyProfile()
+                val ui = fetchedProfile.toUiModel()
+                val key = ui.id.ifBlank { ui.username }.ifBlank { "default" }
+                val contact = SoulLinkPreferences.migrateUserContactMetadataToRustIfNeeded(context, engine, key)
+                ui.copy(
+                    phoneNumber = contact.phoneNumber,
+                    email = contact.email,
+                )
+            }
+        }
+        profileRes.onSuccess { mappedProfile ->
+            stateViewModel.profile = mappedProfile
+            if (stateViewModel.profileDiagnosticError?.featureName == "Profile_Fetch") {
+                stateViewModel.profileDiagnosticError = null
+            }
+        }.onFailure { err ->
+            val baseUrl = withContext(Dispatchers.IO) {
+                runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+            }
+            stateViewModel.profileDiagnosticError = err.toDiagnosticError(
+                featureName = "Profile_Fetch",
+                endpointOrSource = "$baseUrl/api/v1/users/me",
+            )
+        }
+
+        val dashboardRes = withContext(Dispatchers.IO) {
+            runCatching {
+                val fetchedDashboard = engine.fetchCoupleDashboardState().dashboard
+                fetchedDashboard.toUiState() to fetchedDashboard.memories.map { it.toUiModel() }.toImmutableList()
+            }
+        }
+        dashboardRes.onSuccess { mappedDashboard ->
+            stateViewModel.coupleState = mappedDashboard.first
+            stateViewModel.albumMemories = mappedDashboard.second
+            if (stateViewModel.coupleDiagnosticError?.featureName == "Couple_Dashboard") {
+                stateViewModel.coupleDiagnosticError = null
+            }
+        }.onFailure { err ->
+            val baseUrl = withContext(Dispatchers.IO) {
+                runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+            }
+            stateViewModel.coupleDiagnosticError = err.toDiagnosticError(
+                featureName = "Couple_Dashboard",
+                endpointOrSource = "$baseUrl/api/v1/couple/dashboard",
+            )
+        }
+
+        val friendsRes = withContext(Dispatchers.IO) {
+            runCatching {
+                engine.getFriendsByArea(null).map { it.toUiModel() }.toImmutableList()
+            }
+        }
+        friendsRes.onSuccess { fetchedFriends ->
+            stateViewModel.cachedFriends = fetchedFriends
+            if (stateViewModel.friendsDiagnosticError?.featureName == "Friends_Area") {
+                stateViewModel.friendsDiagnosticError = null
+            }
+            withContext(Dispatchers.IO) {
+                for (f in fetchedFriends) {
+                    runCatching {
+                        engine.cacheConversationMetadata(
+                            conversationType = "DIRECT",
+                            targetId = f.userId,
+                            title = f.displayName,
+                            subtitle = "@${f.username}",
+                            avatarUrl = f.avatarUrl,
+                            lastMessagePreview = null,
+                        )
+                    }
+                }
+            }
+        }.onFailure { err ->
+            val baseUrl = withContext(Dispatchers.IO) {
+                runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+            }
+            stateViewModel.friendsDiagnosticError = err.toDiagnosticError(
+                featureName = "Friends_Area",
+                endpointOrSource = "$baseUrl/api/v1/friends",
+            )
+        }
+
+        refreshChatGroups()
+        refreshArchivedConversations()
+        refreshNotificationsAndUnread()
+        stateViewModel.hasLoadedDashboardOnce = true
+    }
+
+    LaunchedEffect(incomingProfileLink) {
+        if (!incomingProfileLink.isNullOrBlank()) {
+            stateViewModel.updateActiveCommunityGroup(null)
+            stateViewModel.updateShowAlbumOverlay(false)
+            stateViewModel.selectTab(3)
+        }
+    }
+
+    LaunchedEffect(incomingOpenCoupleTab) {
+        if (incomingOpenCoupleTab) {
+            onConsumeIncomingOpenCoupleTab()
+            stateViewModel.updateActiveCommunityGroup(null)
+            stateViewModel.updateActiveConversation(null)
+            stateViewModel.updateShowAlbumOverlay(false)
+            stateViewModel.selectTab(4)
+            stateViewModel.updateShowCoupleSubScreen(true)
+            refreshDashboardAndFriends()
+        }
+    }
+
+    LaunchedEffect(incomingOpenTab) {
+        val targetTab = incomingOpenTab
+        if (targetTab != null) {
+            onConsumeIncomingOpenTab()
+            stateViewModel.updateActiveCommunityGroup(null)
+            stateViewModel.updateActiveConversation(null)
+            stateViewModel.updateShowAlbumOverlay(false)
+            stateViewModel.selectTab(targetTab)
+            if (targetTab == 1) {
+                refreshNotificationsAndUnread()
+            } else if (targetTab == 2 || targetTab == 3) {
+                refreshDashboardAndFriends()
+            }
+        }
+    }
+
+    LaunchedEffect(incomingOpenDirectPeerId, stateViewModel.cachedFriends, coupleState.partnerId) {
+        val targetPeerId = incomingOpenDirectPeerId?.trim()
+        if (!targetPeerId.isNullOrEmpty()) {
+            val partner = if (coupleState.isPaired && coupleState.partnerId.equals(targetPeerId, ignoreCase = true)) {
+                ChatPartnerUiModel(
+                    userId = targetPeerId,
+                    username = coupleState.partnerUsername ?: "partner",
+                    displayName = coupleState.partnerName ?: "Người thương",
+                    avatarUrl = coupleState.partnerAvatarUrl,
+                    isOnline = true,
+                    isVerifiedRealUser = coupleState.partnerIsVerified,
+                    relationType = "couple",
+                )
+            } else {
+                stateViewModel.cachedFriends.firstOrNull {
+                    it.userId.equals(targetPeerId, ignoreCase = true)
+                }?.let { f ->
+                    ChatPartnerUiModel(
+                        userId = f.userId,
+                        username = f.username,
+                        displayName = f.displayName,
+                        avatarUrl = f.avatarUrl,
+                        isOnline = f.isOnline,
+                        isVerifiedRealUser = f.isVerifiedRealUser,
+                        relationType = f.relationType,
+                    )
+                }
+            }
+            if (partner != null) {
+                onConsumeIncomingOpenDirectPeerId()
+                stateViewModel.updateActiveCommunityGroup(null)
+                stateViewModel.updateActiveConversation(ActiveConversationTarget.Direct(partner))
+                stateViewModel.updateShowMessagesScreen(true)
+            }
+        }
+    }
+
+    LaunchedEffect(incomingOpenGroupId, stateViewModel.chatGroups) {
+        val targetGroupId = incomingOpenGroupId?.trim()
+        if (!targetGroupId.isNullOrEmpty()) {
+            val group = stateViewModel.chatGroups.firstOrNull { it.id.equals(targetGroupId, ignoreCase = true) }
+            if (group != null) {
+                onConsumeIncomingOpenGroupId()
+                stateViewModel.updateActiveCommunityGroup(null)
+                stateViewModel.updateActiveConversation(ActiveConversationTarget.Group(group))
+                stateViewModel.updateShowMessagesScreen(true)
+            }
+        }
+    }
+
+    LaunchedEffect(coupleState, profile.displayName) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                pushCoupleWidgetState(context, coupleState, profile.displayName)
+            }
+        }
+    }
+
+    LaunchedEffect(incomingGroupInviteCode) {
+        val code = incomingGroupInviteCode?.trim()
+        if (!code.isNullOrEmpty()) {
+            onConsumeIncomingGroupInviteCode()
+            val joined = withContext(Dispatchers.IO) {
+                runCatching { engine.joinGroupByInvite(code).toUiModel() }
+            }
+            joined.onSuccess { g ->
+                haptics.onPinUnlockSuccess()
+                if (g.isChatGroup) {
+                    refreshChatGroups()
+                    stateViewModel.updateActiveCommunityGroup(null)
+                    stateViewModel.updateActiveConversation(ActiveConversationTarget.Group(g))
+                    stateViewModel.updateShowMessagesScreen(true)
+                } else {
+                    stateViewModel.updateActiveCommunityGroup(g)
+                }
+            }.onFailure {
+                haptics.onPinUnlockError()
+            }
+        }
+    }
+
+    LaunchedEffect(engine) {
+        CallSignalingClient.registerEngine(engine, context)
+        SoulLinkSyncService.start(context)
+        SoulLinkRealtimeHub.ensureStarted(context)
+        if (!stateViewModel.hasLoadedDashboardOnce) {
+            refreshDashboardAndFriends()
+        }
+    }
+
+    LaunchedEffect(wsConnected, activeConversation) {
+        if (!wsConnected) return@LaunchedEffect
+        when (val target = activeConversation) {
+            is ActiveConversationTarget.Direct -> withContext(Dispatchers.IO) {
+                runCatching { engine.joinWsConversation("DIRECT", target.partner.userId) }
+            }
+            is ActiveConversationTarget.Group -> withContext(Dispatchers.IO) {
+                runCatching { engine.joinWsConversation("GROUP", target.group.id) }
+            }
+            null -> Unit
+        }
+    }
+
+    // Load authoritative conversation history whenever active conversation changes
+    // (Rust Core handles E2EE decrypt, SQLite WAL persistence, and emits CoreEvent.ChatThreadUpdated + CoreDiagnosticError)
+    LaunchedEffect(activeConversation) {
+        stateViewModel.replyingTo = null
+        when (val target = activeConversation) {
+            is ActiveConversationTarget.Direct -> {
+                val cachedThread = withContext(Dispatchers.IO) {
+                    runCatching { engine.joinWsConversation("DIRECT", target.partner.userId) }
+                    runCatching { engine.getChatThreadState("DIRECT", target.partner.userId) }.getOrNull()
+                }
+                if (cachedThread != null && cachedThread.messages.isNotEmpty() &&
+                    stateViewModel.directMessagesFlow.value[target.partner.userId].isNullOrEmpty()
+                ) {
+                    stateViewModel.seedConversationMessages(
+                        conversationType = "DIRECT",
+                        targetId = target.partner.userId,
+                        messages = cachedThread.messages.map { it.toUiModel() }.toImmutableList(),
+                    )
+                }
+                val hasCached = stateViewModel.directMessagesFlow.value[target.partner.userId]?.isNotEmpty() == true
+                isLoadingActiveMessages = !hasCached
+                val res = withContext(Dispatchers.IO) {
+                    runCatching { engine.fetchDirectMessages(target.partner.userId) }
+                }
+                res.onSuccess {
+                    val marked = withContext(Dispatchers.IO) {
+                        runCatching { engine.markDirectMessagesRead(target.partner.userId) }.getOrDefault(0u)
+                    }
+                    if (marked > 0u) {
+                        refreshNotificationsAndUnread()
+                    }
+                }
+                isLoadingActiveMessages = false
+            }
+            is ActiveConversationTarget.Group -> {
+                val cachedThread = withContext(Dispatchers.IO) {
+                    runCatching { engine.joinWsConversation("GROUP", target.group.id) }
+                    runCatching { engine.getChatThreadState("GROUP", target.group.id) }.getOrNull()
+                }
+                if (cachedThread != null && cachedThread.messages.isNotEmpty() &&
+                    stateViewModel.groupMessagesFlow.value[target.group.id].isNullOrEmpty()
+                ) {
+                    stateViewModel.seedConversationMessages(
+                        conversationType = "GROUP",
+                        targetId = target.group.id,
+                        messages = cachedThread.messages.map { it.toUiModel() }.toImmutableList(),
+                    )
+                }
+                val hasCached = stateViewModel.groupMessagesFlow.value[target.group.id]?.isNotEmpty() == true
+                isLoadingActiveMessages = !hasCached
+                withContext(Dispatchers.IO) {
+                    runCatching { engine.fetchGroupFeed(target.group.id) }
+                }
+                isLoadingActiveMessages = false
+            }
+            null -> isLoadingActiveMessages = false
+        }
+    }
+
+    val activeMessages: ImmutableList<MessageUiModel> = remember(
+        activeConversation,
+        directMessagesByPeer,
+        groupMessagesById,
+        messageReactions,
+    ) {
+        val raw = when (val target = activeConversation) {
+            is ActiveConversationTarget.Direct ->
+                directMessagesByPeer[target.partner.userId] ?: persistentListOf()
+            is ActiveConversationTarget.Group ->
+                groupMessagesById[target.group.id] ?: persistentListOf()
+            null -> persistentListOf()
+        }
+        if (messageReactions.isEmpty() || raw.isEmpty()) {
+            raw
+        } else {
+            raw.map { msg ->
+                val emoji = messageReactions[msg.id]
+                if (!emoji.isNullOrBlank()) {
+                    msg.copy(isLiked = true, reactionEmoji = emoji)
+                } else {
+                    msg
+                }
+            }.toImmutableList()
+        }
+    }
+
+    // Build unified list of conversation partners (Coupled Partner + Accepted Friends, sorted newest first)
+    val availableChatPartners by remember(
+        cachedFriends,
+        coupleState,
+        profile.id,
+        conversationMeta,
+        directMessagesByPeer,
+    ) {
+        derivedStateOf {
+            val map = LinkedHashMap<String, ChatPartnerUiModel>()
+            val coupledId = coupleState.partnerId
+            if (coupleState.isPaired && !coupledId.isNullOrBlank() && !coupledId.equals(profile.id, ignoreCase = true)) {
+                map[coupledId] = ChatPartnerUiModel(
+                    userId = coupledId,
+                    username = coupleState.partnerUsername ?: "partner",
+                    displayName = coupleState.partnerName ?: "Người thương",
+                    avatarUrl = coupleState.partnerAvatarUrl,
+                    isOnline = true,
+                    isVerifiedRealUser = coupleState.partnerIsVerified,
+                    relationType = "couple",
+                    moodSummary = coupleState.currentMood?.let { "${it.emoji} ${it.statusText}" }.orEmpty(),
+                )
+            }
+            for (f in cachedFriends) {
+                if (f.userId.isNotBlank() && !f.userId.equals(profile.id, ignoreCase = true)) {
+                    val mood = listOf(f.moodEmoji, f.moodText).filter { it.isNotBlank() }.joinToString(" ")
+                    val rel = if (coupledId != null && f.userId.equals(coupledId, ignoreCase = true)) {
+                        "couple"
+                    } else {
+                        f.relationType
+                    }
+                    map[f.userId] = ChatPartnerUiModel(
+                        userId = f.userId,
+                        username = f.username,
+                        displayName = f.displayName,
+                        avatarUrl = f.avatarUrl,
+                        isOnline = f.isOnline,
+                        isVerifiedRealUser = f.isVerifiedRealUser,
+                        relationType = rel,
+                        moodSummary = mood,
+                    )
+                }
+            }
+            map.values
+                .map { partner ->
+                    val meta = conversationMeta["DIRECT:${partner.userId.lowercase()}"]
+                    val fallbackMsg = directMessagesByPeer[partner.userId]?.firstOrNull()
+                    val preview = meta?.lastMessagePreview?.takeIf { it.isNotBlank() }
+                        ?: fallbackMsg?.let { if (it.isRecalled) "Tin nhắn đã bị thu hồi" else it.content.take(80) }
+                    val atIso = meta?.lastMessageAt?.takeIf { it.isNotBlank() }
+                        ?: fallbackMsg?.sentAt
+                    val atMs = meta?.lastMessageAtMs ?: parseIsoTimestampMillisShared(atIso)
+                    val unread = meta?.unreadCount ?: 0
+                    partner.copy(
+                        lastMessagePreview = preview,
+                        lastMessageAt = atIso,
+                        lastMessageAtMs = atMs,
+                        unreadCount = unread,
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<ChatPartnerUiModel> { it.lastMessageAtMs }
+                        .thenByDescending { it.relationType.equals("couple", ignoreCase = true) },
+                )
+                .toImmutableList()
+        }
+    }
+
+    val enrichedChatGroups by remember(chatGroups, conversationMeta) {
+        derivedStateOf {
+            chatGroups
+                .map { group ->
+                    val meta = conversationMeta["GROUP:${group.id.lowercase()}"]
+                    if (meta == null) {
+                        group
+                    } else {
+                        group.copy(
+                            lastMessagePreview = meta.lastMessagePreview.ifBlank { group.lastMessagePreview },
+                            lastMessageAt = meta.lastMessageAt.ifBlank { group.lastMessageAt },
+                            lastMessageAtMs = maxOf(group.lastMessageAtMs, meta.lastMessageAtMs),
+                            unreadCount = meta.unreadCount,
+                        )
+                    }
+                }
+                .sortedByDescending { it.lastMessageAtMs }
+                .toImmutableList()
+        }
+    }
+
+    val backdropState = rememberLiquidGlassBackdropState()
+    val navMotionState = rememberLiquidGlassMotionState()
+    val isDark = LocalLiquidGlassDarkTheme.current
+    val primaryAmbient = MaterialTheme.colorScheme.primary
+    val secondaryAmbient = MaterialTheme.colorScheme.secondary
+    val baseBg = MaterialTheme.colorScheme.background
+
+    val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val innerPadding = PaddingValues(
+        top = statusTopPadding,
+        bottom = navBottomPadding + 96.dp,
+    )
+    // Used by tabs that already have Modifier.statusBarsPadding() on their LazyColumn/Grid container
+    val contentPadding = PaddingValues(
+        start = 16.dp,
+        end = 16.dp,
+        top = 12.dp,
+        bottom = navBottomPadding + 116.dp,
+    )
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        NavHost(
+            navController = navController,
+            startDestination = "main",
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            composable(route = "main") {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Clean solid Material 3 background (zero GPU backdrop recording or blur)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(baseBg),
+                    ) {
+                        val tabSaveableStateHolder = rememberSaveableStateHolder()
+                        val messagesInnerPadding = PaddingValues(
+                            top = statusTopPadding,
+                            bottom = navBottomPadding + 16.dp,
+                        )
+                        if (activeCommunityGroup != null) {
+                            GroupDetailScreen(
+                                group = activeCommunityGroup,
+                                engine = engine,
+                                currentUserId = profile.id,
+                                imageLoader = imageLoader,
+                                bottomBarClearance = navBottomPadding + 96.dp,
+                                onBack = { stateViewModel.updateActiveCommunityGroup(null) },
+                                onGroupUpdated = { updated -> stateViewModel.updateActiveCommunityGroup(updated) },
+                                onOpenUserProfile = ::navigateToUserProfile,
+                            )
+            } else if (showMessagesScreen) {
+                suspend fun dispatchChatPhotoBytes(
+                    target: ActiveConversationTarget,
+                    replyTarget: MessageUiModel?,
+                    webpBytes: ByteArray,
+                    caption: String,
+                ) {
+                    val localMediaId = "chat-img-${System.currentTimeMillis()}"
+                    withContext(Dispatchers.IO) {
+                        engine.storeEncryptedMedia(
+                            mediaId = localMediaId,
+                            plaintextImageBytes = webpBytes,
+                        )
+                    }
+                    val uploadedRes = withContext(Dispatchers.IO) {
+                        runCatching { engine.uploadPostImageBytes(webpBytes) }
+                    }
+                    uploadedRes.onFailure { err ->
+                        val baseUrl = withContext(Dispatchers.IO) {
+                            runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                        }
+                        stateViewModel.chatDiagnosticError = err.toDiagnosticError(
+                            featureName = "Chat_Upload_Photo",
+                            endpointOrSource = "$baseUrl/api/v1/posts/upload-image",
+                        )
+                    }
+                    val uploadedUrl = uploadedRes.getOrNull()
+                    when (target) {
+                        is ActiveConversationTarget.Direct -> {
+                            val effectiveUrl = uploadedUrl ?: localMediaId
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    engine.sendDirectMessage(
+                                        peerId = target.partner.userId,
+                                        messageType = "IMAGE_GROUP",
+                                        content = caption,
+                                        imageUrls = listOf(effectiveUrl),
+                                        videoUrl = null,
+                                        videoThumbnailMediaId = null,
+                                        replyToId = replyTarget?.id,
+                                        replyPreview = replyTarget?.content,
+                                    )
+                                }
+                            }
+                        }
+                        is ActiveConversationTarget.Group -> {
+                            val remoteUrl = uploadedUrl
+                                ?: throw (uploadedRes.exceptionOrNull()
+                                    ?: IllegalStateException("Không thể tải ảnh lên máy chủ cho nhóm chat"))
+                            withContext(Dispatchers.IO) {
+                                engine.sendGroupChatMessage(
+                                    groupId = target.group.id,
+                                    content = caption,
+                                    imageUrls = listOf(remoteUrl),
+                                    videoUrl = null,
+                                    videoThumbnailUrl = null,
+                                    replyToId = replyTarget?.id,
+                                    replyPreview = replyTarget?.content,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                suspend fun dispatchChatVideoRecord(
+                    target: ActiveConversationTarget,
+                    replyTarget: MessageUiModel?,
+                    uploaded: uniffi.soullink_core.UploadedVideoRecord,
+                    caption: String,
+                ) {
+                    when (target) {
+                        is ActiveConversationTarget.Direct -> {
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    engine.sendDirectMessage(
+                                        peerId = target.partner.userId,
+                                        messageType = "VIDEO",
+                                        content = caption,
+                                        imageUrls = emptyList(),
+                                        videoUrl = uploaded.videoUrl,
+                                        videoThumbnailMediaId = uploaded.thumbnailMediaId,
+                                        replyToId = replyTarget?.id,
+                                        replyPreview = replyTarget?.content,
+                                    )
+                                }
+                            }
+                        }
+                        is ActiveConversationTarget.Group -> {
+                            withContext(Dispatchers.IO) {
+                                engine.sendGroupChatMessage(
+                                    groupId = target.group.id,
+                                    content = caption,
+                                    imageUrls = emptyList(),
+                                    videoUrl = uploaded.videoUrl,
+                                    videoThumbnailUrl = uploaded.thumbnailUrl,
+                                    replyToId = replyTarget?.id,
+                                    replyPreview = replyTarget?.content,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                MessagesScreen(
+                    stateViewModel = stateViewModel,
+                    engine = engine,
+                    currentUserId = profile.id,
+                    messages = activeMessages,
+                    replyingTo = replyingTo,
+                    scaffoldInnerPadding = messagesInnerPadding,
+                    activeConversation = activeConversation,
+                    availablePartners = availableChatPartners,
+                    chatGroups = enrichedChatGroups,
+                    archivedConversations = archivedConversations,
+                    showMessageArchive = showMessageArchive,
+                    scrollToMessageId = stateViewModel.pendingScrollToMessageId,
+                    wsConnected = wsConnected,
+                    typingSubtitle = typingSubtitle,
+                    isLoadingMessages = isLoadingActiveMessages,
+                    isUploadingVideo = isUploadingChatVideo,
+                    videoUploadStatus = chatVideoStatus,
+                    diagnosticError = stateViewModel.resolveChatDiagnosticError(coreDiagnosticErrors),
+                    onSelectPartner = { partner ->
+                        if (!partner.userId.equals(profile.id, ignoreCase = true)) {
+                            stateViewModel.updateActiveConversation(
+                                ActiveConversationTarget.Direct(partner)
+                            )
+                        }
+                    },
+                    onSelectGroup = { group ->
+                        stateViewModel.updateActiveConversation(
+                            ActiveConversationTarget.Group(group)
+                        )
+                    },
+                    onClearActiveConversation = {
+                        stateViewModel.updateActiveConversation(null)
+                    },
+                    onOpenMessageArchive = {
+                        stateViewModel.updateShowMessageArchive(true)
+                        stateViewModel.refreshArchivedConversations()
+                    },
+                    onCloseMessageArchive = {
+                        stateViewModel.updateShowMessageArchive(false)
+                    },
+                    onArchiveDirectConversation = { partner ->
+                        stateViewModel.setConversationArchived(
+                            conversationType = "DIRECT",
+                            targetId = partner.userId,
+                            isArchived = true,
+                            title = partner.displayName,
+                            subtitle = "@${partner.username}",
+                            avatarUrl = partner.avatarUrl,
+                            lastMessagePreview = stateViewModel.directMessagesByPeer[partner.userId]
+                                ?.firstOrNull()?.content,
+                        )
+                    },
+                    onArchiveGroupConversation = { group ->
+                        stateViewModel.setConversationArchived(
+                            conversationType = "GROUP",
+                            targetId = group.id,
+                            isArchived = true,
+                            title = group.name,
+                            subtitle = "Nhóm · ${group.membersCount} thành viên",
+                            avatarUrl = group.avatarUrl,
+                            lastMessagePreview = group.lastMessagePreview,
+                        )
+                    },
+                    onUnarchiveConversation = { conv ->
+                        stateViewModel.setConversationArchived(
+                            conversationType = conv.conversationType,
+                            targetId = conv.targetId,
+                            isArchived = false,
+                            title = conv.title,
+                            subtitle = conv.subtitle,
+                            avatarUrl = conv.avatarUrl,
+                            lastMessagePreview = conv.lastMessagePreview,
+                        )
+                    },
+                    onOpenArchivedConversation = { convType, targetId, scrollMsgId ->
+                        stateViewModel.pendingScrollToMessageId = scrollMsgId
+                        if (convType.equals("DIRECT", ignoreCase = true)) {
+                            val partner = availableChatPartners.firstOrNull {
+                                it.userId.equals(targetId, ignoreCase = true)
+                            } ?: archivedConversations.firstOrNull {
+                                it.isDirect && it.targetId.equals(targetId, ignoreCase = true)
+                            }?.let { arch ->
+                                ChatPartnerUiModel(
+                                    userId = arch.targetId,
+                                    username = arch.subtitle.removePrefix("@"),
+                                    displayName = arch.title,
+                                    avatarUrl = arch.avatarUrl,
+                                )
+                            }
+                            if (partner != null) {
+                                stateViewModel.updateActiveConversation(
+                                    ActiveConversationTarget.Direct(partner)
+                                )
+                            }
+                        } else {
+                            val group = chatGroups.firstOrNull {
+                                it.id.equals(targetId, ignoreCase = true)
+                            } ?: archivedConversations.firstOrNull {
+                                !it.isDirect && it.targetId.equals(targetId, ignoreCase = true)
+                            }?.let { arch ->
+                                GroupSummaryUiModel(
+                                    id = arch.targetId,
+                                    name = arch.title,
+                                    description = "",
+                                    avatarUrl = arch.avatarUrl,
+                                    groupType = "CHAT",
+                                    inviteCode = "",
+                                    ownerId = "",
+                                    membersCount = 2L,
+                                    myRole = null,
+                                    isMember = true,
+                                    lastMessagePreview = arch.lastMessagePreview,
+                                    lastMessageAt = arch.archivedAt,
+                                    createdAt = arch.archivedAt,
+                                )
+                            }
+                            if (group != null) {
+                                stateViewModel.updateActiveConversation(
+                                    ActiveConversationTarget.Group(group)
+                                )
+                            }
+                        }
+                    },
+                    onConsumeScrollToMessage = {
+                        stateViewModel.pendingScrollToMessageId = null
+                    },
+                    onCreateGroupChat = { name, memberIds ->
+                        val res = withContext(Dispatchers.IO) {
+                            runCatching {
+                                engine.createChatGroup(name, memberIds).toUiModel()
+                            }
+                        }
+                        res.onSuccess { created ->
+                            stateViewModel.chatGroups =
+                                (listOf(created) + stateViewModel.chatGroups.filterNot { it.id == created.id })
+                                    .toImmutableList()
+                        }
+                        res
+                    },
+                    onGroupUpdated = { updated ->
+                        stateViewModel.chatGroups = stateViewModel.chatGroups.map { g ->
+                            if (g.id == updated.id) updated else g
+                        }.toImmutableList()
+                        if ((stateViewModel.activeConversation as? ActiveConversationTarget.Group)?.group?.id == updated.id) {
+                            stateViewModel.updateActiveConversation(
+                                ActiveConversationTarget.Group(updated)
+                            )
+                        }
+                    },
+                    onFindFriendsClick = {
+                        stateViewModel.selectTab(3)
+                    },
+                    onPairCoupleClick = {
+                        couplePairingDialogOpen = true
+                    },
+                    onSelectReply = { msg ->
+                        stateViewModel.replyingTo = msg
+                    },
+                    onClearReply = {
+                        stateViewModel.replyingTo = null
+                    },
+                    onToggleHeart = { msgId ->
+                        stateViewModel.toggleMessageHeart(msgId)
+                    },
+                    onSetMessageReaction = { msgId, emoji ->
+                        stateViewModel.setMessageReaction(msgId, emoji)
+                    },
+                    onDeleteMessageLocally = { msgId ->
+                        stateViewModel.deleteMessageLocally(msgId)
+                    },
+                    onRecallMessage = { msgId ->
+                        stateViewModel.recallMessage(
+                            messageId = msgId,
+                            onSuccess = { haptics.onPinUnlockSuccess() },
+                            onFailure = { haptics.onPinUnlockError() },
+                        )
+                    },
+                    onTypingChanged = { isTyping ->
+                        stateViewModel.sendTypingStatus(activeConversation, isTyping)
+                    },
+                    onSendMessage = { text ->
+                        val replyTarget = stateViewModel.replyingTo
+                        stateViewModel.replyingTo = null
+                        when (val target = activeConversation) {
+                            is ActiveConversationTarget.Direct -> {
+                                stateViewModel.sendDirectTextMessage(
+                                    partnerId = target.partner.userId,
+                                    text = text,
+                                    replyTo = replyTarget,
+                                )
+                            }
+                            is ActiveConversationTarget.Group -> {
+                                stateViewModel.sendGroupTextMessage(
+                                    groupId = target.group.id,
+                                    text = text,
+                                    replyTo = replyTarget,
+                                    onFailure = { haptics.onPinUnlockError() },
+                                )
+                            }
+                            null -> Unit
+                        }
+                    },
+                    onSendFilteredPhoto = { uri, filter ->
+                        val target = activeConversation ?: return@MessagesScreen
+                        val replyTarget = stateViewModel.replyingTo
+                        stateViewModel.replyingTo = null
+                        scope.launch {
+                            isUploadingChatVideo = true
+                            chatVideoStatus = if (filter == SoulLinkFilterPreset.ORIGINAL) {
+                                "Đang nén ảnh WebP & tải lên..."
+                            } else {
+                                "Đang áp bộ lọc \"${filter.label}\" & tải lên..."
+                            }
+                            try {
+                                val webpBytes = ImageFilterProcessor.renderFilteredWebpBytes(
+                                    context = context,
+                                    uri = uri,
+                                    filter = filter,
+                                )
+                                val caption = if (filter == SoulLinkFilterPreset.ORIGINAL) {
+                                    ""
+                                } else {
+                                    "Bộ lọc màu: ${filter.label}"
+                                }
+                                dispatchChatPhotoBytes(target, replyTarget, webpBytes, caption)
+                                chatVideoStatus = null
+                                haptics.onPinUnlockSuccess()
+                            } catch (e: Exception) {
+                                haptics.onPinUnlockError()
+                                chatVideoStatus = null
+                                val baseUrl = withContext(Dispatchers.IO) {
+                                    runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                                }
+                                stateViewModel.chatDiagnosticError = e.toDiagnosticError(
+                                    featureName = "Chat_Upload_Photo",
+                                    endpointOrSource = "$baseUrl/api/v1/posts/upload-image",
+                                )
+                            } finally {
+                                isUploadingChatVideo = false
+                            }
+                        }
+                    },
+                    onSendFilteredVideo = { uri, filter ->
+                        val target = activeConversation ?: return@MessagesScreen
+                        val replyTarget = stateViewModel.replyingTo
+                        stateViewModel.replyingTo = null
+                        scope.launch {
+                            isUploadingChatVideo = true
+                            chatVideoStatus = "Đang xử lý video..."
+                            try {
+                                val (uploaded, wasDownscaled) = VideoProcessor.compressAndUploadVideo(
+                                    context = context,
+                                    engine = engine,
+                                    sourceUri = uri,
+                                    videoFilter = filter,
+                                    onStageChange = { stage -> chatVideoStatus = stage },
+                                    onProgress = { progress ->
+                                        val pct = (progress * 100f).toInt().coerceIn(0, 100)
+                                        chatVideoStatus = "Đang nén video ($pct%)..."
+                                    },
+                                    onUploadProgress = { pct ->
+                                        chatVideoStatus = "Đang tải lên ($pct%)..."
+                                    },
+                                )
+                                val caption = when {
+                                    filter != SoulLinkFilterPreset.ORIGINAL ->
+                                        "Video ${uploaded.width}x${uploaded.height} · Bộ lọc: ${filter.label}"
+                                    wasDownscaled ->
+                                        "Video đã tối ưu về ${uploaded.width}x${uploaded.height}"
+                                    else -> ""
+                                }
+                                dispatchChatVideoRecord(target, replyTarget, uploaded, caption)
+                                chatVideoStatus = null
+                                haptics.onPinUnlockSuccess()
+                            } catch (e: Exception) {
+                                haptics.onPinUnlockError()
+                                chatVideoStatus = null
+                                val baseUrl = withContext(Dispatchers.IO) {
+                                    runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                                }
+                                stateViewModel.chatDiagnosticError = e.toDiagnosticError(
+                                    featureName = "Upload_Video_Chat",
+                                    endpointOrSource = "$baseUrl/api/v1/videos/upload",
+                                )
+                            } finally {
+                                isUploadingChatVideo = false
+                            }
+                        }
+                    },
+                    onSendEditedPhoto = { result ->
+                        val target = activeConversation ?: return@MessagesScreen
+                        val replyTarget = stateViewModel.replyingTo
+                        stateViewModel.replyingTo = null
+                        scope.launch {
+                            isUploadingChatVideo = true
+                            chatVideoStatus = "Đang mã hóa & tải ảnh lên..."
+                            try {
+                                val webpBytes = withContext(Dispatchers.IO) {
+                                    if (result.exportedFile.exists() && result.exportedFile.length() > 0L) {
+                                        result.exportedFile.readBytes()
+                                    } else {
+                                        ImageFilterProcessor.renderEditedPhotoWebpBytes(
+                                            context = context,
+                                            uri = result.exportedUri,
+                                            editSpec = result.editSpec,
+                                        )
+                                    }
+                                }
+                                val caption = if (result.editSpec.filter == SoulLinkFilterPreset.ORIGINAL) {
+                                    ""
+                                } else {
+                                    "Bộ lọc màu: ${result.editSpec.filter.label}"
+                                }
+                                dispatchChatPhotoBytes(target, replyTarget, webpBytes, caption)
+                                chatVideoStatus = null
+                                haptics.onPinUnlockSuccess()
+                            } catch (e: Exception) {
+                                haptics.onPinUnlockError()
+                                chatVideoStatus = null
+                                val baseUrl = withContext(Dispatchers.IO) {
+                                    runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                                }
+                                stateViewModel.chatDiagnosticError = e.toDiagnosticError(
+                                    featureName = "Chat_Upload_Photo",
+                                    endpointOrSource = "$baseUrl/api/v1/posts/upload-image",
+                                )
+                            } finally {
+                                VideoProcessor.cleanupTranscodeTempFile(result.exportedFile)
+                                isUploadingChatVideo = false
+                            }
+                        }
+                    },
+                    onSendEditedVideo = { result ->
+                        val target = activeConversation ?: return@MessagesScreen
+                        val replyTarget = stateViewModel.replyingTo
+                        stateViewModel.replyingTo = null
+                        scope.launch {
+                            isUploadingChatVideo = true
+                            chatVideoStatus = "Đang xử lý video..."
+                            try {
+                                val preExportedPath = result.exportedFile?.absolutePath
+                                val (uploaded, wasDownscaled) = VideoProcessor.compressAndUploadVideo(
+                                    context = context,
+                                    engine = engine,
+                                    sourceUri = result.exportedUri,
+                                    videoFilter = if (preExportedPath != null) {
+                                        SoulLinkFilterPreset.ORIGINAL
+                                    } else {
+                                        result.editSpec.filter
+                                    },
+                                    preExportedFilePath = preExportedPath,
+                                    preExportedThumbBytes = result.thumbnailBytes,
+                                    preExportedWidth = result.width,
+                                    preExportedHeight = result.height,
+                                    preExportedDurationMs = result.durationMs,
+                                    durationHintMs = result.durationMs,
+                                    onStageChange = { stage -> chatVideoStatus = stage },
+                                    onProgress = { progress ->
+                                        val pct = (progress * 100f).toInt().coerceIn(0, 100)
+                                        chatVideoStatus = "Đang nén video ($pct%)..."
+                                    },
+                                    onUploadProgress = { pct ->
+                                        chatVideoStatus = "Đang tải lên ($pct%)..."
+                                    },
+                                )
+                                val caption = when {
+                                    result.editSpec.filter != SoulLinkFilterPreset.ORIGINAL ->
+                                        "Video ${uploaded.width}x${uploaded.height} · Bộ lọc: ${result.editSpec.filter.label}"
+                                    wasDownscaled ->
+                                        "Video đã tối ưu về ${uploaded.width}x${uploaded.height}"
+                                    else -> ""
+                                }
+                                dispatchChatVideoRecord(target, replyTarget, uploaded, caption)
+                                chatVideoStatus = null
+                                haptics.onPinUnlockSuccess()
+                            } catch (e: Exception) {
+                                haptics.onPinUnlockError()
+                                chatVideoStatus = null
+                                val baseUrl = withContext(Dispatchers.IO) {
+                                    runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                                }
+                                stateViewModel.chatDiagnosticError = e.toDiagnosticError(
+                                    featureName = "Upload_Video_Chat",
+                                    endpointOrSource = "$baseUrl/api/v1/videos/upload",
+                                )
+                            } finally {
+                                isUploadingChatVideo = false
+                            }
+                        }
+                    },
+                    onOpenPinLock = {
+                        val sec = runCatching { engine.getPinSecurityState() }.getOrNull()
+                        if (sec?.pinEnabled == true) {
+                            isBiometricUnlockEnabled = sec.biometricEnabled
+                            runCatching { engine.markAppLocked() }
+                            isAppLocked = true
+                            biometricPromptEpoch += 1
+                        } else {
+                            stateViewModel.selectTab(4)
+                        }
+                    },
+                    onBackFromMessages = {
+                        stateViewModel.updateShowMessagesScreen(false)
+                    },
+                    onOpenUserProfile = ::navigateToUserProfile,
+                    onClearConversation = { target, clearScope ->
+                        val (convType, targetId) = when (target) {
+                            is ActiveConversationTarget.Direct -> "DIRECT" to target.partner.userId
+                            is ActiveConversationTarget.Group -> "GROUP" to target.group.id
+                        }
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                engine.clearConversationMessages(convType, targetId, clearScope)
+                                Unit
+                            }
+                        }
+                    },
+                )
+            } else {
+                // SaveableStateProvider bảo toàn toàn bộ trạng thái rememberSaveable (vị trí cuộn, filter, draft)
+                // của từng tab khi người dùng chuyển qua lại giữa 5 tab đáy mà không bị reset.
+                tabSaveableStateHolder.SaveableStateProvider(key = selectedTab) {
+                    when (selectedTab) {
+                        // Tab 0: Trang chủ (mặc định khi mở app)
+                        0 -> FeedTabContent(
+                            stateViewModel = stateViewModel,
+                            engine = engine,
+                            contentPadding = contentPadding,
+                            currentUserId = profile.id,
+                            currentUserName = profile.displayName,
+                            currentUserUsername = profile.username,
+                            currentUserAvatarUrl = profile.avatarUrl,
+                            onOpenCommunityGroup = { group ->
+                                stateViewModel.updateActiveCommunityGroup(group)
+                            },
+                            onUserQuickMessage = { user ->
+                                if (!user.id.equals(profile.id, ignoreCase = true)) {
+                                    stateViewModel.updateActiveConversation(
+                                        ActiveConversationTarget.Direct(
+                                            ChatPartnerUiModel(
+                                                userId = user.id,
+                                                username = user.username,
+                                                displayName = user.displayName,
+                                                avatarUrl = user.avatarUrl,
+                                                isOnline = user.isOnline,
+                                                isVerifiedRealUser = user.isVerifiedRealUser,
+                                                relationType = user.relationType ?: "friend",
+                                                moodSummary = listOf(user.moodEmoji, user.moodText)
+                                                    .filter { it.isNotBlank() }
+                                                    .joinToString(" "),
+                                            )
+                                        )
+                                    )
+                                    stateViewModel.updateShowMessagesScreen(true)
+                                }
+                            },
+                            onOpenQrOrLinkScanner = null,
+                            onOpenMessages = {
+                                stateViewModel.updateShowMessageArchive(false)
+                                stateViewModel.updateActiveConversation(null)
+                                stateViewModel.updateShowMessagesScreen(true)
+                                scope.launch { refreshDashboardAndFriends() }
+                            },
+                            onOpenFriendsTab = {
+                                stateViewModel.selectTab(3)
+                                scope.launch { refreshDashboardAndFriends() }
+                            },
+                            onOpenCoupleTab = {
+                                stateViewModel.selectTab(4)
+                                stateViewModel.updateShowCoupleSubScreen(true)
+                                scope.launch { refreshDashboardAndFriends() }
+                            },
+                            onOpenUserProfile = ::navigateToUserProfile,
+                        )
+
+                        // Tab 1: Thông báo (Tim & Bình luận bài viết)
+                        1 -> NotificationsTabContent(
+                            stateViewModel = stateViewModel,
+                            engine = engine,
+                            contentPadding = contentPadding,
+                            onRefreshNotifications = { refreshNotificationsAndUnread() },
+                            onOpenFriendsTab = {
+                                stateViewModel.selectTab(3)
+                                scope.launch { refreshDashboardAndFriends() }
+                            },
+                            onOpenCoupleTab = {
+                                stateViewModel.selectTab(4)
+                                stateViewModel.updateShowCoupleSubScreen(true)
+                                scope.launch { refreshDashboardAndFriends() }
+                            },
+                            onOpenUserProfile = ::navigateToUserProfile,
+                        )
+
+                        // Tab 2: Cửa hàng cộng đồng định danh CCCD
+                        2 -> MarketScreen(
+                            stateViewModel = stateViewModel,
+                            profile = profile,
+                            contentPadding = contentPadding,
+                            onMessageSeller = { item ->
+                                if (!item.seller.id.equals(profile.id, ignoreCase = true)) {
+                                    stateViewModel.updateActiveConversation(
+                                        ActiveConversationTarget.Direct(
+                                            ChatPartnerUiModel(
+                                                userId = item.seller.id,
+                                                username = item.seller.username,
+                                                displayName = item.seller.displayName.ifBlank { item.seller.username },
+                                                avatarUrl = item.seller.avatarUrl,
+                                                isOnline = false,
+                                                isVerifiedRealUser = item.seller.isVerified,
+                                                relationType = "market",
+                                                sellerTier = item.seller.sellerTier,
+                                            )
+                                        )
+                                    )
+                                    stateViewModel.updateShowMessagesScreen(true)
+                                    stateViewModel.sendDirectProductInquiryMessage(
+                                        partnerId = item.seller.id,
+                                        item = item,
+                                    )
+                                }
+                            },
+                            onNavigateToCccdVerification = {
+                                stateViewModel.pendingOpenCccdVerification = true
+                                stateViewModel.selectTab(4)
+                                stateViewModel.updateShowProfileSettings(true)
+                            },
+                        )
+
+                        // Tab 3: Bạn bè (Danh sách bạn bè, tìm kiếm Mọi người/Nhóm, QR/Link, GPS lân cận)
+                        3 -> FriendsAreaScreen(
+                            stateViewModel = stateViewModel,
+                            engine = engine,
+                            scaffoldInnerPadding = innerPadding,
+                            pendingProfileLink = incomingProfileLink,
+                            onConsumePendingProfileLink = onConsumeIncomingProfileLink,
+                            onQuickMessage = { friend ->
+                                if (!friend.userId.equals(profile.id, ignoreCase = true)) {
+                                    stateViewModel.updateActiveConversation(
+                                        ActiveConversationTarget.Direct(
+                                            ChatPartnerUiModel(
+                                                userId = friend.userId,
+                                                username = friend.username,
+                                                displayName = friend.displayName,
+                                                avatarUrl = friend.avatarUrl,
+                                                isOnline = friend.isOnline,
+                                                isVerifiedRealUser = friend.isVerifiedRealUser,
+                                                relationType = friend.relationType,
+                                                moodSummary = listOf(friend.moodEmoji, friend.moodText)
+                                                    .filter { it.isNotBlank() }
+                                                    .joinToString(" "),
+                                            )
+                                        )
+                                    )
+                                    stateViewModel.updateShowMessagesScreen(true)
+                                }
+                            },
+                            onOpenCommunityGroup = { group ->
+                                stateViewModel.updateActiveCommunityGroup(group)
+                            },
+                            onOpenUserProfile = ::navigateToUserProfile,
+                        )
+
+                        // Tab 4: Hồ sơ (hiển thị tối giản), màn hình con "Cài đặt & Bảo mật" và "Kho lưu trữ Story"
+                        else -> ProfileTabContent(
+                            stateViewModel = stateViewModel,
+                            engine = engine,
+                            status = status,
+                            profile = profile,
+                            scaffoldInnerPadding = innerPadding,
+                            themeMode = themeMode,
+                            showSettingsSubScreen = showProfileSettings,
+                            onOpenSettingsSubScreen = {
+                                stateViewModel.updateShowProfileSettings(true)
+                            },
+                            onCloseSettingsSubScreen = {
+                                stateViewModel.updateShowProfileSettings(false)
+                            },
+                            showStoryArchiveSubScreen = showStoryArchive,
+                            onOpenStoryArchiveSubScreen = {
+                                stateViewModel.updateShowStoryArchive(true)
+                            },
+                            onCloseStoryArchiveSubScreen = {
+                                stateViewModel.updateShowStoryArchive(false)
+                            },
+                            showSavedAndLikedSubScreen = showSavedAndLiked,
+                            onOpenSavedAndLikedSubScreen = {
+                                stateViewModel.updateShowSavedAndLiked(true)
+                            },
+                            onCloseSavedAndLikedSubScreen = {
+                                stateViewModel.updateShowSavedAndLiked(false)
+                            },
+                            showCoupleSubScreen = showCoupleSubScreen,
+                            onOpenCoupleSubScreen = {
+                                stateViewModel.updateShowCoupleSubScreen(true)
+                                scope.launch { refreshDashboardAndFriends() }
+                            },
+                            onCloseCoupleSubScreen = {
+                                stateViewModel.updateShowAlbumOverlay(false)
+                                stateViewModel.updateShowCoupleSubScreen(false)
+                            },
+                            coupleSubScreenContent = { couplePadding ->
+                                if (showAlbumOverlay) {
+                                    BackHandler { stateViewModel.updateShowAlbumOverlay(false) }
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        AlbumMemoriesTabContent(
+                                            memories = albumMemories,
+                                            contentPadding = PaddingValues(
+                                                start = 16.dp,
+                                                end = 16.dp,
+                                                top = 56.dp,
+                                                bottom = navBottomPadding + 36.dp,
+                                            ),
+                                            onToggleFavorite = { memId ->
+                                                stateViewModel.albumMemories = stateViewModel.albumMemories.map { item ->
+                                                    if (item.id == memId) item.copy(isFavorite = !item.isFavorite) else item
+                                                }.toImmutableList()
+                                            },
+                                        )
+                                        IconButton(
+                                            onClick = { stateViewModel.updateShowAlbumOverlay(false) },
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .statusBarsPadding()
+                                                .padding(start = 8.dp, top = 4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                contentDescription = "Quay lại Couple",
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    CoupleTabContent(
+                                        stateViewModel = stateViewModel,
+                                        dashboard = coupleState,
+                                        memories = albumMemories,
+                                        contentPadding = couplePadding,
+                                        coupleAccent = coupleAccent,
+                                        themeMode = themeMode,
+                                        dynamicColorEnabled = dynamicColorEnabled,
+                                        onSelectMood = { preset ->
+                                            val current = stateViewModel.coupleState.currentMood
+                                            stateViewModel.coupleState = stateViewModel.coupleState.copy(
+                                                currentMood = current?.copy(
+                                                    emoji = preset.emoji,
+                                                    statusText = preset.label,
+                                                ) ?: MoodUiModel(
+                                                    userId = profile.id,
+                                                    emoji = preset.emoji,
+                                                    statusText = preset.label,
+                                                    updatedAt = "",
+                                                ),
+                                            )
+                                            stateViewModel.profile =
+                                                stateViewModel.profile.copy(moodStatus = "${preset.emoji} ${preset.label}")
+                                            scope.launch(Dispatchers.IO) {
+                                                runCatching { engine.updateMyMood(preset.emoji, preset.label) }
+                                                    .onSuccess {
+                                                        withContext(Dispatchers.Main) {
+                                                            if (stateViewModel.coupleDiagnosticError?.featureName == "Couple_Mood") {
+                                                                stateViewModel.coupleDiagnosticError = null
+                                                            }
+                                                        }
+                                                    }
+                                                    .onFailure { err ->
+                                                        val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                                                        withContext(Dispatchers.Main) {
+                                                            stateViewModel.coupleDiagnosticError = err.toDiagnosticError(
+                                                                featureName = "Couple_Mood",
+                                                                endpointOrSource = "$baseUrl/api/v1/couple/mood",
+                                                            )
+                                                        }
+                                                    }
+                                            }
+                                        },
+                                        onSelectAccent = { accent ->
+                                            onCoupleAccentChange(accent)
+                                            stateViewModel.profile =
+                                                stateViewModel.profile.copy(profileTheme = accent.id)
+                                        },
+                                        onSelectThemeMode = onThemeModeChange,
+                                        onToggleDynamicColor = onDynamicColorChange,
+                                        onOpenPairByCodeDialog = {
+                                            couplePairingDialogOpen = true
+                                        },
+                                        onFindInFriendsTab = {
+                                            stateViewModel.updateShowCoupleSubScreen(false)
+                                            stateViewModel.selectTab(3)
+                                        },
+                                        onOpenPartnerChat = {
+                                            val pid = coupleState.partnerId
+                                            if (!pid.isNullOrBlank() && !pid.equals(profile.id, ignoreCase = true)) {
+                                                stateViewModel.updateActiveConversation(
+                                                    ActiveConversationTarget.Direct(
+                                                        ChatPartnerUiModel(
+                                                            userId = pid,
+                                                            username = coupleState.partnerUsername ?: "partner",
+                                                            displayName = coupleState.partnerName ?: "Người thương",
+                                                            avatarUrl = coupleState.partnerAvatarUrl,
+                                                            isOnline = true,
+                                                            isVerifiedRealUser = coupleState.partnerIsVerified,
+                                                            relationType = "couple",
+                                                        )
+                                                    )
+                                                )
+                                                stateViewModel.updateShowMessagesScreen(true)
+                                            }
+                                        },
+                                        onOpenAlbumMemories = {
+                                            stateViewModel.updateShowAlbumOverlay(true)
+                                        },
+                                        currentUserId = profile.id,
+                                        onMarryCouple = { pwd, pinOk, requirePartner ->
+                                            withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    val updated = engine.marryCouple(pwd, pinOk, requirePartner)
+                                                    stateViewModel.coupleState = updated.toUiState()
+                                                    stateViewModel.albumMemories =
+                                                        updated.memories.map { it.toUiModel() }.toImmutableList()
+                                                    updated.statusMessage
+                                                }
+                                            }
+                                        },
+                                        onRequestBreakup = {
+                                            withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    val updated = engine.requestCoupleBreakup()
+                                                    stateViewModel.coupleState = updated.toUiState()
+                                                    stateViewModel.albumMemories =
+                                                        updated.memories.map { it.toUiModel() }.toImmutableList()
+                                                    updated.statusMessage
+                                                }
+                                            }
+                                        },
+                                        onConfirmPermanentBreakup = { cancel ->
+                                            withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    val updated = engine.confirmPermanentBreakup(cancel)
+                                                    stateViewModel.coupleState = updated.toUiState()
+                                                    stateViewModel.albumMemories =
+                                                        updated.memories.map { it.toUiModel() }.toImmutableList()
+                                                    updated.statusMessage
+                                                }
+                                            }
+                                        },
+                                        onReuniteCouple = {
+                                            withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    val updated = engine.reuniteCouple()
+                                                    stateViewModel.coupleState = updated.toUiState()
+                                                    stateViewModel.albumMemories =
+                                                        updated.memories.map { it.toUiModel() }.toImmutableList()
+                                                    updated.statusMessage
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            },
+                            onSelectThemeMode = onThemeModeChange,
+                            onProfileUpdated = { updated -> stateViewModel.profile = updated },
+                            onServerUrlUpdated = {
+                                onRefreshStatus()
+                            },
+                            onLockAppNow = {
+                                val sec = runCatching { engine.getPinSecurityState() }.getOrNull()
+                                isBiometricUnlockEnabled = sec?.biometricEnabled == true
+                                runCatching { engine.markAppLocked() }
+                                isAppLocked = true
+                                biometricPromptEpoch += 1
+                            },
+                            onLoggedOut = onLoggedOut,
+                            onOpenUserProfile = ::navigateToUserProfile,
+                        )
+                    }
+                }
+            }
+        }
+
+        val shouldShowBottomNav = activeCommunityGroup == null &&
+            !showMessagesScreen &&
+            !(selectedTab == 2 && stateViewModel.selectedMarketItem != null) &&
+            !(selectedTab == 4 && (showProfileSettings || showStoryArchive || showSavedAndLiked || showCoupleSubScreen))
+
+        val liveNetworkStatus by NetworkStateMonitor.networkStatus.collectAsState()
+        val liveWsState by stateViewModel.wsState.collectAsState()
+        val liveDiagnosticErrors by stateViewModel.diagnosticErrors.collectAsState()
+        val activeNetworkDiagnostic = liveDiagnosticErrors.values
+            .map { it.toAppDiagnosticError() }
+            .firstOrNull { it.isNetworkOrGatewayError() }
+            ?: stateViewModel.networkError?.takeIf { it.isNetworkOrGatewayError() }
+
+        val isDeviceOffline = liveNetworkStatus.connectionType == ConnectionType.OFFLINE
+        val isWsTransportDown = when (val ws = liveWsState) {
+            is WsConnectionState.Reconnecting -> true
+            is WsConnectionState.Disconnected ->
+                ws.reason.isNotBlank() &&
+                    !ws.reason.contains("đăng xuất", ignoreCase = true) &&
+                    !ws.reason.contains("hết hạn", ignoreCase = true)
+            else -> false
+        }
+        val showGlobalNetworkBanner = !isAppLocked && (isDeviceOffline || isWsTransportDown || activeNetworkDiagnostic != null)
+
+        LaunchedEffect(liveNetworkStatus.connectionType) {
+            if (liveNetworkStatus.connectionType != ConnectionType.OFFLINE) {
+                stateViewModel.clearNetworkError()
+                stateViewModel.clearDiagnosticError(DiagnosticScope.WEB_SOCKET)
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showGlobalNetworkBanner,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            val isDarkTheme = LocalLiquidGlassDarkTheme.current
+            val bannerBg = if (isDeviceOffline) {
+                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.96f)
+            } else if (isDarkTheme) {
+                Color(0xE63D2B0B)
+            } else {
+                Color(0xF5FFF3CD)
+            }
+            val bannerFg = if (isDeviceOffline) {
+                MaterialTheme.colorScheme.onErrorContainer
+            } else if (isDarkTheme) {
+                Color(0xFFFBBF24)
+            } else {
+                Color(0xFF92400E)
+            }
+            Surface(
+                color = bannerBg,
+                shape = RoundedCornerShape(14.dp),
+                tonalElevation = 4.dp,
+                shadowElevation = 6.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isDeviceOffline) Icons.Default.WifiOff else Icons.Default.Refresh,
+                        contentDescription = null,
+                        tint = bannerFg,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = if (isDeviceOffline) {
+                            "Mất kết nối mạng (Wi-Fi / 4G). Đang chờ kết nối lại..."
+                        } else {
+                            "Kết nối máy chủ gián đoạn, đang thử lại..."
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = bannerFg,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!isDeviceOffline) {
+                        TextButton(
+                            onClick = {
+                                haptics.onSegmentTick()
+                                NetworkStateMonitor.triggerManualSpeedTest(context)
+                                scope.launch(Dispatchers.IO) {
+                                    runCatching { engine.notifyNetworkChanged() }
+                                }
+                                onRefreshStatus()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "Thử lại",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = bannerFg,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showNotificationBlockedBanner && !hasNotificationPermission && !isNotificationBannerDismissed) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.96f),
+                shape = RoundedCornerShape(18.dp),
+                tonalElevation = 4.dp,
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = navBottomPadding + if (shouldShowBottomNav) 92.dp else 16.dp,
+                    )
+                    .clickable {
+                        haptics.onSegmentTick()
+                        openAppNotificationSettings(context)
+                    },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.NotificationsActive,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Thông báo đang bị tắt",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Text(
+                            text = "Nhấn để mở Cài đặt thông báo của ứng dụng",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                    IconButton(
+                        onClick = { isNotificationBannerDismissed = true },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Đóng nhắc nhở",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
+        } else if (!isAppLocked &&
+            hasNotificationPermission &&
+            !isIgnoringBatteryOptimizations &&
+            !isBatteryBannerDismissed
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.96f),
+                shape = RoundedCornerShape(18.dp),
+                tonalElevation = 4.dp,
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = navBottomPadding + if (shouldShowBottomNav) 92.dp else 16.dp,
+                    )
+                    .clickable {
+                        haptics.onSegmentTick()
+                        runCatching {
+                            batteryOptLauncher.launch(
+                                SoulLinkNotificationHelper.buildIgnoreBatteryOptimizationIntent(context)
+                            )
+                        }.onFailure {
+                            runCatching {
+                                batteryOptLauncher.launch(
+                                    SoulLinkNotificationHelper.buildBatteryOptimizationFallbackIntent()
+                                )
+                            }
+                        }
+                    },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.BatteryChargingFull,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Tắt tối ưu hóa pin để nhận tin nhắn nền",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Text(
+                            text = "Nhấn để cho phép DoffZuck chạy nền không giới hạn khi tắt màn hình",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            isBatteryBannerDismissed = true
+                            SoulLinkPreferences.setBatteryOptPromptDismissed(context, true)
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Đóng nhắc nhở pin",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Ẩn thanh menu đáy khi đang ở màn hình con Chi tiết Nhóm hoặc Cài đặt & Bảo mật
+        if (shouldShowBottomNav) {
+            LiquidFloatingNavBar(
+                tabs = MainNavTabs,
+                selectedIndex = selectedTab,
+                tabBadgeCount = { index ->
+                    if (index == 1) unreadInteractionNotificationsCount else 0
+                },
+                onSelectTab = { index ->
+                    haptics.onSegmentTick()
+                    if (selectedTab != index) {
+                        stateViewModel.updateShowAlbumOverlay(false)
+                        stateViewModel.updateShowProfileSettings(false)
+                        stateViewModel.updateShowStoryArchive(false)
+                        stateViewModel.updateShowSavedAndLiked(false)
+                        stateViewModel.updateShowCoupleSubScreen(false)
+                        stateViewModel.selectedMarketItem = null
+                        stateViewModel.updateShowMessageArchive(false)
+                        stateViewModel.selectTab(index)
+                        when (index) {
+                            1 -> scope.launch { refreshNotificationsAndUnread() }
+                            2, 3 -> scope.launch { refreshDashboardAndFriends() }
+                        }
+                    } else if (index == 0) {
+                        // Đang ở Trang chủ và bấm lại tab Trang chủ -> cuộn lên đầu & làm mới bảng tin
+                        stateViewModel.triggerHomeReselect()
+                    }
+                },
+                motionState = navMotionState,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+                }
+            }
+            composable(
+                route = "profile/{userId}",
+                arguments = listOf(navArgument("userId") { type = NavType.StringType }),
+            ) { backStackEntry ->
+                val targetUserId = backStackEntry.arguments?.getString("userId").orEmpty()
+                UserProfileScreen(
+                    userId = targetUserId,
+                    currentUserId = profile.id,
+                    currentUserUsername = profile.username,
+                    stateViewModel = stateViewModel,
+                    engine = engine,
+                    onBack = { navController.popBackStack() },
+                    onOpenDirectChat = { partner ->
+                        navController.popBackStack(route = "main", inclusive = false)
+                        stateViewModel.updateActiveCommunityGroup(null)
+                        stateViewModel.updateActiveConversation(ActiveConversationTarget.Direct(partner))
+                        stateViewModel.updateShowMessagesScreen(true)
+                    },
+                    onNavigateToUserProfile = { nextUserId ->
+                        navigateToUserProfile(nextUserId)
+                    },
+                )
+            }
+        }
+        if (isAppLocked) {
+            AppPinLockOverlay(
+                backdropState = backdropState,
+                biometricEnabled = isBiometricUnlockEnabled,
+                biometricPromptEpoch = biometricPromptEpoch,
+                engine = engine,
+                onUnlocked = {
+                    runCatching { engine.markAppUnlocked() }
+                    isAppLocked = false
+                    wasBackgrounded = false
+                },
+            )
+        }
+    }
+
+    if (couplePairingDialogOpen) {
+        CouplePairingDialog(
+            engine = engine,
+            myUsername = profile.username,
+            initialInviteCode = coupleState.inviteCode,
+            onDismiss = { couplePairingDialogOpen = false },
+            onPairedOrRequestSent = {
+                scope.launch {
+                    refreshDashboardAndFriends()
+                }
+            },
+            onNavigateToFriendsTab = {
+                couplePairingDialogOpen = false
+                stateViewModel.selectTab(3)
+            },
+        )
+    }
+}
+
+private fun hasPostNotificationsPermission(context: Context): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+
+private fun openAppNotificationSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun readTotalRamMb(context: Context): Long {
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    val memInfo = ActivityManager.MemoryInfo()
+    am.getMemoryInfo(memInfo)
+    return memInfo.totalMem / (1024L * 1024L)
+}

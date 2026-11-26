@@ -1,0 +1,435 @@
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
+
+use axum::{
+    extract::{Path as AxumPath, Query, State},
+    http::{header, HeaderMap},
+    response::IntoResponse,
+    Json,
+};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use shared_types::{ApiResponse, MusicLibraryTrackDto, MusicTrackDto};
+
+use crate::{
+    error::{AppError, AppResult},
+    handlers::media::stream_file_with_range,
+    state::{AppState, IndexedMusicTrack},
+};
+
+const VALID_AUDIO_EXTENSIONS: &[&str] = &["mp3", "m4a", "aac", "ogg", "opus", "wav", "flac"];
+const MAX_SCAN_DEPTH: usize = 4;
+const MUSIC_STREAM_CACHE_CONTROL: &str = "public, max-age=2592000, immutable";
+
+#[derive(Debug, Deserialize, Default)]
+pub struct MusicLibraryQuery {
+    #[serde(default)]
+    pub q: Option<String>,
+}
+
+/// Tạo ID ổn định (24 ký tự hex URL-safe) từ hash SHA-256 của tên file.
+pub fn stable_track_id(filename: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(filename.as_bytes());
+    let digest = hasher.finalize();
+    hex::encode(&digest[..12])
+}
+
+/// Ánh xạ phần mở rộng âm thanh sang Content-Type chuẩn cho Media3 / OkHttp.
+pub fn audio_content_type(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("mp3") => "audio/mpeg",
+        Some("m4a") => "audio/mp4",
+        Some("aac") => "audio/aac",
+        Some("ogg") => "audio/ogg",
+        Some("opus") => "audio/opus",
+        Some("wav") => "audio/wav",
+        Some("flac") => "audio/flac",
+        _ => "application/octet-stream",
+    }
+}
+
+fn is_valid_audio_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| {
+            let lower = ext.to_ascii_lowercase();
+            VALID_AUDIO_EXTENSIONS.contains(&lower.as_str())
+        })
+        .unwrap_or(false)
+}
+
+fn clean_stem_segment(raw: &str) -> String {
+    let mut s = raw.trim();
+    if s.starts_with('.') {
+        s = s.trim_start_matches('.');
+    }
+    for prefix in ["snaptik.vn_", "snaptik_", "snaptik.", "music_", "audio_"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest;
+        }
+    }
+    s.replace('_', " ").trim().to_string()
+}
+
+/// Làm sạch tên file bài hát thành tiêu đề hiển thị thân thiện trên UI.
+pub fn format_music_title(filename: &str) -> String {
+    let mut stem = Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(filename);
+
+    if stem.starts_with('.') {
+        stem = stem.trim_start_matches('.');
+    }
+    for ext in VALID_AUDIO_EXTENSIONS {
+        if stem.eq_ignore_ascii_case(ext) {
+            stem = "";
+            break;
+        }
+    }
+
+    let cleaned = stem
+        .trim_start_matches("snaptik.vn_")
+        .trim_start_matches("snaptik_")
+        .trim_start_matches("snaptik.")
+        .trim_start_matches("music_")
+        .trim_start_matches("audio_")
+        .replace(['_', '-'], " ")
+        .trim()
+        .to_string();
+
+    if cleaned.is_empty() {
+        "Nhạc nền".to_string()
+    } else if cleaned.chars().all(|c| c.is_ascii_digit() || c.is_whitespace()) {
+        format!("Nhạc xu hướng #{}", cleaned)
+    } else {
+        cleaned
+    }
+}
+
+/// Tách `(title, artist)` từ tên file dạng `Artist - Title.mp3` nếu có, hoặc fallback về `format_music_title`.
+pub fn parse_music_title_and_artist(filename: &str) -> (String, Option<String>) {
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(filename);
+
+    if let Some((raw_artist, raw_title)) = stem.split_once(" - ") {
+        let artist = clean_stem_segment(raw_artist);
+        let title = clean_stem_segment(raw_title);
+        if !artist.is_empty() && !title.is_empty() {
+            return (title, Some(artist));
+        }
+    }
+
+    (format_music_title(filename), None)
+}
+
+/// Ước tính thời lượng âm thanh (duration_sec) dựa trên dung lượng file (~128 kbps = 16 KB/s).
+pub fn estimate_audio_duration_sec(file_size_bytes: u64) -> u32 {
+    if file_size_bytes == 0 {
+        return 15;
+    }
+    let est_sec = file_size_bytes / 16_000;
+    (est_sec as u32).clamp(5, 300)
+}
+
+/// Ước tính thời lượng âm thanh (duration_ms) dựa trên dung lượng file (~128 kbps = 16 bytes/ms).
+pub fn estimate_audio_duration_ms(file_size_bytes: u64) -> u64 {
+    if file_size_bytes == 0 {
+        return 15_000;
+    }
+    let est_ms = file_size_bytes / 16;
+    est_ms.clamp(5_000, 600_000)
+}
+
+/// Quét toàn bộ file nhạc hợp lệ từ danh sách thư mục cấu hình (`music_import` & `media/music`).
+pub async fn scan_music_directories(dirs: &[&Path]) -> HashMap<String, IndexedMusicTrack> {
+    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut stack: Vec<(PathBuf, usize)> = Vec::new();
+
+    for &dir in dirs {
+        if !dir.exists() {
+            continue;
+        }
+        let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if seen_dirs.insert(canonical) {
+            stack.push((dir.to_path_buf(), 0));
+        }
+    }
+
+    let mut tracks: HashMap<String, IndexedMusicTrack> = HashMap::new();
+
+    while let Some((current_dir, depth)) = stack.pop() {
+        let Ok(mut entries) = tokio::fs::read_dir(&current_dir).await else {
+            continue;
+        };
+
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let path = entry.path();
+            let Ok(file_type) = entry.file_type().await else {
+                continue;
+            };
+
+            if file_type.is_dir() {
+                if depth < MAX_SCAN_DEPTH {
+                    let canonical =
+                        std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                    if seen_dirs.insert(canonical) {
+                        stack.push((path, depth + 1));
+                    }
+                }
+                continue;
+            }
+
+            if !file_type.is_file() || !is_valid_audio_file(&path) {
+                continue;
+            }
+
+            let Some(filename) = path.file_name().and_then(|f| f.to_str()).map(str::to_string)
+            else {
+                continue;
+            };
+
+            let id = stable_track_id(&filename);
+            if tracks.contains_key(&id) {
+                continue;
+            }
+
+            let size_bytes = entry.metadata().await.map(|m| m.len()).unwrap_or(0);
+            let duration_ms = estimate_audio_duration_ms(size_bytes);
+            let (title, artist) = parse_music_title_and_artist(&filename);
+            let content_type = audio_content_type(&path);
+
+            tracks.insert(
+                id.clone(),
+                IndexedMusicTrack {
+                    id,
+                    title,
+                    artist,
+                    duration_ms,
+                    size_bytes,
+                    filename,
+                    path,
+                    content_type,
+                },
+            );
+        }
+    }
+
+    tracks
+}
+
+/// Quét lại kho nhạc từ `music_import_dir` và `media_music_dir`, đồng bộ vào `AppState.music_library`.
+pub async fn refresh_music_library(state: &AppState) -> usize {
+    let dirs = [
+        state.config.music_import_dir.as_path(),
+        state.config.media_music_dir.as_path(),
+    ];
+    let scanned = scan_music_directories(&dirs).await;
+    let count = scanned.len();
+    let mut guard = state.music_library.write().await;
+    *guard = scanned;
+    count
+}
+
+/// GET /api/v1/music & GET /api/music (Legacy endpoint giữ nguyên tương thích ngược)
+pub async fn list_music(
+    State(state): State<AppState>,
+) -> AppResult<Json<ApiResponse<Vec<MusicTrackDto>>>> {
+    let music_dir = &state.config.media_music_dir;
+    let base_media_url = state.config.base_media_url.trim_end_matches('/');
+
+    let mut tracks = Vec::new();
+
+    if music_dir.exists() {
+        if let Ok(mut entries) = tokio::fs::read_dir(music_dir).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let path = entry.path();
+                if !path.is_file() || !is_valid_audio_file(&path) {
+                    continue;
+                }
+
+                let filename = match path.file_name().and_then(|f| f.to_str()) {
+                    Some(f) => f.to_string(),
+                    None => continue,
+                };
+
+                let file_len = entry.metadata().await.map(|m| m.len()).unwrap_or(0);
+                let duration_sec = estimate_audio_duration_sec(file_len);
+                let title = format_music_title(&filename);
+                let id = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&filename)
+                    .to_string();
+
+                let stream_url = format!("{base_media_url}/media/music/{filename}");
+
+                tracks.push(MusicTrackDto {
+                    id,
+                    title,
+                    duration_sec,
+                    stream_url,
+                });
+            }
+        }
+    }
+
+    tracks.sort_by(|a, b| a.id.cmp(&b.id));
+
+    Ok(Json(ApiResponse::ok(tracks)))
+}
+
+/// GET /api/v1/music/library?q=...
+/// Quét kho nhạc từ `music_import` và `media/music`, hỗ trợ tìm kiếm theo tên/nghệ sĩ,
+/// trả về `{ id, title, artist, duration_ms, size_bytes, stream_url }`.
+pub async fn list_music_library(
+    State(state): State<AppState>,
+    Query(query): Query<MusicLibraryQuery>,
+) -> AppResult<Json<ApiResponse<Vec<MusicLibraryTrackDto>>>> {
+    let _ = refresh_music_library(&state).await;
+
+    let base_media_url = state.config.base_media_url.trim_end_matches('/');
+    let search_q = query
+        .q
+        .as_deref()
+        .map(|q| q.trim().to_lowercase())
+        .filter(|q| !q.is_empty());
+
+    let guard = state.music_library.read().await;
+    let mut items: Vec<MusicLibraryTrackDto> = guard
+        .values()
+        .filter(|track| {
+            let Some(ref q) = search_q else {
+                return true;
+            };
+            track.title.to_lowercase().contains(q)
+                || track.filename.to_lowercase().contains(q)
+                || track
+                    .artist
+                    .as_deref()
+                    .map(|a| a.to_lowercase().contains(q))
+                    .unwrap_or(false)
+        })
+        .map(|track| MusicLibraryTrackDto {
+            id: track.id.clone(),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            duration_ms: track.duration_ms,
+            size_bytes: track.size_bytes,
+            stream_url: format!("{base_media_url}/api/v1/music/stream/{}", track.id),
+        })
+        .collect();
+
+    items.sort_by(|a, b| {
+        a.title
+            .to_lowercase()
+            .cmp(&b.title.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    Ok(Json(ApiResponse::ok(items)))
+}
+
+/// GET /api/v1/music/stream/{id}
+/// Stream file âm thanh kèm `Cache-Control: public, max-age=2592000, immutable`
+/// và hỗ trợ đầy đủ `Accept-Ranges: bytes` (`206 Partial Content` / `416`) cho Media3 / OkHttp.
+pub async fn stream_music_track(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+) -> AppResult<impl IntoResponse> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(AppError::BadRequest("ID bài nhạc không hợp lệ".to_string()));
+    }
+
+    let mut track = {
+        let guard = state.music_library.read().await;
+        guard.get(&id).cloned()
+    };
+
+    if track.is_none() {
+        let _ = refresh_music_library(&state).await;
+        let guard = state.music_library.read().await;
+        track = guard.get(&id).cloned();
+    }
+
+    let Some(track) = track else {
+        return Err(AppError::NotFound("Không tìm thấy bài nhạc".to_string()));
+    };
+
+    let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+
+    stream_file_with_range(
+        &track.path,
+        track.content_type,
+        range_header,
+        MUSIC_STREAM_CACHE_CONTROL,
+        "Không tìm thấy bài nhạc",
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_music_title() {
+        assert_eq!(
+            format_music_title("snaptik.vn_7679466735006698773.mp3"),
+            "Nhạc xu hướng #7679466735006698773"
+        );
+        assert_eq!(
+            format_music_title("lofi_relax_night.mp3"),
+            "lofi relax night"
+        );
+        assert_eq!(format_music_title(".mp3"), "Nhạc nền");
+    }
+
+    #[test]
+    fn test_parse_music_title_and_artist() {
+        let (title, artist) = parse_music_title_and_artist("Son Tung MTP - Noi Nay Co Anh.mp3");
+        assert_eq!(title, "Noi Nay Co Anh");
+        assert_eq!(artist.as_deref(), Some("Son Tung MTP"));
+
+        let (title2, artist2) = parse_music_title_and_artist("lofi_relax_night.mp3");
+        assert_eq!(title2, "lofi relax night");
+        assert_eq!(artist2, None);
+    }
+
+    #[test]
+    fn test_stable_track_id_deterministic() {
+        let id1 = stable_track_id("test_song.mp3");
+        let id2 = stable_track_id("test_song.mp3");
+        let id3 = stable_track_id("other_song.mp3");
+        assert_eq!(id1, id2);
+        assert_ne!(id1, id3);
+        assert_eq!(id1.len(), 24);
+    }
+
+    #[test]
+    fn test_estimate_audio_duration_sec_and_ms() {
+        let dur = estimate_audio_duration_sec(237_445);
+        assert!((10..=20).contains(&dur));
+        assert_eq!(estimate_audio_duration_sec(0), 15);
+
+        let dur_ms = estimate_audio_duration_ms(240_000);
+        assert_eq!(dur_ms, 15_000);
+        assert_eq!(estimate_audio_duration_ms(0), 15_000);
+    }
+}

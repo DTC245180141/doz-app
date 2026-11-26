@@ -1,0 +1,1042 @@
+package com.soullink.android.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil3.ImageLoader
+import coil3.compose.AsyncImage
+import com.soullink.android.service.SoulLinkRealtimeHub
+import com.soullink.android.ui.SoulLinkStateViewModel
+import com.soullink.android.ui.diagnostic.isSessionExpiredError
+import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
+import com.soullink.android.ui.media.LocalFeedImageLoader
+import com.soullink.android.ui.media.LocalSoulLinkImageLoader
+import com.soullink.android.ui.media.rememberFeedCardImageRequest
+import com.soullink.android.ui.media.rememberSizedImageRequest
+import com.soullink.android.ui.model.ChatPartnerUiModel
+import com.soullink.android.ui.model.FeedPostUiModel
+import com.soullink.android.ui.model.PublicUserProfileUiModel
+import com.soullink.android.ui.model.toUiModel
+import com.soullink.android.ui.theme.LocalCouplePalette
+import com.soullink.android.ui.theme.glass.LiquidGlassCard
+import com.soullink.android.ui.theme.glass.rememberLiquidGlassMotionState
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.soullink_core.SoulLinkEngine
+
+internal enum class ProfileFriendActionState {
+    SELF,
+    PARTNER,
+    FRIEND,
+    PENDING_RECEIVED,
+    PENDING_SENT,
+    NONE,
+    ;
+
+    companion object {
+        fun resolve(relationStatus: String?, pendingDirection: String?): ProfileFriendActionState {
+            return when (relationStatus?.trim()?.uppercase()) {
+                "SELF" -> SELF
+                "PARTNER" -> PARTNER
+                "FRIEND", "ACCEPTED" -> FRIEND
+                "PENDING" -> if (pendingDirection?.trim()?.uppercase() == "PENDING_RECEIVED") {
+                    PENDING_RECEIVED
+                } else {
+                    PENDING_SENT
+                }
+                else -> NONE
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun UserProfileScreen(
+    userId: String,
+    currentUserId: String,
+    currentUserUsername: String,
+    stateViewModel: SoulLinkStateViewModel,
+    engine: SoulLinkEngine,
+    onBack: () -> Unit,
+    onOpenDirectChat: (ChatPartnerUiModel) -> Unit,
+    onNavigateToUserProfile: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val haptics = LocalSoulLinkHaptics.current
+    val palette = LocalCouplePalette.current
+    val imageLoader = LocalSoulLinkImageLoader.current
+    val feedImageLoader = LocalFeedImageLoader.current
+    val scope = rememberCoroutineScope()
+    val motionState = rememberLiquidGlassMotionState()
+
+    var profile by remember(userId) { mutableStateOf<PublicUserProfileUiModel?>(null) }
+    var isLoading by remember(userId) { mutableStateOf(true) }
+    var isMutatingRelation by remember(userId) { mutableStateOf(false) }
+    var isDeletingPost by remember(userId) { mutableStateOf(false) }
+    var postPendingDelete by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var errorMessage by remember(userId) { mutableStateOf<String?>(null) }
+    var statusFeedback by remember(userId) { mutableStateOf<String?>(null) }
+    var refreshNonce by remember(userId) { mutableIntStateOf(0) }
+
+    var commentingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var viewerTarget by remember { mutableStateOf<FeedImageViewerTarget?>(null) }
+    var fullScreenVideoTarget by remember { mutableStateOf<FeedVideoViewerTarget?>(null) }
+    var showReportUserSheet by remember { mutableStateOf(false) }
+    var reportUserSuccessNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(userId, refreshNonce) {
+        if (profile == null) isLoading = true
+        errorMessage = null
+        val res = withContext(Dispatchers.IO) {
+            runCatching { engine.getPublicUserProfile(userId).toUiModel() }
+        }
+        res.onSuccess { loaded ->
+            profile = loaded
+            isLoading = false
+        }.onFailure { err ->
+            isLoading = false
+            if (err.isSessionExpiredError()) {
+                SoulLinkRealtimeHub.notifySessionExpired(context, err.message)
+                return@onFailure
+            }
+            errorMessage = err.message?.takeIf { it.isNotBlank() }
+                ?: "Không thể tải trang cá nhân lúc này"
+        }
+    }
+
+    fun updateProfilePost(postId: String, transform: (FeedPostUiModel) -> FeedPostUiModel) {
+        val current = profile ?: return
+        profile = current.copy(
+            posts = current.posts.map { item ->
+                if (item.id == postId) transform(item) else item
+            }.toImmutableList(),
+        )
+    }
+
+    fun togglePostLike(post: FeedPostUiModel) {
+        val prevLiked = post.isLiked
+        val prevCount = post.likesCount
+        val nextLiked = !prevLiked
+        val nextCount = if (nextLiked) prevCount + 1 else (prevCount - 1).coerceAtLeast(0L)
+        haptics.onHeartReaction(nextLiked)
+        updateProfilePost(post.id) { it.copy(isLiked = nextLiked, likesCount = nextCount) }
+        stateViewModel.applyPostLikeState(post, nextLiked, nextCount)
+        scope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                engine.togglePostLike(post.id, prevLiked)
+            }
+            res.onFailure {
+                withContext(Dispatchers.Main) {
+                    updateProfilePost(post.id) { it.copy(isLiked = prevLiked, likesCount = prevCount) }
+                    stateViewModel.applyPostLikeState(post, prevLiked, prevCount)
+                }
+            }
+        }
+    }
+
+    fun togglePostBookmark(post: FeedPostUiModel) {
+        val prevBookmarked = post.isBookmarked
+        val nextBookmarked = !prevBookmarked
+        haptics.onSegmentTick()
+        updateProfilePost(post.id) { it.copy(isBookmarked = nextBookmarked) }
+        stateViewModel.applyPostBookmarkState(post, nextBookmarked)
+        scope.launch(Dispatchers.IO) {
+            val res = runCatching { engine.togglePostBookmark(post.id) }
+            res.onSuccess { saved ->
+                withContext(Dispatchers.Main) {
+                    updateProfilePost(post.id) { it.copy(isBookmarked = saved) }
+                    stateViewModel.applyPostBookmarkState(post, saved)
+                }
+            }.onFailure {
+                withContext(Dispatchers.Main) {
+                    updateProfilePost(post.id) { it.copy(isBookmarked = prevBookmarked) }
+                    stateViewModel.applyPostBookmarkState(post, prevBookmarked)
+                }
+            }
+        }
+    }
+
+    suspend fun deleteProfilePost(targetPost: FeedPostUiModel): Result<Unit> {
+        if (isDeletingPost) return Result.failure(IllegalStateException("Đang xóa bài viết"))
+        isDeletingPost = true
+        val res = withContext(Dispatchers.IO) {
+            runCatching { engine.deleteFeedPost(targetPost.id) }
+        }
+        isDeletingPost = false
+        res.onSuccess {
+            haptics.onPinUnlockSuccess()
+            val current = profile
+            if (current != null) {
+                profile = current.copy(
+                    posts = current.posts.filterNot { it.id == targetPost.id }.toImmutableList(),
+                )
+            }
+            stateViewModel.removePostFromAllLists(targetPost.id)
+            postPendingDelete = null
+            statusFeedback = "Đã xóa bài viết"
+        }.onFailure { err ->
+            haptics.onPinUnlockError()
+            statusFeedback = err.message ?: "Không thể xóa bài viết"
+        }
+        return res
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            onBack()
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Quay lại",
+                        )
+                    }
+                },
+                title = {
+                    Column {
+                        Text(
+                            text = profile?.displayName?.ifBlank { profile?.username.orEmpty() }
+                                ?: "Trang cá nhân",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        profile?.username?.takeIf { it.isNotBlank() }?.let { uname ->
+                            Text(
+                                text = "@$uname",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    val currentLoaded = profile
+                    if (currentLoaded != null && currentLoaded.id != currentUserId) {
+                        IconButton(
+                            onClick = {
+                                haptics.onSegmentTick()
+                                showReportUserSheet = true
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Flag,
+                                contentDescription = "Báo cáo người dùng",
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            refreshNonce += 1
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Tải lại trang cá nhân",
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ),
+            )
+        },
+    ) { scaffoldPadding ->
+        val loadedProfile = profile
+        when {
+            isLoading && loadedProfile == null -> {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(scaffoldPadding),
+                ) {
+                    CircularProgressIndicator()
+                }
+            }
+
+            loadedProfile == null -> {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(scaffoldPadding)
+                        .padding(24.dp),
+                ) {
+                    LiquidGlassCard(motionState = motionState) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(20.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Text(
+                                text = errorMessage ?: "Không thể hiển thị trang cá nhân này",
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = TextAlign.Center,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(onClick = onBack) {
+                                    Text("Quay lại")
+                                }
+                                Button(onClick = { refreshNonce += 1 }) {
+                                    Text("Thử lại")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                val actionState = ProfileFriendActionState.resolve(
+                    relationStatus = loadedProfile.relationStatus,
+                    pendingDirection = loadedProfile.pendingDirection,
+                )
+                val canViewPrivateContent = !loadedProfile.isPrivate ||
+                    actionState == ProfileFriendActionState.SELF ||
+                    actionState == ProfileFriendActionState.FRIEND ||
+                    actionState == ProfileFriendActionState.PARTNER
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(scaffoldPadding),
+                    contentPadding = PaddingValues(bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item(key = "user_profile_header") {
+                        UserProfileHeaderCard(
+                            profile = loadedProfile,
+                            actionState = actionState,
+                            isMutatingRelation = isMutatingRelation,
+                            statusFeedback = statusFeedback,
+                            imageLoader = imageLoader,
+                            onlineColor = palette.onlineBadgeColor,
+                            heartColor = palette.heartColor,
+                            onSendFriendRequest = {
+                                if (!isMutatingRelation) {
+                                    haptics.onSegmentTick()
+                                    scope.launch {
+                                        isMutatingRelation = true
+                                        statusFeedback = null
+                                        val res = withContext(Dispatchers.IO) {
+                                            runCatching { engine.sendFriendRequest(loadedProfile.id, "friend") }
+                                        }
+                                        isMutatingRelation = false
+                                        res.onSuccess { req ->
+                                            haptics.onPinUnlockSuccess()
+                                            profile = loadedProfile.copy(
+                                                relationStatus = "PENDING",
+                                                pendingDirection = "PENDING_SENT",
+                                                friendshipId = req.id,
+                                            )
+                                            statusFeedback = "Đã gửi lời mời kết bạn"
+                                        }.onFailure { err ->
+                                            haptics.onPinUnlockError()
+                                            statusFeedback = err.message ?: "Không thể gửi lời mời kết bạn"
+                                        }
+                                    }
+                                }
+                            },
+                            onAcceptFriendRequest = {
+                                val targetReq = loadedProfile.friendshipId ?: loadedProfile.id
+                                if (!isMutatingRelation) {
+                                    haptics.onSegmentTick()
+                                    scope.launch {
+                                        isMutatingRelation = true
+                                        statusFeedback = null
+                                        val res = withContext(Dispatchers.IO) {
+                                            runCatching { engine.acceptFriendRequest(targetReq) }
+                                        }
+                                        isMutatingRelation = false
+                                        res.onSuccess {
+                                            haptics.onPinUnlockSuccess()
+                                            statusFeedback = "Đã trở thành bạn bè"
+                                            refreshNonce += 1
+                                        }.onFailure { err ->
+                                            haptics.onPinUnlockError()
+                                            statusFeedback = err.message ?: "Không thể chấp nhận lời mời"
+                                        }
+                                    }
+                                }
+                            },
+                            onOpenDirectChat = {
+                                haptics.onSegmentTick()
+                                onOpenDirectChat(
+                                    ChatPartnerUiModel(
+                                        userId = loadedProfile.id,
+                                        username = loadedProfile.username,
+                                        displayName = loadedProfile.displayName.ifBlank { loadedProfile.username },
+                                        avatarUrl = loadedProfile.avatarUrl,
+                                        isOnline = loadedProfile.isOnline,
+                                        isVerifiedRealUser = loadedProfile.isVerified,
+                                        relationType = if (actionState == ProfileFriendActionState.PARTNER) {
+                                            "couple"
+                                        } else {
+                                            "friend"
+                                        },
+                                    )
+                                )
+                            },
+                        )
+                    }
+
+                    if (!canViewPrivateContent) {
+                        item(key = "private_profile_notice") {
+                            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                LiquidGlassCard(motionState = motionState) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Lock,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "Tài khoản ở chế độ riêng tư",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            Text(
+                                                text = "Kết bạn để xem bài viết và thông tin chi tiết của người này.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        item(key = "posts_section_header") {
+                            Text(
+                                text = "Bài viết (${loadedProfile.posts.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp),
+                            )
+                        }
+
+                        if (loadedProfile.posts.isEmpty()) {
+                            item(key = "posts_empty") {
+                                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                    LiquidGlassCard(motionState = motionState) {
+                                        Text(
+                                            text = "Người dùng này chưa có bài viết công khai nào.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            items(
+                                items = loadedProfile.posts,
+                                key = { it.id },
+                                contentType = { "user_profile_post" },
+                            ) { post ->
+                                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                    FeedPostCard(
+                                        post = post,
+                                        isOwnPost = isOwnFeedPost(post, currentUserId, currentUserUsername),
+                                        engine = engine,
+                                        imageLoader = imageLoader,
+                                        feedImageLoader = feedImageLoader,
+                                        heartColor = palette.heartColor,
+                                        motionState = motionState,
+                                        sharedPlayer = null,
+                                        isActiveVideo = false,
+                                        isVideoMuted = true,
+                                        isVideoBuffering = false,
+                                        isVideoFirstFrameRendered = false,
+                                        isVideoManuallyPaused = false,
+                                        videoErrorMessage = null,
+                                        onToggleVideoMute = {},
+                                        onOpenVideoFullScreen = { fullUrl ->
+                                            fullScreenVideoTarget = FeedVideoViewerTarget(
+                                                post = post,
+                                                videoUrl = fullUrl,
+                                                initialPositionMs = 0L,
+                                            )
+                                        },
+                                        onRetryVideo = {},
+                                        onToggleLike = { togglePostLike(post) },
+                                        onToggleBookmark = { togglePostBookmark(post) },
+                                        onImageClick = { index ->
+                                            haptics.onSegmentTick()
+                                            viewerTarget = FeedImageViewerTarget(post = post, initialIndex = index)
+                                        },
+                                        onOpenComments = { commentingPost = post },
+                                        onRequestDeletePost = {
+                                            haptics.onSegmentTick()
+                                            postPendingDelete = post
+                                        },
+                                        onAuthorClick = { authorId ->
+                                            if (!authorId.equals(userId, ignoreCase = true)) {
+                                                onNavigateToUserProfile(authorId)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    viewerTarget?.let { target ->
+        FullScreenImageViewerDialog(
+            post = target.post,
+            initialIndex = target.initialIndex,
+            engine = engine,
+            imageLoader = feedImageLoader,
+            isOwnPost = isOwnFeedPost(target.post, currentUserId, currentUserUsername),
+            isDeletingPost = isDeletingPost,
+            onDeletePost = {
+                val res = deleteProfilePost(target.post)
+                if (res.isSuccess) viewerTarget = null
+                res
+            },
+            onDismiss = { viewerTarget = null },
+        )
+    }
+
+    fullScreenVideoTarget?.let { target ->
+        FullScreenVideoViewer(
+            post = target.post,
+            videoUrl = target.videoUrl,
+            initialPositionMs = target.initialPositionMs,
+            isOwnPost = isOwnFeedPost(target.post, currentUserId, currentUserUsername),
+            isDeletingPost = isDeletingPost,
+            engine = engine,
+            imageLoader = imageLoader,
+            onToggleLike = { togglePostLike(target.post) },
+            onToggleBookmark = { togglePostBookmark(target.post) },
+            onDeletePost = {
+                val res = deleteProfilePost(target.post)
+                if (res.isSuccess) fullScreenVideoTarget = null
+                res
+            },
+            onDismiss = { fullScreenVideoTarget = null },
+        )
+    }
+
+    postPendingDelete?.let { targetPost ->
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingPost) postPendingDelete = null },
+            title = { Text("Xóa bài viết") },
+            text = {
+                Text("Bạn có chắc muốn xóa bài viết này không? Hành động này không thể hoàn tác.")
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isDeletingPost,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                    onClick = {
+                        scope.launch { deleteProfilePost(targetPost) }
+                    },
+                ) {
+                    Text(if (isDeletingPost) "Đang xóa..." else "Xóa")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isDeletingPost,
+                    onClick = { postPendingDelete = null },
+                ) {
+                    Text("Hủy")
+                }
+            },
+        )
+    }
+
+    commentingPost?.let { activePost ->
+        CommentsBottomSheet(
+            post = activePost,
+            engine = engine,
+            imageLoader = imageLoader,
+            onDismiss = { commentingPost = null },
+            onCommentAdded = {
+                updateProfilePost(activePost.id) { it.copy(commentsCount = it.commentsCount + 1) }
+                commentingPost = activePost.copy(commentsCount = activePost.commentsCount + 1)
+            },
+            onAuthorClick = { authorId ->
+                commentingPost = null
+                if (!authorId.equals(userId, ignoreCase = true)) {
+                    onNavigateToUserProfile(authorId)
+                }
+            },
+        )
+    }
+
+    val targetProfileForReport = profile
+    if (showReportUserSheet && targetProfileForReport != null) {
+        ReportBottomSheet(
+            engine = engine,
+            reportedUserId = targetProfileForReport.id,
+            reportedDisplayName = targetProfileForReport.displayName.ifBlank { targetProfileForReport.username },
+            targetType = "user_profile",
+            onDismiss = { showReportUserSheet = false },
+            onSubmitted = { msg ->
+                showReportUserSheet = false
+                reportUserSuccessNotice = msg
+            },
+        )
+    }
+
+    reportUserSuccessNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = { reportUserSuccessNotice = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Đã gửi báo cáo") },
+            text = { Text(notice) },
+            confirmButton = {
+                TextButton(onClick = { reportUserSuccessNotice = null }) {
+                    Text("Đóng")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun UserProfileHeaderCard(
+    profile: PublicUserProfileUiModel,
+    actionState: ProfileFriendActionState,
+    isMutatingRelation: Boolean,
+    statusFeedback: String?,
+    imageLoader: ImageLoader,
+    onlineColor: Color,
+    heartColor: Color,
+    onSendFriendRequest: () -> Unit,
+    onAcceptFriendRequest: () -> Unit,
+    onOpenDirectChat: () -> Unit,
+) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val secondaryColor = MaterialTheme.colorScheme.secondaryContainer
+    val effectiveName = profile.displayName.ifBlank { profile.username }.ifBlank { "Người dùng DoffZuck" }
+    val cleanCover = profile.coverUrl?.trim()?.takeIf { it.isNotBlank() }
+    val cleanAvatar = profile.avatarUrl?.trim()?.takeIf { it.isNotBlank() }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(172.dp),
+        ) {
+            if (cleanCover != null) {
+                val coverRequest = rememberFeedCardImageRequest(
+                    model = resolveFeedImageModel(cleanCover),
+                    heightDp = 172.dp,
+                )
+                AsyncImage(
+                    model = coverRequest,
+                    imageLoader = imageLoader,
+                    contentDescription = "Ảnh bìa",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    primaryColor.copy(alpha = 0.72f),
+                                    secondaryColor,
+                                ),
+                            ),
+                        ),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .offset(y = (-42).dp)
+                    .size(84.dp),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .border(3.dp, MaterialTheme.colorScheme.background, CircleShape),
+                ) {
+                    Text(
+                        text = effectiveName.trim().take(1).uppercase().ifBlank { "?" },
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    if (cleanAvatar != null) {
+                        val avatarRequest = rememberSizedImageRequest(
+                            model = resolveFeedImageModel(cleanAvatar),
+                            widthPx = 220,
+                            heightPx = 220,
+                        )
+                        AsyncImage(
+                            model = avatarRequest,
+                            imageLoader = imageLoader,
+                            contentDescription = effectiveName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+                if (profile.isOnline) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(onlineColor)
+                            .border(2.dp, MaterialTheme.colorScheme.background, CircleShape),
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset(y = (-28).dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = effectiveName,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (profile.isVerified) {
+                        VerifiedRealUserBadge(compact = false)
+                    }
+                }
+
+                Text(
+                    text = buildString {
+                        if (profile.username.isNotBlank()) append("@${profile.username}")
+                        if (profile.isOnline) {
+                            if (isNotEmpty()) append(" · ")
+                            append("Đang hoạt động")
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (profile.isOnline) onlineColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                if (profile.bio.isNotBlank()) {
+                    Text(
+                        text = profile.bio,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    when (actionState) {
+                        ProfileFriendActionState.SELF -> {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Text(
+                                    text = "Trang cá nhân của bạn",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                )
+                            }
+                        }
+
+                        ProfileFriendActionState.PARTNER -> {
+                            Button(
+                                onClick = onOpenDirectChat,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Chat,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Nhắn tin")
+                            }
+                            Surface(
+                                color = heartColor.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Favorite,
+                                        contentDescription = null,
+                                        tint = heartColor,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Người thương",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = heartColor,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+
+                        ProfileFriendActionState.FRIEND -> {
+                            Button(
+                                onClick = onOpenDirectChat,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Chat,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Nhắn tin")
+                            }
+                            OutlinedButton(
+                                onClick = {},
+                                enabled = false,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Bạn bè")
+                            }
+                        }
+
+                        ProfileFriendActionState.PENDING_RECEIVED -> {
+                            Button(
+                                onClick = onAcceptFriendRequest,
+                                enabled = !isMutatingRelation,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                if (isMutatingRelation) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Chấp nhận")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onOpenDirectChat,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Chat,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Nhắn tin")
+                            }
+                        }
+
+                        ProfileFriendActionState.PENDING_SENT -> {
+                            OutlinedButton(
+                                onClick = {},
+                                enabled = false,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Schedule,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Đã gửi lời mời")
+                            }
+                            Button(
+                                onClick = onOpenDirectChat,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Chat,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Nhắn tin")
+                            }
+                        }
+
+                        ProfileFriendActionState.NONE -> {
+                            Button(
+                                onClick = onSendFriendRequest,
+                                enabled = !isMutatingRelation,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                if (isMutatingRelation) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.PersonAdd,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Kết bạn")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onOpenDirectChat,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Chat,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Nhắn tin")
+                            }
+                        }
+                    }
+                }
+
+                if (!statusFeedback.isNullOrBlank()) {
+                    Text(
+                        text = statusFeedback,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+    }
+}
