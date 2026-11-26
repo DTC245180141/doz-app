@@ -19,6 +19,7 @@ targets:
     platform: iOS
     deploymentTarget: "16.0"
     sources:
+      # Recursively includes all subfolders under Sources (including Sources/Features/Media)
       - path: Sources
       - path: Generated
         includes:
