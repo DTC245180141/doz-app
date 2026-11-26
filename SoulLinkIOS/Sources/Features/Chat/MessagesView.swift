@@ -46,7 +46,8 @@ final class MessagesViewModel: ObservableObject {
                 switch event {
                 case .directMessageReceived(let peerId, let msg, _, _):
                     let key = "DIRECT:\(peerId.lowercased())"
-                    let preview = msg.isRecalled ? "Tin nhắn đã bị thu hồi" : self.formatPreview(msg.content)
+                    let rawPreview = msg.isRecalled ? "Tin nhắn đã bị thu hồi" : self.formatPreview(msg.content)
+                    let preview = msg.isMine ? "Bạn: \(rawPreview)" : rawPreview
                     let prevUnread = self.previewByKey[key]?.unread ?? 0
                     self.previewByKey[key] = (preview, msg.sentAt, msg.isMine ? 0 : prevUnread + 1)
 
@@ -63,6 +64,18 @@ final class MessagesViewModel: ObservableObject {
                     let key = "\(thread.conversationType.uppercased()):\(thread.targetId.lowercased())"
                     if let p = thread.lastMessagePreview, !p.isEmpty {
                         self.previewByKey[key] = (self.formatPreview(p), thread.lastMessageAt ?? "", Int(thread.unreadCount))
+                    } else if let newest = thread.messages.first {
+                        let rawPreview = newest.isRecalled ? "Tin nhắn đã bị thu hồi" : self.formatPreview(newest.content)
+                        let preview = newest.isMine ? "Bạn: \(rawPreview)" : rawPreview
+                        self.previewByKey[key] = (preview, newest.sentAt, Int(thread.unreadCount))
+                    }
+
+                case .wsConnectionChanged(let state):
+                    if case .connected = state {
+                        self.errorMessage = nil
+                        Task { [weak self] in
+                            await self?.refreshAll(using: engineManager)
+                        }
                     }
 
                 case .archivedConversationsUpdated(let list):
@@ -365,13 +378,30 @@ struct MessagesView: View {
             ScrollView {
                 LazyVStack(spacing: 10) {
                     if let errorMsg = vm.errorMessage, !errorMsg.isEmpty {
-                        Text(errorMsg)
-                            .font(.caption)
-                            .foregroundColor(AppPalette.danger)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(AppPalette.dangerSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(AppPalette.danger)
+                            Text(errorMsg)
+                                .font(.caption)
+                                .foregroundColor(AppPalette.danger)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button("Thử lại") {
+                                HapticFeedback.light()
+                                Task { await vm.refreshAll(using: engineManager) }
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(AppPalette.primary)
+                            Button {
+                                vm.errorMessage = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption2.bold())
+                                    .foregroundColor(AppPalette.danger)
+                            }
+                        }
+                        .padding(12)
+                        .background(AppPalette.dangerSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
 
                     if !vm.archivedConversations.isEmpty {
@@ -523,21 +553,37 @@ struct MessagesView: View {
     }
 
     private var wsStatusHeader: some View {
-        HStack(spacing: 8) {
+        let badge = engineManager.connectionBadgeStatus
+        let dotColor: Color = {
+            switch badge {
+            case .connected:
+                return AppPalette.success
+            case .connecting, .reconnecting:
+                return AppPalette.warning
+            case .disconnected:
+                return AppPalette.danger
+            }
+        }()
+
+        return HStack(spacing: 8) {
             Circle()
-                .fill(engineManager.isNetworkOffline ? AppPalette.danger : (engineManager.isWsConnected ? AppPalette.success : AppPalette.warning))
+                .fill(dotColor)
                 .frame(width: 8, height: 8)
+                .aspectRatio(1, contentMode: .fit)
             Text(wsStatusLabel)
                 .font(.caption.weight(.medium))
-                .foregroundColor(AppPalette.textSecondary)
-            Spacer()
-            if !engineManager.isWsConnected && !engineManager.isNetworkOffline {
+                .foregroundColor(badge.isConnected ? AppPalette.textSecondary : dotColor)
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            if !badge.isConnected && !engineManager.isNetworkOffline {
                 Button("Kết nối lại") {
                     HapticFeedback.light()
-                    engineManager.engine?.notifyNetworkChanged()
+                    engineManager.reconnectRealtimeNow(triggerFullSync: true)
+                    Task { await vm.refreshAll(using: engineManager) }
                 }
                 .font(.caption.weight(.bold))
                 .foregroundColor(AppPalette.primary)
+                .fixedSize(horizontal: true, vertical: false)
             }
         }
         .padding(.horizontal, 14)

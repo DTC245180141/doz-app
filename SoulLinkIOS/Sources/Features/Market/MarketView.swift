@@ -411,6 +411,7 @@ final class MarketViewModel: ObservableObject {
 
 struct MarketView: View {
     @EnvironmentObject private var engineManager: EngineManager
+    @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
     @StateObject private var vm = MarketViewModel()
 
     let onNavigateToCccdVerification: () -> Void
@@ -424,10 +425,12 @@ struct MarketView: View {
     @State private var activeChatTarget: ChatConversationTarget?
     @State private var debounceTask: Task<Void, Never>?
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12),
-    ]
+    private var columns: [GridItem] {
+        [
+            GridItem(.flexible(), spacing: layoutMetrics.gridSpacing),
+            GridItem(.flexible(), spacing: layoutMetrics.gridSpacing),
+        ]
+    }
 
     private var displayedItems: [MarketItemModel] {
         showMineOnly ? vm.myItems : vm.items
@@ -472,7 +475,7 @@ struct MarketView: View {
                 } else if displayedItems.isEmpty {
                     emptyStateCard
                 } else {
-                    LazyVGrid(columns: columns, spacing: 12) {
+                    LazyVGrid(columns: columns, spacing: layoutMetrics.gridSpacing) {
                         ForEach(displayedItems) { item in
                             Button {
                                 HapticFeedback.light()
@@ -485,7 +488,10 @@ struct MarketView: View {
                     }
                 }
             }
-            .padding(16)
+            .padding(.horizontal, layoutMetrics.horizontalPadding)
+            .padding(.top, 12)
+            .padding(.bottom, layoutMetrics.bottomTabBarClearance)
+            .frame(maxWidth: .infinity)
         }
         .background(AppPalette.background.ignoresSafeArea())
         .refreshable {
@@ -548,6 +554,8 @@ struct MarketView: View {
                     }
                 )
                 .environmentObject(engineManager)
+                .environmentObject(layoutMetrics)
+                .toolbar(.visible, for: .navigationBar)
                 .toolbar(.hidden, for: .tabBar)
             }
         }
@@ -558,6 +566,8 @@ struct MarketView: View {
             if let target = activeChatTarget {
                 ChatThreadView(target: target)
                     .environmentObject(engineManager)
+                    .environmentObject(layoutMetrics)
+                    .toolbar(.visible, for: .navigationBar)
                     .toolbar(.hidden, for: .tabBar)
             }
         }
@@ -572,26 +582,30 @@ struct MarketView: View {
     }
 
     private var headerControls: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
+        HStack(spacing: layoutMetrics.isCompact ? 6 : 8) {
+            HStack(spacing: 5) {
                 Image(systemName: "storefront.fill")
+                    .font(layoutMetrics.isCompact ? .subheadline : .body)
                     .foregroundColor(AppPalette.primary)
-                Text("DoZ Marketplace")
-                    .font(.headline.bold())
+                Text("DoZ Market")
+                    .font(layoutMetrics.isCompact ? .subheadline.weight(.bold) : .headline.bold())
                     .foregroundColor(AppPalette.textPrimary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
+            .frame(minWidth: 0, alignment: .leading)
 
-            Spacer()
+            Spacer(minLength: 4)
 
             Button {
                 HapticFeedback.light()
                 showMineOnly.toggle()
             } label: {
-                Text(showMineOnly ? "Gian hàng tôi" : "Tất cả")
+                Text(showMineOnly ? "Của tôi" : "Tất cả")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(showMineOnly ? .white : AppPalette.textPrimary)
-                    .padding(.horizontal, 10)
+                    .lineLimit(1)
+                    .padding(.horizontal, layoutMetrics.isCompact ? 8 : 10)
                     .padding(.vertical, 6)
                     .background(showMineOnly ? AppPalette.secondary : AppPalette.surface)
                     .clipShape(Capsule())
@@ -600,6 +614,7 @@ struct MarketView: View {
                             .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
                     )
             }
+            .fixedSize(horizontal: true, vertical: false)
 
             Button {
                 HapticFeedback.light()
@@ -612,11 +627,13 @@ struct MarketView: View {
                 Label("Đăng bán", systemImage: "plus")
                     .font(.caption.weight(.bold))
                     .foregroundColor(.white)
-                    .padding(.horizontal, 12)
+                    .lineLimit(1)
+                    .padding(.horizontal, layoutMetrics.isCompact ? 10 : 12)
                     .padding(.vertical, 7)
                     .background(AppPalette.primary)
                     .clipShape(Capsule())
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 

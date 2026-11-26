@@ -120,6 +120,7 @@ final class ProfileViewModel: ObservableObject {
 
 struct ProfileView: View {
     @EnvironmentObject private var engineManager: EngineManager
+    @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
     @StateObject private var vm = ProfileViewModel()
 
     let onOpenCloudStorage: () -> Void
@@ -169,7 +170,10 @@ struct ProfileView: View {
                 cryptoAndDeviceInfoCard
                 logoutButton
             }
-            .padding(16)
+            .padding(.horizontal, layoutMetrics.horizontalPadding)
+            .padding(.top, 12)
+            .padding(.bottom, layoutMetrics.bottomTabBarClearance)
+            .frame(maxWidth: .infinity)
         }
         .background(AppPalette.background.ignoresSafeArea())
         .refreshable {
@@ -268,6 +272,8 @@ struct ProfileView: View {
                     }
                 )
                 .environmentObject(engineManager)
+                .environmentObject(layoutMetrics)
+                .toolbar(.visible, for: .navigationBar)
                 .toolbar(.hidden, for: .tabBar)
             }
         }
@@ -278,6 +284,8 @@ struct ProfileView: View {
             if let target = activeChatTarget {
                 ChatThreadView(target: target)
                     .environmentObject(engineManager)
+                    .environmentObject(layoutMetrics)
+                    .toolbar(.visible, for: .navigationBar)
                     .toolbar(.hidden, for: .tabBar)
             }
         }
@@ -381,44 +389,65 @@ struct ProfileView: View {
                         .multilineTextAlignment(.center)
                 }
 
-                HStack(spacing: 8) {
+                HStack(spacing: layoutMetrics.isCompact ? 6 : 8) {
                     Button {
                         HapticFeedback.light()
                         showEditProfileSheet = true
                     } label: {
-                        Label("Sửa hồ sơ", systemImage: "pencil")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(AppPalette.primary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
-                            .background(AppPalette.primarySoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        VStack(spacing: 4) {
+                            Image(systemName: "pencil")
+                                .font(.caption.weight(.bold))
+                            Text("Sửa hồ sơ")
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
+                        }
+                        .foregroundColor(AppPalette.primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 9)
+                        .background(AppPalette.primarySoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
 
                     Button {
                         HapticFeedback.light()
                         showMyQrSheet = true
                     } label: {
-                        Label("QR cá nhân", systemImage: "qrcode")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(AppPalette.textPrimary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
-                            .background(AppPalette.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        VStack(spacing: 4) {
+                            Image(systemName: "qrcode")
+                                .font(.caption.weight(.bold))
+                            Text("QR cá nhân")
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
+                        }
+                        .foregroundColor(AppPalette.textPrimary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 9)
+                        .background(AppPalette.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
 
                     Button {
                         HapticFeedback.light()
                         showPublicSelfProfile = true
                     } label: {
-                        Label("Trang công khai", systemImage: "person.crop.rectangle")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(AppPalette.textPrimary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
-                            .background(AppPalette.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        VStack(spacing: 4) {
+                            Image(systemName: "person.crop.rectangle")
+                                .font(.caption.weight(.bold))
+                            Text("Công khai")
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
+                        }
+                        .foregroundColor(AppPalette.textPrimary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 9)
+                        .background(AppPalette.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                 }
                 .padding(.top, 4)
@@ -444,14 +473,18 @@ struct ProfileView: View {
                 Text("Định danh CCCD — Người dùng thực")
                     .font(.subheadline.weight(.bold))
                     .foregroundColor(AppPalette.textPrimary)
-                Spacer()
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
                 Text(verified ? "Đã xác thực" : "Chưa xác thực")
                     .font(.caption2.weight(.bold))
                     .foregroundColor(verified ? AppPalette.success : AppPalette.warning)
+                    .lineLimit(1)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(verified ? AppPalette.successSoft : AppPalette.warningSoft)
                     .clipShape(Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
             }
 
             Text(
@@ -658,6 +691,15 @@ struct ProfileView: View {
                 .font(.subheadline.weight(.bold))
                 .foregroundColor(AppPalette.textPrimary)
 
+            LabeledContent("Thiết bị", value: layoutMetrics.deviceModelName)
+                .font(.caption)
+            LabeledContent("Mã phần cứng", value: layoutMetrics.machineIdentifier.isEmpty ? "Không xác định" : layoutMetrics.machineIdentifier)
+                .font(.caption)
+            LabeledContent("Khung hiển thị", value: layoutMetrics.resolutionSummary)
+                .font(.caption)
+
+            Divider()
+
             if let status {
                 copyableInfoRow(label: "Device ID", value: status.deviceId)
                 Divider()
@@ -671,13 +713,15 @@ struct ProfileView: View {
                     .font(.caption)
                 LabeledContent("API Base URL", value: status.apiBaseUrl)
                     .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             } else {
                 Text("Chưa đọc được trạng thái Rust Core.")
                     .font(.caption)
                     .foregroundColor(AppPalette.textSecondary)
             }
         }
-        .solidCard()
+        .solidCard(padding: layoutMetrics.cardPadding)
     }
 
     private func copyableInfoRow(label: String, value: String) -> some View {

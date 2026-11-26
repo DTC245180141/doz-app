@@ -2,13 +2,14 @@ import Combine
 import Foundation
 
 /// UniFFI `CoreEventListener` bridge that receives push events from Rust Core's
-/// background `soullink-evt` thread and forwards every `CoreEvent` onto `@MainActor`.
+/// background `soullink-evt` thread and forwards every `CoreEvent` onto `@MainActor`
+/// in strict FIFO order via `DispatchQueue.main.async`.
 final class CoreEventBridge: CoreEventListener, @unchecked Sendable {
     private let subject = PassthroughSubject<CoreEvent, Never>()
     private let lock = NSLock()
     private var mainActorHandler: (@MainActor (CoreEvent) -> Void)?
 
-    /// Combine stream of `CoreEvent` values delivered on `@MainActor`.
+    /// Combine stream of `CoreEvent` values delivered on `@MainActor` in emission order.
     var eventsPublisher: AnyPublisher<CoreEvent, Never> {
         subject.eraseToAnyPublisher()
     }
@@ -28,10 +29,13 @@ final class CoreEventBridge: CoreEventListener, @unchecked Sendable {
         let currentHandler = self.mainActorHandler
         lock.unlock()
 
-        Task { @MainActor [weak self] in
+        DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.subject.send(event)
-            currentHandler?(event)
+            MainActor.assumeIsolated {
+                // Update EngineManager's @Published state before broadcasting to ViewModels
+                currentHandler?(event)
+                self.subject.send(event)
+            }
         }
     }
 }

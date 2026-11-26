@@ -246,6 +246,7 @@ final class CoupleViewModel: ObservableObject {
 
 struct CoupleView: View {
     @EnvironmentObject private var engineManager: EngineManager
+    @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
     @StateObject private var vm = CoupleViewModel()
 
     let onOpenMessages: () -> Void
@@ -309,7 +310,10 @@ struct CoupleView: View {
                     }
                 }
             }
-            .padding(16)
+            .padding(.horizontal, layoutMetrics.horizontalPadding)
+            .padding(.top, 12)
+            .padding(.bottom, 32)
+            .frame(maxWidth: .infinity)
         }
         .background(AppPalette.background.ignoresSafeArea())
         .navigationTitle("Couple")
@@ -378,6 +382,8 @@ struct CoupleView: View {
                 partnerDisplayName: vm.dashboard?.partnerName
             )
             .environmentObject(engineManager)
+            .environmentObject(layoutMetrics)
+            .toolbar(.visible, for: .navigationBar)
         }
         .navigationDestination(isPresented: Binding(
             get: { activePartnerChatTarget != nil },
@@ -386,6 +392,8 @@ struct CoupleView: View {
             if let target = activePartnerChatTarget {
                 ChatThreadView(target: target)
                     .environmentObject(engineManager)
+                    .environmentObject(layoutMetrics)
+                    .toolbar(.visible, for: .navigationBar)
             }
         }
         .alert("Chuyển sang trạng thái Chia tay?", isPresented: $showBreakupConfirmAlert) {
@@ -490,38 +498,50 @@ struct CoupleView: View {
             if isPaired {
                 statusBadge(for: statusRaw)
 
-                HStack(spacing: 20) {
+                HStack(spacing: layoutMetrics.isCompact ? 10 : 18) {
                     VStack(spacing: 6) {
-                        AvatarCircleView(avatarUrl: myProfile?.avatarUrl, displayName: myName, size: 62)
+                        AvatarCircleView(
+                            avatarUrl: myProfile?.avatarUrl,
+                            displayName: myName,
+                            size: layoutMetrics.isCompact ? 54 : 62
+                        )
                         Text(myName)
                             .font(.caption.weight(.semibold))
                             .foregroundColor(AppPalette.textPrimary)
                             .lineLimit(1)
                     }
-                    .frame(maxWidth: .infinity)
+                    .frame(minWidth: 0, maxWidth: .infinity)
 
                     VStack(spacing: 4) {
                         ZStack {
                             Circle()
                                 .fill(AppPalette.primarySoft)
-                                .frame(width: 54, height: 54)
+                                .frame(
+                                    width: layoutMetrics.isCompact ? 48 : 54,
+                                    height: layoutMetrics.isCompact ? 48 : 54
+                                )
+                                .aspectRatio(1, contentMode: .fit)
                             Image(systemName: statusRaw == "MARRIED" ? "heart.circle.fill" : "heart.fill")
-                                .font(.system(size: 26))
+                                .font(.system(size: layoutMetrics.isCompact ? 22 : 26))
                                 .foregroundColor(AppPalette.primary)
                         }
                         Text("\(effectiveDays)")
-                            .font(.system(size: 32, weight: .heavy, design: .rounded))
+                            .font(.system(size: layoutMetrics.isCompact ? 26 : 32, weight: .heavy, design: .rounded))
                             .foregroundColor(AppPalette.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                         Text("NGÀY YÊU")
                             .font(.caption2.weight(.bold))
                             .foregroundColor(AppPalette.textSecondary)
+                            .lineLimit(1)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
 
                     VStack(spacing: 6) {
                         AvatarCircleView(
                             avatarUrl: vm.dashboard?.partnerAvatarUrl,
                             displayName: partnerName,
-                            size: 62
+                            size: layoutMetrics.isCompact ? 54 : 62
                         )
                         HStack(spacing: 3) {
                             Text(partnerName)
@@ -533,7 +553,7 @@ struct CoupleView: View {
                             }
                         }
                     }
-                    .frame(maxWidth: .infinity)
+                    .frame(minWidth: 0, maxWidth: .infinity)
                 }
 
                 if let nextTarget = vm.dashboard?.nextMilestoneDays, nextTarget > 0 {
@@ -852,23 +872,27 @@ struct CoupleView: View {
     private var moodSelectorCard: some View {
         let currentMood = vm.dashboard?.currentMood
         return VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(spacing: 8) {
                 Label("Trạng thái cảm xúc (Mood)", systemImage: "face.smiling.fill")
                     .font(.subheadline.weight(.bold))
                     .foregroundColor(AppPalette.textPrimary)
-                Spacer()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 4)
                 if let currentMood, !currentMood.statusText.isEmpty {
                     Text("\(currentMood.emoji) \(currentMood.statusText)")
                         .font(.caption.weight(.semibold))
                         .foregroundColor(AppPalette.primary)
+                        .lineLimit(1)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(AppPalette.primarySoft)
                         .clipShape(Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 125), spacing: 8)], spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: layoutMetrics.isCompact ? 115 : 135), spacing: 8)], spacing: 8) {
                 ForEach(CoupleMoodPreset.defaults) { preset in
                     let isSelected = currentMood?.statusText == preset.label
                     Button {
@@ -878,6 +902,8 @@ struct CoupleView: View {
                         Text("\(preset.emoji) \(preset.label)")
                             .font(.caption.weight(.semibold))
                             .foregroundColor(isSelected ? .white : AppPalette.textPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 9)
                             .padding(.horizontal, 8)

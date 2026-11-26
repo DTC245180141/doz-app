@@ -301,6 +301,7 @@ final class FeedViewModel: ObservableObject {
 
 struct FeedTabView: View {
     @EnvironmentObject private var engineManager: EngineManager
+    @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
     @StateObject private var vm = FeedViewModel()
 
     let onOpenMessages: () -> Void
@@ -315,116 +316,124 @@ struct FeedTabView: View {
     @State private var expandedReactionPostId: String?
 
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 14) {
-                feedQuickBar
+        VStack(spacing: 0) {
+            feedTopHeader
+            Divider().opacity(0.45)
 
-                StoryBarView(
-                    buckets: vm.storyBuckets,
-                    isLoading: vm.isLoadingStories,
-                    onSelectBucket: { idx in
-                        activeStoryBucketIndex = idx
-                    },
-                    onCreateStoryTap: {
-                        showCreateStorySheet = true
-                    },
-                    onOpenArchiveTap: {
-                        showStoryArchiveSheet = true
-                    }
-                )
+            ScrollView {
+                LazyVStack(spacing: layoutMetrics.sectionSpacing) {
+                    feedQuickBar
 
-                if let errorMsg = vm.errorMessage, !errorMsg.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundColor(AppPalette.warning)
-                        Text(errorMsg)
-                            .font(.caption)
-                            .foregroundColor(AppPalette.textPrimary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button("Thử lại") {
-                            Task { await vm.refreshAll(using: engineManager) }
+                    StoryBarView(
+                        buckets: vm.storyBuckets,
+                        isLoading: vm.isLoadingStories,
+                        onSelectBucket: { idx in
+                            activeStoryBucketIndex = idx
+                        },
+                        onCreateStoryTap: {
+                            showCreateStorySheet = true
+                        },
+                        onOpenArchiveTap: {
+                            showStoryArchiveSheet = true
                         }
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(AppPalette.primary)
-                    }
-                    .padding(12)
-                    .background(AppPalette.warningSoft)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
+                    )
 
-                if vm.isLoadingFeed && vm.posts.isEmpty {
-                    VStack(spacing: 10) {
-                        ProgressView()
-                        Text("Đang tải bảng tin DoffZuck...")
-                            .font(.footnote)
-                            .foregroundColor(AppPalette.textSecondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 48)
-                    .solidCard()
-                } else if vm.posts.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "newspaper.fill")
-                            .font(.system(size: 36))
-                            .foregroundColor(AppPalette.primary)
-                        Text("Chưa có bài viết nào")
-                            .font(.headline)
-                            .foregroundColor(AppPalette.textPrimary)
-                        Text("Hãy chia sẻ khoảnh khắc, hình ảnh hoặc video đầu tiên lên bảng tin DoffZuck.")
-                            .font(.footnote)
-                            .foregroundColor(AppPalette.textSecondary)
-                            .multilineTextAlignment(.center)
-                        Button("Tạo bài viết mới") {
-                            HapticFeedback.light()
-                            showCreatePostSheet = true
-                        }
-                        .buttonStyle(SolidPrimaryButtonStyle())
-                        .padding(.top, 4)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 16)
-                    .solidCard()
-                } else {
-                    ForEach(vm.posts, id: \.id) { post in
-                        FeedPostCardView(
-                            post: post,
-                            selectedReaction: vm.userReactions[post.id],
-                            isOwnPost: isOwnPost(post),
-                            isReactionTrayOpen: expandedReactionPostId == post.id,
-                            onToggleReactionTray: {
-                                withAnimation(.easeInOut(duration: 0.16)) {
-                                    expandedReactionPostId = expandedReactionPostId == post.id ? nil : post.id
-                                }
-                            },
-                            onQuickLike: {
-                                expandedReactionPostId = nil
-                                Task { await vm.toggleQuickLike(post: post, using: engineManager) }
-                            },
-                            onSelectReaction: { rx in
-                                expandedReactionPostId = nil
-                                Task { await vm.selectReaction(post: post, reaction: rx, using: engineManager) }
-                            },
-                            onOpenComments: {
-                                HapticFeedback.light()
-                                commentingPost = post
-                            },
-                            onToggleBookmark: {
-                                Task { await vm.toggleBookmark(post: post, using: engineManager) }
-                            },
-                            onDeletePost: {
-                                Task { await vm.deletePost(post, using: engineManager) }
+                    if let errorMsg = vm.errorMessage, !errorMsg.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(AppPalette.warning)
+                            Text(errorMsg)
+                                .font(.caption)
+                                .foregroundColor(AppPalette.textPrimary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button("Thử lại") {
+                                Task { await vm.refreshAll(using: engineManager) }
                             }
-                        )
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(AppPalette.primary)
+                        }
+                        .padding(12)
+                        .background(AppPalette.warningSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
+                    if vm.isLoadingFeed && vm.posts.isEmpty {
+                        VStack(spacing: 10) {
+                            ProgressView()
+                            Text("Đang tải bảng tin DoffZuck...")
+                                .font(.footnote)
+                                .foregroundColor(AppPalette.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 48)
+                        .solidCard(padding: layoutMetrics.cardPadding)
+                    } else if vm.posts.isEmpty {
+                        VStack(spacing: 12) {
+                            Image(systemName: "newspaper.fill")
+                                .font(.system(size: 36))
+                                .foregroundColor(AppPalette.primary)
+                            Text("Chưa có bài viết nào")
+                                .font(layoutMetrics.headlineFont)
+                                .foregroundColor(AppPalette.textPrimary)
+                            Text("Hãy chia sẻ khoảnh khắc, hình ảnh hoặc video đầu tiên lên bảng tin DoffZuck.")
+                                .font(.footnote)
+                                .foregroundColor(AppPalette.textSecondary)
+                                .multilineTextAlignment(.center)
+                            Button("Tạo bài viết mới") {
+                                HapticFeedback.light()
+                                showCreatePostSheet = true
+                            }
+                            .buttonStyle(SolidPrimaryButtonStyle())
+                            .padding(.top, 4)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .solidCard(padding: layoutMetrics.cardPadding)
+                    } else {
+                        ForEach(vm.posts, id: \.id) { post in
+                            FeedPostCardView(
+                                post: post,
+                                selectedReaction: vm.userReactions[post.id],
+                                isOwnPost: isOwnPost(post),
+                                isReactionTrayOpen: expandedReactionPostId == post.id,
+                                onToggleReactionTray: {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        expandedReactionPostId = expandedReactionPostId == post.id ? nil : post.id
+                                    }
+                                },
+                                onQuickLike: {
+                                    expandedReactionPostId = nil
+                                    Task { await vm.toggleQuickLike(post: post, using: engineManager) }
+                                },
+                                onSelectReaction: { rx in
+                                    expandedReactionPostId = nil
+                                    Task { await vm.selectReaction(post: post, reaction: rx, using: engineManager) }
+                                },
+                                onOpenComments: {
+                                    HapticFeedback.light()
+                                    commentingPost = post
+                                },
+                                onToggleBookmark: {
+                                    Task { await vm.toggleBookmark(post: post, using: engineManager) }
+                                },
+                                onDeletePost: {
+                                    Task { await vm.deletePost(post, using: engineManager) }
+                                }
+                            )
+                        }
                     }
                 }
+                .padding(.horizontal, layoutMetrics.horizontalPadding)
+                .padding(.top, 12)
+                .padding(.bottom, layoutMetrics.bottomTabBarClearance)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .refreshable {
+                await vm.refreshAll(using: engineManager)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppPalette.background.ignoresSafeArea())
-        .refreshable {
-            await vm.refreshAll(using: engineManager)
-        }
         .task {
             await vm.loadInitialIfNeeded(using: engineManager)
         }
@@ -433,24 +442,28 @@ struct FeedTabView: View {
                 vm.prependCreatedPost(created)
             }
             .environmentObject(engineManager)
+            .environmentObject(layoutMetrics)
         }
         .sheet(isPresented: $showCreateStorySheet) {
             CreateStorySheetView { _ in
                 Task { await vm.refreshStoriesOnly(using: engineManager) }
             }
             .environmentObject(engineManager)
+            .environmentObject(layoutMetrics)
         }
         .sheet(isPresented: $showStoryArchiveSheet) {
             StoryArchiveSheetView {
                 Task { await vm.refreshStoriesOnly(using: engineManager) }
             }
             .environmentObject(engineManager)
+            .environmentObject(layoutMetrics)
         }
         .sheet(item: $commentingPost) { activePost in
             CommentsSheetView(post: activePost) {
                 vm.incrementCommentCount(postId: activePost.id)
             }
             .environmentObject(engineManager)
+            .environmentObject(layoutMetrics)
         }
         .fullScreenCover(
             isPresented: Binding(
@@ -465,16 +478,129 @@ struct FeedTabView: View {
                 vm.markStoryViewedLocally(storyId: viewedStoryId)
             }
             .environmentObject(engineManager)
+            .environmentObject(layoutMetrics)
         }
+    }
+
+    // MARK: - Adaptive Top Header ("DoffZuck" never truncated + exact 1:1 circular buttons)
+
+    private var feedTopHeader: some View {
+        let iconSize = layoutMetrics.headerIconSize
+        let iconFont = layoutMetrics.headerIconFontSize
+
+        return HStack(spacing: layoutMetrics.isCompact ? 8 : 10) {
+            Text("DoffZuck")
+                .font(.system(size: layoutMetrics.brandTitleFontSize, weight: .heavy, design: .rounded))
+                .foregroundColor(AppPalette.primary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
+
+            feedConnectionPill
+                .layoutPriority(0)
+
+            Spacer(minLength: 6)
+
+            Button {
+                HapticFeedback.light()
+                onOpenCouple()
+            } label: {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: iconFont, weight: .semibold))
+                    .foregroundColor(AppPalette.primary)
+                    .frame(width: iconSize, height: iconSize)
+                    .aspectRatio(1, contentMode: .fit)
+                    .background(AppPalette.primarySoft)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Mở Couple")
+
+            Button {
+                HapticFeedback.light()
+                onOpenMessages()
+            } label: {
+                Image(systemName: "bubble.left.and.bubble.right.fill")
+                    .font(.system(size: iconFont, weight: .semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .frame(width: iconSize, height: iconSize)
+                    .aspectRatio(1, contentMode: .fit)
+                    .background(AppPalette.surface)
+                    .clipShape(Circle())
+                    .overlay(
+                        Circle()
+                            .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
+                    )
+                    .overlay(alignment: .topTrailing) {
+                        if engineManager.unreadMessagesCount > 0 {
+                            Text(engineManager.unreadMessagesCount > 99 ? "99+" : "\(engineManager.unreadMessagesCount)")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(AppPalette.danger)
+                                .clipShape(Capsule())
+                                .offset(x: 4, y: -3)
+                        }
+                    }
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Mở Tin nhắn")
+        }
+        .padding(.horizontal, layoutMetrics.horizontalPadding)
+        .padding(.vertical, layoutMetrics.isCompact ? 8 : 10)
+        .frame(maxWidth: .infinity)
+        .background(AppPalette.canvas)
+    }
+
+    private var feedConnectionPill: some View {
+        let badge = engineManager.connectionBadgeStatus
+        let dotColor: Color = {
+            switch badge {
+            case .connected:
+                return AppPalette.success
+            case .connecting, .reconnecting:
+                return AppPalette.warning
+            case .disconnected:
+                return AppPalette.danger
+            }
+        }()
+
+        return Button {
+            if !badge.isConnected {
+                HapticFeedback.light()
+                engineManager.reconnectRealtimeNow(triggerFullSync: true)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 7, height: 7)
+                    .aspectRatio(1, contentMode: .fit)
+                Text(badge.label)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(badge.isConnected ? AppPalette.textSecondary : dotColor)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(badge.isConnected ? AppPalette.surface : dotColor.opacity(0.12))
+            .clipShape(Capsule())
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Trạng thái kết nối: \(badge.label)")
     }
 
     private var feedQuickBar: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 10) {
+            HStack(spacing: layoutMetrics.isCompact ? 8 : 10) {
                 AvatarCircleView(
                     avatarUrl: engineManager.currentProfile?.avatarUrl,
                     displayName: engineManager.currentProfile?.displayName ?? "D",
-                    size: 38
+                    size: layoutMetrics.isCompact ? 34 : 38
                 )
 
                 Button {
@@ -483,13 +609,15 @@ struct FeedTabView: View {
                 } label: {
                     HStack {
                         Text("Bạn đang nghĩ gì?")
-                            .font(.subheadline)
+                            .font(layoutMetrics.subheadlineFont)
                             .foregroundColor(AppPalette.textSecondary)
-                        Spacer()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 6)
                         Image(systemName: "photo.on.rectangle.angled")
                             .foregroundColor(AppPalette.primary)
                     }
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, layoutMetrics.isCompact ? 12 : 14)
                     .padding(.vertical, 10)
                     .background(AppPalette.surfaceElevated)
                     .clipShape(Capsule())
@@ -497,7 +625,7 @@ struct FeedTabView: View {
                 .buttonStyle(.plain)
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: layoutMetrics.isCompact ? 6 : 8) {
                 quickPillButton(title: "Tin nhắn", icon: "bubble.left.and.bubble.right.fill", tint: AppPalette.secondary) {
                     onOpenMessages()
                 }
@@ -509,7 +637,7 @@ struct FeedTabView: View {
                 }
             }
         }
-        .solidCard(cornerRadius: 16, padding: 12)
+        .solidCard(cornerRadius: 16, padding: layoutMetrics.cardPadding)
     }
 
     private func quickPillButton(
@@ -522,7 +650,7 @@ struct FeedTabView: View {
             HapticFeedback.light()
             action()
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.caption.bold())
                     .foregroundColor(tint)
@@ -530,8 +658,10 @@ struct FeedTabView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundColor(AppPalette.textPrimary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity)
+            .padding(.horizontal, 4)
             .padding(.vertical, 8)
             .background(AppPalette.surfaceElevated)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -552,6 +682,8 @@ extension FeedPostRecord: Identifiable {}
 // MARK: - Single Post Card
 
 private struct FeedPostCardView: View {
+    @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
+
     let post: FeedPostRecord
     let selectedReaction: FeedReactionKind?
     let isOwnPost: Bool
@@ -588,7 +720,7 @@ private struct FeedPostCardView: View {
 
             if !post.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(post.content)
-                    .font(.body)
+                    .font(layoutMetrics.bodyFont)
                     .foregroundColor(AppPalette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -602,7 +734,8 @@ private struct FeedPostCardView: View {
             Divider()
             actionBar
         }
-        .solidCard(cornerRadius: 16, padding: 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .solidCard(cornerRadius: 16, padding: layoutMetrics.cardPadding)
         .alert("Xóa bài viết này?", isPresented: $showDeleteConfirm) {
             Button("Hủy", role: .cancel) {}
             Button("Xóa", role: .destructive) {
@@ -615,7 +748,11 @@ private struct FeedPostCardView: View {
 
     private var postHeader: some View {
         HStack(spacing: 10) {
-            AvatarCircleView(avatarUrl: post.authorAvatarUrl, displayName: authorName, size: 42)
+            AvatarCircleView(
+                avatarUrl: post.authorAvatarUrl,
+                displayName: authorName,
+                size: layoutMetrics.isCompact ? 38 : 42
+            )
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
@@ -636,15 +773,17 @@ private struct FeedPostCardView: View {
                     if !relTime.isEmpty {
                         Text("·")
                         Text(relTime)
+                            .lineLimit(1)
                     }
                     Text("·")
                     Image(systemName: visibilityIcon(post.visibility))
                 }
                 .font(.caption2)
                 .foregroundColor(AppPalette.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
             }
-
-            Spacer()
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
             if isOwnPost {
                 Menu {
@@ -658,7 +797,9 @@ private struct FeedPostCardView: View {
                         .font(.subheadline.bold())
                         .foregroundColor(AppPalette.textSecondary)
                         .frame(width: 32, height: 32)
+                        .aspectRatio(1, contentMode: .fit)
                 }
+                .fixedSize()
             }
         }
     }
@@ -669,6 +810,7 @@ private struct FeedPostCardView: View {
             FeedVideoPlayerView(
                 videoPath: videoPath,
                 thumbnailUrl: post.videoThumbnailUrl,
+                thumbnailMediaId: post.videoThumbnailMediaId,
                 height: 240
             )
         } else if photoUrls.count == 1 {
@@ -704,7 +846,7 @@ private struct FeedPostCardView: View {
     }
 
     private var reactionTray: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: layoutMetrics.isCompact ? 4 : 8) {
             ForEach(FeedReactionKind.allCases) { rx in
                 let isSelected = post.isLiked && selectedReaction == rx
                 Button {
@@ -712,10 +854,12 @@ private struct FeedPostCardView: View {
                 } label: {
                     VStack(spacing: 2) {
                         Text(rx.emoji)
-                            .font(.title3)
+                            .font(layoutMetrics.isCompact ? .headline : .title3)
                         Text(rx.label)
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.system(size: layoutMetrics.isCompact ? 8.5 : 9, weight: .semibold))
                             .foregroundColor(isSelected ? rx.tintColor : AppPalette.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
@@ -725,7 +869,7 @@ private struct FeedPostCardView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(8)
+        .padding(layoutMetrics.isCompact ? 6 : 8)
         .background(AppPalette.canvas)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
@@ -737,7 +881,7 @@ private struct FeedPostCardView: View {
     private var actionBar: some View {
         let activeRx = post.isLiked ? (selectedReaction ?? .heart) : nil
 
-        return HStack(spacing: 14) {
+        return HStack(spacing: layoutMetrics.isCompact ? 8 : 14) {
             HStack(spacing: 6) {
                 Button {
                     onQuickLike()
@@ -749,6 +893,8 @@ private struct FeedPostCardView: View {
                             Text("\(activeRx.label) (\(post.likesCount))")
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(activeRx.tintColor)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         } else {
                             Image(systemName: "heart")
                                 .font(.subheadline)
@@ -756,6 +902,7 @@ private struct FeedPostCardView: View {
                             Text("\(post.likesCount)")
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(AppPalette.textSecondary)
+                                .lineLimit(1)
                         }
                     }
                     .padding(.horizontal, 10)
@@ -778,8 +925,11 @@ private struct FeedPostCardView: View {
                     Image(systemName: isReactionTrayOpen ? "chevron.up.circle.fill" : "face.smiling")
                         .font(.subheadline)
                         .foregroundColor(isReactionTrayOpen ? AppPalette.primary : AppPalette.textSecondary)
+                        .frame(width: 28, height: 28)
+                        .aspectRatio(1, contentMode: .fit)
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 .accessibilityLabel("Chọn cảm xúc")
             }
 
@@ -791,6 +941,7 @@ private struct FeedPostCardView: View {
                         .font(.subheadline)
                     Text("\(post.commentsCount)")
                         .font(.caption.weight(.semibold))
+                        .lineLimit(1)
                 }
                 .foregroundColor(AppPalette.textSecondary)
                 .padding(.horizontal, 10)
@@ -800,7 +951,7 @@ private struct FeedPostCardView: View {
             }
             .buttonStyle(.plain)
 
-            Spacer()
+            Spacer(minLength: 4)
 
             Button {
                 onToggleBookmark()
@@ -808,11 +959,13 @@ private struct FeedPostCardView: View {
                 Image(systemName: post.isBookmarked ? "bookmark.fill" : "bookmark")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(post.isBookmarked ? AppPalette.primary : AppPalette.textSecondary)
-                    .padding(8)
+                    .frame(width: 34, height: 34)
+                    .aspectRatio(1, contentMode: .fit)
                     .background(post.isBookmarked ? AppPalette.primarySoft : AppPalette.surfaceElevated)
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .accessibilityLabel(post.isBookmarked ? "Bỏ lưu bài viết" : "Lưu bài viết")
         }
     }

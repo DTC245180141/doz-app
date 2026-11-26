@@ -4,6 +4,7 @@ import UIKit
 @main
 struct DoffZuckApp: App {
     @StateObject private var engineManager = EngineManager.shared
+    @StateObject private var layoutMetrics = DeviceLayoutMetrics.shared
 
     init() {
         configureSolidSystemBars()
@@ -13,6 +14,7 @@ struct DoffZuckApp: App {
         WindowGroup {
             RootRouterView()
                 .environmentObject(engineManager)
+                .environmentObject(layoutMetrics)
                 .tint(AppPalette.primary)
         }
     }

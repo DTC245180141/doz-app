@@ -741,6 +741,7 @@ final class FriendsAreaViewModel: ObservableObject {
 
 struct FriendsAreaView: View {
     @EnvironmentObject private var engineManager: EngineManager
+    @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
     @StateObject private var vm = FriendsAreaViewModel()
     @StateObject private var locationService = FriendsLocationService()
 
@@ -785,7 +786,10 @@ struct FriendsAreaView: View {
                     friendsListSection
                 }
             }
-            .padding(16)
+            .padding(.horizontal, layoutMetrics.horizontalPadding)
+            .padding(.top, 12)
+            .padding(.bottom, layoutMetrics.bottomTabBarClearance)
+            .frame(maxWidth: .infinity)
         }
         .background(AppPalette.background.ignoresSafeArea())
         .refreshable {
@@ -838,6 +842,8 @@ struct FriendsAreaView: View {
             if let target = activeChatTarget {
                 ChatThreadView(target: target)
                     .environmentObject(engineManager)
+                    .environmentObject(layoutMetrics)
+                    .toolbar(.visible, for: .navigationBar)
                     .toolbar(.hidden, for: .tabBar)
             }
         }
@@ -854,6 +860,8 @@ struct FriendsAreaView: View {
                     }
                 )
                 .environmentObject(engineManager)
+                .environmentObject(layoutMetrics)
+                .toolbar(.visible, for: .navigationBar)
                 .toolbar(.hidden, for: .tabBar)
             }
         }
@@ -893,7 +901,7 @@ struct FriendsAreaView: View {
                     .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
             )
 
-            HStack(spacing: 10) {
+            HStack(spacing: layoutMetrics.isCompact ? 8 : 10) {
                 Button {
                     HapticFeedback.light()
                     showMyQrSheet = true
@@ -901,7 +909,10 @@ struct FriendsAreaView: View {
                     Label("Mã QR của tôi", systemImage: "qrcode")
                         .font(.caption.weight(.semibold))
                         .foregroundColor(AppPalette.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                         .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 9)
                         .background(AppPalette.primarySoft)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -914,7 +925,10 @@ struct FriendsAreaView: View {
                     Label("Quét QR / Link", systemImage: "qrcode.viewfinder")
                         .font(.caption.weight(.semibold))
                         .foregroundColor(AppPalette.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                         .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 9)
                         .background(AppPalette.surface)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -939,20 +953,24 @@ struct FriendsAreaView: View {
                     Circle()
                         .fill(isSharing ? AppPalette.successSoft : AppPalette.surfaceElevated)
                         .frame(width: 40, height: 40)
+                        .aspectRatio(1, contentMode: .fit)
                     Image(systemName: isSharing ? "location.fill" : "location.slash.fill")
                         .foregroundColor(isSharing ? AppPalette.success : AppPalette.textSecondary)
                 }
+                .fixedSize()
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Vị trí & Bạn bè lân cận")
                         .font(.subheadline.weight(.bold))
                         .foregroundColor(AppPalette.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     Text(isSharing ? areaLabel : "Đang ẩn vị trí với bạn bè")
                         .font(.caption)
                         .foregroundColor(AppPalette.textSecondary)
+                        .lineLimit(2)
                 }
-
-                Spacer()
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
                 Toggle("", isOn: Binding(
                     get: { isSharing },
@@ -1345,6 +1363,7 @@ struct FriendsAreaView: View {
                     Text("@\(friend.username)")
                         .font(.caption)
                         .foregroundColor(AppPalette.textSecondary)
+                        .lineLimit(1)
                 }
 
                 if !friend.moodText.isEmpty {
@@ -1354,8 +1373,7 @@ struct FriendsAreaView: View {
                         .lineLimit(1)
                 }
             }
-
-            Spacer()
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
             Button {
                 HapticFeedback.light()
@@ -1373,9 +1391,11 @@ struct FriendsAreaView: View {
                     .font(.subheadline)
                     .foregroundColor(AppPalette.primary)
                     .frame(width: 36, height: 36)
+                    .aspectRatio(1, contentMode: .fit)
                     .background(AppPalette.primarySoft)
                     .clipShape(Circle())
             }
+            .fixedSize()
             .accessibilityLabel("Nhắn tin cho \(friend.displayName)")
         }
         .solidCard(cornerRadius: 14, padding: 12)

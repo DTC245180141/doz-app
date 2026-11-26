@@ -3,7 +3,8 @@ import Combine
 import SwiftUI
 
 /// Fullscreen 24h Story viewer supporting multi-bucket playback, tap-to-skip,
-/// AVKit video playback, and automatic `markStoryViewedRemote` sync.
+/// authenticated AVKit video playback (with AudioSession & temp MP4 cache),
+/// and automatic `markStoryViewedRemote` sync.
 struct StoryViewerView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @Environment(\.dismiss) private var dismiss
@@ -12,12 +13,16 @@ struct StoryViewerView: View {
     let initialBucketIndex: Int
     let onMarkedViewed: (String) -> Void
 
+    @StateObject private var videoMonitor = PlayerItemMonitor()
     @State private var currentBucketIndex: Int = 0
     @State private var currentStoryIndex: Int = 0
     @State private var progress: Double = 0.0
     @State private var isPaused: Bool = false
     @State private var markedStoryIds: Set<String> = []
     @State private var videoPlayer: AVPlayer?
+    @State private var isPreparingVideo: Bool = false
+    @State private var videoLoadError: String?
+    @State private var videoLoadTask: Task<Void, Never>?
 
     private let tickTimer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
     private let photoStoryDurationSeconds: Double = 5.5
@@ -32,6 +37,12 @@ struct StoryViewerView: View {
             return nil
         }
         return bucket.stories[currentStoryIndex]
+    }
+
+    private var activeVideoError: String? {
+        if let videoLoadError, !videoLoadError.isEmpty { return videoLoadError }
+        if case .failed(let detail) = videoMonitor.state { return detail }
+        return nil
     }
 
     var body: some View {
@@ -55,6 +66,48 @@ struct StoryViewerView: View {
                         }
                 }
                 .ignoresSafeArea()
+
+                if story.mediaType.lowercased() == "video" {
+                    if isPreparingVideo {
+                        VStack(spacing: 10) {
+                            ProgressView()
+                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                .scaleEffect(1.1)
+                            Text("Đang tải video Story...")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Color.black.opacity(0.65))
+                                .clipShape(Capsule())
+                        }
+                    } else if let errText = activeVideoError {
+                        VStack(spacing: 12) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 34))
+                                .foregroundColor(AppPalette.warning)
+                            Text(errText)
+                                .font(.caption)
+                                .foregroundColor(.white)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 24)
+                            Button("Thử lại") {
+                                HapticFeedback.light()
+                                prepareActiveStory()
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(AppPalette.primary)
+                            .clipShape(Capsule())
+                        }
+                        .padding(18)
+                        .background(Color.black.opacity(0.75))
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .padding(.horizontal, 24)
+                    }
+                }
 
                 VStack(spacing: 12) {
                     progressBarsRow(total: bucket.stories.count)
@@ -107,11 +160,21 @@ struct StoryViewerView: View {
 
     @ViewBuilder
     private func storyMediaLayer(story: StoryRecord) -> some View {
-        if story.mediaType.lowercased() == "video", let videoPlayer {
-            VideoPlayer(player: videoPlayer)
-                .ignoresSafeArea()
+        if story.mediaType.lowercased() == "video" {
+            if let videoPlayer, activeVideoError == nil {
+                VideoPlayer(player: videoPlayer)
+                    .ignoresSafeArea()
+            } else if let thumb = story.thumbnailUrl, !thumb.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.black)
+                    .ignoresSafeArea()
+            } else {
+                Color.black.ignoresSafeArea()
+            }
         } else {
             ProtectedAsyncImage(urlOrPath: story.mediaUrl, contentMode: .fit)
+                .id(story.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.black)
                 .ignoresSafeArea()
@@ -174,9 +237,11 @@ struct StoryViewerView: View {
                     .font(.subheadline.bold())
                     .foregroundColor(.white)
                     .frame(width: 34, height: 34)
+                    .aspectRatio(1, contentMode: .fit)
                     .background(Color.black.opacity(0.55))
                     .clipShape(Circle())
             }
+            .fixedSize()
 
             Button {
                 teardownVideo()
@@ -186,9 +251,11 @@ struct StoryViewerView: View {
                     .font(.subheadline.bold())
                     .foregroundColor(.white)
                     .frame(width: 34, height: 34)
+                    .aspectRatio(1, contentMode: .fit)
                     .background(Color.black.opacity(0.55))
                     .clipShape(Circle())
             }
+            .fixedSize()
         }
     }
 
@@ -213,11 +280,34 @@ struct StoryViewerView: View {
 
         guard let story = activeStory else { return }
 
-        if story.mediaType.lowercased() == "video",
-           let item = engineManager.makeProtectedPlayerItem(for: story.mediaUrl) {
-            let player = AVPlayer(playerItem: item)
-            player.play()
-            self.videoPlayer = player
+        if story.mediaType.lowercased() == "video" {
+            let targetUrl = story.mediaUrl
+            isPreparingVideo = true
+            videoLoadError = nil
+            ProtectedVideoLoader.configurePlaybackAudioSession()
+
+            videoLoadTask = Task {
+                do {
+                    let item = try await ProtectedVideoLoader.preparePlayableItem(
+                        for: targetUrl,
+                        using: engineManager
+                    )
+                    guard !Task.isCancelled else { return }
+                    let player = AVPlayer(playerItem: item)
+                    player.isMuted = false
+                    videoMonitor.observe(item: item)
+                    self.videoPlayer = player
+                    self.isPreparingVideo = false
+                    if !self.isPaused {
+                        player.play()
+                    }
+                } catch is CancellationError {
+                    self.isPreparingVideo = false
+                } catch {
+                    self.isPreparingVideo = false
+                    self.videoLoadError = ProtectedVideoLoader.formatPlaybackError(error)
+                }
+            }
         }
 
         if !markedStoryIds.contains(story.id) {
@@ -278,9 +368,14 @@ struct StoryViewerView: View {
     }
 
     private func teardownVideo() {
+        videoLoadTask?.cancel()
+        videoLoadTask = nil
+        videoMonitor.stopObserving()
         videoPlayer?.pause()
         videoPlayer?.replaceCurrentItem(with: nil)
         videoPlayer = nil
+        isPreparingVideo = false
+        videoLoadError = nil
     }
 
     private func argbToColor(_ argb: Int64) -> Color {

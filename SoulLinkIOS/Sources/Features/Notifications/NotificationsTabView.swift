@@ -140,6 +140,7 @@ final class NotificationsViewModel: ObservableObject {
 /// Friends tab, or Couple sub-screen.
 struct NotificationsTabView: View {
     @EnvironmentObject private var engineManager: EngineManager
+    @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
     @StateObject private var vm = NotificationsViewModel()
 
     let onOpenFriendsTab: () -> Void
@@ -205,8 +206,10 @@ struct NotificationsTabView: View {
                     }
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.horizontal, layoutMetrics.horizontalPadding)
+            .padding(.top, 12)
+            .padding(.bottom, layoutMetrics.bottomTabBarClearance)
+            .frame(maxWidth: .infinity)
         }
         .background(AppPalette.background.ignoresSafeArea())
         .refreshable {
@@ -242,11 +245,13 @@ struct NotificationsTabView: View {
                      : "Tất cả tương tác đã cập nhật")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(AppPalette.textPrimary)
+                    .lineLimit(2)
                 Text("Tim, bình luận, lời mời bạn bè & ghép đôi")
                     .font(.caption2)
                     .foregroundColor(AppPalette.textSecondary)
+                    .lineLimit(2)
             }
-            Spacer()
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
             if vm.hasUnread {
                 Button {
@@ -256,11 +261,13 @@ struct NotificationsTabView: View {
                     Label("Đọc hết", systemImage: "checkmark.circle.fill")
                         .font(.caption.weight(.semibold))
                         .foregroundColor(AppPalette.primary)
+                        .lineLimit(1)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(AppPalette.primarySoft)
                         .clipShape(Capsule())
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
 
             Button {
@@ -270,13 +277,15 @@ struct NotificationsTabView: View {
                 Image(systemName: "person.3.fill")
                     .font(.caption.bold())
                     .foregroundColor(AppPalette.secondary)
-                    .padding(8)
+                    .frame(width: 34, height: 34)
+                    .aspectRatio(1, contentMode: .fit)
                     .background(AppPalette.surfaceElevated)
                     .clipShape(Circle())
             }
+            .fixedSize()
             .accessibilityLabel("Nhóm cộng đồng")
         }
-        .solidCard(cornerRadius: 14, padding: 12)
+        .solidCard(cornerRadius: 14, padding: layoutMetrics.cardPadding)
     }
 
     private func notificationRow(_ notif: NotificationRecord) -> some View {

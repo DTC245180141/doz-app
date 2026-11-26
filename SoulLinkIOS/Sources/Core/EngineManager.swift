@@ -66,10 +66,37 @@ final class EngineManager: ObservableObject {
     private var lastAuthenticatedAt: Date?
     private var sessionExpiryHandled = false
     private var wasBackgrounded = false
+    private var autoReconnectTask: Task<Void, Never>?
+    private var autoReconnectAttempt: Int = 0
+    private var fullSyncTask: Task<Void, Never>?
+    private var lastFullSyncAt: Date = .distantPast
+    private var wasPreviouslyDisconnected: Bool = false
     private let networkMonitor = NWPathMonitor()
     private let networkMonitorQueue = DispatchQueue(label: "com.doffzuck.ios.network-monitor")
     private var hasStartedNetworkMonitor = false
     private var lastNetworkSignature: String?
+
+    enum ConnectionBadgeStatus: Equatable {
+        case connected(String)
+        case connecting(String)
+        case reconnecting(String)
+        case disconnected(String)
+
+        var label: String {
+            switch self {
+            case .connected(let text),
+                 .connecting(let text),
+                 .reconnecting(let text),
+                 .disconnected(let text):
+                return text
+            }
+        }
+
+        var isConnected: Bool {
+            if case .connected = self { return true }
+            return false
+        }
+    }
 
     @Published var stage: AppStage = .loading
     @Published var coreStatus: CoreStatusDto?
@@ -78,6 +105,7 @@ final class EngineManager: ObservableObject {
     @Published var currentProfile: UserProfileRecord?
     @Published var wsState: WsConnectionState = .disconnected(endpoint: "/api/v1/ws/chat", reason: "")
     @Published var isNetworkOffline: Bool = false
+    @Published var lastSyncErrorMessage: String?
 
     @Published var isAppLocked: Bool = false
     @Published var pinSecurityState: PinSecurityStateRecord?
@@ -109,10 +137,31 @@ final class EngineManager: ObservableObject {
     }
 
     var isWsConnected: Bool {
+        guard !isNetworkOffline else { return false }
         if case .connected = wsState {
             return true
         }
-        return false
+        return engine?.isRealtimeWsConnected() == true
+    }
+
+    /// Real-time connection badge state reflecting actual NWPathMonitor & Rust Core WebSocket state.
+    var connectionBadgeStatus: ConnectionBadgeStatus {
+        if isNetworkOffline {
+            return .disconnected("Mất mạng")
+        }
+        switch wsState {
+        case .connected:
+            return .connected("Online")
+        case .connecting:
+            return .connecting("Đang nối")
+        case .reconnecting:
+            return .reconnecting("Thử lại")
+        case .disconnected:
+            if engine?.isRealtimeWsConnected() == true {
+                return .connected("Online")
+            }
+            return .disconnected("Offline")
+        }
     }
 
     private init(keychain: KeychainStore = .shared) {
@@ -130,6 +179,10 @@ final class EngineManager: ObservableObject {
     }
 
     func shutdown() {
+        autoReconnectTask?.cancel()
+        autoReconnectTask = nil
+        fullSyncTask?.cancel()
+        fullSyncTask = nil
         if hasStartedNetworkMonitor {
             networkMonitor.cancel()
             hasStartedNetworkMonitor = false
@@ -162,7 +215,9 @@ final class EngineManager: ObservableObject {
                 self.isNetworkOffline = !satisfied
 
                 guard satisfied else {
+                    self.autoReconnectTask?.cancel()
                     self.lastNetworkSignature = nil
+                    self.wasPreviouslyDisconnected = true
                     self.wsState = .disconnected(endpoint: "/api/v1/ws/chat", reason: "Mất kết nối mạng")
                     return
                 }
@@ -172,9 +227,11 @@ final class EngineManager: ObservableObject {
 
                 guard self.stage == .main, let engine = self.engine else { return }
                 if switched || wasOffline {
-                    engine.notifyNetworkChanged()
+                    self.autoReconnectAttempt = 0
+                    self.reconnectRealtimeNow(triggerFullSync: true)
                 } else if !engine.isRealtimeWsConnected() {
                     engine.connectRealtimeWs()
+                    self.wsState = engine.getWsConnectionState()
                 }
             }
         }
@@ -182,8 +239,149 @@ final class EngineManager: ObservableObject {
     }
 
     func ensureRealtimeConnected() {
-        guard stage == .main, let engine else { return }
-        engine.connectRealtimeWs()
+        guard stage == .main, !isNetworkOffline, let engine else { return }
+        if !engine.isRealtimeWsConnected() {
+            engine.connectRealtimeWs()
+        }
+        self.wsState = engine.getWsConnectionState()
+    }
+
+    /// Forces immediate WebSocket reconnection (syncing clock if needed, tearing down stale sockets
+    /// via `notifyNetworkChanged()`, and optionally syncing messages/notifications/feed/friends).
+    func reconnectRealtimeNow(triggerFullSync: Bool = false) {
+        guard stage == .main, !isNetworkOffline, let engine else { return }
+        autoReconnectTask?.cancel()
+        wsState = .connecting(endpoint: "/api/v1/ws/chat")
+
+        Task { @MainActor [weak self] in
+            guard let self, self.stage == .main, !self.isNetworkOffline else { return }
+            if self.lastClockOffsetSecs == nil {
+                if let offset = try? await engine.syncServerClock() {
+                    self.lastClockOffsetSecs = offset
+                }
+            }
+            engine.notifyNetworkChanged()
+            engine.connectRealtimeWs()
+            self.wsState = engine.getWsConnectionState()
+
+            if triggerFullSync {
+                self.triggerFullRealtimeSync(force: true)
+            }
+        }
+    }
+
+    private func scheduleAutoReconnect(reason: String) {
+        guard stage == .main, !isNetworkOffline, engine != nil else { return }
+        autoReconnectTask?.cancel()
+
+        let attempt = autoReconnectAttempt
+        autoReconnectAttempt = min(attempt + 1, 5)
+        let delaySeconds: UInt64 = [2, 4, 7, 12, 18, 25][min(attempt, 5)]
+
+        autoReconnectTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delaySeconds * 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard self.stage == .main, !self.isNetworkOffline, let engine = self.engine else { return }
+            if engine.isRealtimeWsConnected() {
+                self.wsState = engine.getWsConnectionState()
+                self.autoReconnectAttempt = 0
+                return
+            }
+
+            let lowerReason = reason.lowercased()
+            if lowerReason.contains("timestamp") || lowerReason.contains("clock") {
+                if let offset = try? await engine.syncServerClock() {
+                    self.lastClockOffsetSecs = offset
+                }
+            } else if lowerReason.contains("401") || lowerReason.contains("token") || lowerReason.contains("expired") {
+                _ = try? await engine.refreshSessionToken()
+            }
+
+            engine.notifyNetworkChanged()
+            engine.connectRealtimeWs()
+            self.wsState = engine.getWsConnectionState()
+        }
+    }
+
+    /// Synchronizes Profile, Friends/DM metadata, Chat Groups, Notifications, Archived Conversations, and Feed
+    /// immediately after login, session restore, foreground resume, or WebSocket recovery.
+    func triggerFullRealtimeSync(force: Bool = false) {
+        guard stage == .main, !isNetworkOffline, let engine else { return }
+        if !force && Date().timeIntervalSince(lastFullSyncAt) < 4.0 {
+            return
+        }
+        lastFullSyncAt = Date()
+        fullSyncTask?.cancel()
+
+        fullSyncTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if let activeEngine = self.engine {
+                    self.wsState = activeEngine.getWsConnectionState()
+                }
+            }
+
+            if let offset = try? await engine.syncServerClock() {
+                self.lastClockOffsetSecs = offset
+            }
+
+            // Ensure realtime socket is live right after clock sync
+            if !engine.isRealtimeWsConnected() {
+                engine.connectRealtimeWs()
+            }
+
+            // 1. Profile
+            await self.refreshProfile()
+            guard !Task.isCancelled, self.stage == .main else { return }
+
+            // 2. Notifications & unread badges
+            do {
+                let notifSnapshot = try await engine.fetchNotifications()
+                self.unreadNotificationsCount = max(0, Int(notifSnapshot.unreadNotificationsCount))
+                self.unreadMessagesCount = max(0, Int(notifSnapshot.unreadMessagesCount))
+                self.lastSyncErrorMessage = nil
+            } catch {
+                self.lastSyncErrorMessage = Self.formatCoreError(error)
+            }
+            guard !Task.isCancelled, self.stage == .main else { return }
+
+            // 3. Friends & Direct Conversation metadata
+            let friends = await engine.getFriendsByArea(areaFilter: nil)
+            for f in friends {
+                try? engine.cacheConversationMetadata(
+                    conversationType: "DIRECT",
+                    targetId: f.userId,
+                    title: f.displayName.isEmpty ? f.username : f.displayName,
+                    subtitle: "@\(f.username)",
+                    avatarUrl: f.avatarUrl,
+                    lastMessagePreview: nil
+                )
+            }
+            guard !Task.isCancelled, self.stage == .main else { return }
+
+            // 4. Groups (chat & community)
+            if let groups = try? await engine.fetchMyGroups() {
+                for g in groups where g.groupType.uppercased() == "CHAT" {
+                    try? engine.cacheConversationMetadata(
+                        conversationType: "GROUP",
+                        targetId: g.id,
+                        title: g.name,
+                        subtitle: "Nhóm · \(g.membersCount) thành viên",
+                        avatarUrl: g.avatarUrl,
+                        lastMessagePreview: g.lastMessagePreview
+                    )
+                }
+            }
+            guard !Task.isCancelled, self.stage == .main else { return }
+
+            // 5. Archived conversations & Feed warm-up
+            _ = try? await engine.syncArchivedConversations()
+            _ = try? await engine.fetchFeedPosts()
+
+            if !engine.isRealtimeWsConnected() && !self.isNetworkOffline {
+                engine.connectRealtimeWs()
+            }
+        }
     }
 
     // MARK: - Initialization
@@ -299,13 +497,28 @@ final class EngineManager: ObservableObject {
         if let offset = try? await engine.syncServerClock() {
             self.lastClockOffsetSecs = offset
         }
+
+        // Restore session from iOS Keychain if Rust Core is on AUTH stage with a saved refresh token
+        if stage == .auth,
+           let savedRefresh = keychain.loadRefreshToken()?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !savedRefresh.isEmpty {
+            if let restored = try? await engine.loginWithSavedRefreshToken(refreshToken: savedRefresh) {
+                completeAuthentication(session: restored)
+                return
+            }
+        }
+
         if let banReason = try? await engine.checkDeviceBanStatus(), !banReason.isEmpty {
             self.deviceBannedReason = banReason
             logout(notice: nil)
             return
         }
+
         if stage == .main {
-            await refreshProfile()
+            engine.notifyNetworkChanged()
+            engine.connectRealtimeWs()
+            self.wsState = engine.getWsConnectionState()
+            triggerFullRealtimeSync(force: true)
         }
     }
 
@@ -317,6 +530,7 @@ final class EngineManager: ObservableObject {
         switch phase {
         case .background:
             wasBackgrounded = true
+            autoReconnectTask?.cancel()
             guard stage == .main else { return }
             let sec = engine.getPinSecurityState()
             self.pinSecurityState = sec
@@ -338,7 +552,6 @@ final class EngineManager: ObservableObject {
                 wasBackgrounded = false
                 return
             }
-            engine.connectRealtimeWs()
             if wasBackgrounded {
                 wasBackgrounded = false
                 let shouldLock = (try? engine.shouldLockOnForeground(nowMs: Self.currentEpochMs())) ?? false
@@ -351,6 +564,10 @@ final class EngineManager: ObservableObject {
                 } else {
                     _ = try? engine.markAppUnlocked()
                 }
+                // iOS suspends TCP sockets in background: force clean WS reconnect + catch-up sync
+                reconnectRealtimeNow(triggerFullSync: true)
+            } else {
+                ensureRealtimeConnected()
             }
 
         case .inactive:
@@ -367,6 +584,29 @@ final class EngineManager: ObservableObject {
         switch event {
         case .wsConnectionChanged(let state):
             self.wsState = state
+            switch state {
+            case .connected:
+                autoReconnectTask?.cancel()
+                autoReconnectAttempt = 0
+                lastSyncErrorMessage = nil
+                if wasPreviouslyDisconnected {
+                    wasPreviouslyDisconnected = false
+                    triggerFullRealtimeSync(force: false)
+                }
+            case .disconnected(_, let reason):
+                wasPreviouslyDisconnected = true
+                if !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    lastSyncErrorMessage = reason
+                }
+                scheduleAutoReconnect(reason: reason)
+            case .reconnecting(_, _, _, let reason):
+                wasPreviouslyDisconnected = true
+                if !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    lastSyncErrorMessage = reason
+                }
+            case .connecting:
+                break
+            }
 
         case .directMessageReceived(_, _, _, let unreadCount):
             self.unreadMessagesCount = max(0, Int(unreadCount))
@@ -377,6 +617,9 @@ final class EngineManager: ObservableObject {
         case .diagnosticErrorRaised(let error):
             activeDiagnostics.removeAll { $0.scope == error.scope }
             activeDiagnostics.append(error)
+            if error.scope == .webSocket {
+                lastSyncErrorMessage = "[\(error.errorCode)] \(error.rawDetail)"
+            }
 
         case .diagnosticErrorCleared(let scope):
             activeDiagnostics.removeAll { $0.scope == scope }
@@ -699,6 +942,12 @@ final class EngineManager: ObservableObject {
     }
 
     func logout(notice: String? = nil) {
+        autoReconnectTask?.cancel()
+        autoReconnectTask = nil
+        fullSyncTask?.cancel()
+        fullSyncTask = nil
+        autoReconnectAttempt = 0
+        wasPreviouslyDisconnected = false
         if let engine {
             engine.disconnectRealtimeWs()
             try? engine.logout()
@@ -711,6 +960,7 @@ final class EngineManager: ObservableObject {
         self.graceExpiresAt = nil
         self.unreadMessagesCount = 0
         self.unreadNotificationsCount = 0
+        self.lastSyncErrorMessage = nil
         self.sessionExpiredNotice = notice
         self.wsState = .disconnected(endpoint: "/api/v1/ws/chat", reason: notice ?? "Đã đăng xuất")
         refreshLocalCoreState()
@@ -794,30 +1044,90 @@ final class EngineManager: ObservableObject {
     func resolveServerUrl(_ pathOrUrl: String) -> String {
         let trimmed = pathOrUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
-        if let engine {
-            return engine.resolveServerUrl(pathOrUrl: trimmed)
-        }
-        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") || trimmed.hasPrefix("file://") {
             return trimmed
         }
-        let base = apiBaseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return trimmed.hasPrefix("/") ? "\(base)\(trimmed)" : "\(base)/\(trimmed)"
+        let base = Self.normalizeServerUrlOrDefault(apiBaseUrl)
+        if trimmed.hasPrefix("/") {
+            return "\(base)\(trimmed)"
+        }
+        if let engine {
+            let resolved = engine.resolveServerUrl(pathOrUrl: trimmed)
+            if resolved.hasPrefix("http://") || resolved.hasPrefix("https://") || resolved.hasPrefix("file://") {
+                return resolved
+            }
+        }
+        return "\(base)/\(trimmed)"
+    }
+
+    func isBackendMediaUrl(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased(), !host.isEmpty else { return false }
+        let activeBaseHost = URL(string: Self.normalizeServerUrlOrDefault(apiBaseUrl))?.host?.lowercased()
+        let defaultBaseHost = URL(string: Self.defaultApiBaseUrl)?.host?.lowercased()
+        return host == activeBaseHost || host == defaultBaseHost || host.hasSuffix(".duanlqd.tech")
+    }
+
+    /// Builds authenticated HTTP headers (`Authorization: Bearer <token>`, `X-Device-Id`, and Zero-Trust HMAC headers)
+    /// for protected media requests targeting the DoffZuck backend.
+    func buildMediaRequestHeaders(for pathOrUrl: String) -> (url: URL, headers: [String: String], isBackend: Bool)? {
+        let trimmed = pathOrUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let resolvedString = resolveServerUrl(trimmed)
+        guard let resolvedUrl = URL(string: resolvedString) else { return nil }
+
+        let isBackend = trimmed.hasPrefix("/") || isBackendMediaUrl(resolvedUrl)
+        guard isBackend else {
+            return (resolvedUrl, [:], false)
+        }
+
+        if let engine,
+           let auth = try? engine.getMediaAuthHeaders(pathOrUrl: trimmed),
+           let signedUrl = URL(string: auth.fullUrl) {
+            let headers: [String: String] = [
+                "Authorization": auth.authorization,
+                "X-Device-Id": auth.deviceId,
+                "x-device-id": auth.deviceId,
+                "x-timestamp": auth.timestamp,
+                "x-nonce": auth.nonce,
+                "x-signature": auth.signature,
+                "x-platform": "ios",
+                "x-app-version-code": String(Self.resolvedAppVersionCode()),
+            ]
+            return (signedUrl, headers, true)
+        }
+
+        // Fallback to raw session token & device ID if Zero-Trust signing is temporarily unavailable
+        var fallbackHeaders: [String: String] = [
+            "x-platform": "ios",
+            "x-app-version-code": String(Self.resolvedAppVersionCode()),
+        ]
+        if let ctx = engine?.getTelemetryAuthContext() {
+            if let token = ctx.accessToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+                fallbackHeaders["Authorization"] = token.hasPrefix("Bearer ") ? token : "Bearer \(token)"
+            }
+            if !ctx.deviceId.isEmpty {
+                fallbackHeaders["X-Device-Id"] = ctx.deviceId
+                fallbackHeaders["x-device-id"] = ctx.deviceId
+            }
+        } else if let deviceId = coreStatus?.deviceId, !deviceId.isEmpty {
+            fallbackHeaders["X-Device-Id"] = deviceId
+            fallbackHeaders["x-device-id"] = deviceId
+        }
+        return (resolvedUrl, fallbackHeaders, true)
     }
 
     func makeProtectedPlayerItem(for pathOrUrl: String) -> AVPlayerItem? {
         let trimmed = pathOrUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if let engine,
-           let auth = try? engine.getMediaAuthHeaders(pathOrUrl: trimmed),
-           let url = URL(string: auth.fullUrl) {
-            let headers: [String: String] = [
-                "Authorization": auth.authorization,
-                "x-device-id": auth.deviceId,
-                "x-timestamp": auth.timestamp,
-                "x-nonce": auth.nonce,
-                "x-signature": auth.signature,
-            ]
-            let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        if trimmed.hasPrefix("file://"), let localUrl = URL(string: trimmed) {
+            return AVPlayerItem(asset: AVURLAsset(url: localUrl))
+        }
+        if let req = buildMediaRequestHeaders(for: trimmed) {
+            if req.headers.isEmpty {
+                return AVPlayerItem(asset: AVURLAsset(url: req.url))
+            }
+            let asset = AVURLAsset(url: req.url, options: ["AVURLAssetHTTPHeaderFieldsKey": req.headers])
             return AVPlayerItem(asset: asset)
         }
         guard let url = URL(string: resolveServerUrl(trimmed)) else { return nil }
@@ -914,6 +1224,117 @@ final class EngineManager: ObservableObject {
         throw SoulLinkError.Network(reason: "Không thể hoàn tất yêu cầu tới \(path)")
     }
 
+    // MARK: - Unified Realtime Messaging Helpers (Auto Clock/Token Recovery)
+
+    func sendDirectMessage(
+        peerId: String,
+        messageType: String = "TEXT",
+        content: String,
+        imageUrls: [String] = [],
+        videoUrl: String? = nil,
+        videoThumbnailMediaId: String? = nil,
+        replyToId: String? = nil,
+        replyPreview: String? = nil
+    ) async throws -> MessageRecord {
+        guard let engine else {
+            throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
+        }
+        guard !isNetworkOffline else {
+            throw SoulLinkError.Network(reason: "Thiết bị đang ngoại tuyến. Vui lòng kiểm tra kết nối Wi-Fi/4G.")
+        }
+
+        ensureRealtimeConnected()
+
+        do {
+            return try await engine.sendDirectMessage(
+                peerId: peerId,
+                messageType: messageType,
+                content: content,
+                imageUrls: imageUrls,
+                videoUrl: videoUrl,
+                videoThumbnailMediaId: videoThumbnailMediaId,
+                replyToId: replyToId,
+                replyPreview: replyPreview
+            )
+        } catch {
+            if await attemptSilentAuthOrClockRecovery(for: error, engine: engine) {
+                return try await engine.sendDirectMessage(
+                    peerId: peerId,
+                    messageType: messageType,
+                    content: content,
+                    imageUrls: imageUrls,
+                    videoUrl: videoUrl,
+                    videoThumbnailMediaId: videoThumbnailMediaId,
+                    replyToId: replyToId,
+                    replyPreview: replyPreview
+                )
+            }
+            throw error
+        }
+    }
+
+    func sendGroupChatMessage(
+        groupId: String,
+        content: String,
+        imageUrls: [String] = [],
+        videoUrl: String? = nil,
+        videoThumbnailUrl: String? = nil,
+        replyToId: String? = nil,
+        replyPreview: String? = nil
+    ) async throws -> GroupFeedEntryRecord {
+        guard let engine else {
+            throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
+        }
+        guard !isNetworkOffline else {
+            throw SoulLinkError.Network(reason: "Thiết bị đang ngoại tuyến. Vui lòng kiểm tra kết nối Wi-Fi/4G.")
+        }
+
+        ensureRealtimeConnected()
+
+        do {
+            return try await engine.sendGroupChatMessage(
+                groupId: groupId,
+                content: content,
+                imageUrls: imageUrls,
+                videoUrl: videoUrl,
+                videoThumbnailUrl: videoThumbnailUrl,
+                replyToId: replyToId,
+                replyPreview: replyPreview
+            )
+        } catch {
+            if await attemptSilentAuthOrClockRecovery(for: error, engine: engine) {
+                return try await engine.sendGroupChatMessage(
+                    groupId: groupId,
+                    content: content,
+                    imageUrls: imageUrls,
+                    videoUrl: videoUrl,
+                    videoThumbnailUrl: videoThumbnailUrl,
+                    replyToId: replyToId,
+                    replyPreview: replyPreview
+                )
+            }
+            throw error
+        }
+    }
+
+    private func attemptSilentAuthOrClockRecovery(for error: Error, engine: SoulLinkEngine) async -> Bool {
+        let lower = Self.formatCoreError(error).lowercased()
+        if lower.contains("timestamp") || lower.contains("request expired") || lower.contains("err_timestamp_expired") {
+            if let offset = try? await engine.syncServerClock() {
+                self.lastClockOffsetSecs = offset
+                return true
+            }
+        }
+        if lower.contains("401") || lower.contains("err_token_expired") || lower.contains("expired") {
+            if (try? await engine.refreshSessionToken()) != nil {
+                engine.notifyNetworkChanged()
+                engine.connectRealtimeWs()
+                return true
+            }
+        }
+        return false
+    }
+
     // MARK: - Helpers
 
     private func completeAuthentication(session: AuthSessionDto, existingAvatarUrl: String? = nil) {
@@ -921,6 +1342,9 @@ final class EngineManager: ObservableObject {
         self.sessionExpiryHandled = false
         self.sessionExpiredNotice = nil
         self.gateRequiredNotice = nil
+        self.lastSyncErrorMessage = nil
+        self.autoReconnectAttempt = 0
+        self.wasPreviouslyDisconnected = false
         self.isLockedGracePeriod = session.isLockedGracePeriod
         self.graceExpiresAt = session.graceExpiresAt
 
@@ -942,11 +1366,7 @@ final class EngineManager: ObservableObject {
         self.savedQuickAccounts = keychain.upsertSavedAccountSlot(slot)
 
         refreshLocalCoreState()
-        engine?.connectRealtimeWs()
-
-        Task {
-            await refreshProfile()
-        }
+        reconnectRealtimeNow(triggerFullSync: true)
     }
 
     private func executeWithSilentGateRefresh<T>(

@@ -6,6 +6,7 @@ import UIKit
 /// and Story Archive entry point.
 struct StoryBarView: View {
     @EnvironmentObject private var engineManager: EngineManager
+    @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
 
     let buckets: [StoryAuthorBucketRecord]
     let isLoading: Bool
@@ -20,11 +21,13 @@ struct StoryBarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("Khoảnh khắc 24h")
                     .font(.subheadline.weight(.bold))
                     .foregroundColor(AppPalette.textPrimary)
-                Spacer()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 6)
                 Button {
                     HapticFeedback.light()
                     onOpenArchiveTap()
@@ -32,15 +35,17 @@ struct StoryBarView: View {
                     Label("Kho lưu trữ", systemImage: "archivebox.fill")
                         .font(.caption.weight(.semibold))
                         .foregroundColor(AppPalette.primary)
-                        .padding(.horizontal, 10)
+                        .lineLimit(1)
+                        .padding(.horizontal, layoutMetrics.isCompact ? 8 : 10)
                         .padding(.vertical, 5)
                         .background(AppPalette.primarySoft)
                         .clipShape(Capsule())
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
+                HStack(spacing: layoutMetrics.isCompact ? 10 : 12) {
                     createStoryButton
 
                     if isLoading && buckets.isEmpty {
@@ -48,7 +53,8 @@ struct StoryBarView: View {
                             VStack(spacing: 6) {
                                 Circle()
                                     .fill(AppPalette.surfaceElevated)
-                                    .frame(width: 64, height: 64)
+                                    .frame(width: layoutMetrics.storyAvatarSize + 4, height: layoutMetrics.storyAvatarSize + 4)
+                                    .aspectRatio(1, contentMode: .fit)
                                 RoundedRectangle(cornerRadius: 4)
                                     .fill(AppPalette.surfaceElevated)
                                     .frame(width: 52, height: 10)
@@ -66,7 +72,8 @@ struct StoryBarView: View {
                 .padding(.vertical, 2)
             }
         }
-        .solidCard(cornerRadius: 16, padding: 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .solidCard(cornerRadius: 16, padding: layoutMetrics.cardPadding)
     }
 
     private var createStoryButton: some View {
@@ -79,7 +86,7 @@ struct StoryBarView: View {
                     AvatarCircleView(
                         avatarUrl: engineManager.currentProfile?.avatarUrl,
                         displayName: myDisplayName,
-                        size: 60
+                        size: layoutMetrics.storyAvatarSize
                     )
                     .padding(3)
                     .overlay(
@@ -91,6 +98,7 @@ struct StoryBarView: View {
                         Circle()
                             .fill(AppPalette.primary)
                             .frame(width: 22, height: 22)
+                            .aspectRatio(1, contentMode: .fit)
                             .overlay(
                                 Circle()
                                     .stroke(AppPalette.surface, lineWidth: 2)
@@ -106,7 +114,7 @@ struct StoryBarView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundColor(AppPalette.textPrimary)
                     .lineLimit(1)
-                    .frame(width: 68)
+                    .frame(width: layoutMetrics.storyItemWidth)
             }
         }
         .buttonStyle(.plain)
@@ -123,7 +131,7 @@ struct StoryBarView: View {
                 AvatarCircleView(
                     avatarUrl: bucket.authorAvatarUrl,
                     displayName: label,
-                    size: 60
+                    size: layoutMetrics.storyAvatarSize
                 )
                 .padding(3)
                 .overlay(
@@ -135,7 +143,7 @@ struct StoryBarView: View {
                     .font(.caption2.weight(bucket.hasUnviewed ? .semibold : .regular))
                     .foregroundColor(AppPalette.textPrimary)
                     .lineLimit(1)
-                    .frame(width: 68)
+                    .frame(width: layoutMetrics.storyItemWidth)
             }
         }
         .buttonStyle(.plain)
@@ -190,11 +198,15 @@ struct CreateStorySheetView: View {
                                 )
 
                             if let imageData = selectedImageData, let uiImg = UIImage(data: imageData) {
-                                Image(uiImage: uiImg)
-                                    .resizable()
-                                    .scaledToFill()
+                                Color.clear
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 260)
+                                    .overlay(
+                                        Image(uiImage: uiImg)
+                                            .resizable()
+                                            .scaledToFill()
+                                    )
+                                    .clipped()
                                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                             } else if let videoUrl = selectedVideoUrl {
                                 VStack(spacing: 10) {

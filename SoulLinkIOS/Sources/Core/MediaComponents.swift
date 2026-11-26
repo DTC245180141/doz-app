@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import CryptoKit
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -130,7 +131,7 @@ enum VietnameseTimeFormatter {
     }
 }
 
-// MARK: - In-Memory Image Cache & ProtectedAsyncImage
+// MARK: - In-Memory & Disk Media Cache
 
 final class ImageMemoryCache: @unchecked Sendable {
     static let shared = ImageMemoryCache()
@@ -155,11 +156,288 @@ final class ImageMemoryCache: @unchecked Sendable {
 
     func clearAll() {
         cache.removeAllObjects()
+        MediaDiskCache.shared.clearAll()
     }
 }
 
-/// Loads remote or Zero-Trust protected server images via `SoulLinkEngine.fetchExternalOrProtectedBytes`
-/// with a bounded RAM `NSCache` and standard `AsyncImage` fallback for public URLs.
+/// Persistent local cache for authenticated remote images (`Caches/DoffZuckMediaCache/images`)
+/// and pre-downloaded MP4 videos (`tmp/DoffZuckVideoCache`).
+final class MediaDiskCache: @unchecked Sendable {
+    static let shared = MediaDiskCache()
+
+    private let fileManager = FileManager.default
+    private let ioQueue = DispatchQueue(label: "com.doffzuck.ios.media-disk-cache", qos: .utility)
+
+    let imagesDirectory: URL
+    let videosDirectory: URL
+
+    private init() {
+        let cachesRoot = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? fileManager.temporaryDirectory
+        self.imagesDirectory = cachesRoot
+            .appendingPathComponent("DoffZuckMediaCache", isDirectory: true)
+            .appendingPathComponent("images", isDirectory: true)
+        self.videosDirectory = fileManager.temporaryDirectory
+            .appendingPathComponent("DoffZuckVideoCache", isDirectory: true)
+
+        try? fileManager.createDirectory(at: imagesDirectory, withIntermediateDirectories: true)
+        try? fileManager.createDirectory(at: videosDirectory, withIntermediateDirectories: true)
+    }
+
+    func cacheHash(for key: String) -> String {
+        let digest = SHA256.hash(data: Data(key.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func imageFileUrl(for key: String) -> URL {
+        imagesDirectory.appendingPathComponent("\(cacheHash(for: key)).img")
+    }
+
+    func loadImageData(for key: String) -> Data? {
+        let url = imageFileUrl(for: key)
+        guard fileManager.fileExists(atPath: url.path) else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    func storeImageData(_ data: Data, for key: String) {
+        guard !data.isEmpty else { return }
+        let url = imageFileUrl(for: key)
+        ioQueue.async { [fileManager, imagesDirectory] in
+            if !fileManager.fileExists(atPath: imagesDirectory.path) {
+                try? fileManager.createDirectory(at: imagesDirectory, withIntermediateDirectories: true)
+            }
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    func videoFileUrl(for key: String, fileExtension: String = "mp4") -> URL {
+        let cleanExt = fileExtension.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        let ext = (cleanExt == "mov" || cleanExt == "m4v" || cleanExt == "mp4") ? cleanExt : "mp4"
+        return videosDirectory.appendingPathComponent("\(cacheHash(for: key)).\(ext)")
+    }
+
+    func existingVideoFileUrl(for key: String) -> URL? {
+        for ext in ["mp4", "mov", "m4v"] {
+            let candidate = videoFileUrl(for: key, fileExtension: ext)
+            if let attrs = try? fileManager.attributesOfItem(atPath: candidate.path),
+               let size = attrs[.size] as? NSNumber,
+               size.int64Value > 1024 {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    func pruneVideosIfNeeded(maxBytes: Int64 = 160 * 1024 * 1024) {
+        ioQueue.async { [fileManager, videosDirectory] in
+            guard let files = try? fileManager.contentsOfDirectory(
+                at: videosDirectory,
+                includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else { return }
+
+            var entries: [(url: URL, size: Int64, date: Date)] = []
+            var totalSize: Int64 = 0
+            for url in files {
+                let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                let size = Int64(vals?.fileSize ?? 0)
+                let date = vals?.contentModificationDate ?? .distantPast
+                entries.append((url, size, date))
+                totalSize += size
+            }
+            guard totalSize > maxBytes else { return }
+            let sorted = entries.sorted { $0.date < $1.date }
+            var current = totalSize
+            for item in sorted {
+                guard current > maxBytes / 2 else { break }
+                try? fileManager.removeItem(at: item.url)
+                current -= item.size
+            }
+        }
+    }
+
+    func clearAll() {
+        ioQueue.async { [fileManager, imagesDirectory, videosDirectory] in
+            try? fileManager.removeItem(at: imagesDirectory)
+            try? fileManager.removeItem(at: videosDirectory)
+            try? fileManager.createDirectory(at: imagesDirectory, withIntermediateDirectories: true)
+            try? fileManager.createDirectory(at: videosDirectory, withIntermediateDirectories: true)
+        }
+    }
+}
+
+// MARK: - Authenticated Image Pipeline (URLSession + Disk/RAM Cache + Rust E2EE Decryption)
+
+enum AuthenticatedImageFetcher {
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 22
+        config.timeoutIntervalForResource = 45
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: config)
+    }()
+
+    /// Resolves server-relative paths (`/uploads/...`, `/api/v1/...`), decrypts E2EE cached media via Rust Core,
+    /// or downloads with `Authorization: Bearer <token>` + `X-Device-Id` + Zero-Trust HMAC headers.
+    static func loadImage(
+        rawPathOrUrl: String,
+        engineManager: EngineManager
+    ) async -> UIImage? {
+        let trimmed = rawPathOrUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let normalizedUrlString = await MainActor.run {
+            normalizeUrlOrMediaKey(trimmed, engineManager: engineManager)
+        }
+        let cacheKey = normalizedUrlString.isEmpty ? trimmed : normalizedUrlString
+
+        if let cached = ImageMemoryCache.shared.image(for: cacheKey) {
+            return cached
+        }
+
+        // 1. Local file:// URI
+        if trimmed.hasPrefix("file://"), let fileUrl = URL(string: trimmed) {
+            if let data = try? Data(contentsOf: fileUrl), let img = decodeImage(from: data) {
+                ImageMemoryCache.shared.store(img, for: cacheKey)
+                return img
+            }
+        }
+
+        // 2. Local disk cache
+        if let diskData = MediaDiskCache.shared.loadImageData(for: cacheKey),
+           let diskImage = decodeImage(from: diskData) {
+            ImageMemoryCache.shared.store(diskImage, for: cacheKey)
+            return diskImage
+        }
+
+        let engine = await MainActor.run { engineManager.engine }
+
+        // 3. Rust Core local E2EE encrypted media cache (mirrors Android's EncryptedMediaFetcher)
+        if let engine, !trimmed.hasPrefix("http://"), !trimmed.hasPrefix("https://"), !trimmed.hasPrefix("/") {
+            if engine.hasCachedMedia(mediaId: trimmed) {
+                if let decrypted = try? await engine.decryptAndDownsampleImage(
+                    mediaId: trimmed,
+                    targetWidth: 1080,
+                    targetHeight: 1080
+                ), let img = decodeImage(from: decrypted) {
+                    ImageMemoryCache.shared.store(img, for: cacheKey)
+                    return img
+                }
+            }
+        }
+
+        // 4. Authenticated URLSession fetch with Bearer token + X-Device-Id + Zero-Trust headers
+        if let data = await fetchViaAuthenticatedURLSession(trimmed: trimmed, engineManager: engineManager),
+           let img = decodeImage(from: data) {
+            MediaDiskCache.shared.storeImageData(data, for: cacheKey)
+            ImageMemoryCache.shared.store(img, for: cacheKey)
+            return img
+        }
+
+        // 5. Fallback via Rust Core protected fetcher (handles E2EE/encrypted envelopes & Rust TLS/clock retry)
+        if let engine {
+            if let bytes = try? await engine.fetchProtectedMediaBytes(pathOrUrl: trimmed),
+               let img = decodeImage(from: bytes) {
+                MediaDiskCache.shared.storeImageData(bytes, for: cacheKey)
+                ImageMemoryCache.shared.store(img, for: cacheKey)
+                return img
+            }
+            if let bytes = try? await engine.fetchExternalOrProtectedBytes(urlOrPath: trimmed),
+               let img = decodeImage(from: bytes) {
+                MediaDiskCache.shared.storeImageData(bytes, for: cacheKey)
+                ImageMemoryCache.shared.store(img, for: cacheKey)
+                return img
+            }
+            // Final E2EE mediaId decryption attempt in case Rust Core populated encrypted cache
+            if engine.hasCachedMedia(mediaId: trimmed),
+               let decrypted = try? await engine.decryptAndDownsampleImage(
+                   mediaId: trimmed,
+                   targetWidth: 1080,
+                   targetHeight: 1080
+               ), let img = decodeImage(from: decrypted) {
+                ImageMemoryCache.shared.store(img, for: cacheKey)
+                return img
+            }
+        }
+
+        return nil
+    }
+
+    @MainActor
+    private static func normalizeUrlOrMediaKey(_ trimmed: String, engineManager: EngineManager) -> String {
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") || trimmed.hasPrefix("file://") {
+            return trimmed
+        }
+        if trimmed.hasPrefix("/") || trimmed.hasPrefix("uploads/") || trimmed.hasPrefix("api/") || trimmed.hasPrefix("media/") {
+            return engineManager.resolveServerUrl(trimmed)
+        }
+        if let engine = engineManager.engine, engine.hasCachedMedia(mediaId: trimmed) {
+            return "e2ee://\(trimmed)"
+        }
+        return engineManager.resolveServerUrl(trimmed)
+    }
+
+    private static func fetchViaAuthenticatedURLSession(
+        trimmed: String,
+        engineManager: EngineManager
+    ) async -> Data? {
+        var didRefreshToken = false
+        var didResyncClock = false
+
+        for _ in 0..<2 {
+            let reqSpec = await MainActor.run {
+                engineManager.buildMediaRequestHeaders(for: trimmed)
+            }
+            guard let reqSpec else { return nil }
+
+            var request = URLRequest(url: reqSpec.url)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 22
+            for (k, v) in reqSpec.headers {
+                request.setValue(v, forHTTPHeaderField: k)
+            }
+
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse else {
+                    return data.isEmpty ? nil : data
+                }
+                if (200...299).contains(http.statusCode), !data.isEmpty {
+                    return data
+                }
+
+                if http.statusCode == 401 && reqSpec.isBackend {
+                    let bodyText = String(data: data, encoding: .utf8) ?? ""
+                    let isClockError = bodyText.contains("ERR_TIMESTAMP_EXPIRED") || bodyText.contains("ERR_REQUEST_EXPIRED")
+                    let engine = await MainActor.run { engineManager.engine }
+                    if isClockError && !didResyncClock, let engine {
+                        didResyncClock = true
+                        if (try? await engine.syncServerClock()) != nil {
+                            continue
+                        }
+                    } else if !didRefreshToken, let engine {
+                        didRefreshToken = true
+                        if (try? await engine.refreshSessionToken()) != nil {
+                            continue
+                        }
+                    }
+                }
+                return nil
+            } catch {
+                return nil
+            }
+        }
+        return nil
+    }
+
+    private static func decodeImage(from data: Data) -> UIImage? {
+        guard !data.isEmpty else { return nil }
+        return UIImage(data: data)
+    }
+}
+
+/// Unified authenticated image view replacing SwiftUI's unauthenticated `AsyncImage` across the entire app
+/// (avatars, covers, 24h stories, feed posts, chat messages, marketplace, and couple memories).
 struct ProtectedAsyncImage: View {
     @EnvironmentObject private var engineManager: EngineManager
 
@@ -167,62 +445,54 @@ struct ProtectedAsyncImage: View {
     var contentMode: ContentMode = .fill
 
     @State private var loadedImage: UIImage?
+    @State private var isLoading: Bool = false
     @State private var failedToLoad: Bool = false
+    @State private var retryNonce: Int = 0
 
     private var cleanedPath: String {
         (urlOrPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var requiresProtectedFetch: Bool {
-        let p = cleanedPath
-        guard !p.isEmpty else { return false }
-        if p.hasPrefix("/") { return true }
-        return p.contains("/uploads/") || p.contains("/media/") || p.contains("/api/")
     }
 
     var body: some View {
         Group {
             if cleanedPath.isEmpty {
                 placeholderView
-            } else if requiresProtectedFetch {
-                if let loadedImage {
-                    Image(uiImage: loadedImage)
-                        .resizable()
-                        .aspectRatio(contentMode: contentMode)
-                } else if failedToLoad {
-                    placeholderView
-                } else {
-                    ZStack {
-                        AppPalette.surfaceElevated
-                        ProgressView()
-                            .scaleEffect(0.8)
-                    }
-                    .task(id: cleanedPath) {
-                        await loadProtectedImage()
-                    }
-                }
-            } else if let url = URL(string: engineManager.resolveServerUrl(cleanedPath)) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .aspectRatio(contentMode: contentMode)
-                    case .failure:
-                        placeholderView
-                    case .empty:
-                        ZStack {
-                            AppPalette.surfaceElevated
-                            ProgressView()
-                                .scaleEffect(0.8)
-                        }
-                    @unknown default:
-                        placeholderView
-                    }
-                }
-            } else {
+            } else if let loadedImage {
+                renderedImage(Image(uiImage: loadedImage))
+            } else if failedToLoad {
                 placeholderView
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        retryNonce += 1
+                    }
+            } else {
+                ZStack {
+                    AppPalette.surfaceElevated
+                    ProgressView()
+                        .scaleEffect(0.75)
+                }
             }
+        }
+        .task(id: "\(cleanedPath)#\(retryNonce)") {
+            await performLoad()
+        }
+    }
+
+    @ViewBuilder
+    private func renderedImage(_ image: Image) -> some View {
+        if contentMode == .fill {
+            // Prevents wide/landscape `.fill` images from expanding parent container width beyond screen bounds.
+            Color.clear
+                .overlay(
+                    image
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                )
+                .clipped()
+        } else {
+            image
+                .resizable()
+                .aspectRatio(contentMode: .fit)
         }
     }
 
@@ -234,28 +504,41 @@ struct ProtectedAsyncImage: View {
         }
     }
 
-    private func loadProtectedImage() async {
+    @MainActor
+    private func performLoad() async {
         let key = cleanedPath
-        if let cached = ImageMemoryCache.shared.image(for: key) {
-            self.loadedImage = cached
+        guard !key.isEmpty else {
+            loadedImage = nil
+            failedToLoad = false
+            isLoading = false
             return
         }
-        guard let engine = engineManager.engine else {
-            self.failedToLoad = true
+
+        let resolvedKey = engineManager.resolveServerUrl(key)
+        if let memCached = ImageMemoryCache.shared.image(for: resolvedKey) ?? ImageMemoryCache.shared.image(for: key) {
+            loadedImage = memCached
+            failedToLoad = false
+            isLoading = false
             return
         }
-        do {
-            let bytes = try await engine.fetchExternalOrProtectedBytes(urlOrPath: key)
-            if let uiImage = UIImage(data: bytes) {
-                ImageMemoryCache.shared.store(uiImage, for: key)
-                self.loadedImage = uiImage
-                self.failedToLoad = false
-            } else {
-                self.failedToLoad = true
-            }
-        } catch {
-            self.failedToLoad = true
+
+        loadedImage = nil
+        failedToLoad = false
+        isLoading = true
+
+        let fetched = await AuthenticatedImageFetcher.loadImage(
+            rawPathOrUrl: key,
+            engineManager: engineManager
+        )
+        guard !Task.isCancelled else { return }
+
+        if let fetched {
+            loadedImage = fetched
+            failedToLoad = false
+        } else {
+            failedToLoad = true
         }
+        isLoading = false
     }
 }
 
@@ -283,30 +566,52 @@ struct AvatarCircleView: View {
             }
         }
         .frame(width: size, height: size)
+        .aspectRatio(1, contentMode: .fit)
+        .fixedSize()
         .clipShape(Circle())
     }
 }
 
-// MARK: - Protected AVKit Video Player
+// MARK: - Protected AVKit Video Player (with AudioSession, Temp MP4 Pre-Download & Detailed Errors)
 
 struct FeedVideoPlayerView: View {
     @EnvironmentObject private var engineManager: EngineManager
 
     let videoPath: String
     let thumbnailUrl: String?
+    var thumbnailMediaId: String? = nil
     var height: CGFloat = 240
 
+    @StateObject private var itemMonitor = PlayerItemMonitor()
     @State private var player: AVPlayer?
     @State private var isStarted: Bool = false
-    @State private var isMuted: Bool = true
-    @State private var playbackError: String?
+    @State private var isPreparing: Bool = false
+    @State private var isMuted: Bool = false
+    @State private var loadError: String?
     @State private var showFullScreenPlayer: Bool = false
+    @State private var loadTask: Task<Void, Never>?
+
+    private var effectiveThumbnailSource: String? {
+        if let thumb = thumbnailUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !thumb.isEmpty {
+            return thumb
+        }
+        if let mediaId = thumbnailMediaId?.trimmingCharacters(in: .whitespacesAndNewlines), !mediaId.isEmpty {
+            return mediaId
+        }
+        return nil
+    }
+
+    private var activeErrorMessage: String? {
+        if let loadError, !loadError.isEmpty { return loadError }
+        if case .failed(let detail) = itemMonitor.state { return detail }
+        return nil
+    }
 
     var body: some View {
         ZStack {
             AppPalette.surfaceElevated
 
-            if let player, isStarted {
+            if let player, isStarted, activeErrorMessage == nil {
                 VideoPlayer(player: player)
                     .frame(maxWidth: .infinity)
                     .frame(height: height)
@@ -320,30 +625,38 @@ struct FeedVideoPlayerView: View {
                                 Image(systemName: "arrow.up.left.and.arrow.down.right")
                                     .font(.caption.bold())
                                     .foregroundColor(.white)
-                                    .padding(8)
+                                    .frame(width: 32, height: 32)
+                                    .aspectRatio(1, contentMode: .fit)
                                     .background(Color.black.opacity(0.68))
                                     .clipShape(Circle())
                             }
+                            .buttonStyle(.plain)
+                            .fixedSize()
                             .accessibilityLabel("Xem toàn màn hình")
 
                             Button {
+                                HapticFeedback.light()
                                 isMuted.toggle()
                                 player.isMuted = isMuted
                             } label: {
                                 Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                                     .font(.caption.bold())
                                     .foregroundColor(.white)
-                                    .padding(8)
+                                    .frame(width: 32, height: 32)
+                                    .aspectRatio(1, contentMode: .fit)
                                     .background(Color.black.opacity(0.68))
                                     .clipShape(Circle())
                             }
+                            .buttonStyle(.plain)
+                            .fixedSize()
+                            .accessibilityLabel(isMuted ? "Bật âm thanh" : "Tắt âm thanh")
                         }
                         .padding(10)
                     }
             } else {
                 ZStack {
-                    if let thumbnailUrl, !thumbnailUrl.isEmpty {
-                        ProtectedAsyncImage(urlOrPath: thumbnailUrl, contentMode: .fill)
+                    if let thumb = effectiveThumbnailSource {
+                        ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
                             .frame(maxWidth: .infinity)
                             .frame(height: height)
                             .clipped()
@@ -354,34 +667,63 @@ struct FeedVideoPlayerView: View {
                             .frame(height: height)
                     }
 
-                    Color.black.opacity(0.28)
+                    Color.black.opacity(activeErrorMessage != nil ? 0.62 : 0.28)
 
-                    VStack(spacing: 8) {
-                        Button {
-                            HapticFeedback.light()
-                            startPlayback()
-                        } label: {
-                            ZStack {
-                                Circle()
-                                    .fill(Color.black.opacity(0.72))
-                                    .frame(width: 56, height: 56)
-                                Image(systemName: "play.fill")
-                                    .font(.title2)
-                                    .foregroundColor(.white)
-                                    .offset(x: 2)
-                            }
-                        }
-
-                        if let playbackError {
-                            Text(playbackError)
-                                .font(.caption2)
+                    VStack(spacing: 10) {
+                        if isPreparing {
+                            ProgressView()
+                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                .scaleEffect(1.1)
+                            Text("Đang tải video...")
+                                .font(.caption.weight(.semibold))
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
-                                .background(Color.black.opacity(0.72))
+                                .background(Color.black.opacity(0.65))
                                 .clipShape(Capsule())
+                        } else if let errText = activeErrorMessage {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.title2)
+                                .foregroundColor(AppPalette.warning)
+                            Text(errText)
+                                .font(.caption)
+                                .foregroundColor(.white)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(3)
+                                .padding(.horizontal, 14)
+                            Button {
+                                HapticFeedback.light()
+                                startPlayback()
+                            } label: {
+                                Label("Thử phát lại", systemImage: "arrow.clockwise")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(AppPalette.primary)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Button {
+                                HapticFeedback.light()
+                                startPlayback()
+                            } label: {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color.black.opacity(0.72))
+                                        .frame(width: 56, height: 56)
+                                        .aspectRatio(1, contentMode: .fit)
+                                    Image(systemName: "play.fill")
+                                        .font(.title2)
+                                        .foregroundColor(.white)
+                                        .offset(x: 2)
+                                }
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
+                    .padding(.horizontal, 12)
                 }
             }
         }
@@ -398,22 +740,44 @@ struct FeedVideoPlayerView: View {
     }
 
     private func startPlayback() {
-        playbackError = nil
-        guard let item = engineManager.makeProtectedPlayerItem(for: videoPath) else {
-            playbackError = "URL video không hợp lệ"
-            return
+        teardownPlayer()
+        loadError = nil
+        isPreparing = true
+        ProtectedVideoLoader.configurePlaybackAudioSession()
+
+        loadTask = Task {
+            do {
+                let preparedItem = try await ProtectedVideoLoader.preparePlayableItem(
+                    for: videoPath,
+                    using: engineManager
+                )
+                guard !Task.isCancelled else { return }
+
+                let newPlayer = AVPlayer(playerItem: preparedItem)
+                newPlayer.isMuted = isMuted
+                itemMonitor.observe(item: preparedItem)
+                self.player = newPlayer
+                self.isPreparing = false
+                self.isStarted = true
+                newPlayer.play()
+            } catch is CancellationError {
+                self.isPreparing = false
+            } catch {
+                self.isPreparing = false
+                self.isStarted = false
+                self.loadError = ProtectedVideoLoader.formatPlaybackError(error)
+            }
         }
-        let newPlayer = AVPlayer(playerItem: item)
-        newPlayer.isMuted = isMuted
-        self.player = newPlayer
-        self.isStarted = true
-        newPlayer.play()
     }
 
     private func teardownPlayer() {
+        loadTask?.cancel()
+        loadTask = nil
+        itemMonitor.stopObserving()
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
+        isPreparing = false
         isStarted = false
     }
 }

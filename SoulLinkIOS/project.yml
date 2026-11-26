@@ -28,6 +28,33 @@ targets:
           - "Info.plist"
     info:
       path: Resources/Info.plist
+      properties:
+        CFBundleDisplayName: DoffZuck
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIRequiresFullScreen: false
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSCameraUsageDescription: "DoffZuck cần quyền truy cập Camera để chụp ảnh, quay video và gọi video."
+        NSMicrophoneUsageDescription: "DoffZuck cần quyền truy cập Micro để ghi âm tin nhắn thoại và thực hiện cuộc gọi."
+        NSPhotoLibraryUsageDescription: "DoffZuck cần quyền truy cập Thư viện ảnh để chọn ảnh và video chia sẻ."
+        NSPhotoLibraryAddUsageDescription: "DoffZuck cần quyền lưu ảnh và video kỷ niệm về Thư viện ảnh của bạn."
+        NSLocationWhenInUseUsageDescription: "DoffZuck sử dụng vị trí khi bạn bật tính năng chia sẻ vị trí với bạn bè."
+        NSFaceIDUsageDescription: "DoffZuck sử dụng Face ID để mở khóa ứng dụng và bảo mật phiên đăng nhập."
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+          NSExceptionDomains:
+            api.duanlqd.tech:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: false
+              NSExceptionRequiresForwardSecrecy: true
+              NSRequiresCertificateTransparency: false
     settings:
       base:
         PRODUCT_NAME: DoffZuck

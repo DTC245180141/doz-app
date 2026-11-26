@@ -252,11 +252,22 @@ final class ChatThreadViewModel: ObservableObject {
         defer { isSending = false }
 
         let replyPreviewText = replyTo.map { sanitizePreview($0.content) }
+        let localId = "local-pending-\(UUID().uuidString)"
+        let optimistic = makeOptimisticMessage(
+            localId: localId,
+            messageType: "TEXT",
+            content: trimmed,
+            imageUrls: [],
+            replyTo: replyTo,
+            replyPreview: replyPreviewText,
+            engineManager: engineManager
+        )
+        messages.append(optimistic)
 
         do {
             switch target.kind {
             case .direct:
-                _ = try await engine.sendDirectMessage(
+                let sent = try await engineManager.sendDirectMessage(
                     peerId: target.targetId,
                     messageType: "TEXT",
                     content: trimmed,
@@ -266,8 +277,9 @@ final class ChatThreadViewModel: ObservableObject {
                     replyToId: replyTo?.id,
                     replyPreview: replyPreviewText
                 )
+                reconcileSentDirectMessage(localId: localId, sent: sent, engine: engine)
             case .group:
-                _ = try await engine.sendGroupChatMessage(
+                let sentEntry = try await engineManager.sendGroupChatMessage(
                     groupId: target.targetId,
                     content: trimmed,
                     imageUrls: [],
@@ -276,12 +288,13 @@ final class ChatThreadViewModel: ObservableObject {
                     replyToId: replyTo?.id,
                     replyPreview: replyPreviewText
                 )
+                reconcileSentGroupMessage(localId: localId, entry: sentEntry, engine: engine)
             }
-            refreshFromLocalThreadState(using: engine)
             HapticFeedback.light()
             return true
         } catch {
-            errorMessage = EngineManager.formatCoreError(error)
+            markOptimisticFailed(localId: localId)
+            errorMessage = "Gửi tin nhắn thất bại: \(EngineManager.formatCoreError(error))"
             HapticFeedback.error()
             return false
         }
@@ -298,38 +311,53 @@ final class ChatThreadViewModel: ObservableObject {
         errorMessage = nil
         defer { isSending = false }
 
+        let cleanCaption = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        let replyPreviewText = replyTo.map { sanitizePreview($0.content) }
+        let localId = "local-pending-\(UUID().uuidString)"
+        let optimistic = makeOptimisticMessage(
+            localId: localId,
+            messageType: "IMAGE_GROUP",
+            content: cleanCaption.isEmpty ? "📷 Đang gửi ảnh..." : cleanCaption,
+            imageUrls: [],
+            replyTo: replyTo,
+            replyPreview: replyPreviewText,
+            engineManager: engineManager
+        )
+        messages.append(optimistic)
+
         do {
             let compressed = LocalMediaProcessor.compressImageForUpload(data: imageData) ?? imageData
             let uploadedUrl = try await engine.uploadPostImageBytes(imageBytes: compressed)
-            let replyPreviewText = replyTo.map { sanitizePreview($0.content) }
 
             switch target.kind {
             case .direct:
-                _ = try await engine.sendDirectMessage(
+                let sent = try await engineManager.sendDirectMessage(
                     peerId: target.targetId,
                     messageType: "IMAGE_GROUP",
-                    content: caption.trimmingCharacters(in: .whitespacesAndNewlines),
+                    content: cleanCaption,
                     imageUrls: [uploadedUrl],
                     videoUrl: nil,
                     videoThumbnailMediaId: nil,
                     replyToId: replyTo?.id,
                     replyPreview: replyPreviewText
                 )
+                reconcileSentDirectMessage(localId: localId, sent: sent, engine: engine)
             case .group:
-                _ = try await engine.sendGroupChatMessage(
+                let sentEntry = try await engineManager.sendGroupChatMessage(
                     groupId: target.targetId,
-                    content: caption.trimmingCharacters(in: .whitespacesAndNewlines),
+                    content: cleanCaption,
                     imageUrls: [uploadedUrl],
                     videoUrl: nil,
                     videoThumbnailUrl: nil,
                     replyToId: replyTo?.id,
                     replyPreview: replyPreviewText
                 )
+                reconcileSentGroupMessage(localId: localId, entry: sentEntry, engine: engine)
             }
-            refreshFromLocalThreadState(using: engine)
             HapticFeedback.success()
         } catch {
-            errorMessage = EngineManager.formatCoreError(error)
+            markOptimisticFailed(localId: localId)
+            errorMessage = "Gửi ảnh thất bại: \(EngineManager.formatCoreError(error))"
             HapticFeedback.error()
         }
     }
@@ -351,6 +379,20 @@ final class ChatThreadViewModel: ObservableObject {
             }
         }
 
+        let fileName = fileUrl.lastPathComponent.isEmpty ? "attachment.bin" : fileUrl.lastPathComponent
+        let replyPreviewText = replyTo.map { sanitizePreview($0.content) }
+        let localId = "local-pending-\(UUID().uuidString)"
+        let optimistic = makeOptimisticMessage(
+            localId: localId,
+            messageType: "TEXT",
+            content: "📎 Đang gửi \(fileName)...",
+            imageUrls: [],
+            replyTo: replyTo,
+            replyPreview: replyPreviewText,
+            engineManager: engineManager
+        )
+        messages.append(optimistic)
+
         do {
             let attrs = try FileManager.default.attributesOfItem(atPath: fileUrl.path)
             let sizeBytes = (attrs[.size] as? NSNumber)?.int64Value ?? 0
@@ -358,7 +400,6 @@ final class ChatThreadViewModel: ObservableObject {
                 throw SoulLinkError.InvalidInput(reason: "Tệp đính kèm phải lớn hơn 0 byte và tối đa 50 MB.")
             }
             let bytes = try Data(contentsOf: fileUrl)
-            let fileName = fileUrl.lastPathComponent.isEmpty ? "attachment.bin" : fileUrl.lastPathComponent
             let mimeType = UTType(filenameExtension: fileUrl.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
 
             let uploaded = try await engine.uploadChatFileBytes(
@@ -367,11 +408,10 @@ final class ChatThreadViewModel: ObservableObject {
                 fileBytes: bytes
             )
             let encodedContent = ChatFileAttachmentInfo.encode(uploaded)
-            let replyPreviewText = replyTo.map { sanitizePreview($0.content) }
 
             switch target.kind {
             case .direct:
-                _ = try await engine.sendDirectMessage(
+                let sent = try await engineManager.sendDirectMessage(
                     peerId: target.targetId,
                     messageType: "TEXT",
                     content: encodedContent,
@@ -381,8 +421,9 @@ final class ChatThreadViewModel: ObservableObject {
                     replyToId: replyTo?.id,
                     replyPreview: replyPreviewText
                 )
+                reconcileSentDirectMessage(localId: localId, sent: sent, engine: engine)
             case .group:
-                _ = try await engine.sendGroupChatMessage(
+                let sentEntry = try await engineManager.sendGroupChatMessage(
                     groupId: target.targetId,
                     content: encodedContent,
                     imageUrls: [],
@@ -391,11 +432,12 @@ final class ChatThreadViewModel: ObservableObject {
                     replyToId: replyTo?.id,
                     replyPreview: replyPreviewText
                 )
+                reconcileSentGroupMessage(localId: localId, entry: sentEntry, engine: engine)
             }
-            refreshFromLocalThreadState(using: engine)
             HapticFeedback.success()
         } catch {
-            errorMessage = EngineManager.formatCoreError(error)
+            markOptimisticFailed(localId: localId)
+            errorMessage = "Gửi tệp thất bại: \(EngineManager.formatCoreError(error))"
             HapticFeedback.error()
         }
     }
@@ -451,6 +493,157 @@ final class ChatThreadViewModel: ObservableObject {
         return String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
     }
 
+    // MARK: - Optimistic & Realtime Merge Helpers
+
+    private func makeOptimisticMessage(
+        localId: String,
+        messageType: String,
+        content: String,
+        imageUrls: [String],
+        replyTo: ChatMessageItem?,
+        replyPreview: String?,
+        engineManager: EngineManager
+    ) -> ChatMessageItem {
+        let profile = engineManager.currentProfile
+        let myId = profile?.id ?? ""
+        let myName = (profile?.displayName.isEmpty == false ? profile?.displayName : profile?.username) ?? "Bạn"
+        let nowIso = ISO8601DateFormatter().string(from: Date())
+        return ChatMessageItem(
+            id: localId,
+            conversationType: target.kind.rawValue,
+            targetId: target.targetId,
+            messageType: messageType,
+            senderId: myId,
+            senderName: myName,
+            content: content,
+            replyToId: replyTo?.id,
+            replyPreview: replyPreview,
+            replyToStoryJson: nil,
+            imageMediaIds: imageUrls,
+            videoUrl: nil,
+            videoThumbnailMediaId: nil,
+            memoryTitle: nil,
+            memoryDate: nil,
+            isMine: true,
+            isLiked: false,
+            isRecalled: false,
+            isOptimistic: true,
+            sentAt: nowIso,
+            isEncrypted: target.kind == .direct,
+            decryptError: nil,
+            deliveryStatus: "SENDING"
+        )
+    }
+
+    private func markOptimisticFailed(localId: String) {
+        guard let idx = messages.firstIndex(where: { $0.id == localId }) else { return }
+        let old = messages[idx]
+        messages[idx] = ChatMessageItem(
+            id: old.id,
+            conversationType: old.conversationType,
+            targetId: old.targetId,
+            messageType: old.messageType,
+            senderId: old.senderId,
+            senderName: old.senderName,
+            content: old.content,
+            replyToId: old.replyToId,
+            replyPreview: old.replyPreview,
+            replyToStoryJson: old.replyToStoryJson,
+            imageMediaIds: old.imageMediaIds,
+            videoUrl: old.videoUrl,
+            videoThumbnailMediaId: old.videoThumbnailMediaId,
+            memoryTitle: old.memoryTitle,
+            memoryDate: old.memoryDate,
+            isMine: old.isMine,
+            isLiked: old.isLiked,
+            isRecalled: old.isRecalled,
+            isOptimistic: true,
+            sentAt: old.sentAt,
+            isEncrypted: old.isEncrypted,
+            decryptError: old.decryptError,
+            deliveryStatus: "FAILED"
+        )
+    }
+
+    private func reconcileSentDirectMessage(localId: String, sent: MessageRecord, engine: SoulLinkEngine) {
+        messages.removeAll { $0.id == localId }
+        refreshFromLocalThreadState(using: engine)
+        mergeDirectMessageRecord(sent)
+    }
+
+    private func reconcileSentGroupMessage(localId: String, entry: GroupFeedEntryRecord, engine: SoulLinkEngine) {
+        messages.removeAll { $0.id == localId }
+        refreshFromLocalThreadState(using: engine)
+        mergeGroupEntryRecord(entry, myUserId: nil)
+    }
+
+    private func mergeDirectMessageRecord(_ msg: MessageRecord) {
+        let converted = ChatMessageItem(
+            id: msg.id,
+            conversationType: "DIRECT",
+            targetId: target.targetId,
+            messageType: msg.messageType,
+            senderId: msg.senderId,
+            senderName: msg.senderName,
+            content: msg.content,
+            replyToId: msg.replyToId,
+            replyPreview: msg.replyPreview,
+            replyToStoryJson: msg.replyToStoryJson,
+            imageMediaIds: msg.imageMediaIds,
+            videoUrl: msg.videoUrl,
+            videoThumbnailMediaId: msg.videoThumbnailMediaId,
+            memoryTitle: msg.memoryTitle,
+            memoryDate: msg.memoryDate,
+            isMine: msg.isMine,
+            isLiked: msg.isLiked,
+            isRecalled: msg.isRecalled,
+            isOptimistic: false,
+            sentAt: msg.sentAt,
+            isEncrypted: msg.isEncrypted,
+            decryptError: msg.decryptError,
+            deliveryStatus: msg.deliveryStatus.isEmpty ? "SENT" : msg.deliveryStatus
+        )
+        if let idx = messages.firstIndex(where: { $0.id.caseInsensitiveCompare(msg.id) == .orderedSame }) {
+            messages[idx] = converted
+        } else {
+            messages.append(converted)
+        }
+    }
+
+    private func mergeGroupEntryRecord(_ entry: GroupFeedEntryRecord, myUserId: String?) {
+        let isMine = myUserId.map { !$0.isEmpty && entry.authorId.caseInsensitiveCompare($0) == .orderedSame } ?? true
+        let converted = ChatMessageItem(
+            id: entry.id,
+            conversationType: "GROUP",
+            targetId: entry.groupId,
+            messageType: entry.entryKind,
+            senderId: entry.authorId,
+            senderName: entry.authorDisplayName.isEmpty ? entry.authorUsername : entry.authorDisplayName,
+            content: entry.content,
+            replyToId: entry.replyToId,
+            replyPreview: entry.replyPreview,
+            replyToStoryJson: nil,
+            imageMediaIds: entry.imageUrls,
+            videoUrl: entry.videoUrl,
+            videoThumbnailMediaId: entry.videoThumbnailMediaId,
+            memoryTitle: nil,
+            memoryDate: nil,
+            isMine: isMine,
+            isLiked: false,
+            isRecalled: entry.isRecalled,
+            isOptimistic: false,
+            sentAt: entry.createdAt,
+            isEncrypted: false,
+            decryptError: nil,
+            deliveryStatus: "SENT"
+        )
+        if let idx = messages.firstIndex(where: { $0.id.caseInsensitiveCompare(entry.id) == .orderedSame }) {
+            messages[idx] = converted
+        } else {
+            messages.append(converted)
+        }
+    }
+
     // MARK: - Private Helpers
 
     private func sendTypingIndicator(_ isTyping: Bool, using engineManager: EngineManager) {
@@ -474,8 +667,10 @@ final class ChatThreadViewModel: ObservableObject {
     }
 
     private func applyRustThreadMessages(_ newestFirst: [ChatMessageItem]) {
+        // Preserve any local FAILED optimistic bubbles so user can see send errors
+        let failedLocal = self.messages.filter { $0.id.hasPrefix("local-pending-") && $0.deliveryStatus == "FAILED" }
         // Rust Core returns newest-first; SwiftUI ScrollView renders chronologically oldest -> newest
-        self.messages = newestFirst.reversed()
+        self.messages = Array(newestFirst.reversed()) + failedLocal
     }
 
     private func bindEvents(from engineManager: EngineManager) {
@@ -490,19 +685,23 @@ final class ChatThreadViewModel: ObservableObject {
                         self.applyRustThreadMessages(thread.messages)
                     }
 
-                case .directMessageReceived(let peerId, _, _, _):
+                case .directMessageReceived(let peerId, let msg, _, _):
                     if self.target.kind == .direct,
                        peerId.caseInsensitiveCompare(self.target.targetId) == .orderedSame,
                        let engine = engineManager.engine {
                         self.refreshFromLocalThreadState(using: engine)
-                        Task { _ = try? await engine.markDirectMessagesRead(peerId: self.target.targetId) }
+                        self.mergeDirectMessageRecord(msg)
+                        if !msg.isMine {
+                            Task { _ = try? await engine.markDirectMessagesRead(peerId: self.target.targetId) }
+                        }
                     }
 
-                case .groupMessageReceived(let groupId, _, _):
+                case .groupMessageReceived(let groupId, let entry, _):
                     if self.target.kind == .group,
                        groupId.caseInsensitiveCompare(self.target.targetId) == .orderedSame,
                        let engine = engineManager.engine {
                         self.refreshFromLocalThreadState(using: engine)
+                        self.mergeGroupEntryRecord(entry, myUserId: engineManager.currentProfile?.id)
                     }
 
                 case .typingChanged(let convType, let targetId, let senderName, let isTyping):
@@ -546,6 +745,16 @@ final class ChatThreadViewModel: ObservableObject {
                             conversationType: self.target.kind.rawValue,
                             targetId: self.target.targetId
                         )
+                        Task { [weak self] in
+                            guard let self else { return }
+                            switch self.target.kind {
+                            case .direct:
+                                _ = try? await engine.fetchDirectMessages(peerId: self.target.targetId)
+                            case .group:
+                                _ = try? await engine.fetchGroupFeed(groupId: self.target.targetId)
+                            }
+                            self.refreshFromLocalThreadState(using: engine)
+                        }
                     }
 
                 default:
@@ -591,6 +800,19 @@ struct ChatThreadView: View {
                         .font(.caption)
                         .foregroundColor(AppPalette.danger)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Thử lại") {
+                        HapticFeedback.light()
+                        Task { await vm.start(using: engineManager) }
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(AppPalette.primary)
+                    Button {
+                        vm.errorMessage = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2.bold())
+                            .foregroundColor(AppPalette.danger)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -729,20 +951,31 @@ struct ChatThreadView: View {
     }
 
     private var connectionBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: engineManager.isNetworkOffline ? "wifi.slash" : "arrow.triangle.2.circlepath")
+        let isOffline = engineManager.isNetworkOffline
+        let accent: Color = isOffline ? AppPalette.danger : AppPalette.warning
+        return HStack(spacing: 8) {
+            Image(systemName: isOffline ? "wifi.slash" : "arrow.triangle.2.circlepath")
                 .font(.caption)
-                .foregroundColor(AppPalette.warning)
-            Text(engineManager.isNetworkOffline
+                .foregroundColor(accent)
+            Text(isOffline
                  ? "Mất kết nối mạng. Tin nhắn sẽ tự đồng bộ khi có mạng lại."
-                 : "Đang kết nối lại WebSocket realtime...")
+                 : "WebSocket chưa thông — đang kết nối lại...")
                 .font(.caption2.weight(.medium))
-                .foregroundColor(AppPalette.warning)
-            Spacer()
+                .foregroundColor(accent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if !isOffline {
+                Button("Kết nối lại") {
+                    HapticFeedback.light()
+                    engineManager.reconnectRealtimeNow(triggerFullSync: true)
+                    Task { await vm.start(using: engineManager) }
+                }
+                .font(.caption2.weight(.bold))
+                .foregroundColor(AppPalette.primary)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
-        .background(AppPalette.warningSoft)
+        .background(isOffline ? AppPalette.dangerSoft : AppPalette.warningSoft)
     }
 
     private var messagesScrollArea: some View {
@@ -889,14 +1122,17 @@ struct ChatThreadView: View {
                                 FeedVideoPlayerView(
                                     videoPath: videoUrl,
                                     thumbnailUrl: nil,
+                                    thumbnailMediaId: msg.videoThumbnailMediaId,
                                     height: 180
                                 )
-                                .frame(width: 220)
+                                .id(videoUrl)
+                                .frame(maxWidth: 230)
                             }
 
                             if !msg.imageMediaIds.isEmpty {
                                 ForEach(msg.imageMediaIds, id: \.self) { imgPath in
                                     ProtectedAsyncImage(urlOrPath: imgPath, contentMode: .fill)
+                                        .id(imgPath)
                                         .frame(width: 210, height: 180)
                                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 }
@@ -1047,9 +1283,11 @@ struct ChatThreadView: View {
                     .font(.body)
                     .foregroundColor(AppPalette.primary)
                     .frame(width: 36, height: 36)
+                    .aspectRatio(1, contentMode: .fit)
                     .background(AppPalette.surface)
                     .clipShape(Circle())
             }
+            .fixedSize()
             .disabled(vm.isSending)
 
             Button {
@@ -1060,9 +1298,11 @@ struct ChatThreadView: View {
                     .font(.body)
                     .foregroundColor(AppPalette.secondary)
                     .frame(width: 36, height: 36)
+                    .aspectRatio(1, contentMode: .fit)
                     .background(AppPalette.surface)
                     .clipShape(Circle())
             }
+            .fixedSize()
             .disabled(vm.isSending)
 
             TextField("Nhắn tin E2EE...", text: $draftText, axis: .vertical)

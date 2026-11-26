@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootRouterView: View {
     @EnvironmentObject private var engineManager: EngineManager
+    @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
     @ObservedObject private var callManager = CallSessionManager.shared
     @Environment(\.scenePhase) private var scenePhase
 
@@ -59,6 +60,12 @@ struct RootRouterView: View {
             }
             .frame(width: boundedWidth)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onAppear {
+                layoutMetrics.update(for: proxy.size)
+            }
+            .onChange(of: proxy.size) { newSize in
+                layoutMetrics.update(for: newSize)
+            }
         }
         .background(AppPalette.background.ignoresSafeArea())
         .onAppear {
