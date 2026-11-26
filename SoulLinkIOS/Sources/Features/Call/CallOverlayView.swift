@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import SwiftUI
 
 // MARK: - Local Camera Preview Controller for Video Calls

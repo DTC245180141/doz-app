@@ -457,10 +457,15 @@ final class CallSessionManager: NSObject, ObservableObject {
     private func configureAudioSession(isVideo: Bool, speaker: Bool) {
         let session = AVAudioSession.sharedInstance()
         do {
+#if compiler(>=6.2)
+            let categoryOptions: AVAudioSession.CategoryOptions = [.allowBluetoothHFP, .allowBluetoothA2DP]
+#else
+            let categoryOptions: AVAudioSession.CategoryOptions = [.allowBluetooth, .allowBluetoothA2DP]
+#endif
             try session.setCategory(
                 .playAndRecord,
                 mode: isVideo ? .videoChat : .voiceChat,
-                options: [.allowBluetooth, .allowBluetoothA2DP]
+                options: categoryOptions
             )
             try session.setActive(true)
             try session.overrideOutputAudioPort(speaker ? .speaker : .none)

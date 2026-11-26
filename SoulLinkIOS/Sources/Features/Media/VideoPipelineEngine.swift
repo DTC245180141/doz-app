@@ -221,7 +221,18 @@ internal enum ProtectedVideoLoader {
             return desc
         }
         if let coreErr = error as? SoulLinkError {
-            return EngineManager.formatCoreError(coreErr)
+            switch coreErr {
+            case .Storage(let reason):
+                return "Lỗi lưu trữ: \(reason)"
+            case .Crypto(let reason):
+                return "Lỗi mã hóa: \(reason)"
+            case .Network(let reason):
+                return "Lỗi mạng: \(reason)"
+            case .Api(let code, let detail):
+                return "[\(code)] \(detail)"
+            case .InvalidInput(let reason):
+                return reason
+            }
         }
         let nsErr = error as NSError
         if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? NSError {
