@@ -17,8 +17,33 @@ use crate::error::{AppError, AppResult};
 pub const DEFAULT_DEV_HMAC_SECRET: &str = "dev-mock-hmac-secret-do-not-use-in-prod";
 pub const DEFAULT_LATEST_APP_VERSION_CODE: i32 = 8;
 pub const DEFAULT_MAX_VERSION_LAG: i32 = 5;
+pub const DEFAULT_MIN_SUPPORTED_VERSION_IOS: i32 = 35;
+pub const DEFAULT_LATEST_APP_VERSION_CODE_IOS: i32 = 35;
+pub const DEFAULT_IOS_ENFORCE_FORCE_UPDATE: bool = false;
 pub const DEFAULT_FORCE_UPDATE_MESSAGE: &str = "Phiên bản ứng dụng của bạn đã quá cũ (cách hơn 5 bản cập nhật). Vui lòng cập nhật phiên bản mới nhất để tiếp tục sử dụng.";
 const VERSION_POLICY_CACHE_TTL: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientPlatform {
+    Android,
+    Ios,
+}
+
+impl ClientPlatform {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Android => "android",
+            Self::Ios => "ios",
+        }
+    }
+}
+
+fn parse_env_bool(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppVersionPolicy {
@@ -27,33 +52,60 @@ pub struct AppVersionPolicy {
     pub min_supported_version_code: i32,
     pub update_url: String,
     pub force_update_message: String,
+    pub latest_version_code_ios: i32,
+    pub min_supported_version_code_ios: i32,
+    pub ios_enforce_force_update: bool,
 }
 
 impl AppVersionPolicy {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         latest_version_code: i32,
         max_version_lag: i32,
         update_url: String,
         force_update_message: String,
+        latest_version_code_ios: i32,
+        min_supported_version_code_ios: i32,
+        ios_enforce_force_update: bool,
     ) -> Self {
         let clamped_lag = max_version_lag.max(0);
         let min_supported_version_code =
             latest_version_code.saturating_sub(clamped_lag).max(1);
+        let min_ios = min_supported_version_code_ios.max(1);
+        let latest_ios = latest_version_code_ios.max(min_ios);
         Self {
             latest_version_code,
             max_version_lag: clamped_lag,
             min_supported_version_code,
             update_url,
             force_update_message,
+            latest_version_code_ios: latest_ios,
+            min_supported_version_code_ios: min_ios,
+            ios_enforce_force_update,
         }
     }
 
     pub fn to_policy_response(&self) -> AppVersionPolicyResponse {
-        AppVersionPolicyResponse {
-            latest_version_code: self.latest_version_code,
-            min_supported_version_code: self.min_supported_version_code,
-            update_url: self.update_url.clone(),
-            force_update_message: self.force_update_message.clone(),
+        self.to_policy_response_for_platform(ClientPlatform::Android)
+    }
+
+    pub fn to_policy_response_for_platform(
+        &self,
+        platform: ClientPlatform,
+    ) -> AppVersionPolicyResponse {
+        match platform {
+            ClientPlatform::Android => AppVersionPolicyResponse {
+                latest_version_code: self.latest_version_code,
+                min_supported_version_code: self.min_supported_version_code,
+                update_url: self.update_url.clone(),
+                force_update_message: self.force_update_message.clone(),
+            },
+            ClientPlatform::Ios => AppVersionPolicyResponse {
+                latest_version_code: self.latest_version_code_ios,
+                min_supported_version_code: self.min_supported_version_code_ios,
+                update_url: String::new(),
+                force_update_message: self.force_update_message.clone(),
+            },
         }
     }
 }
@@ -99,6 +151,9 @@ pub struct AppConfig {
     pub max_version_lag: i32,
     pub app_update_url: String,
     pub app_force_update_message: String,
+    pub latest_app_version_code_ios: i32,
+    pub min_supported_version_ios: i32,
+    pub ios_enforce_force_update: bool,
     version_policy_cache: Arc<RwLock<CachedVersionPolicy>>,
 }
 
@@ -453,11 +508,53 @@ impl AppConfig {
             .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "APP_FORCE_UPDATE_MESSAGE"))
             .unwrap_or_else(|| DEFAULT_FORCE_UPDATE_MESSAGE.to_string());
 
+        let min_supported_version_ios = match std::env::var("MIN_SUPPORTED_VERSION_IOS")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "MIN_SUPPORTED_VERSION_IOS"))
+        {
+            Some(raw) => raw
+                .trim()
+                .parse::<i32>()
+                .map_err(|err| {
+                    AppError::Config(format!("invalid MIN_SUPPORTED_VERSION_IOS '{raw}': {err}"))
+                })?
+                .max(1),
+            None => DEFAULT_MIN_SUPPORTED_VERSION_IOS,
+        };
+
+        let latest_app_version_code_ios = match std::env::var("LATEST_APP_VERSION_CODE_IOS")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "LATEST_APP_VERSION_CODE_IOS"))
+        {
+            Some(raw) => raw
+                .trim()
+                .parse::<i32>()
+                .map_err(|err| {
+                    AppError::Config(format!(
+                        "invalid LATEST_APP_VERSION_CODE_IOS '{raw}': {err}"
+                    ))
+                })?
+                .max(min_supported_version_ios),
+            None => DEFAULT_LATEST_APP_VERSION_CODE_IOS.max(min_supported_version_ios),
+        };
+
+        let ios_enforce_force_update = std::env::var("IOS_ENFORCE_FORCE_UPDATE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "IOS_ENFORCE_FORCE_UPDATE"))
+            .map(|raw| parse_env_bool(&raw))
+            .unwrap_or(DEFAULT_IOS_ENFORCE_FORCE_UPDATE);
+
         let initial_policy = AppVersionPolicy::new(
             latest_app_version_code,
             max_version_lag,
             app_update_url.clone(),
             app_force_update_message.clone(),
+            latest_app_version_code_ios,
+            min_supported_version_ios,
+            ios_enforce_force_update,
         );
         let version_policy_cache = Arc::new(RwLock::new(CachedVersionPolicy {
             policy: initial_policy,
@@ -496,12 +593,15 @@ impl AppConfig {
             max_version_lag,
             app_update_url,
             app_force_update_message,
+            latest_app_version_code_ios,
+            min_supported_version_ios,
+            ios_enforce_force_update,
             version_policy_cache,
         })
     }
 
     /// Đọc chính sách phiên bản hiện tại (có cache 5 giây và tự động nạp lại từ `.env` nếu file thay đổi,
-    /// giúp cập nhật `LATEST_APP_VERSION_CODE` / `MAX_VERSION_LAG` / `APP_UPDATE_URL` mà không cần build lại Rust).
+    /// giúp cập nhật `LATEST_APP_VERSION_CODE` / `MAX_VERSION_LAG` / `MIN_SUPPORTED_VERSION_IOS` mà không cần build lại Rust).
     pub fn current_version_policy(&self) -> AppVersionPolicy {
         if let Ok(guard) = self.version_policy_cache.read() {
             if guard.refreshed_at.elapsed() < VERSION_POLICY_CACHE_TTL {
@@ -524,11 +624,29 @@ impl AppConfig {
             read_nonempty_key_from_dotenv(&self.dotenv_path, "APP_FORCE_UPDATE_MESSAGE")
                 .unwrap_or_else(|| self.app_force_update_message.clone());
 
+        let min_supported_version_ios =
+            read_nonempty_key_from_dotenv(&self.dotenv_path, "MIN_SUPPORTED_VERSION_IOS")
+                .and_then(|raw| raw.parse::<i32>().ok())
+                .unwrap_or(self.min_supported_version_ios);
+
+        let latest_version_code_ios =
+            read_nonempty_key_from_dotenv(&self.dotenv_path, "LATEST_APP_VERSION_CODE_IOS")
+                .and_then(|raw| raw.parse::<i32>().ok())
+                .unwrap_or(self.latest_app_version_code_ios);
+
+        let ios_enforce_force_update =
+            read_nonempty_key_from_dotenv(&self.dotenv_path, "IOS_ENFORCE_FORCE_UPDATE")
+                .map(|raw| parse_env_bool(&raw))
+                .unwrap_or(self.ios_enforce_force_update);
+
         let policy = AppVersionPolicy::new(
             latest_version_code,
             max_version_lag,
             update_url,
             force_update_message,
+            latest_version_code_ios,
+            min_supported_version_ios,
+            ios_enforce_force_update,
         );
 
         if let Ok(mut guard) = self.version_policy_cache.write() {
@@ -572,5 +690,32 @@ mod tests {
         }
 
         let _ = std::fs::remove_file(&temp_env);
+    }
+
+    #[test]
+    fn android_version_bumps_do_not_raise_ios_min_supported_version() {
+        let policy = AppVersionPolicy::new(
+            120,
+            5,
+            "https://api.duanlqd.tech/download/SoulLink-Share.apk".to_string(),
+            DEFAULT_FORCE_UPDATE_MESSAGE.to_string(),
+            DEFAULT_LATEST_APP_VERSION_CODE_IOS,
+            DEFAULT_MIN_SUPPORTED_VERSION_IOS,
+            DEFAULT_IOS_ENFORCE_FORCE_UPDATE,
+        );
+
+        assert_eq!(policy.min_supported_version_code, 115);
+        assert_eq!(policy.min_supported_version_code_ios, 35);
+        assert!(!policy.ios_enforce_force_update);
+
+        let android_resp = policy.to_policy_response_for_platform(ClientPlatform::Android);
+        assert_eq!(android_resp.latest_version_code, 120);
+        assert_eq!(android_resp.min_supported_version_code, 115);
+        assert!(android_resp.update_url.ends_with(".apk"));
+
+        let ios_resp = policy.to_policy_response_for_platform(ClientPlatform::Ios);
+        assert_eq!(ios_resp.latest_version_code, 35);
+        assert_eq!(ios_resp.min_supported_version_code, 35);
+        assert!(ios_resp.update_url.is_empty());
     }
 }

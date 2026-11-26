@@ -385,6 +385,12 @@ impl WsClient {
                                     .insert(HeaderName::from_static("x-app-version-code"), hv);
                             }
                         }
+                        req.headers_mut().insert(
+                            HeaderName::from_static("x-platform"),
+                            HeaderValue::from_static(
+                                crate::network::client::client_platform_header_value(),
+                            ),
+                        );
                         req
                     }
                     Err(err) => {
@@ -481,12 +487,21 @@ impl WsClient {
                                     base_url.trim_end_matches('/')
                                 ),
                             });
-                            event_bus.emit(crate::events::CoreEvent::AppVersionOutdated {
-                                min_supported_version_code: outdated.min_supported_version_code,
-                                latest_version_code: outdated.latest_version_code,
-                                update_url: outdated.update_url,
-                                message: outdated.message.clone(),
-                            });
+                            if cfg!(target_os = "ios") {
+                                tracing::warn!(
+                                    min_supported_version_code = outdated.min_supported_version_code,
+                                    latest_version_code = outdated.latest_version_code,
+                                    endpoint = %endpoint_guess,
+                                    "WebSocket nhận HTTP 426 trên iOS; bỏ qua sự kiện khóa màn hình AppVersionOutdated"
+                                );
+                            } else {
+                                event_bus.emit(crate::events::CoreEvent::AppVersionOutdated {
+                                    min_supported_version_code: outdated.min_supported_version_code,
+                                    latest_version_code: outdated.latest_version_code,
+                                    update_url: outdated.update_url,
+                                    message: outdated.message.clone(),
+                                });
+                            }
                             Self::transition_state(
                                 &connected_flag,
                                 &connected_watch_tx,

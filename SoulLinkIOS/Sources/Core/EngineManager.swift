@@ -29,8 +29,31 @@ final class EngineManager: ObservableObject {
 
     static let defaultApiBaseUrl = "https://api.duanlqd.tech"
     static let currentTermsVersion = "2026-04-v1"
+    static let fallbackAppVersionName = "1.0.35"
+    static let fallbackAppVersionCode: Int32 = 35
     /// Minimum 5-second immunity window after login to ignore stale `SessionExpired` / `GateRequired` events.
     static let postLoginGraceWindowSeconds: TimeInterval = 6.0
+
+    static func resolvedAppVersionName() -> String {
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawCode = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let parsedCode = Int32(rawCode) ?? 0
+        if raw.isEmpty || raw.contains("$(") || parsedCode < fallbackAppVersionCode {
+            return fallbackAppVersionName
+        }
+        return raw
+    }
+
+    static func resolvedAppVersionCode() -> Int32 {
+        let raw = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let parsed = Int32(raw), parsed >= fallbackAppVersionCode {
+            return parsed
+        }
+        return fallbackAppVersionCode
+    }
 
     private static let apiUrlDefaultsKey = "com.doffzuck.ios.api_base_url"
     private static let acceptedTermsDefaultsKey = "com.doffzuck.ios.accepted_terms_version"
@@ -189,9 +212,8 @@ final class EngineManager: ObservableObject {
             )
             created.setDeviceFingerprint(fingerprint: fixedFingerprint)
 
-            let versionName = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
-            let buildNumberStr = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-            let versionCode = Int32(buildNumberStr) ?? 1
+            let versionName = Self.resolvedAppVersionName()
+            let versionCode = Self.resolvedAppVersionCode()
             created.setAppVersion(versionCode: versionCode, versionName: versionName)
 
             let registeredId = created.registerEventListener(listener: eventBridge)
@@ -199,6 +221,7 @@ final class EngineManager: ObservableObject {
             self.engine = created
             self.listenerId = registeredId
             self.initError = nil
+            self.forceUpdateNotice = nil
             self.apiBaseUrl = targetUrl
 
             refreshLocalCoreState()
@@ -382,12 +405,13 @@ final class EngineManager: ObservableObject {
             )
 
         case .appVersionOutdated(let minCode, let latestCode, let updateUrl, let message):
-            self.forceUpdateNotice = ForceUpdateNotice(
-                minSupportedVersionCode: minCode,
-                latestVersionCode: latestCode,
-                updateUrl: updateUrl,
-                message: message
-            )
+            // iOS dùng ngưỡng phiên bản độc lập với Android; không tự động khóa màn hình nếu phiên bản đã hợp lệ
+            let currentCode = Self.resolvedAppVersionCode()
+            if minCode <= currentCode {
+                self.forceUpdateNotice = nil
+                return
+            }
+            print("[DoffZuck iOS] Cảnh báo phiên bản (không khóa màn hình): current=\(currentCode), min=\(minCode), latest=\(latestCode), url=\(updateUrl), msg=\(message)")
 
         case .deviceBanned(let reason):
             self.deviceBannedReason = reason
@@ -845,6 +869,9 @@ final class EngineManager: ObservableObject {
             request.setValue(signed.timestamp, forHTTPHeaderField: "x-timestamp")
             request.setValue(signed.nonce, forHTTPHeaderField: "x-nonce")
             request.setValue(signed.signature, forHTTPHeaderField: "x-signature")
+            request.setValue(String(Self.resolvedAppVersionCode()), forHTTPHeaderField: "x-app-version-code")
+            request.setValue(Self.resolvedAppVersionName(), forHTTPHeaderField: "x-app-version-name")
+            request.setValue("ios", forHTTPHeaderField: "x-platform")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             if let bodyData {
                 request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")

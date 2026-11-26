@@ -1009,7 +1009,13 @@ impl SoulLinkEngine {
         let http = self.http.clone();
 
         rt.block_on(async move {
-            let mut req = http.get(&url).timeout(Duration::from_secs(10));
+            let mut req = http
+                .get(&url)
+                .timeout(Duration::from_secs(10))
+                .header(
+                    "x-platform",
+                    network::client::client_platform_header_value(),
+                );
             if version_code > 0 {
                 req = req.header("x-app-version-code", version_code.to_string());
             }

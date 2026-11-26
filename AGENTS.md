@@ -44,6 +44,11 @@ Tuân thủ tuyệt đối quy trình 2 giai đoạn tại skill [multi-version-
   1. Biên dịch sạch bản mới: `.\SoulLinkAndroid\gradlew.bat -p SoulLinkAndroid clean assembleDebug --no-build-cache` và cập nhật vào `C:\androi\SoulLink-Share.apk`.
   2. Nạp lên thiết bị đủ điều kiện đang cắm (`adb install -r ...`), khởi động lại app và xác minh SHA-256.
   3. Xóa sạch các file APK cũ / bản build dự phòng trên hệ thống.
+- **Tách độc lập ngưỡng phiên bản tối thiểu giữa Android và iOS (CHỐNG KHÓA BẢN iOS KHI ANDROID TĂNG `versionCode`):**
+  - Backend phân tách chính sách phiên bản theo nền tảng qua header `X-Platform` (`android` / `ios`, kèm fallback nhận diện `X-Device-Id` tiền tố `ios-` và `User-Agent` iOS cho các bản iOS đã cài sẵn):
+    - **Android:** Dùng `LATEST_APP_VERSION_CODE` và `MAX_VERSION_LAG` (giữ nguyên luồng Wi-Fi OTA & HTTP `426 Upgrade Required`).
+    - **iOS:** Dùng cấu hình riêng `MIN_SUPPORTED_VERSION_IOS` (mặc định `35`), `LATEST_APP_VERSION_CODE_IOS` (mặc định `35`) và `IOS_ENFORCE_FORCE_UPDATE` (mặc định `false` — chỉ ghi log cảnh báo nhẹ, không chặn khóa màn hình `AppVersionOutdated`).
+  - **QUY TẮC BẮT BUỘC:** Mọi lần nâng cấp tính năng hoặc tăng `versionCode` cho Android về sau **TUYỆT ĐỐI KHÔNG** được nâng `MIN_SUPPORTED_VERSION_IOS` hay bật `IOS_ENFORCE_FORCE_UPDATE=true` làm chặn bản iOS đang cài trên máy test, trừ khi có yêu cầu cập nhật iOS riêng từ người dùng.
 
 ---
 

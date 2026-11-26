@@ -6,44 +6,61 @@ struct RootRouterView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        ZStack {
-            AppPalette.background.ignoresSafeArea()
+        GeometryReader { proxy in
+            let boundedWidth: CGFloat? = proxy.size.width > 0 ? proxy.size.width : nil
+            let minHeight = max(proxy.size.height, 0)
 
-            switch engineManager.stage {
-            case .loading:
-                loadingView
-            case .error(let message):
-                initErrorView(message: message)
-            case .gate:
-                DeveloperGateView()
-            case .auth:
-                AuthView()
-            case .main:
-                MainHomeView()
-            }
+            ZStack {
+                AppPalette.background.ignoresSafeArea()
 
-            if engineManager.stage == .main && callManager.activeCall != nil {
-                CallOverlayView(callManager: callManager)
-                    .transition(.opacity)
-                    .zIndex(15)
-            }
+                Group {
+                    switch engineManager.stage {
+                    case .loading:
+                        loadingView(maxWidth: boundedWidth, minHeight: minHeight)
+                    case .error(let message):
+                        initErrorView(message: message, maxWidth: boundedWidth, minHeight: minHeight)
+                    case .gate:
+                        DeveloperGateView()
+                    case .auth:
+                        AuthView()
+                    case .main:
+                        MainHomeView()
+                    }
+                }
+                .frame(width: boundedWidth)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if engineManager.stage == .main && engineManager.isAppLocked {
-                PinLockOverlay()
-                    .transition(.opacity)
-                    .zIndex(20)
-            }
+                if engineManager.stage == .main && callManager.activeCall != nil {
+                    CallOverlayView(callManager: callManager)
+                        .frame(width: boundedWidth)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(.opacity)
+                        .zIndex(15)
+                }
 
-            if let forceUpdate = engineManager.forceUpdateNotice {
-                forceUpdateBlockingView(notice: forceUpdate)
-                    .zIndex(30)
-            }
+                if engineManager.stage == .main && engineManager.isAppLocked {
+                    PinLockOverlay()
+                        .frame(width: boundedWidth)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(.opacity)
+                        .zIndex(20)
+                }
 
-            if let banReason = engineManager.deviceBannedReason {
-                deviceBannedBlockingView(reason: banReason)
-                    .zIndex(40)
+                if let forceUpdate = engineManager.forceUpdateNotice,
+                   forceUpdate.minSupportedVersionCode > EngineManager.resolvedAppVersionCode() {
+                    forceUpdateBlockingView(notice: forceUpdate, maxWidth: boundedWidth, minHeight: minHeight)
+                        .zIndex(30)
+                }
+
+                if let banReason = engineManager.deviceBannedReason {
+                    deviceBannedBlockingView(reason: banReason, maxWidth: boundedWidth, minHeight: minHeight)
+                        .zIndex(40)
+                }
             }
+            .frame(width: boundedWidth)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(AppPalette.background.ignoresSafeArea())
         .onAppear {
             callManager.startObserving(engineManager: engineManager)
         }
@@ -52,58 +69,87 @@ struct RootRouterView: View {
         }
     }
 
-    private var loadingView: some View {
-        VStack(spacing: 16) {
+    private func blockingContainer<Content: View>(
+        maxWidth: CGFloat?,
+        minHeight: CGFloat,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 16) {
+                content()
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 32)
+            .frame(maxWidth: maxWidth ?? .infinity)
+            .frame(minHeight: minHeight)
+        }
+        .frame(width: maxWidth)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppPalette.background.ignoresSafeArea())
+    }
+
+    private func loadingView(maxWidth: CGFloat?, minHeight: CGFloat) -> some View {
+        blockingContainer(maxWidth: maxWidth, minHeight: minHeight) {
             Image(systemName: "heart.circle.fill")
                 .font(.system(size: 56))
                 .foregroundColor(AppPalette.primary)
             Text("DoffZuck")
                 .font(.title2.bold())
                 .foregroundColor(AppPalette.textPrimary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .fixedSize(horizontal: false, vertical: true)
             ProgressView("Đang khởi tạo Rust Core...")
                 .font(.footnote)
                 .foregroundColor(AppPalette.textSecondary)
+                .multilineTextAlignment(.center)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AppPalette.background.ignoresSafeArea())
     }
 
-    private func initErrorView(message: String) -> some View {
-        VStack(spacing: 16) {
+    private func initErrorView(message: String, maxWidth: CGFloat?, minHeight: CGFloat) -> some View {
+        blockingContainer(maxWidth: maxWidth, minHeight: minHeight) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 48))
                 .foregroundColor(AppPalette.danger)
             Text("Không thể khởi tạo DoffZuck Core")
                 .font(.headline)
                 .foregroundColor(AppPalette.textPrimary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .fixedSize(horizontal: false, vertical: true)
             Text(message)
                 .font(.footnote)
                 .foregroundColor(AppPalette.textSecondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity)
+                .fixedSize(horizontal: false, vertical: true)
             Button("Thử lại") {
                 HapticFeedback.light()
                 engineManager.initializeEngine()
             }
             .buttonStyle(SolidPrimaryButtonStyle())
-            .padding(.horizontal, 32)
+            .padding(.top, 4)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AppPalette.background.ignoresSafeArea())
     }
 
-    private func forceUpdateBlockingView(notice: ForceUpdateNotice) -> some View {
-        VStack(spacing: 16) {
+    private func forceUpdateBlockingView(notice: ForceUpdateNotice, maxWidth: CGFloat?, minHeight: CGFloat) -> some View {
+        blockingContainer(maxWidth: maxWidth, minHeight: minHeight) {
             Image(systemName: "arrow.down.app.fill")
                 .font(.system(size: 52))
                 .foregroundColor(AppPalette.primary)
             Text("Cần cập nhật ứng dụng")
                 .font(.title3.bold())
                 .foregroundColor(AppPalette.textPrimary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .fixedSize(horizontal: false, vertical: true)
             Text(notice.message.isEmpty ? "Phiên bản hiện tại đã cũ. Vui lòng cập nhật DoffZuck để tiếp tục." : notice.message)
                 .font(.subheadline)
                 .foregroundColor(AppPalette.textSecondary)
                 .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .fixedSize(horizontal: false, vertical: true)
             if let url = URL(string: notice.updateUrl), !notice.updateUrl.isEmpty {
                 Link("Cập nhật ngay", destination: url)
                     .font(.headline)
@@ -114,26 +160,25 @@ struct RootRouterView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AppPalette.background.ignoresSafeArea())
     }
 
-    private func deviceBannedBlockingView(reason: String) -> some View {
-        VStack(spacing: 16) {
+    private func deviceBannedBlockingView(reason: String, maxWidth: CGFloat?, minHeight: CGFloat) -> some View {
+        blockingContainer(maxWidth: maxWidth, minHeight: minHeight) {
             Image(systemName: "hand.raised.fill")
                 .font(.system(size: 52))
                 .foregroundColor(AppPalette.danger)
             Text("Thiết bị đã bị khóa")
                 .font(.title3.bold())
                 .foregroundColor(AppPalette.textPrimary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .fixedSize(horizontal: false, vertical: true)
             Text(reason)
                 .font(.subheadline)
                 .foregroundColor(AppPalette.textSecondary)
                 .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AppPalette.background.ignoresSafeArea())
     }
 }

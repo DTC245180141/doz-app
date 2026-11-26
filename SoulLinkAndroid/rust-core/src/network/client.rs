@@ -32,6 +32,17 @@ use crate::{PersistedSession, SignedHeadersDto};
 pub const SETTING_KEY_ACCESS_KEY: &str = "auth.access_key";
 pub const SETTING_KEY_DEVICE_FINGERPRINT: &str = "device.fingerprint";
 
+/// Giá trị header `X-Platform` gửi lên backend để áp dụng chính sách phiên bản độc lập giữa `android` và `ios`.
+pub const fn client_platform_header_value() -> &'static str {
+    if cfg!(target_os = "ios") {
+        "ios"
+    } else if cfg!(target_os = "android") {
+        "android"
+    } else {
+        "desktop"
+    }
+}
+
 /// Giải mã phần payload của JWT (không kiểm chứng chữ ký) để đối chiếu `device_id` cục bộ.
 pub fn extract_jwt_device_id(token: &str) -> Option<String> {
     let mut parts = token.trim().split('.');
@@ -360,6 +371,10 @@ impl CoreHttpContext {
         {
             headers.insert(HeaderName::from_static("x-app-version-code"), hv);
         }
+        headers.insert(
+            HeaderName::from_static("x-platform"),
+            HeaderValue::from_static(client_platform_header_value()),
+        );
         Ok(headers)
     }
 
@@ -514,12 +529,21 @@ impl CoreHttpContext {
                         update_url: self.full_endpoint_url("/download/SoulLink-Share.apk"),
                     });
                 let detail_msg = outdated.message.clone();
-                self.event_bus.emit(CoreEvent::AppVersionOutdated {
-                    min_supported_version_code: outdated.min_supported_version_code,
-                    latest_version_code: outdated.latest_version_code,
-                    update_url: outdated.update_url,
-                    message: outdated.message,
-                });
+                if cfg!(target_os = "ios") {
+                    tracing::warn!(
+                        min_supported_version_code = outdated.min_supported_version_code,
+                        latest_version_code = outdated.latest_version_code,
+                        url = %url,
+                        "Nhận HTTP 426 trên iOS; bỏ qua sự kiện khóa màn hình AppVersionOutdated"
+                    );
+                } else {
+                    self.event_bus.emit(CoreEvent::AppVersionOutdated {
+                        min_supported_version_code: outdated.min_supported_version_code,
+                        latest_version_code: outdated.latest_version_code,
+                        update_url: outdated.update_url,
+                        message: outdated.message,
+                    });
+                }
                 return Err(SoulLinkError::Api {
                     code: "APP_VERSION_OUTDATED".to_string(),
                     detail: format!("HTTP 426 tại {url}: {detail_msg}"),
