@@ -1,0 +1,119 @@
+name: Build iOS (DoffZuck Unsigned IPA)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Set up Rust toolchain for iOS (aarch64-apple-ios)
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-ios-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'SoulLinkAndroid/rust-core/Cargo.toml', 'shared-types/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-ios-
+
+      - name: Build soullink_core for aarch64-apple-ios (release)
+        run: |
+          cargo build --manifest-path SoulLinkAndroid/rust-core/Cargo.toml --release --target aarch64-apple-ios
+          ls -lh target/aarch64-apple-ios/release/libsoullink_core.a
+
+      - name: Generate Swift bindings, header, and modulemap via uniffi-bindgen
+        run: |
+          mkdir -p SoulLinkIOS/Generated
+          if ! cargo run --manifest-path SoulLinkAndroid/rust-core/Cargo.toml --features cli --bin uniffi-bindgen -- \
+            generate --no-format \
+            --library target/aarch64-apple-ios/release/libsoullink_core.a \
+            --language swift \
+            --out-dir SoulLinkIOS/Generated || [ ! -f SoulLinkIOS/Generated/soullink_core.swift ]; then
+            echo "Fallback: building unstripped host debug lib for UniFFI metadata extraction"
+            cargo build --manifest-path SoulLinkAndroid/rust-core/Cargo.toml --lib
+            LIB_PATH="target/debug/libsoullink_core.dylib"
+            if [ ! -f "$LIB_PATH" ]; then
+              LIB_PATH="target/debug/libsoullink_core.a"
+            fi
+            cargo run --manifest-path SoulLinkAndroid/rust-core/Cargo.toml --features cli --bin uniffi-bindgen -- \
+              generate --no-format \
+              --library "$LIB_PATH" \
+              --language swift \
+              --out-dir SoulLinkIOS/Generated
+          fi
+
+          # Normalize modulemap filename to module.modulemap for XCFramework packaging
+          cp SoulLinkIOS/Generated/soullink_coreFFI.modulemap SoulLinkIOS/Generated/module.modulemap
+
+          mkdir -p SoulLinkIOS/Generated/XCFrameworkHeaders
+          cp SoulLinkIOS/Generated/soullink_coreFFI.h SoulLinkIOS/Generated/XCFrameworkHeaders/soullink_coreFFI.h
+          cp SoulLinkIOS/Generated/module.modulemap SoulLinkIOS/Generated/XCFrameworkHeaders/module.modulemap
+
+          # Bridging header importing the Clang FFI module without duplicating header definitions
+          cat > SoulLinkIOS/Generated/DoffZuck-Bridging-Header.h << 'EOF'
+          #import <Foundation/Foundation.h>
+          @import soullink_coreFFI;
+          EOF
+
+          ls -la SoulLinkIOS/Generated SoulLinkIOS/Generated/XCFrameworkHeaders
+
+      - name: Package SoulLinkCore.xcframework
+        run: |
+          rm -rf SoulLinkIOS/Frameworks/SoulLinkCore.xcframework
+          xcodebuild -create-xcframework \
+            -library target/aarch64-apple-ios/release/libsoullink_core.a \
+            -headers SoulLinkIOS/Generated/XCFrameworkHeaders \
+            -output SoulLinkIOS/Frameworks/SoulLinkCore.xcframework
+          ls -la SoulLinkIOS/Frameworks/SoulLinkCore.xcframework
+
+      - name: Generate Xcode project with XcodeGen
+        working-directory: SoulLinkIOS
+        run: xcodegen generate
+
+      - name: Archive DoffZuck (unsigned)
+        run: |
+          rm -rf build/DoffZuck.xcarchive
+          xcodebuild archive \
+            -project SoulLinkIOS/DoffZuck.xcodeproj \
+            -scheme DoffZuck \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath build/DoffZuck.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package Payload/DoffZuck.app into DoffZuck-unsigned.ipa
+        run: |
+          rm -rf build/ipa DoffZuck-unsigned.ipa
+          mkdir -p build/ipa/Payload
+          cp -R build/DoffZuck.xcarchive/Products/Applications/DoffZuck.app build/ipa/Payload/
+          (cd build/ipa && zip -qry ../../DoffZuck-unsigned.ipa Payload)
+          ls -lh DoffZuck-unsigned.ipa
+
+      - name: Upload DoffZuck-unsigned.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DoffZuck-unsigned-ipa
+          path: DoffZuck-unsigned.ipa
+          if-no-files-found: error

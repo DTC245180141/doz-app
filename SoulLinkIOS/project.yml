@@ -1,0 +1,55 @@
+name: DoffZuck
+options:
+  bundleIdPrefix: com.doffzuck
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    CLANG_ENABLE_MODULES: YES
+    ENABLE_BITCODE: NO
+
+targets:
+  DoffZuck:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Sources
+      - path: Generated
+        includes:
+          - "*.swift"
+    info:
+      path: Resources/Info.plist
+    settings:
+      base:
+        PRODUCT_NAME: DoffZuck
+        PRODUCT_BUNDLE_IDENTIFIER: com.doffzuck.ios
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: Resources/Info.plist
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: Generated/DoffZuck-Bridging-Header.h
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+    dependencies:
+      # Static .a XCFramework is statically linked into DoffZuck; embed must be false for xcodebuild archive
+      - framework: Frameworks/SoulLinkCore.xcframework
+        link: true
+        embed: false
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: libresolv.tbd
+
+schemes:
+  DoffZuck:
+    build:
+      targets:
+        DoffZuck: all
+    archive:
+      config: Release
