@@ -1,0 +1,946 @@
+import Combine
+import SwiftUI
+
+enum MessagesFilter: Int, CaseIterable, Identifiable {
+    case all = 0
+    case direct = 1
+    case groups = 2
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "Tất cả"
+        case .direct: return "Cá nhân"
+        case .groups: return "Nhóm"
+        }
+    }
+}
+
+struct ConversationListItem: Identifiable, Hashable {
+    let target: ChatConversationTarget
+    let lastPreview: String
+    let lastAtIso: String
+    let unreadCount: Int
+
+    var id: String { target.conversationKey }
+}
+
+@MainActor
+final class MessagesViewModel: ObservableObject {
+    @Published var friends: [FriendLocationInfo] = []
+    @Published var chatGroups: [GroupSummaryRecord] = []
+    @Published var archivedConversations: [ArchivedConversationRecord] = []
+    @Published var previewByKey: [String: (preview: String, atIso: String, unread: Int)] = [:]
+    @Published var isLoading: Bool = false
+    @Published var errorMessage: String?
+
+    private var cancellables: Set<AnyCancellable> = []
+    private var hasLoadedOnce: Bool = false
+
+    func bindEvents(from engineManager: EngineManager) {
+        guard cancellables.isEmpty else { return }
+        engineManager.eventBridge.eventsPublisher
+            .sink { [weak self] event in
+                guard let self else { return }
+                switch event {
+                case .directMessageReceived(let peerId, let msg, _, _):
+                    let key = "DIRECT:\(peerId.lowercased())"
+                    let preview = msg.isRecalled ? "Tin nhắn đã bị thu hồi" : self.formatPreview(msg.content)
+                    let prevUnread = self.previewByKey[key]?.unread ?? 0
+                    self.previewByKey[key] = (preview, msg.sentAt, msg.isMine ? 0 : prevUnread + 1)
+
+                case .groupMessageReceived(let groupId, let entry, let updatedGroup):
+                    let key = "GROUP:\(groupId.lowercased())"
+                    let preview = "\(entry.authorDisplayName): \(self.formatPreview(entry.content))"
+                    self.previewByKey[key] = (preview, entry.createdAt, (self.previewByKey[key]?.unread ?? 0) + 1)
+                    if let updatedGroup, updatedGroup.groupType.uppercased() == "CHAT" {
+                        self.chatGroups.removeAll { $0.id == updatedGroup.id }
+                        self.chatGroups.insert(updatedGroup, at: 0)
+                    }
+
+                case .chatThreadUpdated(let thread):
+                    let key = "\(thread.conversationType.uppercased()):\(thread.targetId.lowercased())"
+                    if let p = thread.lastMessagePreview, !p.isEmpty {
+                        self.previewByKey[key] = (self.formatPreview(p), thread.lastMessageAt ?? "", Int(thread.unreadCount))
+                    }
+
+                case .archivedConversationsUpdated(let list):
+                    self.archivedConversations = list
+
+                case .groupSummaryUpdated(let group):
+                    if group.groupType.uppercased() == "CHAT" {
+                        self.chatGroups.removeAll { $0.id == group.id }
+                        self.chatGroups.insert(group, at: 0)
+                    }
+
+                case .presenceUpdated(let userId, let isOnline):
+                    self.friends = self.friends.map { f in
+                        guard f.userId.caseInsensitiveCompare(userId) == .orderedSame else { return f }
+                        return FriendLocationInfo(
+                            userId: f.userId,
+                            friendshipId: f.friendshipId,
+                            username: f.username,
+                            displayName: f.displayName,
+                            avatarUrl: f.avatarUrl,
+                            relationType: f.relationType,
+                            isOnline: isOnline,
+                            isVerifiedRealUser: f.isVerifiedRealUser,
+                            moodEmoji: f.moodEmoji,
+                            moodText: f.moodText,
+                            latitude: f.latitude,
+                            longitude: f.longitude,
+                            cityDistrict: f.cityDistrict,
+                            distanceKm: f.distanceKm,
+                            isSharingEnabled: f.isSharingEnabled,
+                            updatedAt: f.updatedAt
+                        )
+                    }
+
+                default:
+                    break
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    func loadInitialIfNeeded(using engineManager: EngineManager) async {
+        bindEvents(from: engineManager)
+        engineManager.ensureRealtimeConnected()
+
+        if let engine = engineManager.engine {
+            if friends.isEmpty {
+                friends = engine.getCachedFriendsByArea(areaFilter: nil)
+            }
+            if archivedConversations.isEmpty {
+                archivedConversations = (try? engine.getCachedArchivedConversations()) ?? []
+            }
+            seedPreviewsFromCache(using: engine)
+        }
+
+        guard !hasLoadedOnce else { return }
+        hasLoadedOnce = true
+        await refreshAll(using: engineManager)
+    }
+
+    func refreshAll(using engineManager: EngineManager) async {
+        guard let engine = engineManager.engine else { return }
+        isLoading = true
+        errorMessage = nil
+        engine.connectRealtimeWs()
+        defer { isLoading = false }
+
+        let fetchedFriends = await engine.getFriendsByArea(areaFilter: nil)
+        self.friends = fetchedFriends
+        for f in fetchedFriends {
+            try? engine.cacheConversationMetadata(
+                conversationType: "DIRECT",
+                targetId: f.userId,
+                title: f.displayName,
+                subtitle: "@\(f.username)",
+                avatarUrl: f.avatarUrl,
+                lastMessagePreview: nil
+            )
+        }
+
+        do {
+            let groups = try await engine.fetchMyGroups()
+            let chatOnly = groups.filter { $0.groupType.uppercased() == "CHAT" }
+            self.chatGroups = chatOnly
+            for g in chatOnly {
+                try? engine.cacheConversationMetadata(
+                    conversationType: "GROUP",
+                    targetId: g.id,
+                    title: g.name,
+                    subtitle: "Nhóm · \(g.membersCount) thành viên",
+                    avatarUrl: g.avatarUrl,
+                    lastMessagePreview: g.lastMessagePreview
+                )
+            }
+        } catch {
+            errorMessage = EngineManager.formatCoreError(error)
+        }
+
+        if let syncedArchive = try? await engine.syncArchivedConversations() {
+            self.archivedConversations = syncedArchive
+        }
+
+        seedPreviewsFromCache(using: engine)
+    }
+
+    func archiveConversation(
+        _ item: ConversationListItem,
+        using engineManager: EngineManager
+    ) async {
+        guard let engine = engineManager.engine else { return }
+        do {
+            let updated = try await engine.setConversationArchived(
+                conversationType: item.target.kind.rawValue,
+                targetId: item.target.targetId,
+                isArchived: true,
+                title: item.target.title,
+                subtitle: item.target.subtitle,
+                avatarUrl: item.target.avatarUrl,
+                lastMessagePreview: item.lastPreview.isEmpty ? nil : item.lastPreview
+            )
+            self.archivedConversations = updated
+            HapticFeedback.success()
+        } catch {
+            errorMessage = EngineManager.formatCoreError(error)
+            HapticFeedback.error()
+        }
+    }
+
+    func unarchiveConversation(
+        _ record: ArchivedConversationRecord,
+        using engineManager: EngineManager
+    ) async {
+        guard let engine = engineManager.engine else { return }
+        do {
+            let updated = try await engine.setConversationArchived(
+                conversationType: record.conversationType,
+                targetId: record.targetId,
+                isArchived: false,
+                title: record.title,
+                subtitle: record.subtitle,
+                avatarUrl: record.avatarUrl,
+                lastMessagePreview: record.lastMessagePreview
+            )
+            self.archivedConversations = updated
+            HapticFeedback.success()
+        } catch {
+            errorMessage = EngineManager.formatCoreError(error)
+            HapticFeedback.error()
+        }
+    }
+
+    func createChatGroup(
+        name: String,
+        memberIds: [String],
+        using engineManager: EngineManager
+    ) async throws -> GroupSummaryRecord {
+        guard let engine = engineManager.engine else {
+            throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
+        }
+        let created = try await engine.createChatGroup(name: name, memberIds: memberIds)
+        chatGroups.removeAll { $0.id == created.id }
+        chatGroups.insert(created, at: 0)
+        return created
+    }
+
+    func buildConversations(
+        filter: MessagesFilter,
+        query: String,
+        myUserId: String
+    ) -> [ConversationListItem] {
+        let archivedKeys = Set(archivedConversations.map {
+            "\($0.conversationType.uppercased()):\($0.targetId.lowercased())"
+        })
+
+        var items: [ConversationListItem] = []
+
+        if filter == .all || filter == .direct {
+            for f in friends {
+                guard !f.userId.isEmpty, f.userId.caseInsensitiveCompare(myUserId) != .orderedSame else {
+                    continue
+                }
+                let target = ChatConversationTarget(
+                    kind: .direct,
+                    targetId: f.userId,
+                    title: f.displayName.isEmpty ? f.username : f.displayName,
+                    subtitle: "@\(f.username)",
+                    avatarUrl: f.avatarUrl,
+                    isOnline: f.isOnline,
+                    isVerified: f.isVerifiedRealUser
+                )
+                guard !archivedKeys.contains(target.conversationKey) else { continue }
+                let meta = previewByKey[target.conversationKey]
+                items.append(
+                    ConversationListItem(
+                        target: target,
+                        lastPreview: meta?.preview ?? "Nhấn để nhắn tin E2EE",
+                        lastAtIso: meta?.atIso ?? "",
+                        unreadCount: meta?.unread ?? 0
+                    )
+                )
+            }
+        }
+
+        if filter == .all || filter == .groups {
+            for g in chatGroups {
+                let target = ChatConversationTarget(
+                    kind: .group,
+                    targetId: g.id,
+                    title: g.name,
+                    subtitle: "Nhóm · \(g.membersCount) thành viên",
+                    avatarUrl: g.avatarUrl,
+                    isOnline: false,
+                    isVerified: false
+                )
+                guard !archivedKeys.contains(target.conversationKey) else { continue }
+                let meta = previewByKey[target.conversationKey]
+                let fallbackPreview = formatPreview(g.lastMessagePreview ?? "Chưa có tin nhắn nhóm")
+                items.append(
+                    ConversationListItem(
+                        target: target,
+                        lastPreview: meta?.preview ?? fallbackPreview,
+                        lastAtIso: meta?.atIso ?? (g.lastMessageAt ?? g.createdAt),
+                        unreadCount: meta?.unread ?? 0
+                    )
+                )
+            }
+        }
+
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !trimmedQuery.isEmpty {
+            items = items.filter {
+                $0.target.title.lowercased().contains(trimmedQuery) ||
+                    $0.target.subtitle.lowercased().contains(trimmedQuery) ||
+                    $0.lastPreview.lowercased().contains(trimmedQuery)
+            }
+        }
+
+        return items.sorted { lhs, rhs in
+            if lhs.lastAtIso != rhs.lastAtIso {
+                return lhs.lastAtIso > rhs.lastAtIso
+            }
+            return lhs.target.title.localizedCaseInsensitiveCompare(rhs.target.title) == .orderedAscending
+        }
+    }
+
+    private func seedPreviewsFromCache(using engine: SoulLinkEngine) {
+        for f in friends {
+            let key = "DIRECT:\(f.userId.lowercased())"
+            if let thread = try? engine.getChatThreadState(conversationType: "DIRECT", targetId: f.userId),
+               let preview = thread.lastMessagePreview, !preview.isEmpty {
+                previewByKey[key] = (formatPreview(preview), thread.lastMessageAt ?? "", Int(thread.unreadCount))
+            }
+        }
+        for g in chatGroups {
+            let key = "GROUP:\(g.id.lowercased())"
+            if let thread = try? engine.getChatThreadState(conversationType: "GROUP", targetId: g.id),
+               let preview = thread.lastMessagePreview, !preview.isEmpty {
+                previewByKey[key] = (formatPreview(preview), thread.lastMessageAt ?? "", Int(thread.unreadCount))
+            }
+        }
+    }
+
+    private func formatPreview(_ raw: String) -> String {
+        if let file = ChatFileAttachmentInfo.parse(from: raw) {
+            return "📎 \(file.fileName)"
+        }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+// MARK: - MessagesView
+
+struct MessagesView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @ObservedObject private var draftStore = ChatDraftAndScrollStore.shared
+    @StateObject private var vm = MessagesViewModel()
+
+    @State private var selectedFilter: MessagesFilter = .all
+    @State private var searchQuery: String = ""
+    @State private var activeTarget: ChatConversationTarget?
+    @State private var pendingScrollMessageId: String?
+
+    @State private var showArchiveSheet: Bool = false
+    @State private var showCreateGroupSheet: Bool = false
+    @State private var showCloudBackupScreen: Bool = false
+
+    private var visibleConversations: [ConversationListItem] {
+        vm.buildConversations(
+            filter: selectedFilter,
+            query: searchQuery,
+            myUserId: engineManager.currentProfile?.id ?? ""
+        )
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            wsStatusHeader
+            searchAndFilterBar
+
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    if let errorMsg = vm.errorMessage, !errorMsg.isEmpty {
+                        Text(errorMsg)
+                            .font(.caption)
+                            .foregroundColor(AppPalette.danger)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(AppPalette.dangerSoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
+                    if !vm.archivedConversations.isEmpty {
+                        Button {
+                            HapticFeedback.light()
+                            showArchiveSheet = true
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "archivebox.fill")
+                                    .foregroundColor(AppPalette.secondary)
+                                Text("Kho lưu trữ hội thoại (\(vm.archivedConversations.count))")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(AppPalette.textPrimary)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundColor(AppPalette.textSecondary)
+                            }
+                            .solidCard(cornerRadius: 14, padding: 12)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if vm.isLoading && visibleConversations.isEmpty {
+                        ProgressView("Đang đồng bộ hội thoại...")
+                            .padding(.vertical, 40)
+                    } else if visibleConversations.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "bubble.left.and.bubble.right.fill")
+                                .font(.system(size: 36))
+                                .foregroundColor(AppPalette.secondary)
+                            Text("Chưa có cuộc trò chuyện nào")
+                                .font(.headline)
+                                .foregroundColor(AppPalette.textPrimary)
+                            Text("Kết bạn hoặc tạo nhóm chat để bắt đầu nhắn tin E2EE thời gian thực.")
+                                .font(.footnote)
+                                .foregroundColor(AppPalette.textSecondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 24)
+                        .solidCard()
+                    } else {
+                        ForEach(visibleConversations) { item in
+                            conversationRow(item)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 16)
+            }
+            .refreshable {
+                await vm.refreshAll(using: engineManager)
+            }
+        }
+        .background(AppPalette.background.ignoresSafeArea())
+        .navigationTitle("Tin nhắn")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button {
+                    HapticFeedback.light()
+                    showArchiveSheet = true
+                } label: {
+                    Image(systemName: "archivebox")
+                }
+                .accessibilityLabel("Kho lưu trữ")
+
+                Button {
+                    HapticFeedback.light()
+                    showCloudBackupScreen = true
+                } label: {
+                    Image(systemName: "icloud.and.arrow.up")
+                }
+                .accessibilityLabel("Sao lưu E2EE & Cloud")
+
+                Button {
+                    HapticFeedback.light()
+                    showCreateGroupSheet = true
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .accessibilityLabel("Tạo nhóm chat")
+            }
+        }
+        .navigationDestination(isPresented: Binding(
+            get: { activeTarget != nil },
+            set: {
+                if !$0 {
+                    activeTarget = nil
+                    pendingScrollMessageId = nil
+                }
+            }
+        )) {
+            if let target = activeTarget {
+                ChatThreadView(target: target, initialScrollMessageId: pendingScrollMessageId)
+                    .environmentObject(engineManager)
+                    .toolbar(.hidden, for: .tabBar)
+            }
+        }
+        .navigationDestination(isPresented: $showCloudBackupScreen) {
+            CloudStorageSettingsView()
+                .environmentObject(engineManager)
+                .toolbar(.hidden, for: .tabBar)
+        }
+        .sheet(isPresented: $showArchiveSheet) {
+            ArchivedConversationsSheetView(
+                archived: vm.archivedConversations,
+                onUnarchive: { record in
+                    Task { await vm.unarchiveConversation(record, using: engineManager) }
+                },
+                onOpenConversation: { convType, targetId, title, subtitle, avatarUrl, scrollMsgId in
+                    showArchiveSheet = false
+                    pendingScrollMessageId = scrollMsgId
+                    activeTarget = ChatConversationTarget(
+                        kind: convType.uppercased() == "GROUP" ? .group : .direct,
+                        targetId: targetId,
+                        title: title,
+                        subtitle: subtitle,
+                        avatarUrl: avatarUrl,
+                        isOnline: false,
+                        isVerified: false
+                    )
+                }
+            )
+            .environmentObject(engineManager)
+        }
+        .sheet(isPresented: $showCreateGroupSheet) {
+            CreateChatGroupSheet(friends: vm.friends) { name, memberIds in
+                let created = try await vm.createChatGroup(
+                    name: name,
+                    memberIds: memberIds,
+                    using: engineManager
+                )
+                activeTarget = ChatConversationTarget(
+                    kind: .group,
+                    targetId: created.id,
+                    title: created.name,
+                    subtitle: "Nhóm · \(created.membersCount) thành viên",
+                    avatarUrl: created.avatarUrl,
+                    isOnline: false,
+                    isVerified: false
+                )
+            }
+        }
+        .task {
+            await vm.loadInitialIfNeeded(using: engineManager)
+        }
+    }
+
+    private var wsStatusHeader: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(engineManager.isNetworkOffline ? AppPalette.danger : (engineManager.isWsConnected ? AppPalette.success : AppPalette.warning))
+                .frame(width: 8, height: 8)
+            Text(wsStatusLabel)
+                .font(.caption.weight(.medium))
+                .foregroundColor(AppPalette.textSecondary)
+            Spacer()
+            if !engineManager.isWsConnected && !engineManager.isNetworkOffline {
+                Button("Kết nối lại") {
+                    HapticFeedback.light()
+                    engineManager.engine?.notifyNetworkChanged()
+                }
+                .font(.caption.weight(.bold))
+                .foregroundColor(AppPalette.primary)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+    }
+
+    private var wsStatusLabel: String {
+        if engineManager.isNetworkOffline {
+            return "Ngoại tuyến · Đang chờ kết nối mạng"
+        }
+        switch engineManager.wsState {
+        case .connected:
+            return "WebSocket Realtime đã kết nối · E2EE X25519"
+        case .connecting:
+            return "Đang kết nối WebSocket..."
+        case .reconnecting(_, let attempt, _, _):
+            return "Đang thử kết nối lại (lần \(attempt))..."
+        case .disconnected(_, let reason):
+            return reason.isEmpty ? "Chưa kết nối WebSocket" : reason
+        }
+    }
+
+    private var searchAndFilterBar: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundColor(AppPalette.textSecondary)
+                TextField("Tìm kiếm cuộc trò chuyện...", text: $searchQuery)
+                if !searchQuery.isEmpty {
+                    Button {
+                        searchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundColor(AppPalette.textSecondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(AppPalette.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
+            )
+
+            Picker("Lọc hội thoại", selection: $selectedFilter) {
+                ForEach(MessagesFilter.allCases) { f in
+                    Text(f.title).tag(f)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+        .padding(.horizontal, 14)
+    }
+
+    private func conversationRow(_ item: ConversationListItem) -> some View {
+        let draft = draftStore.draft(for: item.target.conversationKey)
+        return Button {
+            HapticFeedback.light()
+            pendingScrollMessageId = nil
+            activeTarget = item.target
+        } label: {
+            HStack(spacing: 12) {
+                ZStack(alignment: .bottomTrailing) {
+                    AvatarCircleView(
+                        avatarUrl: item.target.avatarUrl,
+                        displayName: item.target.title,
+                        size: 48
+                    )
+                    if item.target.kind == .direct && item.target.isOnline {
+                        Circle()
+                            .fill(Color(red: 0.13, green: 0.77, blue: 0.37))
+                            .frame(width: 13, height: 13)
+                            .overlay(Circle().stroke(AppPalette.surface, lineWidth: 2))
+                    } else if item.target.kind == .group {
+                        ZStack {
+                            Circle()
+                                .fill(AppPalette.secondary)
+                                .frame(width: 18, height: 18)
+                            Image(systemName: "person.2.fill")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundColor(.white)
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Text(item.target.title)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(AppPalette.textPrimary)
+                            .lineLimit(1)
+                        if item.target.isVerified {
+                            VerifiedRealUserStarBadge(compact: true)
+                        }
+                        Spacer()
+                        let timeText = VietnameseTimeFormatter.relative(from: item.lastAtIso)
+                        if !timeText.isEmpty {
+                            Text(timeText)
+                                .font(.caption2)
+                                .foregroundColor(AppPalette.textSecondary)
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        if !draft.isEmpty {
+                            Text("[Nháp] \(draft)")
+                                .font(.caption)
+                                .foregroundColor(AppPalette.primary)
+                                .lineLimit(1)
+                        } else {
+                            Text(item.lastPreview)
+                                .font(.caption)
+                                .foregroundColor(item.unreadCount > 0 ? AppPalette.textPrimary : AppPalette.textSecondary)
+                                .fontWeight(item.unreadCount > 0 ? .semibold : .regular)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        if item.unreadCount > 0 {
+                            Text(item.unreadCount > 99 ? "99+" : "\(item.unreadCount)")
+                                .font(.caption2.bold())
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(AppPalette.primary)
+                                .clipShape(Capsule())
+                        }
+                    }
+                }
+            }
+            .solidCard(cornerRadius: 14, padding: 12)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                Task { await vm.archiveConversation(item, using: engineManager) }
+            } label: {
+                Label("Lưu trữ hội thoại", systemImage: "archivebox")
+            }
+        }
+    }
+}
+
+// MARK: - Archived Conversations & Search Sheet
+
+private struct ArchivedConversationsSheetView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    let archived: [ArchivedConversationRecord]
+    let onUnarchive: (ArchivedConversationRecord) -> Void
+    let onOpenConversation: (String, String, String, String, String?, String?) -> Void
+
+    @State private var searchQuery: String = ""
+    @State private var searchHits: [ArchivedMessageSearchHitRecord] = []
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundColor(AppPalette.textSecondary)
+                    TextField("Tìm nội dung tin nhắn đã lưu trữ...", text: $searchQuery)
+                        .onChange(of: searchQuery) { newQuery in
+                            performArchiveSearch(newQuery)
+                        }
+                    if !searchQuery.isEmpty {
+                        Button {
+                            searchQuery = ""
+                            searchHits = []
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(AppPalette.textSecondary)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(AppPalette.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            if searchHits.isEmpty {
+                                Text("Không tìm thấy tin nhắn nào khớp từ khóa.")
+                                    .font(.footnote)
+                                    .foregroundColor(AppPalette.textSecondary)
+                                    .padding(.vertical, 32)
+                            } else {
+                                ForEach(searchHits, id: \.messageId) { hit in
+                                    Button {
+                                        onOpenConversation(
+                                            hit.conversationType,
+                                            hit.targetId,
+                                            hit.conversationTitle,
+                                            hit.senderName,
+                                            hit.avatarUrl,
+                                            hit.messageId
+                                        )
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack {
+                                                Text(hit.conversationTitle)
+                                                    .font(.subheadline.weight(.bold))
+                                                    .foregroundColor(AppPalette.textPrimary)
+                                                Spacer()
+                                                Text(VietnameseTimeFormatter.relative(from: hit.createdAtIso))
+                                                    .font(.caption2)
+                                                    .foregroundColor(AppPalette.textSecondary)
+                                            }
+                                            Text("\(hit.senderName): \(hit.content)")
+                                                .font(.caption)
+                                                .foregroundColor(AppPalette.textSecondary)
+                                                .lineLimit(2)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .solidCard(cornerRadius: 12, padding: 12)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        } else if archived.isEmpty {
+                            VStack(spacing: 10) {
+                                Image(systemName: "archivebox")
+                                    .font(.system(size: 34))
+                                    .foregroundColor(AppPalette.textSecondary)
+                                Text("Chưa có hội thoại nào trong Kho lưu trữ")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(AppPalette.textPrimary)
+                            }
+                            .padding(.vertical, 40)
+                        } else {
+                            ForEach(archived, id: \.targetId) { rec in
+                                HStack(spacing: 12) {
+                                    AvatarCircleView(avatarUrl: rec.avatarUrl, displayName: rec.title, size: 42)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(rec.title)
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundColor(AppPalette.textPrimary)
+                                        Text(rec.lastMessagePreview ?? rec.subtitle)
+                                            .font(.caption)
+                                            .foregroundColor(AppPalette.textSecondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Button("Bỏ lưu trữ") {
+                                        onUnarchive(rec)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(AppPalette.primary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(AppPalette.primarySoft)
+                                    .clipShape(Capsule())
+                                }
+                                .solidCard(cornerRadius: 12, padding: 12)
+                                .onTapGesture {
+                                    onOpenConversation(
+                                        rec.conversationType,
+                                        rec.targetId,
+                                        rec.title,
+                                        rec.subtitle,
+                                        rec.avatarUrl,
+                                        nil
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+                }
+            }
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle("Kho lưu trữ hội thoại")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func performArchiveSearch(_ query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let engine = engineManager.engine else {
+            searchHits = []
+            return
+        }
+        searchHits = (try? engine.searchArchivedMessages(query: trimmed)) ?? []
+    }
+}
+
+// MARK: - Create Chat Group Sheet
+
+private struct CreateChatGroupSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let friends: [FriendLocationInfo]
+    let onCreate: (String, [String]) async throws -> Void
+
+    @State private var groupName: String = ""
+    @State private var selectedMemberIds: Set<String> = []
+    @State private var isCreating: Bool = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Tên nhóm chat")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(AppPalette.textSecondary)
+                    TextField("Nhập tên nhóm...", text: $groupName)
+                        .padding(12)
+                        .background(AppPalette.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .solidCard()
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+
+                List(friends, id: \.userId) { friend in
+                    let isSelected = selectedMemberIds.contains(friend.userId)
+                    Button {
+                        if isSelected {
+                            selectedMemberIds.remove(friend.userId)
+                        } else {
+                            selectedMemberIds.insert(friend.userId)
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            AvatarCircleView(avatarUrl: friend.avatarUrl, displayName: friend.displayName, size: 36)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(friend.displayName)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(AppPalette.textPrimary)
+                                Text("@\(friend.username)")
+                                    .font(.caption)
+                                    .foregroundColor(AppPalette.textSecondary)
+                            }
+                            Spacer()
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .foregroundColor(isSelected ? AppPalette.primary : AppPalette.textSecondary)
+                        }
+                    }
+                    .listRowBackground(AppPalette.surface)
+                }
+                .scrollContentBackground(.hidden)
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundColor(AppPalette.danger)
+                        .padding(.horizontal, 16)
+                }
+
+                Button {
+                    Task { await submit() }
+                } label: {
+                    HStack {
+                        if isCreating {
+                            ProgressView()
+                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                        }
+                        Text(isCreating ? "Đang tạo nhóm..." : "Tạo nhóm chat (\(selectedMemberIds.count))")
+                    }
+                }
+                .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isCreating || groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                .disabled(isCreating || groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+            }
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle("Tạo nhóm chat mới")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { dismiss() }
+                        .disabled(isCreating)
+                }
+            }
+        }
+    }
+
+    private func submit() async {
+        guard !isCreating else { return }
+        isCreating = true
+        errorMessage = nil
+        defer { isCreating = false }
+
+        do {
+            try await onCreate(groupName, Array(selectedMemberIds))
+            HapticFeedback.success()
+            dismiss()
+        } catch {
+            errorMessage = EngineManager.formatCoreError(error)
+            HapticFeedback.error()
+        }
+    }
+}

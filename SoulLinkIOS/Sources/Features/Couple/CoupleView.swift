@@ -1,0 +1,1291 @@
+import Combine
+import SwiftUI
+import UIKit
+
+// MARK: - Mood Presets
+
+struct CoupleMoodPreset: Identifiable, Hashable {
+    let emoji: String
+    let label: String
+
+    var id: String { "\(emoji)-\(label)" }
+
+    static let defaults: [CoupleMoodPreset] = [
+        CoupleMoodPreset(emoji: "🥰", label: "Nhớ người yêu"),
+        CoupleMoodPreset(emoji: "😊", label: "Vui vẻ"),
+        CoupleMoodPreset(emoji: "🤗", label: "Muốn ôm"),
+        CoupleMoodPreset(emoji: "🍽️", label: "Đói bụng"),
+        CoupleMoodPreset(emoji: "💼", label: "Đang bận"),
+        CoupleMoodPreset(emoji: "😴", label: "Buồn ngủ"),
+        CoupleMoodPreset(emoji: "🌧️", label: "Hơi buồn"),
+        CoupleMoodPreset(emoji: "✨", label: "Hào hứng"),
+    ]
+}
+
+// MARK: - CoupleViewModel (iOS 16.0 ObservableObject)
+
+@MainActor
+final class CoupleViewModel: ObservableObject {
+    @Published var dashboard: CoupleDashboardRecord?
+    @Published var widgetSnapshot: CoupleWidgetSnapshotRecord?
+    @Published var pendingCelebration: MilestoneCelebrationRecord?
+    @Published var isLoading: Bool = false
+    @Published var isUpdatingMood: Bool = false
+    @Published var isSavingNickname: Bool = false
+    @Published var isMutatingLifecycle: Bool = false
+    @Published var errorMessage: String?
+    @Published var feedbackMessage: String?
+    @Published var feedbackIsError: Bool = false
+
+    private var cancellables: Set<AnyCancellable> = []
+    private var hasLoadedOnce: Bool = false
+
+    func bindEvents(from engineManager: EngineManager) {
+        guard cancellables.isEmpty else { return }
+        engineManager.eventBridge.eventsPublisher
+            .sink { [weak self] event in
+                guard let self else { return }
+                switch event {
+                case .coupleDashboardUpdated(let updatedDashboard, let celebration):
+                    self.dashboard = updatedDashboard
+                    if let celebration {
+                        self.pendingCelebration = celebration
+                    }
+                    if let engine = engineManager.engine {
+                        self.widgetSnapshot = engine.getCoupleWidgetSnapshot()
+                    }
+                case .coupleLifecycleNotified(_, let message):
+                    if let message, !message.isEmpty {
+                        self.feedbackIsError = false
+                        self.feedbackMessage = message
+                    }
+                    Task { [weak self] in
+                        await self?.refreshDashboard(using: engineManager)
+                    }
+                default:
+                    break
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    func loadInitialIfNeeded(using engineManager: EngineManager) async {
+        bindEvents(from: engineManager)
+        if widgetSnapshot == nil, let engine = engineManager.engine {
+            widgetSnapshot = engine.getCoupleWidgetSnapshot()
+        }
+        guard !hasLoadedOnce else { return }
+        hasLoadedOnce = true
+        await refreshDashboard(using: engineManager)
+    }
+
+    func refreshDashboard(using engineManager: EngineManager) async {
+        guard let engine = engineManager.engine, !isLoading else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        do {
+            let state = try await engine.fetchCoupleDashboardState()
+            self.dashboard = state.dashboard
+            self.widgetSnapshot = state.widgetSnapshot
+            self.pendingCelebration = state.pendingCelebration
+        } catch {
+            self.errorMessage = EngineManager.formatCoreError(error)
+        }
+    }
+
+    func dismissCelebration(using engineManager: EngineManager) {
+        guard let cel = pendingCelebration else { return }
+        pendingCelebration = nil
+        if let engine = engineManager.engine {
+            _ = try? engine.markMilestoneCelebrated(milestoneDays: cel.milestoneDays)
+        }
+        HapticFeedback.success()
+    }
+
+    func selectMood(_ preset: CoupleMoodPreset, using engineManager: EngineManager) async {
+        guard let engine = engineManager.engine, !isUpdatingMood else { return }
+        isUpdatingMood = true
+        feedbackMessage = nil
+        defer { isUpdatingMood = false }
+
+        do {
+            _ = try await engine.updateMyMood(emoji: preset.emoji, statusText: preset.label)
+            HapticFeedback.success()
+            feedbackIsError = false
+            feedbackMessage = "Đã cập nhật tâm trạng: \(preset.emoji) \(preset.label)"
+            await refreshDashboard(using: engineManager)
+        } catch {
+            HapticFeedback.error()
+            feedbackIsError = true
+            feedbackMessage = EngineManager.formatCoreError(error)
+        }
+    }
+
+    func savePartnerNickname(_ nickname: String, using engineManager: EngineManager) async {
+        guard let engine = engineManager.engine, !isSavingNickname else { return }
+        isSavingNickname = true
+        feedbackMessage = nil
+        defer { isSavingNickname = false }
+
+        do {
+            let profile = engineManager.currentProfile
+            let updated = try await engine.updateMyProfile(
+                displayName: (profile?.displayName.isEmpty == false ? profile?.displayName : profile?.username),
+                bio: profile?.bio,
+                nicknameForPartner: nickname.trimmingCharacters(in: .whitespacesAndNewlines),
+                profileTheme: profile?.profileTheme
+            )
+            engineManager.currentProfile = updated
+            HapticFeedback.success()
+            feedbackIsError = false
+            feedbackMessage = "Đã lưu biệt danh dành cho người thương."
+        } catch {
+            HapticFeedback.error()
+            feedbackIsError = true
+            feedbackMessage = EngineManager.formatCoreError(error)
+        }
+    }
+
+    func marryCouple(
+        password: String?,
+        pinVerified: Bool,
+        requirePartnerConfirm: Bool,
+        using engineManager: EngineManager
+    ) async -> Bool {
+        guard let engine = engineManager.engine, !isMutatingLifecycle else { return false }
+        isMutatingLifecycle = true
+        feedbackMessage = nil
+        defer { isMutatingLifecycle = false }
+
+        do {
+            let updated = try await engine.marryCouple(
+                password: password,
+                pinVerified: pinVerified,
+                requirePartnerConfirm: requirePartnerConfirm
+            )
+            self.dashboard = updated
+            self.widgetSnapshot = engine.getCoupleWidgetSnapshot()
+            HapticFeedback.success()
+            feedbackIsError = false
+            feedbackMessage = updated.statusMessage
+                ?? "Chúc mừng hai bạn! Trạng thái kết hôn đã được ghi nhận."
+            return true
+        } catch {
+            HapticFeedback.error()
+            feedbackIsError = true
+            feedbackMessage = EngineManager.formatCoreError(error)
+            return false
+        }
+    }
+
+    func requestBreakup(using engineManager: EngineManager) async {
+        guard let engine = engineManager.engine, !isMutatingLifecycle else { return }
+        isMutatingLifecycle = true
+        feedbackMessage = nil
+        defer { isMutatingLifecycle = false }
+
+        do {
+            let updated = try await engine.requestCoupleBreakup()
+            self.dashboard = updated
+            self.widgetSnapshot = engine.getCoupleWidgetSnapshot()
+            HapticFeedback.medium()
+            feedbackIsError = false
+            feedbackMessage = updated.statusMessage ?? "Đã chuyển sang trạng thái tạm dừng 30 ngày."
+        } catch {
+            HapticFeedback.error()
+            feedbackIsError = true
+            feedbackMessage = EngineManager.formatCoreError(error)
+        }
+    }
+
+    func confirmPermanentBreakup(cancel: Bool, using engineManager: EngineManager) async {
+        guard let engine = engineManager.engine, !isMutatingLifecycle else { return }
+        isMutatingLifecycle = true
+        feedbackMessage = nil
+        defer { isMutatingLifecycle = false }
+
+        do {
+            let updated = try await engine.confirmPermanentBreakup(cancel: cancel)
+            self.dashboard = updated
+            self.widgetSnapshot = engine.getCoupleWidgetSnapshot()
+            HapticFeedback.success()
+            feedbackIsError = false
+            feedbackMessage = updated.statusMessage
+                ?? (cancel ? "Đã hủy lịch chấm dứt vĩnh viễn." : "Đã xác nhận lịch chấm dứt Couple.")
+        } catch {
+            HapticFeedback.error()
+            feedbackIsError = true
+            feedbackMessage = EngineManager.formatCoreError(error)
+        }
+    }
+
+    func reuniteCouple(using engineManager: EngineManager) async {
+        guard let engine = engineManager.engine, !isMutatingLifecycle else { return }
+        isMutatingLifecycle = true
+        feedbackMessage = nil
+        defer { isMutatingLifecycle = false }
+
+        do {
+            let updated = try await engine.reuniteCouple()
+            self.dashboard = updated
+            self.widgetSnapshot = engine.getCoupleWidgetSnapshot()
+            HapticFeedback.success()
+            feedbackIsError = false
+            feedbackMessage = updated.statusMessage ?? "Chào mừng hai bạn quay lại bên nhau!"
+        } catch {
+            HapticFeedback.error()
+            feedbackIsError = true
+            feedbackMessage = EngineManager.formatCoreError(error)
+        }
+    }
+}
+
+// MARK: - CoupleView
+
+struct CoupleView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @StateObject private var vm = CoupleViewModel()
+
+    let onOpenMessages: () -> Void
+    let onOpenFriendsTab: () -> Void
+
+    @State private var showPairingSheet: Bool = false
+    @State private var showAlbumView: Bool = false
+    @State private var activePartnerChatTarget: ChatConversationTarget?
+    @State private var nicknameInput: String = ""
+    @State private var didSeedNickname: Bool = false
+
+    @State private var showMarrySheet: Bool = false
+    @State private var showBreakupConfirmAlert: Bool = false
+    @State private var showTerminateConfirmAlert: Bool = false
+
+    private var currentUserId: String {
+        engineManager.currentProfile?.id ?? ""
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                if let errorMessage = vm.errorMessage, !errorMessage.isEmpty {
+                    errorBanner(errorMessage)
+                }
+
+                if let feedback = vm.feedbackMessage, !feedback.isEmpty {
+                    Text(feedback)
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(vm.feedbackIsError ? AppPalette.danger : AppPalette.success)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(vm.feedbackIsError ? AppPalette.dangerSoft : AppPalette.successSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                if let cel = vm.pendingCelebration {
+                    milestoneCelebrationCard(cel)
+                }
+
+                if vm.isLoading && vm.dashboard == nil && vm.widgetSnapshot == nil {
+                    loadingStateCard
+                } else {
+                    heroLoveCounterCard
+
+                    if let dash = vm.dashboard, dash.isPaired, dash.coupleStatus.uppercased() == "BREAKUP_PENDING" {
+                        breakupRecoveryCard(dash)
+                    }
+
+                    if let dash = vm.dashboard, dash.isPaired, !dash.milestones.isEmpty {
+                        milestonesCard(dash)
+                    }
+
+                    partnerNicknameCard
+                    memoriesPreviewCard
+                    moodSelectorCard
+                    anniversariesCard
+
+                    if let dash = vm.dashboard, dash.isPaired, dash.coupleStatus.uppercased() != "BREAKUP_PENDING" {
+                        lifecycleSettingsCard(dash)
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .background(AppPalette.background.ignoresSafeArea())
+        .navigationTitle("Couple")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    Task { await vm.refreshDashboard(using: engineManager) }
+                } label: {
+                    if vm.isLoading {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                .disabled(vm.isLoading)
+            }
+        }
+        .refreshable {
+            await vm.refreshDashboard(using: engineManager)
+        }
+        .task {
+            if !didSeedNickname {
+                nicknameInput = engineManager.currentProfile?.nicknameForPartner ?? ""
+                didSeedNickname = true
+            }
+            await vm.loadInitialIfNeeded(using: engineManager)
+        }
+        .sheet(isPresented: $showPairingSheet) {
+            CouplePairingSheet(
+                initialInviteCode: vm.dashboard?.inviteCode,
+                onPairedOrSent: { msg in
+                    vm.feedbackIsError = false
+                    vm.feedbackMessage = msg
+                    Task { await vm.refreshDashboard(using: engineManager) }
+                },
+                onNavigateToFriendsTab: {
+                    showPairingSheet = false
+                    onOpenFriendsTab()
+                }
+            )
+            .environmentObject(engineManager)
+        }
+        .sheet(isPresented: $showMarrySheet) {
+            MarryCoupleSheet(
+                isBusy: vm.isMutatingLifecycle,
+                alreadyConfirmedByMe: vm.dashboard?.marriageConfirmedBy.contains(where: {
+                    $0.caseInsensitiveCompare(currentUserId) == .orderedSame
+                }) ?? false,
+                onConfirm: { password, requirePartner in
+                    let ok = await vm.marryCouple(
+                        password: password,
+                        pinVerified: false,
+                        requirePartnerConfirm: requirePartner,
+                        using: engineManager
+                    )
+                    if ok {
+                        showMarrySheet = false
+                    }
+                }
+            )
+        }
+        .navigationDestination(isPresented: $showAlbumView) {
+            AlbumMemoriesView(
+                initialMemories: vm.dashboard?.memories ?? [],
+                partnerDisplayName: vm.dashboard?.partnerName
+            )
+            .environmentObject(engineManager)
+        }
+        .navigationDestination(isPresented: Binding(
+            get: { activePartnerChatTarget != nil },
+            set: { if !$0 { activePartnerChatTarget = nil } }
+        )) {
+            if let target = activePartnerChatTarget {
+                ChatThreadView(target: target)
+                    .environmentObject(engineManager)
+            }
+        }
+        .alert("Chuyển sang trạng thái Chia tay?", isPresented: $showBreakupConfirmAlert) {
+            Button("Giữ lại", role: .cancel) {}
+            Button("Tạm dừng / Chia tay", role: .destructive) {
+                Task { await vm.requestBreakup(using: engineManager) }
+            }
+        } message: {
+            Text("Cặp đôi sẽ tạm đóng băng trong 30 ngày. Bạn có thể chọn Quay lại với nhau bất kỳ lúc nào để khôi phục nguyên vẹn số ngày yêu và cột mốc.")
+        }
+        .alert("Chấm dứt Couple hoàn toàn?", isPresented: $showTerminateConfirmAlert) {
+            Button("Hủy", role: .cancel) {}
+            Button("Xác nhận chấm dứt", role: .destructive) {
+                Task { await vm.confirmPermanentBreakup(cancel: false, using: engineManager) }
+            }
+        } message: {
+            Text("Dữ liệu ghép đôi sẽ được lên lịch xóa sau 3 ngày nếu không hủy bỏ.")
+        }
+    }
+
+    // MARK: - Subviews
+
+    private var loadingStateCard: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+            Text("Đang tải bảng điều khiển Couple...")
+                .font(.footnote)
+                .foregroundColor(AppPalette.textSecondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 44)
+        .solidCard()
+    }
+
+    private func errorBanner(_ text: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(AppPalette.danger)
+            Text(text)
+                .font(.caption)
+                .foregroundColor(AppPalette.danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Thử lại") {
+                Task { await vm.refreshDashboard(using: engineManager) }
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundColor(AppPalette.danger)
+        }
+        .padding(12)
+        .background(AppPalette.dangerSoft)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func milestoneCelebrationCard(_ cel: MilestoneCelebrationRecord) -> some View {
+        VStack(spacing: 10) {
+            Text(cel.emoji)
+                .font(.system(size: 44))
+
+            Text(cel.headline)
+                .font(.headline.bold())
+                .foregroundColor(AppPalette.textPrimary)
+                .multilineTextAlignment(.center)
+
+            Text(cel.body)
+                .font(.subheadline)
+                .foregroundColor(AppPalette.textSecondary)
+                .multilineTextAlignment(.center)
+
+            Text("Cột mốc \(cel.milestoneDays) ngày · \(cel.title)")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(AppPalette.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(AppPalette.primarySoft)
+                .clipShape(Capsule())
+
+            Button("Chúc mừng! Đã nhận") {
+                vm.dismissCelebration(using: engineManager)
+            }
+            .buttonStyle(SolidPrimaryButtonStyle())
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(18)
+        .background(AppPalette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(AppPalette.primary, lineWidth: 1.5)
+        )
+    }
+
+    private var heroLoveCounterCard: some View {
+        let isPaired = vm.dashboard?.isPaired ?? vm.widgetSnapshot?.isPaired ?? false
+        let statusRaw = (vm.dashboard?.coupleStatus ?? vm.widgetSnapshot?.coupleStatus ?? "NONE").uppercased()
+        let effectiveDays = max(0, vm.dashboard?.frozenDays ?? vm.dashboard?.loveDaysCount ?? vm.widgetSnapshot?.frozenDays ?? vm.widgetSnapshot?.loveDaysCount ?? 0)
+        let myProfile = engineManager.currentProfile
+        let myName = (myProfile?.displayName.isEmpty == false ? myProfile?.displayName : myProfile?.username) ?? "Bạn"
+        let partnerName = vm.dashboard?.partnerName ?? vm.widgetSnapshot?.partnerName ?? "Người thương"
+
+        return VStack(spacing: 16) {
+            if isPaired {
+                statusBadge(for: statusRaw)
+
+                HStack(spacing: 20) {
+                    VStack(spacing: 6) {
+                        AvatarCircleView(avatarUrl: myProfile?.avatarUrl, displayName: myName, size: 62)
+                        Text(myName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    VStack(spacing: 4) {
+                        ZStack {
+                            Circle()
+                                .fill(AppPalette.primarySoft)
+                                .frame(width: 54, height: 54)
+                            Image(systemName: statusRaw == "MARRIED" ? "heart.circle.fill" : "heart.fill")
+                                .font(.system(size: 26))
+                                .foregroundColor(AppPalette.primary)
+                        }
+                        Text("\(effectiveDays)")
+                            .font(.system(size: 32, weight: .heavy, design: .rounded))
+                            .foregroundColor(AppPalette.primary)
+                        Text("NGÀY YÊU")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(AppPalette.textSecondary)
+                    }
+
+                    VStack(spacing: 6) {
+                        AvatarCircleView(
+                            avatarUrl: vm.dashboard?.partnerAvatarUrl,
+                            displayName: partnerName,
+                            size: 62
+                        )
+                        HStack(spacing: 3) {
+                            Text(partnerName)
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(AppPalette.textPrimary)
+                                .lineLimit(1)
+                            if vm.dashboard?.partnerIsVerified == true {
+                                VerifiedRealUserStarBadge(compact: true)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+
+                if let nextTarget = vm.dashboard?.nextMilestoneDays, nextTarget > 0 {
+                    let progress = min(1.0, max(0.0, Double(effectiveDays) / Double(nextTarget)))
+                    let remaining = max(0, nextTarget - effectiveDays)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Cột mốc tiếp theo: \(nextTarget) ngày")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(AppPalette.textPrimary)
+                            Spacer()
+                            Text("Còn \(remaining) ngày")
+                                .font(.caption)
+                                .foregroundColor(AppPalette.primary)
+                        }
+                        ProgressView(value: progress, total: 1.0)
+                            .tint(AppPalette.primary)
+                    }
+                    .padding(12)
+                    .background(AppPalette.surfaceElevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        HapticFeedback.light()
+                        openPartnerChat()
+                    } label: {
+                        Label("Nhắn tin", systemImage: "bubble.left.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(AppPalette.primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
+                    Button {
+                        HapticFeedback.light()
+                        showAlbumView = true
+                    } label: {
+                        Label("Album ảnh", systemImage: "photo.on.rectangle.angled")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.primary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(AppPalette.primarySoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+            } else {
+                ZStack {
+                    Circle()
+                        .fill(AppPalette.primarySoft)
+                        .frame(width: 72, height: 72)
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 32))
+                        .foregroundColor(AppPalette.primary)
+                }
+
+                Text("Chưa ghép đôi Couple")
+                    .font(.title3.bold())
+                    .foregroundColor(AppPalette.textPrimary)
+
+                Text(
+                    vm.dashboard?.statusMessage
+                        ?? "Kết nối với người thương bằng mã mời 6 ký tự, @username hoặc quét mã QR để bắt đầu đếm ngày yêu và mở khóa chuỗi cột mốc."
+                )
+                .font(.footnote)
+                .foregroundColor(AppPalette.textSecondary)
+                .multilineTextAlignment(.center)
+
+                if let code = vm.dashboard?.inviteCode, !code.isEmpty {
+                    HStack(spacing: 8) {
+                        Text("Mã chờ ghép đôi:")
+                            .font(.caption)
+                            .foregroundColor(AppPalette.textSecondary)
+                        Text(code)
+                            .font(.subheadline.monospaced().bold())
+                            .foregroundColor(AppPalette.primary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(AppPalette.surfaceElevated)
+                    .clipShape(Capsule())
+                }
+
+                VStack(spacing: 10) {
+                    Button {
+                        HapticFeedback.light()
+                        showPairingSheet = true
+                    } label: {
+                        Label("Ghép đôi ngay (Mã mời / QR)", systemImage: "qrcode.viewfinder")
+                    }
+                    .buttonStyle(SolidPrimaryButtonStyle())
+
+                    Button {
+                        HapticFeedback.light()
+                        onOpenFriendsTab()
+                    } label: {
+                        Label("Tìm người thương trong Bạn bè", systemImage: "safari.fill")
+                    }
+                    .buttonStyle(SolidSecondaryButtonStyle())
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .solidCard(cornerRadius: 20, padding: 18)
+    }
+
+    private func statusBadge(for statusRaw: String) -> some View {
+        let (label, color, soft): (String, Color, Color) = {
+            switch statusRaw {
+            case "MARRIED":
+                return ("💍 Đã kết hôn", AppPalette.warning, AppPalette.warningSoft)
+            case "BREAKUP_PENDING":
+                return ("⏳ Tạm đóng băng 30 ngày", AppPalette.danger, AppPalette.dangerSoft)
+            default:
+                return ("💞 Đang bên nhau", AppPalette.primary, AppPalette.primarySoft)
+            }
+        }()
+
+        return Text(label)
+            .font(.caption.weight(.bold))
+            .foregroundColor(color)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .background(soft)
+            .clipShape(Capsule())
+    }
+
+    private func breakupRecoveryCard(_ dash: CoupleDashboardRecord) -> some View {
+        let hasScheduledDelete = !(dash.scheduledDeleteAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .leading, spacing: 12) {
+            Label("Chế độ tạm dừng 30 ngày", systemImage: "heart.slash.fill")
+                .font(.subheadline.weight(.bold))
+                .foregroundColor(AppPalette.danger)
+
+            Text(
+                hasScheduledDelete
+                    ? "Đã lên lịch chấm dứt vĩnh viễn. Bạn vẫn có thể hủy lịch hoặc chọn quay lại bên nhau trước hạn."
+                    : "Số ngày yêu đang tạm đóng băng để hai bạn suy nghĩ. Cả hai có thể xác nhận quay lại để giữ nguyên toàn bộ kỷ niệm."
+            )
+            .font(.caption)
+            .foregroundColor(AppPalette.textSecondary)
+
+            Button {
+                Task { await vm.reuniteCouple(using: engineManager) }
+            } label: {
+                Label("💞 Quay lại với nhau", systemImage: "arrow.uturn.backward.circle.fill")
+            }
+            .buttonStyle(SolidPrimaryButtonStyle(isDisabled: vm.isMutatingLifecycle))
+            .disabled(vm.isMutatingLifecycle)
+
+            if hasScheduledDelete {
+                Button {
+                    Task { await vm.confirmPermanentBreakup(cancel: true, using: engineManager) }
+                } label: {
+                    Text("Hủy lịch chấm dứt vĩnh viễn")
+                }
+                .buttonStyle(SolidSecondaryButtonStyle())
+                .disabled(vm.isMutatingLifecycle)
+            } else {
+                Button(role: .destructive) {
+                    showTerminateConfirmAlert = true
+                } label: {
+                    Text("Chấm dứt hoàn toàn (xóa sau 3 ngày)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(AppPalette.danger)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(AppPalette.dangerSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .disabled(vm.isMutatingLifecycle)
+            }
+        }
+        .solidCard()
+    }
+
+    private func milestonesCard(_ dash: CoupleDashboardRecord) -> some View {
+        let unlockedCount = dash.milestones.filter { $0.unlocked }.count
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Chuỗi cột mốc tình yêu", systemImage: "trophy.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(AppPalette.textPrimary)
+                Spacer()
+                Text("\(unlockedCount)/\(dash.milestones.count)")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(AppPalette.primary)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(dash.milestones, id: \.milestoneDays) { m in
+                        VStack(spacing: 6) {
+                            Text(m.emoji)
+                                .font(.title2)
+                                .opacity(m.unlocked ? 1.0 : 0.35)
+                            Text("\(m.milestoneDays) ngày")
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(m.unlocked ? AppPalette.textPrimary : AppPalette.textSecondary)
+                            Text(m.title)
+                                .font(.caption2)
+                                .foregroundColor(AppPalette.textSecondary)
+                                .lineLimit(1)
+                        }
+                        .frame(width: 94)
+                        .padding(.vertical, 10)
+                        .padding(.horizontal, 6)
+                        .background(m.unlocked ? AppPalette.primarySoft : AppPalette.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(m.unlocked ? AppPalette.primary.opacity(0.6) : AppPalette.border.opacity(0.35), lineWidth: 1)
+                        )
+                    }
+                }
+            }
+        }
+        .solidCard()
+    }
+
+    private var partnerNicknameCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Biệt danh dành cho người thương", systemImage: "heart.text.square.fill")
+                .font(.subheadline.weight(.bold))
+                .foregroundColor(AppPalette.textPrimary)
+
+            TextField("Ví dụ: Em yêu, Gấu nhỏ...", text: $nicknameInput)
+                .font(.subheadline)
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            Button {
+                Task { await vm.savePartnerNickname(nicknameInput, using: engineManager) }
+            } label: {
+                HStack(spacing: 8) {
+                    if vm.isSavingNickname {
+                        ProgressView()
+                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                    }
+                    Text(vm.isSavingNickname ? "Đang lưu..." : "Lưu biệt danh")
+                }
+            }
+            .buttonStyle(SolidPrimaryButtonStyle(isDisabled: vm.isSavingNickname))
+            .disabled(vm.isSavingNickname)
+        }
+        .solidCard()
+    }
+
+    private var memoriesPreviewCard: some View {
+        let memories = vm.dashboard?.memories ?? []
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Album kỷ niệm (\(memories.count))", systemImage: "photo.stack.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(AppPalette.textPrimary)
+                Spacer()
+                Button("Xem tất cả") {
+                    HapticFeedback.light()
+                    showAlbumView = true
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundColor(AppPalette.primary)
+            }
+
+            if memories.isEmpty {
+                Text("Chưa có kỷ niệm nào được đồng bộ. Khi hai bạn lưu kỷ niệm mới, album sẽ hiển thị tại đây.")
+                    .font(.caption)
+                    .foregroundColor(AppPalette.textSecondary)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(memories.prefix(8), id: \.id) { memory in
+                            Button {
+                                HapticFeedback.light()
+                                showAlbumView = true
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    if !memory.mediaId.isEmpty {
+                                        ProtectedAsyncImage(urlOrPath: memory.mediaId, contentMode: .fill)
+                                            .frame(width: 124, height: 100)
+                                            .clipped()
+                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    } else {
+                                        ZStack {
+                                            AppPalette.primarySoft
+                                            Image(systemName: "heart.fill")
+                                                .foregroundColor(AppPalette.primary)
+                                        }
+                                        .frame(width: 124, height: 100)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    }
+                                    Text(memory.title.isEmpty ? "Kỷ niệm" : memory.title)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(AppPalette.textPrimary)
+                                        .lineLimit(1)
+                                    Text(memory.memoryDate)
+                                        .font(.caption2)
+                                        .foregroundColor(AppPalette.textSecondary)
+                                }
+                                .frame(width: 124, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .solidCard()
+    }
+
+    private var moodSelectorCard: some View {
+        let currentMood = vm.dashboard?.currentMood
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Trạng thái cảm xúc (Mood)", systemImage: "face.smiling.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(AppPalette.textPrimary)
+                Spacer()
+                if let currentMood, !currentMood.statusText.isEmpty {
+                    Text("\(currentMood.emoji) \(currentMood.statusText)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(AppPalette.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(AppPalette.primarySoft)
+                        .clipShape(Capsule())
+                }
+            }
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 125), spacing: 8)], spacing: 8) {
+                ForEach(CoupleMoodPreset.defaults) { preset in
+                    let isSelected = currentMood?.statusText == preset.label
+                    Button {
+                        HapticFeedback.light()
+                        Task { await vm.selectMood(preset, using: engineManager) }
+                    } label: {
+                        Text("\(preset.emoji) \(preset.label)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(isSelected ? .white : AppPalette.textPrimary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .padding(.horizontal, 8)
+                            .background(isSelected ? AppPalette.primary : AppPalette.surfaceElevated)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .disabled(vm.isUpdatingMood)
+                }
+            }
+        }
+        .solidCard()
+    }
+
+    private var anniversariesCard: some View {
+        let anniversaries = vm.dashboard?.anniversaries ?? []
+        return VStack(alignment: .leading, spacing: 12) {
+            Label("Ngày kỷ niệm sắp tới", systemImage: "calendar")
+                .font(.subheadline.weight(.bold))
+                .foregroundColor(AppPalette.textPrimary)
+
+            if anniversaries.isEmpty {
+                Text("Chưa có ngày kỷ niệm nào được lưu trên máy chủ.")
+                    .font(.caption)
+                    .foregroundColor(AppPalette.textSecondary)
+            } else {
+                ForEach(anniversaries, id: \.id) { anniv in
+                    HStack(spacing: 12) {
+                        Text(anniv.icon.isEmpty ? "📅" : anniv.icon)
+                            .font(.title3)
+                            .frame(width: 38, height: 38)
+                            .background(AppPalette.surfaceElevated)
+                            .clipShape(Circle())
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(anniv.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(AppPalette.textPrimary)
+                            Text(anniv.eventDate)
+                                .font(.caption)
+                                .foregroundColor(AppPalette.textSecondary)
+                        }
+
+                        Spacer()
+
+                        Text(anniv.daysRemaining == 0 ? "Hôm nay!" : "Còn \(anniv.daysRemaining) ngày")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(AppPalette.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(AppPalette.primarySoft)
+                            .clipShape(Capsule())
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+        .solidCard()
+    }
+
+    private func lifecycleSettingsCard(_ dash: CoupleDashboardRecord) -> some View {
+        let isMarried = dash.coupleStatus.uppercased() == "MARRIED"
+        return VStack(alignment: .leading, spacing: 12) {
+            Label("Cột mốc quan hệ", systemImage: "sparkles")
+                .font(.subheadline.weight(.bold))
+                .foregroundColor(AppPalette.textPrimary)
+
+            if !isMarried {
+                Button {
+                    HapticFeedback.light()
+                    showMarrySheet = true
+                } label: {
+                    Label("💍 Chuyển sang chế độ Kết hôn", systemImage: "heart.circle.fill")
+                }
+                .buttonStyle(SolidSecondaryButtonStyle())
+                .disabled(vm.isMutatingLifecycle)
+            }
+
+            Button(role: .destructive) {
+                HapticFeedback.light()
+                showBreakupConfirmAlert = true
+            } label: {
+                Label("Tạm dừng / Chia tay (30 ngày chờ)", systemImage: "heart.slash")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(AppPalette.danger)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(AppPalette.dangerSoft)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .disabled(vm.isMutatingLifecycle)
+        }
+        .solidCard()
+    }
+
+    private func openPartnerChat() {
+        if let dash = vm.dashboard, let pid = dash.partnerId, !pid.isEmpty {
+            activePartnerChatTarget = ChatConversationTarget(
+                kind: .direct,
+                targetId: pid,
+                title: (dash.partnerName?.isEmpty == false ? dash.partnerName! : (dash.partnerUsername ?? "Người thương")),
+                subtitle: dash.partnerUsername.map { "@\($0)" } ?? "Couple",
+                avatarUrl: dash.partnerAvatarUrl,
+                isOnline: true,
+                isVerified: dash.partnerIsVerified
+            )
+        } else {
+            onOpenMessages()
+        }
+    }
+}
+
+// MARK: - CouplePairingSheet
+
+struct CouplePairingSheet: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    let initialInviteCode: String?
+    let onPairedOrSent: (String) -> Void
+    let onNavigateToFriendsTab: () -> Void
+
+    enum PairMode: Int, CaseIterable {
+        case codeOrId = 0
+        case qrScan = 1
+    }
+
+    @State private var mode: PairMode = .codeOrId
+    @State private var myInviteCode: String = ""
+    @State private var myQrMatrix: QrMatrixRecord?
+    @State private var isLoadingCode: Bool = false
+    @State private var partnerInput: String = ""
+    @State private var isSubmitting: Bool = false
+    @State private var statusMessage: String?
+    @State private var isError: Bool = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    myInviteCodeCard
+
+                    Picker("Chế độ ghép đôi", selection: $mode) {
+                        Text("Nhập Mã / @username").tag(PairMode.codeOrId)
+                        Text("Quét mã QR").tag(PairMode.qrScan)
+                    }
+                    .pickerStyle(.segmented)
+
+                    if mode == .codeOrId {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Nhập mã mời 6 ký tự, @username hoặc ID người thương")
+                                .font(.caption)
+                                .foregroundColor(AppPalette.textSecondary)
+
+                            TextField("Ví dụ: AB29XY hoặc @nguoithuong", text: $partnerInput)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .padding(12)
+                                .background(AppPalette.surfaceElevated)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                            Button {
+                                Task { await submitPair(partnerInput) }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    if isSubmitting {
+                                        ProgressView()
+                                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                    }
+                                    Text(isSubmitting ? "Đang kết nối..." : "Gửi lời mời / Ghép đôi ngay")
+                                }
+                            }
+                            .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSubmitting || partnerInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                            .disabled(isSubmitting || partnerInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        .solidCard()
+                    } else {
+                        VStack(spacing: 12) {
+                            CameraQrScannerView(
+                                isPaused: isSubmitting,
+                                onDetected: { raw in
+                                    let normalized = normalizeCoupleQr(raw)
+                                    partnerInput = normalized
+                                    Task { await submitPair(normalized) }
+                                },
+                                onError: { err in
+                                    isError = true
+                                    statusMessage = err
+                                }
+                            )
+                            .frame(height: 240)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                            Text("Đưa mã QR ghép đôi của người thương vào khung hình.")
+                                .font(.caption)
+                                .foregroundColor(AppPalette.textSecondary)
+                        }
+                        .solidCard()
+                    }
+
+                    if let statusMessage, !statusMessage.isEmpty {
+                        Text(statusMessage)
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(isError ? AppPalette.danger : AppPalette.success)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(isError ? AppPalette.dangerSoft : AppPalette.successSoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
+                    Button {
+                        onNavigateToFriendsTab()
+                    } label: {
+                        Label("Tìm người thương trong Bạn bè", systemImage: "safari.fill")
+                    }
+                    .buttonStyle(SolidSecondaryButtonStyle())
+                }
+                .padding(16)
+            }
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle("Ghép đôi E2EE")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                        .disabled(isSubmitting)
+                }
+            }
+            .task {
+                await loadOrCreateInviteCode()
+            }
+        }
+    }
+
+    private var myInviteCodeCard: some View {
+        VStack(spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Mã mời ghép đôi của bạn")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                    Text(
+                        !myInviteCode.isEmpty
+                            ? myInviteCode
+                            : (isLoadingCode ? "Đang tạo mã..." : "@\(engineManager.currentProfile?.username ?? "")")
+                    )
+                    .font(.title3.monospaced().bold())
+                    .foregroundColor(AppPalette.primary)
+                }
+                Spacer()
+                Button {
+                    let textToCopy = myInviteCode.isEmpty ? (engineManager.currentProfile?.username ?? "") : myInviteCode
+                    if !textToCopy.isEmpty {
+                        UIPasteboard.general.string = textToCopy
+                        HapticFeedback.success()
+                        isError = false
+                        statusMessage = "Đã sao chép mã: \(textToCopy)"
+                    }
+                } label: {
+                    Label("Sao chép", systemImage: "doc.on.doc")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(AppPalette.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(AppPalette.primarySoft)
+                        .clipShape(Capsule())
+                }
+            }
+
+            if let myQrMatrix {
+                QrMatrixView(matrix: myQrMatrix)
+                    .frame(width: 150, height: 150)
+                    .padding(10)
+                    .background(Color.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .solidCard()
+    }
+
+    private func loadOrCreateInviteCode() async {
+        if let initialInviteCode, !initialInviteCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            myInviteCode = initialInviteCode.trimmingCharacters(in: .whitespacesAndNewlines)
+            generateMyQr()
+            return
+        }
+        guard let engine = engineManager.engine else { return }
+        isLoadingCode = true
+        defer { isLoadingCode = false }
+
+        do {
+            let code = try await engine.getOrCreateCoupleInviteCode()
+            myInviteCode = code
+            generateMyQr()
+        } catch {
+            isError = true
+            statusMessage = EngineManager.formatCoreError(error)
+        }
+    }
+
+    private func generateMyQr() {
+        guard let engine = engineManager.engine, !myInviteCode.isEmpty else { return }
+        myQrMatrix = try? engine.generateQrMatrix(text: "soullink://couple/\(myInviteCode)")
+    }
+
+    private func normalizeCoupleQr(_ raw: String) -> String {
+        let base = (try? engineManager.engine?.normalizeQrInvite(rawQr: raw)) ?? raw
+        return base
+            .replacingOccurrences(of: "soullink://couple/", with: "")
+            .replacingOccurrences(of: "SOULLINK://couple/", with: "")
+            .replacingOccurrences(of: "soullink:", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func submitPair(_ rawValue: String) async {
+        guard let engine = engineManager.engine, !isSubmitting else { return }
+        let cleaned = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+
+        isSubmitting = true
+        statusMessage = nil
+        defer { isSubmitting = false }
+
+        do {
+            let msg = try await engine.pairCoupleByCodeOrId(rawInput: cleaned)
+            HapticFeedback.success()
+            isError = false
+            statusMessage = msg
+            onPairedOrSent(msg)
+            dismiss()
+        } catch {
+            HapticFeedback.error()
+            isError = true
+            statusMessage = EngineManager.formatCoreError(error)
+        }
+    }
+}
+
+// MARK: - MarryCoupleSheet
+
+private struct MarryCoupleSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let isBusy: Bool
+    let alreadyConfirmedByMe: Bool
+    let onConfirm: (_ password: String?, _ requirePartnerConfirm: Bool) async -> Void
+
+    @State private var passwordInput: String = ""
+    @State private var requirePartnerConfirm: Bool = true
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("💍 Chuyển sang chế độ Kết hôn")
+                            .font(.headline)
+                            .foregroundColor(AppPalette.textPrimary)
+                        Text(
+                            alreadyConfirmedByMe
+                                ? "Bạn đã xác nhận kết hôn trước đó. Hệ thống đang chờ người thương xác nhận để hoàn tất."
+                                : "Khi hai bạn xác nhận kết hôn, số ngày yêu sẽ được lưu niệm trang trọng cùng toàn bộ album và cột mốc."
+                        )
+                        .font(.footnote)
+                        .foregroundColor(AppPalette.textSecondary)
+                    }
+                    .solidCard()
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        SecureField("Mật khẩu xác nhận (nếu máy chủ yêu cầu)", text: $passwordInput)
+                            .padding(12)
+                            .background(AppPalette.surfaceElevated)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                        Toggle("Yêu cầu người thương cùng xác nhận", isOn: $requirePartnerConfirm)
+                            .font(.subheadline)
+                            .tint(AppPalette.primary)
+                    }
+                    .solidCard()
+
+                    Button {
+                        Task {
+                            let cleanPwd = passwordInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            await onConfirm(cleanPwd.isEmpty ? nil : cleanPwd, requirePartnerConfirm)
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isBusy {
+                                ProgressView()
+                                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                            }
+                            Text(isBusy ? "Đang xác nhận..." : "Xác nhận Kết hôn")
+                        }
+                    }
+                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isBusy))
+                    .disabled(isBusy)
+                }
+                .padding(16)
+            }
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle("Xác nhận Kết hôn")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                        .disabled(isBusy)
+                }
+            }
+        }
+    }
+}

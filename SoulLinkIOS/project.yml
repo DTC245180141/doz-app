@@ -43,7 +43,14 @@ targets:
         link: true
         embed: false
       - sdk: Security.framework
+      - sdk: LocalAuthentication.framework
+      - sdk: Network.framework
       - sdk: SystemConfiguration.framework
+      - sdk: AVFoundation.framework
+      - sdk: AVKit.framework
+      - sdk: CallKit.framework
+      - sdk: CoreImage.framework
+      - sdk: CoreLocation.framework
       - sdk: libresolv.tbd
 
 schemes:

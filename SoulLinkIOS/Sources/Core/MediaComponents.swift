@@ -1,0 +1,574 @@
+import AVFoundation
+import AVKit
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+// MARK: - Verified Real User Star Badge
+
+/// Sky-blue star icon (#38BDF8) for CCCD-verified users ("Người dùng thực").
+struct VerifiedRealUserStarBadge: View {
+    var compact: Bool = false
+
+    private static let skyBlue = Color(red: 0.22, green: 0.74, blue: 0.97)
+
+    var body: some View {
+        Image(systemName: "star.fill")
+            .font(.system(size: compact ? 12 : 14, weight: .semibold))
+            .foregroundColor(Self.skyBlue)
+            .accessibilityLabel("Người dùng thực")
+    }
+}
+
+// MARK: - Feed Reaction Kinds
+
+enum FeedReactionKind: String, CaseIterable, Identifiable {
+    case heart
+    case like
+    case haha
+    case wow
+    case sad
+    case angry
+
+    var id: String { rawValue }
+
+    var emoji: String {
+        switch self {
+        case .heart: return "❤️"
+        case .like: return "👍"
+        case .haha: return "😂"
+        case .wow: return "😮"
+        case .sad: return "😢"
+        case .angry: return "😡"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .heart: return "Tim"
+        case .like: return "Thích"
+        case .haha: return "Haha"
+        case .wow: return "Wow"
+        case .sad: return "Buồn"
+        case .angry: return "Phẫn nộ"
+        }
+    }
+
+    var tintColor: Color {
+        switch self {
+        case .heart: return AppPalette.primary
+        case .like: return Color(red: 0.14, green: 0.49, blue: 0.95)
+        case .haha: return Color(red: 0.92, green: 0.65, blue: 0.10)
+        case .wow: return Color(red: 0.92, green: 0.56, blue: 0.12)
+        case .sad: return Color(red: 0.33, green: 0.55, blue: 0.88)
+        case .angry: return AppPalette.danger
+        }
+    }
+
+    static func from(key: String?) -> FeedReactionKind? {
+        guard let clean = key?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !clean.isEmpty else {
+            return nil
+        }
+        if clean == "love" { return .heart }
+        return FeedReactionKind(rawValue: clean)
+    }
+}
+
+// MARK: - Vietnamese Relative Timestamp Formatter
+
+enum VietnameseTimeFormatter {
+    private static let isoWithFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoBasic: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    static func parseDate(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return isoWithFractional.date(from: trimmed) ?? isoBasic.date(from: trimmed)
+    }
+
+    static func relative(from isoString: String) -> String {
+        guard let date = parseDate(isoString) else { return "" }
+        return relative(from: date)
+    }
+
+    static func relative(fromEpochMs epochMs: Int64) -> String {
+        guard epochMs > 0 else { return "" }
+        let date = Date(timeIntervalSince1970: Double(epochMs) / 1000.0)
+        return relative(from: date)
+    }
+
+    static func relative(from date: Date) -> String {
+        let seconds = max(0, Int(Date().timeIntervalSince(date)))
+        if seconds < 45 {
+            return "Vừa xong"
+        }
+        let minutes = seconds / 60
+        if minutes < 60 {
+            return "\(minutes) phút trước"
+        }
+        let hours = minutes / 60
+        if hours < 24 {
+            return "\(hours) giờ trước"
+        }
+        let days = hours / 24
+        if days < 7 {
+            return "\(days) ngày trước"
+        }
+        let df = DateFormatter()
+        df.dateFormat = "dd/MM/yyyy"
+        return df.string(from: date)
+    }
+}
+
+// MARK: - In-Memory Image Cache & ProtectedAsyncImage
+
+final class ImageMemoryCache: @unchecked Sendable {
+    static let shared = ImageMemoryCache()
+
+    private let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 80
+        c.totalCostLimit = 36 * 1024 * 1024 // ~36 MB cap to keep total app RAM well under 150 MB
+        return c
+    }()
+
+    private init() {}
+
+    func image(for key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func store(_ image: UIImage, for key: String) {
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        cache.setObject(image, forKey: key as NSString, cost: max(1, cost))
+    }
+
+    func clearAll() {
+        cache.removeAllObjects()
+    }
+}
+
+/// Loads remote or Zero-Trust protected server images via `SoulLinkEngine.fetchExternalOrProtectedBytes`
+/// with a bounded RAM `NSCache` and standard `AsyncImage` fallback for public URLs.
+struct ProtectedAsyncImage: View {
+    @EnvironmentObject private var engineManager: EngineManager
+
+    let urlOrPath: String?
+    var contentMode: ContentMode = .fill
+
+    @State private var loadedImage: UIImage?
+    @State private var failedToLoad: Bool = false
+
+    private var cleanedPath: String {
+        (urlOrPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var requiresProtectedFetch: Bool {
+        let p = cleanedPath
+        guard !p.isEmpty else { return false }
+        if p.hasPrefix("/") { return true }
+        return p.contains("/uploads/") || p.contains("/media/") || p.contains("/api/")
+    }
+
+    var body: some View {
+        Group {
+            if cleanedPath.isEmpty {
+                placeholderView
+            } else if requiresProtectedFetch {
+                if let loadedImage {
+                    Image(uiImage: loadedImage)
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
+                } else if failedToLoad {
+                    placeholderView
+                } else {
+                    ZStack {
+                        AppPalette.surfaceElevated
+                        ProgressView()
+                            .scaleEffect(0.8)
+                    }
+                    .task(id: cleanedPath) {
+                        await loadProtectedImage()
+                    }
+                }
+            } else if let url = URL(string: engineManager.resolveServerUrl(cleanedPath)) {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image
+                            .resizable()
+                            .aspectRatio(contentMode: contentMode)
+                    case .failure:
+                        placeholderView
+                    case .empty:
+                        ZStack {
+                            AppPalette.surfaceElevated
+                            ProgressView()
+                                .scaleEffect(0.8)
+                        }
+                    @unknown default:
+                        placeholderView
+                    }
+                }
+            } else {
+                placeholderView
+            }
+        }
+    }
+
+    private var placeholderView: some View {
+        ZStack {
+            AppPalette.surfaceElevated
+            Image(systemName: "photo")
+                .foregroundColor(AppPalette.textSecondary.opacity(0.6))
+        }
+    }
+
+    private func loadProtectedImage() async {
+        let key = cleanedPath
+        if let cached = ImageMemoryCache.shared.image(for: key) {
+            self.loadedImage = cached
+            return
+        }
+        guard let engine = engineManager.engine else {
+            self.failedToLoad = true
+            return
+        }
+        do {
+            let bytes = try await engine.fetchExternalOrProtectedBytes(urlOrPath: key)
+            if let uiImage = UIImage(data: bytes) {
+                ImageMemoryCache.shared.store(uiImage, for: key)
+                self.loadedImage = uiImage
+                self.failedToLoad = false
+            } else {
+                self.failedToLoad = true
+            }
+        } catch {
+            self.failedToLoad = true
+        }
+    }
+}
+
+struct AvatarCircleView: View {
+    let avatarUrl: String?
+    let displayName: String
+    var size: CGFloat = 40
+
+    private var initialLetter: String {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "D" : String(trimmed.prefix(1)).uppercased()
+    }
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(AppPalette.primarySoft)
+            Text(initialLetter)
+                .font(.system(size: max(12, size * 0.4), weight: .bold))
+                .foregroundColor(AppPalette.primary)
+            if let avatarUrl, !avatarUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ProtectedAsyncImage(urlOrPath: avatarUrl, contentMode: .fill)
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+    }
+}
+
+// MARK: - Protected AVKit Video Player
+
+struct FeedVideoPlayerView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+
+    let videoPath: String
+    let thumbnailUrl: String?
+    var height: CGFloat = 240
+
+    @State private var player: AVPlayer?
+    @State private var isStarted: Bool = false
+    @State private var isMuted: Bool = true
+    @State private var playbackError: String?
+    @State private var showFullScreenPlayer: Bool = false
+
+    var body: some View {
+        ZStack {
+            AppPalette.surfaceElevated
+
+            if let player, isStarted {
+                VideoPlayer(player: player)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: height)
+                    .overlay(alignment: .topTrailing) {
+                        HStack(spacing: 8) {
+                            Button {
+                                HapticFeedback.light()
+                                player.pause()
+                                showFullScreenPlayer = true
+                            } label: {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.caption.bold())
+                                    .foregroundColor(.white)
+                                    .padding(8)
+                                    .background(Color.black.opacity(0.68))
+                                    .clipShape(Circle())
+                            }
+                            .accessibilityLabel("Xem toàn màn hình")
+
+                            Button {
+                                isMuted.toggle()
+                                player.isMuted = isMuted
+                            } label: {
+                                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                    .font(.caption.bold())
+                                    .foregroundColor(.white)
+                                    .padding(8)
+                                    .background(Color.black.opacity(0.68))
+                                    .clipShape(Circle())
+                            }
+                        }
+                        .padding(10)
+                    }
+            } else {
+                ZStack {
+                    if let thumbnailUrl, !thumbnailUrl.isEmpty {
+                        ProtectedAsyncImage(urlOrPath: thumbnailUrl, contentMode: .fill)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: height)
+                            .clipped()
+                    } else {
+                        Rectangle()
+                            .fill(Color.black.opacity(0.85))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: height)
+                    }
+
+                    Color.black.opacity(0.28)
+
+                    VStack(spacing: 8) {
+                        Button {
+                            HapticFeedback.light()
+                            startPlayback()
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.black.opacity(0.72))
+                                    .frame(width: 56, height: 56)
+                                Image(systemName: "play.fill")
+                                    .font(.title2)
+                                    .foregroundColor(.white)
+                                    .offset(x: 2)
+                            }
+                        }
+
+                        if let playbackError {
+                            Text(playbackError)
+                                .font(.caption2)
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.72))
+                                .clipShape(Capsule())
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .onDisappear {
+            teardownPlayer()
+        }
+        .fullScreenCover(isPresented: $showFullScreenPlayer) {
+            FullScreenVideoPlayerSheet(videoPath: videoPath)
+                .environmentObject(engineManager)
+        }
+    }
+
+    private func startPlayback() {
+        playbackError = nil
+        guard let item = engineManager.makeProtectedPlayerItem(for: videoPath) else {
+            playbackError = "URL video không hợp lệ"
+            return
+        }
+        let newPlayer = AVPlayer(playerItem: item)
+        newPlayer.isMuted = isMuted
+        self.player = newPlayer
+        self.isStarted = true
+        newPlayer.play()
+    }
+
+    private func teardownPlayer() {
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+        isStarted = false
+    }
+}
+
+// MARK: - UniFFI Video Chunk Stream Reader & Progress Listener
+
+/// Streams chunks of a local video file directly from disk to Rust Core (`uploadVideoFromStream`)
+/// without loading the entire video into RAM.
+final class FileVideoChunkStreamReader: VideoChunkStreamReader, @unchecked Sendable {
+    private let fileUrl: URL
+    private let lock = NSLock()
+    private var fileHandle: FileHandle?
+
+    init(fileUrl: URL) {
+        self.fileUrl = fileUrl
+    }
+
+    deinit {
+        try? fileHandle?.close()
+    }
+
+    func readChunk(offset: UInt64, maxBytes: UInt32) -> VideoStreamChunkData {
+        lock.lock()
+        defer { lock.unlock() }
+
+        do {
+            if fileHandle == nil {
+                fileHandle = try FileHandle(forReadingFrom: fileUrl)
+            }
+            guard let handle = fileHandle else {
+                return VideoStreamChunkData(bytes: Data(), errorMessage: "Không mở được tệp video.")
+            }
+            try handle.seek(toOffset: offset)
+            let data = try handle.read(upToCount: Int(maxBytes)) ?? Data()
+            return VideoStreamChunkData(bytes: data, errorMessage: nil)
+        } catch {
+            return VideoStreamChunkData(bytes: Data(), errorMessage: error.localizedDescription)
+        }
+    }
+}
+
+final class ClosureVideoUploadProgressListener: VideoUploadProgressListener, @unchecked Sendable {
+    private let onUpdate: @MainActor (UInt64, UInt64, UInt32, UInt32) -> Void
+
+    init(onUpdate: @escaping @MainActor (UInt64, UInt64, UInt32, UInt32) -> Void) {
+        self.onUpdate = onUpdate
+    }
+
+    func onProgress(uploadedBytes: UInt64, totalBytes: UInt64, chunkIndex: UInt32, totalChunks: UInt32) {
+        let callback = onUpdate
+        Task { @MainActor in
+            callback(uploadedBytes, totalBytes, chunkIndex, totalChunks)
+        }
+    }
+}
+
+// MARK: - Local Image Compression & Video Metadata Helpers
+
+enum LocalMediaProcessor {
+    /// Resizes UIImage to max 1080px and compresses as JPEG (< ~300KB target) off the main thread.
+    static func compressImageForUpload(data: Data, maxDimension: CGFloat = 1080) -> Data? {
+        guard let image = UIImage(data: data) else { return nil }
+        let size = image.size
+        let longest = max(size.width, size.height)
+        let targetSize: CGSize
+        if longest > maxDimension && longest > 0 {
+            let ratio = maxDimension / longest
+            targetSize = CGSize(width: floor(size.width * ratio), height: floor(size.height * ratio))
+        } else {
+            targetSize = size
+        }
+
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1.0
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let resized = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+
+        var quality: CGFloat = 0.82
+        var compressed = resized.jpegData(compressionQuality: quality)
+        while let current = compressed, current.count > 320 * 1024, quality > 0.35 {
+            quality -= 0.12
+            compressed = resized.jpegData(compressionQuality: quality)
+        }
+        return compressed
+    }
+
+    struct VideoMetadata {
+        let width: UInt32
+        let height: UInt32
+        let durationMs: UInt64
+        let fileSize: UInt64
+        let thumbnailData: Data
+    }
+
+    static func inspectVideo(at url: URL) async -> VideoMetadata {
+        let asset = AVURLAsset(url: url)
+        let fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.uint64Value ?? 0
+
+        var durationMs: UInt64 = 0
+        if let duration = try? await asset.load(.duration), duration.isNumeric {
+            let secs = CMTimeGetSeconds(duration)
+            if secs.isFinite && secs > 0 {
+                durationMs = UInt64(secs * 1000.0)
+            }
+        }
+
+        var width: UInt32 = 0
+        var height: UInt32 = 0
+        if let tracks = try? await asset.loadTracks(withMediaType: .video), let firstTrack = tracks.first {
+            if let naturalSize = try? await firstTrack.load(.naturalSize),
+               let transform = try? await firstTrack.load(.preferredTransform) {
+                let transformed = naturalSize.applying(transform)
+                width = UInt32(abs(transformed.width))
+                height = UInt32(abs(transformed.height))
+            }
+        }
+
+        var thumbData = Data()
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 720, height: 720)
+        if let cgImage = try? generator.copyCGImage(at: CMTime(seconds: 0.2, preferredTimescale: 600), actualTime: nil) {
+            let uiThumb = UIImage(cgImage: cgImage)
+            thumbData = uiThumb.jpegData(compressionQuality: 0.72) ?? Data()
+        }
+
+        return VideoMetadata(
+            width: width,
+            height: height,
+            durationMs: durationMs,
+            fileSize: fileSize,
+            thumbnailData: thumbData
+        )
+    }
+}
+
+/// File-backed `Transferable` movie container for iOS 16.0 `PhotosPicker`
+/// so large videos are copied to disk rather than loaded into memory.
+struct PickedMovieFile: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { movie in
+            SentTransferredFile(movie.url)
+        } importing: { received in
+            let ext = received.file.pathExtension.isEmpty ? "mp4" : received.file.pathExtension
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("doffzuck_pick_\(UUID().uuidString).\(ext)")
+            if FileManager.default.fileExists(atPath: dest.path) {
+                try FileManager.default.removeItem(at: dest)
+            }
+            try FileManager.default.copyItem(at: received.file, to: dest)
+            return Self(url: dest)
+        }
+    }
+}

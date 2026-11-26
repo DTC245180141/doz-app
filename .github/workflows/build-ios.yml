@@ -1,9 +1,6 @@
 name: Build iOS (DoffZuck Unsigned IPA)
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 jobs:
@@ -25,16 +22,11 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Cache Cargo registry and target
-        uses: actions/cache@v4
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-ios-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'SoulLinkAndroid/rust-core/Cargo.toml', 'shared-types/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-ios-
+          key: ios-aarch64
+          workspaces: ". -> target"
 
       - name: Build soullink_core for aarch64-apple-ios (release)
         run: |

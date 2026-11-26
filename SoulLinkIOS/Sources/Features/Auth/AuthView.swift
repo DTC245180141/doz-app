@@ -1,0 +1,838 @@
+import SwiftUI
+
+struct AuthView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+
+    @State private var isRegisterMode: Bool = false
+    @State private var usernameInput: String = ""
+    @State private var displayNameInput: String = ""
+    @State private var passwordInput: String = ""
+    @State private var isPasswordVisible: Bool = false
+
+    @State private var termsAccepted: Bool = false
+    @State private var showTermsSheet: Bool = false
+    @State private var showForgotPasswordSheet: Bool = false
+    @State private var showServerConfigSheet: Bool = false
+
+    @State private var isLoading: Bool = false
+    @State private var errorMessage: String?
+    @State private var quickLoginNotice: String?
+    @State private var biometricNotice: String?
+    @State private var geoLockAlertMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 18) {
+                    headerSection
+
+                    if let sessionNotice = engineManager.sessionExpiredNotice, !sessionNotice.isEmpty {
+                        bannerView(text: sessionNotice, color: AppPalette.warning, bg: AppPalette.warningSoft)
+                    }
+
+                    if !isRegisterMode && !engineManager.savedQuickAccounts.isEmpty {
+                        savedAccountsSection
+                    }
+
+                    if !isRegisterMode && !engineManager.savedBiometricAccounts.isEmpty {
+                        biometricAccountsSection
+                    }
+
+                    credentialsCard
+                    footerActionsSection
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 24)
+            }
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if engineManager.hasAcceptedCurrentTerms {
+                    termsAccepted = true
+                }
+            }
+            .sheet(isPresented: $showForgotPasswordSheet) {
+                ForgotPasswordSheet(initialUsername: usernameInput)
+                    .environmentObject(engineManager)
+            }
+            .sheet(isPresented: $showServerConfigSheet) {
+                ServerUrlConfigSheet()
+                    .environmentObject(engineManager)
+            }
+            .sheet(isPresented: $showTermsSheet) {
+                TermsSummarySheet {
+                    termsAccepted = true
+                    showTermsSheet = false
+                }
+            }
+            .alert("Tài khoản tạm khóa bảo mật (24h)", isPresented: Binding(
+                get: { geoLockAlertMessage != nil },
+                set: { if !$0 { geoLockAlertMessage = nil } }
+            )) {
+                Button("Đã hiểu", role: .cancel) {
+                    geoLockAlertMessage = nil
+                }
+            } message: {
+                Text(geoLockAlertMessage ?? "")
+            }
+        }
+    }
+
+    // MARK: - Sections
+
+    private var headerSection: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                Circle()
+                    .fill(AppPalette.primarySoft)
+                    .frame(width: 64, height: 64)
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 28, weight: .semibold))
+                    .foregroundColor(AppPalette.primary)
+            }
+            Text(isRegisterMode ? "Tạo tài khoản DoffZuck" : "Đăng nhập DoffZuck")
+                .font(.title2.bold())
+                .foregroundColor(AppPalette.textPrimary)
+            Text("Khóa E2EE X25519 đã sẵn sàng trên thiết bị iOS")
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var savedAccountsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Tài khoản đã lưu trên thiết bị")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(AppPalette.textPrimary)
+
+            ForEach(engineManager.savedQuickAccounts) { account in
+                HStack(spacing: 12) {
+                    Button {
+                        HapticFeedback.light()
+                        Task { await handleQuickLogin(account) }
+                    } label: {
+                        HStack(spacing: 12) {
+                            avatarCircle(name: account.displayName)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(account.displayName)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(AppPalette.textPrimary)
+                                    .lineLimit(1)
+                                Text("@\(account.username)")
+                                    .font(.caption)
+                                    .foregroundColor(AppPalette.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "arrow.right.circle.fill")
+                                .font(.title3)
+                                .foregroundColor(AppPalette.primary)
+                        }
+                    }
+                    .disabled(isLoading)
+
+                    Button {
+                        HapticFeedback.light()
+                        engineManager.removeSavedQuickAccount(account)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.bold())
+                            .foregroundColor(AppPalette.textSecondary)
+                            .padding(8)
+                    }
+                    .disabled(isLoading)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            if let quickLoginNotice, !quickLoginNotice.isEmpty {
+                Text(quickLoginNotice)
+                    .font(.caption)
+                    .foregroundColor(AppPalette.danger)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .solidCard()
+    }
+
+    private var biometricAccountsSection: some View {
+        let bioKind = engineManager.keychain.availableBiometricKind()
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: bioKind.systemImageName)
+                    .foregroundColor(AppPalette.primary)
+                Text("Đăng nhập nhanh bằng \(bioKind.displayName)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+            }
+
+            ForEach(engineManager.savedBiometricAccounts) { account in
+                Button {
+                    HapticFeedback.light()
+                    Task { await handleBiometricLogin(account) }
+                } label: {
+                    HStack(spacing: 12) {
+                        avatarCircle(name: account.displayName)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(account.displayName)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(AppPalette.textPrimary)
+                            Text("@\(account.username)")
+                                .font(.caption)
+                                .foregroundColor(AppPalette.textSecondary)
+                        }
+                        Spacer()
+                        Image(systemName: bioKind.systemImageName)
+                            .font(.title3)
+                            .foregroundColor(AppPalette.primary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(AppPalette.surfaceElevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .disabled(isLoading)
+            }
+
+            if let biometricNotice, !biometricNotice.isEmpty {
+                Text(biometricNotice)
+                    .font(.caption)
+                    .foregroundColor(AppPalette.danger)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .solidCard()
+    }
+
+    private var credentialsCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Tên đăng nhập")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(AppPalette.textSecondary)
+                TextField("chữ thường và số", text: $usernameInput)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.asciiCapable)
+                    .onChange(of: usernameInput) { newValue in
+                        let filtered = EngineManager.normalizeLoginUsername(newValue)
+                        if filtered != newValue {
+                            usernameInput = filtered
+                        }
+                    }
+                    .padding(12)
+                    .background(AppPalette.surfaceElevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            if isRegisterMode {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Tên hiển thị")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(AppPalette.textSecondary)
+                    TextField("Tên hiển thị của bạn", text: $displayNameInput)
+                        .padding(12)
+                        .background(AppPalette.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Mật khẩu")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(AppPalette.textSecondary)
+                HStack(spacing: 8) {
+                    Group {
+                        if isPasswordVisible {
+                            TextField("Nhập mật khẩu", text: $passwordInput)
+                        } else {
+                            SecureField("Nhập mật khẩu", text: $passwordInput)
+                        }
+                    }
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                    Button {
+                        isPasswordVisible.toggle()
+                    } label: {
+                        Image(systemName: isPasswordVisible ? "eye.slash.fill" : "eye.fill")
+                            .foregroundColor(AppPalette.textSecondary)
+                    }
+                }
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                if isRegisterMode || !passwordInput.isEmpty {
+                    passwordStrengthView(password: passwordInput)
+                }
+            }
+
+            if !engineManager.hasAcceptedCurrentTerms {
+                HStack(alignment: .top, spacing: 10) {
+                    Button {
+                        HapticFeedback.light()
+                        termsAccepted.toggle()
+                    } label: {
+                        Image(systemName: termsAccepted ? "checkmark.square.fill" : "square")
+                            .font(.title3)
+                            .foregroundColor(termsAccepted ? AppPalette.primary : AppPalette.textSecondary)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Tôi đồng ý với Điều khoản sử dụng & Chính sách bảo mật của DoffZuck.")
+                            .font(.caption)
+                            .foregroundColor(AppPalette.textPrimary)
+                        Button("Xem chi tiết") {
+                            showTermsSheet = true
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(AppPalette.primary)
+                    }
+                }
+                .padding(.top, 2)
+            }
+
+            if let errorMessage, !errorMessage.isEmpty {
+                bannerView(text: errorMessage, color: AppPalette.danger, bg: AppPalette.dangerSoft)
+            }
+
+            Button {
+                Task { await submitCredentials() }
+            } label: {
+                HStack(spacing: 8) {
+                    if isLoading {
+                        ProgressView()
+                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                    }
+                    Text(isRegisterMode ? "Đăng ký E2EE" : "Đăng nhập")
+                }
+            }
+            .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSubmitDisabled))
+            .disabled(isSubmitDisabled)
+
+            Button {
+                HapticFeedback.light()
+                isRegisterMode.toggle()
+                errorMessage = nil
+            } label: {
+                Text(isRegisterMode ? "Đã có tài khoản? Đăng nhập" : "Chưa có tài khoản? Đăng ký ngay")
+            }
+            .buttonStyle(SolidSecondaryButtonStyle())
+            .disabled(isLoading)
+
+            if !isRegisterMode {
+                Button {
+                    HapticFeedback.light()
+                    showForgotPasswordSheet = true
+                } label: {
+                    Text("Quên mật khẩu?")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(AppPalette.primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 4)
+                }
+                .disabled(isLoading)
+            }
+        }
+        .solidCard()
+    }
+
+    private var footerActionsSection: some View {
+        VStack(spacing: 8) {
+            Text("API: \(engineManager.apiBaseUrl)")
+                .font(.caption2.monospaced())
+                .foregroundColor(AppPalette.textSecondary)
+
+            Button {
+                HapticFeedback.light()
+                showServerConfigSheet = true
+            } label: {
+                Label("Cấu hình Server URL", systemImage: "server.rack")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(AppPalette.primary)
+            }
+            .disabled(isLoading)
+        }
+        .padding(.bottom, 8)
+    }
+
+    // MARK: - Helper Views
+
+    private func avatarCircle(name: String) -> some View {
+        let initial = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased()
+        return ZStack {
+            Circle()
+                .fill(AppPalette.primarySoft)
+                .frame(width: 40, height: 40)
+            Text(initial.isEmpty ? "D" : initial)
+                .font(.headline)
+                .foregroundColor(AppPalette.primary)
+        }
+    }
+
+    private func bannerView(text: String, color: Color, bg: Color) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .foregroundColor(color)
+            Text(text)
+                .font(.caption)
+                .foregroundColor(color)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(10)
+        .background(bg)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func passwordStrengthView(password: String) -> some View {
+        let hasMinLen = password.count >= 8
+        let hasUpper = password.contains(where: { $0.isUppercase })
+        let hasLower = password.contains(where: { $0.isLowercase })
+        let hasDigit = password.contains(where: { $0.isNumber })
+        let hasSpecial = password.contains(where: { !$0.isLetter && !$0.isNumber })
+        let score = [hasMinLen, hasUpper, hasLower, hasDigit, hasSpecial].filter { $0 }.count
+        let progress = password.isEmpty ? 0.0 : Double(score) / 5.0
+
+        let (label, color): (String, Color) = {
+            if password.isEmpty {
+                return ("Tối thiểu 8 ký tự (hoa, thường, số, ký tự đặc biệt)", AppPalette.textSecondary)
+            }
+            if !hasMinLen || score <= 2 {
+                return ("Yếu (cần tối thiểu 8 ký tự)", AppPalette.danger)
+            }
+            if score == 3 {
+                return ("Trung bình", AppPalette.warning)
+            }
+            if score == 4 {
+                return ("Khá", AppPalette.primary)
+            }
+            return ("Mạnh", AppPalette.success)
+        }()
+
+        return VStack(alignment: .leading, spacing: 4) {
+            ProgressView(value: progress, total: 1.0)
+                .tint(color)
+            Text(password.isEmpty ? label : "Độ mạnh mật khẩu: \(label)")
+                .font(.caption2)
+                .foregroundColor(color)
+        }
+    }
+
+    // MARK: - Actions
+
+    private var isSubmitDisabled: Bool {
+        let hasTerms = engineManager.hasAcceptedCurrentTerms || termsAccepted
+        return isLoading ||
+            usernameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            passwordInput.isEmpty ||
+            !hasTerms
+    }
+
+    private func submitCredentials() async {
+        guard !isLoading else { return }
+        isLoading = true
+        errorMessage = nil
+        quickLoginNotice = nil
+        biometricNotice = nil
+        defer { isLoading = false }
+
+        do {
+            if isRegisterMode {
+                _ = try await engineManager.register(
+                    username: usernameInput,
+                    displayName: displayNameInput,
+                    password: passwordInput
+                )
+            } else {
+                _ = try await engineManager.login(
+                    username: usernameInput,
+                    password: passwordInput
+                )
+            }
+            passwordInput = ""
+            HapticFeedback.success()
+        } catch {
+            HapticFeedback.error()
+            if EngineManager.isGeoTempLockedError(error) {
+                geoLockAlertMessage = "Phát hiện đăng nhập bất thường từ thiết bị lạ ở quốc gia khác. Để bảo vệ tài khoản, hệ thống tạm khóa đăng nhập trong 24 giờ."
+            } else {
+                errorMessage = EngineManager.formatCoreError(error)
+            }
+        }
+    }
+
+    private func handleQuickLogin(_ account: SavedAccountSlot) async {
+        guard !isLoading else { return }
+        if account.refreshToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            usernameInput = EngineManager.normalizeLoginUsername(account.username)
+            quickLoginNotice = "Phiên đăng nhập của @\(account.username) đã hết hạn. Vui lòng nhập lại mật khẩu."
+            HapticFeedback.error()
+            return
+        }
+
+        isLoading = true
+        errorMessage = nil
+        quickLoginNotice = nil
+        defer { isLoading = false }
+
+        do {
+            _ = try await engineManager.quickLogin(account: account)
+            HapticFeedback.success()
+        } catch {
+            HapticFeedback.error()
+            if EngineManager.isTokenExpiredOrRevokedError(error) {
+                usernameInput = EngineManager.normalizeLoginUsername(account.username)
+                engineManager.invalidateSavedQuickAccountToken(account)
+                quickLoginNotice = "Phiên đăng nhập của @\(account.username) đã hết hạn hoặc bị thu hồi. Vui lòng nhập lại mật khẩu."
+            } else {
+                errorMessage = EngineManager.formatCoreError(error)
+            }
+        }
+    }
+
+    private func handleBiometricLogin(_ account: BiometricAccountEntry) async {
+        guard !isLoading else { return }
+        isLoading = true
+        errorMessage = nil
+        biometricNotice = nil
+        defer { isLoading = false }
+
+        do {
+            _ = try await engineManager.biometricLogin(account: account)
+            HapticFeedback.success()
+        } catch KeychainStoreError.biometricCancelled {
+            // User dismissed Face ID / Touch ID sheet silently
+        } catch {
+            HapticFeedback.error()
+            if EngineManager.isGeoTempLockedError(error) {
+                geoLockAlertMessage = "Phát hiện đăng nhập bất thường từ thiết bị lạ ở quốc gia khác. Hệ thống tạm khóa đăng nhập trong 24 giờ."
+            } else {
+                biometricNotice = EngineManager.formatCoreError(error)
+            }
+        }
+    }
+}
+
+// MARK: - Forgot Password OTP & Biometric Recovery Sheet
+
+private struct ForgotPasswordSheet: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    let initialUsername: String
+
+    @State private var targetUsername: String = ""
+    @State private var newPassword: String = ""
+    @State private var confirmPassword: String = ""
+    @State private var emailInput: String = ""
+    @State private var isProcessing: Bool = false
+    @State private var feedbackMessage: String?
+    @State private var isError: Bool = false
+
+    private var hasBiometricForTarget: Bool {
+        let normalized = EngineManager.normalizeLoginUsername(targetUsername)
+        guard !normalized.isEmpty else { return false }
+        return engineManager.keychain.hasBiometricKey(for: normalized)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Tên đăng nhập (Username)")
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(AppPalette.textSecondary)
+                        TextField("Nhập username", text: $targetUsername)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .padding(12)
+                            .background(AppPalette.surfaceElevated)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .solidCard()
+
+                    if hasBiometricForTarget {
+                        let bioKind = engineManager.keychain.availableBiometricKind()
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label(
+                                "Đặt lại mật khẩu nhanh bằng \(bioKind.displayName)",
+                                systemImage: bioKind.systemImageName
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.primary)
+
+                            SecureField("Mật khẩu mới (8–128 ký tự)", text: $newPassword)
+                                .padding(12)
+                                .background(AppPalette.surfaceElevated)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                            SecureField("Nhập lại mật khẩu mới", text: $confirmPassword)
+                                .padding(12)
+                                .background(AppPalette.surfaceElevated)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                            Button {
+                                Task { await submitBiometricReset() }
+                            } label: {
+                                HStack {
+                                    if isProcessing {
+                                        ProgressView()
+                                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                    }
+                                    Text("Xác thực \(bioKind.displayName) để đặt lại")
+                                }
+                            }
+                            .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isProcessing))
+                            .disabled(isProcessing)
+                        }
+                        .solidCard()
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Nhận mã OTP khôi phục qua Email đã đăng ký")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+
+                        TextField("Email của bạn", text: $emailInput)
+                            .keyboardType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .padding(12)
+                            .background(AppPalette.surfaceElevated)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                        Button {
+                            Task { await submitForgotPasswordOtp() }
+                        } label: {
+                            HStack {
+                                if isProcessing {
+                                    ProgressView()
+                                }
+                                Text("Gửi OTP qua Email")
+                            }
+                        }
+                        .buttonStyle(SolidSecondaryButtonStyle())
+                        .disabled(isProcessing || !emailInput.contains("@"))
+                    }
+                    .solidCard()
+
+                    if let feedbackMessage, !feedbackMessage.isEmpty {
+                        Text(feedbackMessage)
+                            .font(.footnote)
+                            .foregroundColor(isError ? AppPalette.danger : AppPalette.success)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(isError ? AppPalette.dangerSoft : AppPalette.successSoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+                .padding(20)
+            }
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle("Khôi phục mật khẩu")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") {
+                        dismiss()
+                    }
+                    .disabled(isProcessing)
+                }
+            }
+            .onAppear {
+                targetUsername = initialUsername
+            }
+        }
+    }
+
+    private func submitForgotPasswordOtp() async {
+        guard !isProcessing else { return }
+        isProcessing = true
+        feedbackMessage = nil
+        defer { isProcessing = false }
+
+        do {
+            let msg = try await engineManager.requestForgotPasswordOtp(email: emailInput)
+            isError = false
+            feedbackMessage = msg
+            HapticFeedback.success()
+        } catch {
+            isError = true
+            feedbackMessage = EngineManager.formatCoreError(error)
+            HapticFeedback.error()
+        }
+    }
+
+    private func submitBiometricReset() async {
+        guard !isProcessing else { return }
+        guard newPassword.count >= 8 else {
+            isError = true
+            feedbackMessage = "Mật khẩu mới phải có ít nhất 8 ký tự."
+            HapticFeedback.error()
+            return
+        }
+        guard newPassword == confirmPassword else {
+            isError = true
+            feedbackMessage = "Mật khẩu xác nhận không khớp."
+            HapticFeedback.error()
+            return
+        }
+
+        isProcessing = true
+        feedbackMessage = nil
+        defer { isProcessing = false }
+
+        do {
+            let msg = try await engineManager.biometricResetPassword(
+                username: targetUsername,
+                newPassword: newPassword
+            )
+            isError = false
+            feedbackMessage = msg
+            newPassword = ""
+            confirmPassword = ""
+            HapticFeedback.success()
+        } catch KeychainStoreError.biometricCancelled {
+            // Cancelled
+        } catch {
+            isError = true
+            feedbackMessage = EngineManager.formatCoreError(error)
+            HapticFeedback.error()
+        }
+    }
+}
+
+// MARK: - Server URL Config Sheet
+
+private struct ServerUrlConfigSheet: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var urlInput: String = ""
+    @State private var isTesting: Bool = false
+    @State private var statusText: String?
+    @State private var isError: Bool = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("API Base URL")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(AppPalette.textSecondary)
+                    TextField("https://api.duanlqd.tech", text: $urlInput)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .padding(12)
+                        .background(AppPalette.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .solidCard()
+
+                Button {
+                    Task { await saveAndSync() }
+                } label: {
+                    HStack {
+                        if isTesting {
+                            ProgressView()
+                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                        }
+                        Text("Lưu & Kiểm tra kết nối")
+                    }
+                }
+                .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isTesting))
+                .disabled(isTesting)
+
+                if let statusText {
+                    Text(statusText)
+                        .font(.footnote)
+                        .foregroundColor(isError ? AppPalette.danger : AppPalette.success)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Spacer()
+            }
+            .padding(20)
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle("Cấu hình Server")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+            .onAppear {
+                urlInput = engineManager.apiBaseUrl
+            }
+        }
+    }
+
+    private func saveAndSync() async {
+        guard !isTesting else { return }
+        isTesting = true
+        statusText = nil
+        defer { isTesting = false }
+
+        do {
+            try engineManager.updateApiBaseUrl(urlInput)
+            let offset = try await engineManager.syncServerClock()
+            isError = false
+            statusText = "Đã lưu URL mới · Clock offset: \(offset)s"
+            HapticFeedback.success()
+        } catch {
+            isError = true
+            statusText = EngineManager.formatCoreError(error)
+            HapticFeedback.error()
+        }
+    }
+}
+
+// MARK: - Terms Summary Sheet
+
+private struct TermsSummarySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let onAccept: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Điều khoản sử dụng & Chính sách bảo mật DoffZuck")
+                        .font(.headline)
+                        .foregroundColor(AppPalette.textPrimary)
+                    Text("1. Tin nhắn cá nhân được mã hóa đầu cuối (E2EE X25519 + AES-GCM) trực tiếp trên thiết bị của bạn.")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.textSecondary)
+                    Text("2. Khóa riêng tư và mã PIN bảo vệ phiên được lưu cục bộ trong iOS Keychain (ThisDeviceOnly) và không đồng bộ lên máy chủ.")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.textSecondary)
+                    Text("3. Người dùng chịu trách nhiệm tuân thủ tiêu chuẩn cộng đồng và bảo mật tài khoản cá nhân.")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                .solidCard()
+                .padding(20)
+            }
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle("Điều khoản sử dụng")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Đồng ý") {
+                        onAccept()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+    }
+}
