@@ -104,6 +104,11 @@ impl RealtimeCoordinator {
             http_ctx_invalidate.clear_auth_tokens_and_emit_session_expired(reason);
         });
 
+        let http_ctx_kicked = Arc::clone(&self.pipeline_deps.http_ctx);
+        let invalidate_kicked_session: InvalidateSessionFn = Arc::new(move |reason| {
+            http_ctx_kicked.handle_session_kicked_new_device(reason, None, None);
+        });
+
         let deps = Arc::clone(&self.pipeline_deps);
         let on_event: EventDispatchFn = Arc::new(move |ev| {
             let task_deps = Arc::clone(&deps);
@@ -122,6 +127,7 @@ impl RealtimeCoordinator {
                 refresh_gate: Some(refresh_gate),
                 sync_clock: Some(sync_clock),
                 invalidate_session: Some(invalidate_session),
+                invalidate_kicked_session: Some(invalidate_kicked_session),
                 app_version_code: Some(Arc::clone(&self.pipeline_deps.http_ctx.app_version_code)),
             },
             on_event,

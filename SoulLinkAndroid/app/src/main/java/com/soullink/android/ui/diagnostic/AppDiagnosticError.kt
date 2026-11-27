@@ -212,6 +212,7 @@ fun AppDiagnosticError.isNetworkOrGatewayError(): Boolean {
 private fun isSessionExpiredMessage(text: String): Boolean {
     if (text.isBlank()) return false
     return text.contains("ERR_SESSION_EXPIRED", ignoreCase = true) ||
+        text.contains("ERR_SESSION_KICKED_NEW_DEVICE", ignoreCase = true) ||
         text.contains("Refresh token has been revoked or expired", ignoreCase = true) ||
         text.contains("Invalid refresh token signature", ignoreCase = true) ||
         text.contains("Phiên đăng nhập đã hết hạn", ignoreCase = true) ||

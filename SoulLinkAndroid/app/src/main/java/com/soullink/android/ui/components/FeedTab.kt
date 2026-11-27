@@ -56,6 +56,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -152,6 +153,8 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -1504,11 +1507,19 @@ fun FeedTabContent(
                 }
             }
         } else {
-            items(
+            itemsIndexed(
                 items = displayedPosts,
-                key = { it.id },
-                contentType = { feedPostContentType(it) },
-            ) { post ->
+                key = { _, post -> post.id },
+                contentType = { _, post -> feedPostContentType(post) },
+            ) { index, post ->
+                val isFirstPost = index == 0
+                val isLastPost = index == displayedPosts.lastIndex
+                val feedBlockShape: Shape = when {
+                    isFirstPost && isLastPost -> RoundedCornerShape(16.dp)
+                    isFirstPost -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+                    isLastPost -> RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
+                    else -> RectangleShape
+                }
                 val isActiveVideo = post.id == activeVideoPostId
                 val isOwnPost = remember(
                     post.id,
@@ -1602,6 +1613,8 @@ fun FeedTabContent(
                         stateViewModel.feedDiagnosticError = err
                     },
                     onAuthorClick = onOpenUserProfile,
+                    containerShape = feedBlockShape,
+                    showBottomDivider = !isLastPost,
                 )
             }
         }
@@ -2423,6 +2436,8 @@ internal fun FeedPostCard(
     onRequestDeletePost: () -> Unit,
     onReportDiagnosticError: (AppDiagnosticError) -> Unit = {},
     onAuthorClick: (String) -> Unit = {},
+    containerShape: Shape = RectangleShape,
+    showBottomDivider: Boolean = true,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var showLocalShareSheet by remember { mutableStateOf(false) }
@@ -2443,7 +2458,10 @@ internal fun FeedPostCard(
     val shouldRenderVideo = !resolvedVideoPath.isNullOrBlank()
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(containerShape),
+        shape = containerShape,
         color = MaterialTheme.colorScheme.surface,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -2517,8 +2535,12 @@ internal fun FeedPostCard(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
                     ) {
-                        if (shouldRenderVideo && !resolvedVideoPath.isNullOrBlank()) {
-                            val downloadEligibility = MediaDownloadManager.evaluatePostVideoDownload(post)
+                        val downloadEligibility = MediaDownloadManager.evaluatePostVideoDownload(post)
+                        if (
+                            shouldRenderVideo &&
+                            !resolvedVideoPath.isNullOrBlank() &&
+                            downloadEligibility != VideoDownloadEligibility.BLOCKED_SYSTEM_MUSIC
+                        ) {
                             val isDownloadAllowed = downloadEligibility == VideoDownloadEligibility.ALLOWED
                             DropdownMenuItem(
                                 text = {
@@ -2586,6 +2608,7 @@ internal fun FeedPostCard(
                                                         context = cardContext,
                                                         engine = engine,
                                                         rawVideoPath = resolvedVideoPath,
+                                                        post = post,
                                                         onProgress = { videoDownloadProgress = it },
                                                     )
                                                 }
@@ -2875,10 +2898,12 @@ internal fun FeedPostCard(
                 }
             }
             }
-            HorizontalDivider(
-                thickness = 0.75.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-            )
+            if (showBottomDivider) {
+                HorizontalDivider(
+                    thickness = 0.75.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                )
+            }
         }
     }
 

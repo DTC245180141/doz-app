@@ -120,6 +120,11 @@ pub enum CoreEvent {
     SessionExpired {
         reason: String,
     },
+    SessionKickedNewDevice {
+        reason: String,
+        new_device_model: Option<String>,
+        kicked_at: Option<String>,
+    },
     GateRequired {
         reason: String,
     },

@@ -59,6 +59,7 @@ pub struct WsRecoveryHooks {
     pub refresh_gate: Option<RefreshGateFn>,
     pub sync_clock: Option<SyncClockFn>,
     pub invalidate_session: Option<InvalidateSessionFn>,
+    pub invalidate_kicked_session: Option<InvalidateSessionFn>,
     pub app_version_code: Option<Arc<std::sync::atomic::AtomicI32>>,
 }
 
@@ -71,6 +72,7 @@ pub struct WsConnectFailure {
     pub is_timestamp_expired: bool,
     pub is_gate_expired: bool,
     pub is_device_banned: bool,
+    pub is_session_kicked: bool,
     pub is_unrecoverable_forbidden: bool,
     pub is_auth_rejection: bool,
 }
@@ -139,15 +141,16 @@ pub fn inspect_ws_connect_error(err: &WsError, endpoint: &str) -> WsConnectFailu
         let is_timestamp_expired = error_code.eq_ignore_ascii_case("ERR_TIMESTAMP_EXPIRED")
             || lower.contains("request expired")
             || lower.contains("x-timestamp");
-        let is_gate_expired = error_code.eq_ignore_ascii_case("ERR_GATE_EXPIRED")
-            || lower.contains("gate token");
+        let is_gate_expired =
+            error_code.eq_ignore_ascii_case("ERR_GATE_EXPIRED") || lower.contains("gate token");
         let is_device_banned = status == 403
             && (error_code.eq_ignore_ascii_case("DEVICE_BANNED")
                 || body_summary.contains("DEVICE_BANNED"));
-        let is_unrecoverable_forbidden =
-            status == 403 && !is_timestamp_expired && !is_gate_expired;
+        let is_session_kicked = error_code.eq_ignore_ascii_case("ERR_SESSION_KICKED_NEW_DEVICE")
+            || body_summary.contains("ERR_SESSION_KICKED_NEW_DEVICE");
+        let is_unrecoverable_forbidden = status == 403 && !is_timestamp_expired && !is_gate_expired;
         let is_auth_rejection =
-            status == 401 && !is_timestamp_expired && !is_gate_expired;
+            status == 401 && !is_timestamp_expired && !is_gate_expired && !is_session_kicked;
 
         return WsConnectFailure {
             http_status: Some(status),
@@ -157,6 +160,7 @@ pub fn inspect_ws_connect_error(err: &WsError, endpoint: &str) -> WsConnectFailu
             is_timestamp_expired,
             is_gate_expired,
             is_device_banned,
+            is_session_kicked,
             is_unrecoverable_forbidden,
             is_auth_rejection,
         };
@@ -190,6 +194,7 @@ pub fn inspect_ws_connect_error(err: &WsError, endpoint: &str) -> WsConnectFailu
         is_timestamp_expired: false,
         is_gate_expired: false,
         is_device_banned: false,
+        is_session_kicked: false,
         is_unrecoverable_forbidden: false,
         is_auth_rejection: false,
     }
@@ -618,6 +623,31 @@ impl WsClient {
                             return;
                         }
 
+                        if failure.is_session_kicked {
+                            tracing::warn!(
+                                "WebSocket bị từ chối do tài khoản đăng nhập trên thiết bị khác ({}); ngắt kết nối ngay",
+                                failure.raw_detail
+                            );
+                            if let Some(ref kicked_fn) = hooks.invalidate_kicked_session {
+                                kicked_fn(&failure.raw_detail);
+                            } else if let Some(ref invalidate_fn) = invalidate_session {
+                                invalidate_fn(&failure.raw_detail);
+                            }
+                            Self::transition_state(
+                                &connected_flag,
+                                &connected_watch_tx,
+                                &state_ref,
+                                &last_diag_ref,
+                                &event_bus,
+                                WsConnectionState::Disconnected {
+                                    endpoint: endpoint_guess,
+                                    reason: failure.raw_detail,
+                                },
+                                None,
+                            );
+                            return;
+                        }
+
                         if failure.http_status == Some(403)
                             && (failure.is_unrecoverable_forbidden
                                 || (failure.is_gate_expired && retried_gate_refresh)
@@ -1002,11 +1032,7 @@ impl WsClient {
 
     fn build_not_connected_error(&self, raise_ws_diagnostic: bool) -> AppError {
         let endpoint = self.current_endpoint_or_default();
-        let existing_diag = self
-            .last_diagnostic
-            .lock()
-            .ok()
-            .and_then(|g| g.clone());
+        let existing_diag = self.last_diagnostic.lock().ok().and_then(|g| g.clone());
         let reason = match existing_diag.as_ref() {
             Some(diag) => format!(
                 "WebSocket chưa kết nối tại {endpoint}: {} (đang thử kết nối lại)",
@@ -1125,6 +1151,7 @@ impl WsClient {
                     || lower.contains("device_banned")
                     || lower.contains("err_forbidden")
                     || lower.contains("err_device_mismatch")
+                    || lower.contains("err_session_kicked_new_device")
                     || lower.contains("app_version_outdated")
                 {
                     return Err(self.build_not_connected_error(true));
@@ -1522,8 +1549,14 @@ mod tests {
         let bus = Arc::new(CoreEventBus::new());
         let client = Arc::new(WsClient::new(bus));
         let base_url = format!("http://{addr}");
-        let snapshot_auth: SnapshotAuthFn =
-            Arc::new(move || (base_url.clone(), Some("jwt-concurrent".to_string()), None, None));
+        let snapshot_auth: SnapshotAuthFn = Arc::new(move || {
+            (
+                base_url.clone(),
+                Some("jwt-concurrent".to_string()),
+                None,
+                None,
+            )
+        });
         let sign_fn: SignHeadersFn = Arc::new(|_m, _p, _b| {
             Ok(SignedHeadersDto {
                 device_id: "dev-c".to_string(),
@@ -1599,10 +1632,7 @@ mod tests {
         use std::sync::atomic::AtomicUsize;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        async fn run_403_case(
-            body_json: &'static str,
-            expect_device_banned_event: bool,
-        ) {
+        async fn run_403_case(body_json: &'static str, expect_device_banned_event: bool) {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("bind 403 listener");
@@ -1686,7 +1716,10 @@ mod tests {
                 WsConnectionState::Disconnected { .. }
             ));
             bus.flush();
-            assert_eq!(banned_flag.load(Ordering::SeqCst), expect_device_banned_event);
+            assert_eq!(
+                banned_flag.load(Ordering::SeqCst),
+                expect_device_banned_event
+            );
 
             bus.unregister_listener(lid);
             client.stop();

@@ -28,6 +28,9 @@ pub enum AppError {
     #[error("token expired: {0}")]
     TokenExpired(String),
 
+    #[error("session kicked by new device: {0}")]
+    SessionKickedNewDevice(String),
+
     #[error("gate token expired: {0}")]
     GateExpired(String),
 
@@ -94,6 +97,11 @@ impl AppError {
             Self::TokenExpired(msg) => (
                 StatusCode::UNAUTHORIZED,
                 "ERR_TOKEN_EXPIRED",
+                msg.clone(),
+            ),
+            Self::SessionKickedNewDevice(msg) => (
+                StatusCode::UNAUTHORIZED,
+                "ERR_SESSION_KICKED_NEW_DEVICE",
                 msg.clone(),
             ),
             Self::GateExpired(msg) => (StatusCode::UNAUTHORIZED, "ERR_GATE_EXPIRED", msg.clone()),

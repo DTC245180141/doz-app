@@ -649,6 +649,24 @@ impl CoreHttpContext {
                     });
                 }
             }
+            if (status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN)
+                && (parsed.error_code.as_deref() == Some("ERR_SESSION_KICKED_NEW_DEVICE")
+                    || raw_body.contains("\"ERR_SESSION_KICKED_NEW_DEVICE\""))
+            {
+                let detail_msg = parsed
+                    .message
+                    .clone()
+                    .filter(|m| !m.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác. Phiên trên thiết bị này đã bị đăng xuất."
+                            .to_string()
+                    });
+                self.handle_session_kicked_new_device(&detail_msg, None, None);
+                return Err(SoulLinkError::Api {
+                    code: "ERR_SESSION_KICKED_NEW_DEVICE".to_string(),
+                    detail: detail_msg,
+                });
+            }
             if !did_resync_clock
                 && status == reqwest::StatusCode::UNAUTHORIZED
                 && parsed.error_code.as_deref() == Some("ERR_TIMESTAMP_EXPIRED")
@@ -791,6 +809,48 @@ impl CoreHttpContext {
         }
     }
 
+    /// Xử lý ngay lập tức khi tài khoản bị đăng xuất do thiết bị mới đăng nhập (`ERR_SESSION_KICKED_NEW_DEVICE`):
+    /// không kiểm tra grace window, không gọi refresh token, xóa sạch session hiện tại và phát sự kiện riêng.
+    pub fn handle_session_kicked_new_device(
+        &self,
+        reason: &str,
+        new_device_model: Option<String>,
+        kicked_at: Option<String>,
+    ) {
+        let _ = self.update_session(|s| {
+            s.access_token = None;
+            s.refresh_token = None;
+            s.user_id = None;
+            s.username = None;
+            s.display_name = None;
+            s.sensitive_change_locked_until = None;
+        });
+        let _ = self.local_cache.clear_user_cache_on_logout();
+
+        let hook = self
+            .session_cleanup_hook
+            .read()
+            .ok()
+            .and_then(|g| g.clone());
+        if let Some(cleanup) = hook {
+            cleanup();
+        }
+
+        self.event_bus.clear_all_diagnostics();
+
+        let clean_reason = reason.trim();
+        let final_reason = if clean_reason.is_empty() {
+            "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác. Phiên trên thiết bị này đã bị đăng xuất."
+        } else {
+            clean_reason
+        };
+        self.event_bus.emit(CoreEvent::SessionKickedNewDevice {
+            reason: final_reason.to_string(),
+            new_device_model,
+            kicked_at,
+        });
+    }
+
     /// Refresh JWT theo cơ chế single-flight (chỉ gọi `/api/v1/auth/refresh` 1 lần dù nhiều API cùng gặp 401).
     pub async fn try_refresh_access_token(&self, stale_token: Option<&str>) -> Result<String, SoulLinkError> {
         let _guard = self.refresh_lock.lock().await;
@@ -840,6 +900,12 @@ impl CoreHttpContext {
             .await
         {
             Ok(ok) => ok,
+            Err(SoulLinkError::Api { code, detail })
+                if code == "ERR_SESSION_KICKED_NEW_DEVICE" =>
+            {
+                self.handle_session_kicked_new_device(&detail, None, None);
+                return Err(SoulLinkError::Api { code, detail });
+            }
             Err(SoulLinkError::Api { code, detail })
                 if matches!(
                     code.as_str(),
@@ -1147,6 +1213,21 @@ impl CoreHttpContext {
             })?;
 
             if status == reqwest::StatusCode::UNAUTHORIZED {
+                if raw_body.contains("\"ERR_SESSION_KICKED_NEW_DEVICE\"") {
+                    let detail = serde_json::from_str::<crate::ApiResponse<serde_json::Value>>(&raw_body)
+                        .ok()
+                        .and_then(|r| r.message)
+                        .filter(|m| !m.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác. Phiên trên thiết bị này đã bị đăng xuất."
+                                .to_string()
+                        });
+                    self.handle_session_kicked_new_device(&detail, None, None);
+                    return Err(SoulLinkError::Api {
+                        code: "ERR_SESSION_KICKED_NEW_DEVICE".to_string(),
+                        detail,
+                    });
+                }
                 if let Ok(parsed_err) =
                     serde_json::from_str::<crate::ApiResponse<serde_json::Value>>(&raw_body)
                     && parsed_err.error_code.as_deref() == Some("ERR_TIMESTAMP_EXPIRED")
@@ -1333,6 +1414,21 @@ impl CoreHttpContext {
             self.update_clock_offset_from_headers(resp.headers());
             if status == reqwest::StatusCode::UNAUTHORIZED {
                 let err_body = resp.text().await.unwrap_or_default();
+                if err_body.contains("ERR_SESSION_KICKED_NEW_DEVICE") {
+                    let detail = serde_json::from_str::<crate::ApiResponse<serde_json::Value>>(&err_body)
+                        .ok()
+                        .and_then(|r| r.message)
+                        .filter(|m| !m.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác. Phiên trên thiết bị này đã bị đăng xuất."
+                                .to_string()
+                        });
+                    self.handle_session_kicked_new_device(&detail, None, None);
+                    return Err(SoulLinkError::Api {
+                        code: "ERR_SESSION_KICKED_NEW_DEVICE".to_string(),
+                        detail,
+                    });
+                }
                 let is_clock_error = err_body.contains("ERR_TIMESTAMP_EXPIRED")
                     || err_body.contains("ERR_REQUEST_EXPIRED")
                     || err_body.contains("Request Expired");

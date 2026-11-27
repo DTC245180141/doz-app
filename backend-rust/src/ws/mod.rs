@@ -545,6 +545,24 @@ async fn handle_socket(
                                     let Ok(payload) = msg.get_payload::<String>() else {
                                         continue;
                                     };
+                                    if let Ok(shared_types::WsEvent::SessionKickedNewDevice {
+                                        new_device_id,
+                                        ..
+                                    }) = serde_json::from_str::<shared_types::WsEvent>(&payload)
+                                    {
+                                        if new_device_id == writer_device_id {
+                                            continue;
+                                        }
+                                        tracing::warn!(
+                                            %user_id,
+                                            old_device_id = %writer_device_id,
+                                            new_device_id = %new_device_id,
+                                            "Closing WebSocket immediately: account logged in on new device"
+                                        );
+                                        let _ = ws_sender.send(Message::Text(payload.into())).await;
+                                        let _ = ws_sender.send(Message::Close(None)).await;
+                                        return;
+                                    }
                                     let now = Instant::now();
                                     while let Some((ts, _)) = recent_payloads.front() {
                                         if now.duration_since(*ts) >= Duration::from_millis(500) {

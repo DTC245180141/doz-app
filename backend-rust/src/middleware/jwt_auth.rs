@@ -146,6 +146,21 @@ pub async fn require_jwt_auth(
         }
     }
 
+    if let Err(err) =
+        crate::handlers::auth::check_active_device_or_kicked(&state, claims.sub, &device_id).await
+    {
+        if is_ws {
+            tracing::warn!(
+                path = %req_path,
+                user_id = %claims.sub,
+                device_id = %device_id,
+                reason = %err,
+                "WebSocket handshake rejected: session kicked by new device"
+            );
+        }
+        return Err(err);
+    }
+
     request.extensions_mut().insert(AuthenticatedUser {
         user_id: claims.sub,
         access_key_id: claims.access_key_id,

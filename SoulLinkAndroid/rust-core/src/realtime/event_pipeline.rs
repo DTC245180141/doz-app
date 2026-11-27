@@ -350,6 +350,22 @@ pub async fn process_ws_event(deps: Arc<EventPipelineDeps>, event: WsEvent) {
                 auto_busy_sent: false,
             });
         }
+        WsEvent::SessionKickedNewDevice {
+            new_device_id,
+            new_device_model,
+            kicked_at,
+            reason,
+            ..
+        } => {
+            if new_device_id != deps.http_ctx.effective_device_id() {
+                deps.ws_client.stop();
+                deps.http_ctx.handle_session_kicked_new_device(
+                    &reason,
+                    new_device_model,
+                    Some(kicked_at.to_rfc3339()),
+                );
+            }
+        }
         WsEvent::MessageDelivered {
             message_id,
             sender_id,

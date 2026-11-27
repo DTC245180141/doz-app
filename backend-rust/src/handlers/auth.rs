@@ -386,6 +386,211 @@ pub(crate) async fn revoke_all_user_sessions_and_tokens(state: &AppState, user_i
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ActiveDeviceCache {
+    pub device_id: String,
+    pub device_model: String,
+    pub login_at: String,
+}
+
+fn format_kicked_reason(device_model: Option<&str>, login_at_iso: Option<&str>) -> String {
+    let model = device_model
+        .map(str::trim)
+        .filter(|m| !m.is_empty());
+    let time_hint = login_at_iso
+        .and_then(|iso| chrono::DateTime::parse_from_rfc3339(iso).ok())
+        .map(|dt| {
+            let vn = dt.with_timezone(&chrono::FixedOffset::east_opt(7 * 3600).unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap()));
+            vn.format("%H:%M %d/%m/%Y").to_string()
+        });
+    match (model, time_hint) {
+        (Some(m), Some(t)) => format!(
+            "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác ({m}) lúc {t}. Phiên trên thiết bị này đã bị đăng xuất."
+        ),
+        (Some(m), None) => format!(
+            "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác ({m}). Phiên trên thiết bị này đã bị đăng xuất."
+        ),
+        (None, Some(t)) => format!(
+            "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác lúc {t}. Phiên trên thiết bị này đã bị đăng xuất."
+        ),
+        (None, None) => {
+            "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác. Phiên trên thiết bị này đã bị đăng xuất."
+                .to_string()
+        }
+    }
+}
+
+pub(crate) async fn activate_single_device_session(
+    state: &AppState,
+    user_id: Uuid,
+    new_device_id: &str,
+    new_device_model: &str,
+) {
+    let prev_active: Option<String> = sqlx::query_scalar(
+        "SELECT active_device_id FROM users WHERE id = $1 LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.db.pg_pool)
+    .await
+    .ok()
+    .flatten();
+
+    let _ = sqlx::query("UPDATE users SET active_device_id = $2 WHERE id = $1")
+        .bind(user_id)
+        .bind(new_device_id)
+        .execute(&state.db.pg_pool)
+        .await;
+
+    let _ = sqlx::query("DELETE FROM user_sessions WHERE user_id = $1 AND device_id <> $2")
+        .bind(user_id)
+        .bind(new_device_id)
+        .execute(&state.db.pg_pool)
+        .await;
+
+    let now = Utc::now();
+    let now_iso = now.to_rfc3339();
+    let active_cache = ActiveDeviceCache {
+        device_id: new_device_id.to_string(),
+        device_model: new_device_model.to_string(),
+        login_at: now_iso.clone(),
+    };
+
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    {
+        if let Ok(json_str) = serde_json::to_string(&active_cache) {
+            let active_key = format!("active_device:{user_id}");
+            let _: Result<String, _> = redis::cmd("SET")
+                .arg(&active_key)
+                .arg(&json_str)
+                .arg("EX")
+                .arg(REFRESH_TOKEN_TTL_SECS)
+                .query_async(&mut conn)
+                .await;
+        }
+
+        let is_different_device = prev_active
+            .as_deref()
+            .is_some_and(|prev| !prev.trim().is_empty() && prev.trim() != new_device_id);
+
+        if is_different_device {
+            if let Some(prev_dev) = prev_active.as_deref() {
+                let device_revoked_key = format!("revoked_device_after:{user_id}:{prev_dev}");
+                let _: Result<String, _> = redis::cmd("SET")
+                    .arg(&device_revoked_key)
+                    .arg(now.timestamp())
+                    .arg("EX")
+                    .arg(REFRESH_TOKEN_TTL_SECS)
+                    .query_async(&mut conn)
+                    .await;
+            }
+
+            let pattern = format!("refresh:{user_id}:*");
+            let mut cursor: u64 = 0;
+            let mut keys_to_delete: Vec<String> = Vec::new();
+            loop {
+                let Ok((next_cursor, batch)) = redis::cmd("SCAN")
+                    .arg(cursor)
+                    .arg("MATCH")
+                    .arg(&pattern)
+                    .arg("COUNT")
+                    .arg(200)
+                    .query_async::<(u64, Vec<String>)>(&mut conn)
+                    .await
+                else {
+                    break;
+                };
+                keys_to_delete.extend(batch);
+                cursor = next_cursor;
+                if cursor == 0 {
+                    break;
+                }
+            }
+            if !keys_to_delete.is_empty() {
+                let _: Result<i64, _> = redis::cmd("DEL")
+                    .arg(&keys_to_delete)
+                    .query_async(&mut conn)
+                    .await;
+            }
+
+            let reason = format_kicked_reason(Some(new_device_model), Some(&now_iso));
+            let ws_event = shared_types::WsEvent::SessionKickedNewDevice {
+                target_device_id: prev_active,
+                new_device_id: new_device_id.to_string(),
+                new_device_model: Some(new_device_model.to_string()),
+                kicked_at: now,
+                reason,
+            };
+            if let Ok(payload) = serde_json::to_string(&ws_event) {
+                let channel = format!("user:{user_id}");
+                let _: Result<i64, _> = redis::cmd("PUBLISH")
+                    .arg(&channel)
+                    .arg(&payload)
+                    .query_async(&mut conn)
+                    .await;
+            }
+        }
+    }
+}
+
+pub(crate) async fn check_active_device_or_kicked(
+    state: &AppState,
+    user_id: Uuid,
+    device_id: &str,
+) -> AppResult<()> {
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    {
+        let active_key = format!("active_device:{user_id}");
+        if let Ok(Some(raw)) = redis::cmd("GET")
+            .arg(&active_key)
+            .query_async::<Option<String>>(&mut conn)
+            .await
+            && let Ok(cached) = serde_json::from_str::<ActiveDeviceCache>(&raw)
+        {
+            if cached.device_id != device_id {
+                return Err(AppError::SessionKickedNewDevice(format_kicked_reason(
+                    Some(&cached.device_model),
+                    Some(&cached.login_at),
+                )));
+            }
+            return Ok(());
+        }
+    }
+
+    let db_active: Option<String> = sqlx::query_scalar(
+        "SELECT active_device_id FROM users WHERE id = $1 LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.db.pg_pool)
+    .await
+    .ok()
+    .flatten();
+
+    if let Some(active_dev) = db_active.filter(|s| !s.trim().is_empty())
+        && active_dev != device_id
+    {
+        return Err(AppError::SessionKickedNewDevice(format_kicked_reason(
+            None, None,
+        )));
+    }
+
+    Ok(())
+}
+            .arg(Utc::now().timestamp())
+            .arg("EX")
+            .arg(REFRESH_TOKEN_TTL_SECS)
+            .query_async(&mut conn)
+            .await;
+    }
+}
+
 pub(crate) fn check_temp_lock_response(
     temp_locked_until: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
@@ -553,10 +758,6 @@ pub async fn register(
         &verified_device.device_id,
     )?;
 
-    store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
-
-    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
-    let platform = detect_client_platform(&headers).as_str();
     let device_model = resolve_device_model(
         &state.db.pg_pool,
         &verified_device.device_id,
@@ -565,6 +766,9 @@ pub async fn register(
         platform,
     )
     .await;
+
+    activate_single_device_session(&state, user.id, &verified_device.device_id, &device_model).await;
+    store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
 
     upsert_device_activity(
         &state.db.pg_pool,
@@ -852,9 +1056,6 @@ pub async fn login(
         &verified_device.device_id,
     )?;
 
-    store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
-
-    // Record device & session metadata
     let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
     let platform = detect_client_platform(&headers).as_str();
     let device_model = resolve_device_model(
@@ -865,6 +1066,9 @@ pub async fn login(
         platform,
     )
     .await;
+
+    activate_single_device_session(&state, user.id, &verified_device.device_id, &device_model).await;
+    store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
 
     upsert_device_activity(
         &state.db.pg_pool,
@@ -963,6 +1167,8 @@ pub async fn refresh(
         ));
     }
 
+    check_active_device_or_kicked(&state, claims.sub, &verified_device.device_id).await?;
+
     let provided_hash = hex::encode(Sha256::digest(raw_refresh.as_bytes()));
     let redis_key = format!("refresh:{}:{}", claims.sub, claims.jti);
     let mut conn = state
@@ -1045,10 +1251,6 @@ pub async fn refresh(
         &verified_device.device_id,
     )?;
 
-    store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
-
-    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
-    let platform = detect_client_platform(&headers).as_str();
     let device_model = resolve_device_model(
         &state.db.pg_pool,
         &verified_device.device_id,
@@ -1057,6 +1259,9 @@ pub async fn refresh(
         platform,
     )
     .await;
+
+    activate_single_device_session(&state, user.id, &verified_device.device_id, &device_model).await;
+    store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
 
     upsert_device_activity(
         &state.db.pg_pool,

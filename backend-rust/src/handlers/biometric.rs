@@ -24,9 +24,9 @@ use crate::{
     error::{AppError, AppResult},
     handlers::{
         auth::{
-            check_temp_lock_response, hash_password_argon2id,
-            revoke_all_user_sessions_and_tokens, row_to_user_profile, store_refresh_token_hash,
-            validate_password, validate_public_key_x25519, verify_gate_for_device,
+            check_temp_lock_response, hash_password_argon2id, revoke_all_user_sessions_and_tokens,
+            row_to_user_profile, store_refresh_token_hash, validate_password,
+            validate_public_key_x25519, verify_gate_for_device,
         },
         telemetry::{
             extract_client_ip, record_audit_log, resolve_device_model, upsert_device_activity,
@@ -35,7 +35,8 @@ use crate::{
     },
     jwt::issue_auth_tokens,
     middleware::{
-        app_version::detect_client_platform, jwt_auth::AuthenticatedUser, zero_trust::VerifiedDevice,
+        app_version::detect_client_platform, jwt_auth::AuthenticatedUser,
+        zero_trust::VerifiedDevice,
     },
     state::AppState,
 };
@@ -66,9 +67,7 @@ fn verify_p256_signature(
 
     verifying_key
         .verify(&challenge_bytes, &signature)
-        .map_err(|_| {
-            AppError::Unauthorized("Xác thực chữ ký sinh trắc học thất bại.".to_string())
-        })
+        .map_err(|_| AppError::Unauthorized("Xác thực chữ ký sinh trắc học thất bại.".to_string()))
 }
 
 async fn consume_auth_challenge(state: &AppState, challenge_id: Uuid) -> AppResult<String> {
@@ -112,9 +111,7 @@ pub async fn register_biometric_key(
 
     let device_name: String = payload.device_name.trim().chars().take(100).collect();
     if device_name.is_empty() {
-        return Err(AppError::BadRequest(
-            "device_name is required".to_string(),
-        ));
+        return Err(AppError::BadRequest("device_name is required".to_string()));
     }
 
     let spki_b64 = payload.public_key_spki.trim();
@@ -155,13 +152,11 @@ pub async fn delete_biometric_key(
         return Err(AppError::BadRequest("device_id is required".to_string()));
     }
 
-    let res = sqlx::query(
-        "DELETE FROM user_biometric_keys WHERE user_id = $1 AND device_id = $2",
-    )
-    .bind(auth.user_id)
-    .bind(&clean_device_id)
-    .execute(&state.db.pg_pool)
-    .await?;
+    let res = sqlx::query("DELETE FROM user_biometric_keys WHERE user_id = $1 AND device_id = $2")
+        .bind(auth.user_id)
+        .bind(&clean_device_id)
+        .execute(&state.db.pg_pool)
+        .await?;
 
     Ok((
         StatusCode::OK,
@@ -367,8 +362,6 @@ pub async fn biometric_login(
         &verified_device.device_id,
     )?;
 
-    store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
-
     let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
     let platform = detect_client_platform(&headers).as_str();
     let device_model = resolve_device_model(
@@ -379,6 +372,15 @@ pub async fn biometric_login(
         platform,
     )
     .await;
+
+    crate::handlers::auth::activate_single_device_session(
+        &state,
+        user.id,
+        &verified_device.device_id,
+        &device_model,
+    )
+    .await;
+    store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
 
     upsert_device_activity(
         &state.db.pg_pool,
@@ -434,7 +436,10 @@ pub async fn biometric_reset_password(
     State(state): State<AppState>,
     Extension(verified_device): Extension<VerifiedDevice>,
     Json(payload): Json<BiometricResetPasswordRequest>,
-) -> AppResult<(StatusCode, Json<ApiResponse<BiometricResetPasswordResponse>>)> {
+) -> AppResult<(
+    StatusCode,
+    Json<ApiResponse<BiometricResetPasswordResponse>>,
+)> {
     let username = payload.username.trim();
     let device_id = payload.device_id.trim();
     if username.is_empty() || device_id.is_empty() {

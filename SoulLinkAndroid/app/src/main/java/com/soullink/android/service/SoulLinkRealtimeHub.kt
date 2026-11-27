@@ -71,6 +71,19 @@ object SoulLinkRealtimeHub {
     private val _deviceBannedReason = MutableStateFlow<String?>(null)
     val deviceBannedReason: StateFlow<String?> = _deviceBannedReason.asStateFlow()
 
+    data class SessionKickedNotice(
+        val reason: String,
+        val newDeviceModel: String? = null,
+        val kickedAtIso: String? = null,
+    )
+
+    private val _sessionKickedNotice = MutableStateFlow<SessionKickedNotice?>(null)
+    val sessionKickedNotice: StateFlow<SessionKickedNotice?> = _sessionKickedNotice.asStateFlow()
+
+    fun clearSessionKickedNotice() {
+        _sessionKickedNotice.value = null
+    }
+
     private val processObserverRegistered = AtomicBoolean(false)
     private val isProcessStarted = AtomicBoolean(false)
     private val listenerRegistered = AtomicBoolean(false)
@@ -187,6 +200,14 @@ object SoulLinkRealtimeHub {
                                 }
                                 is CoreEvent.SessionExpired -> {
                                     notifySessionExpired(appContext, event.reason)
+                                }
+                                is CoreEvent.SessionKickedNewDevice -> {
+                                    notifySessionKickedNewDevice(
+                                        context = appContext,
+                                        reason = event.reason,
+                                        newDeviceModel = event.newDeviceModel,
+                                        kickedAtIso = event.kickedAt,
+                                    )
                                 }
                                 is CoreEvent.GateRequired -> {
                                     notifyGateRequired(appContext, event.reason)
@@ -345,6 +366,46 @@ object SoulLinkRealtimeHub {
             if (isActive) {
                 _authStateEvents.resetReplayCache()
                 _authStateEvents.tryEmit(AuthState.Unauthenticated(reason = reason))
+            }
+        }
+    }
+
+    /**
+     * Bị đăng xuất ngay lập tức do tài khoản vừa được đăng nhập trên thiết bị khác.
+     * Tách biệt hoàn toàn với `notifySessionExpired`: bỏ qua grace window 5s, ngắt WS,
+     * xóa session hiện tại (giữ nguyên danh sách tối đa 3 tài khoản đã lưu trên máy),
+     * và phát trạng thái hiển thị hộp thoại thông báo cho người dùng.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun notifySessionKickedNewDevice(
+        context: Context,
+        reason: String,
+        newDeviceModel: String? = null,
+        kickedAtIso: String? = null,
+    ) {
+        val cleanReason = reason.trim().ifBlank {
+            "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác. Phiên trên thiết bị này đã bị đăng xuất."
+        }
+        _sessionKickedNotice.value = SessionKickedNotice(
+            reason = cleanReason,
+            newDeviceModel = newDeviceModel?.trim()?.takeIf { it.isNotEmpty() },
+            kickedAtIso = kickedAtIso?.trim()?.takeIf { it.isNotEmpty() },
+        )
+        unauthenticatedEmitted.set(true)
+        val appContext = context.applicationContext
+        val engine = SoulLinkEngineProvider.get(appContext)
+        pendingLogoutJob?.cancel()
+        pendingLogoutJob = hubScope.launch {
+            runCatching { engine.logout() }
+            runCatching { engine.disconnectRealtimeWs() }
+            SoulLinkSyncService.stop(appContext)
+            _wsState.value = WsConnectionState.Disconnected(
+                endpoint = "/api/v1/ws/chat",
+                reason = cleanReason,
+            )
+            if (isActive) {
+                _authStateEvents.resetReplayCache()
+                _authStateEvents.tryEmit(AuthState.Unauthenticated(reason = cleanReason))
             }
         }
     }

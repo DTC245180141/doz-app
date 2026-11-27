@@ -2205,6 +2205,15 @@ pub enum WsEvent {
         #[serde(default)]
         duration_sec: u64,
     },
+    SessionKickedNewDevice {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_device_id: Option<String>,
+        new_device_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_device_model: Option<String>,
+        kicked_at: DateTime<Utc>,
+        reason: String,
+    },
 }
 
 // ==========================================

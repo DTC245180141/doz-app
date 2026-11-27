@@ -271,6 +271,7 @@ fun SoulLinkApp(
     val appScope = rememberCoroutineScope()
     val forceUpdateState by SoulLinkRealtimeHub.forceUpdateState.collectAsState()
     val deviceBannedReason by SoulLinkRealtimeHub.deviceBannedReason.collectAsState()
+    val sessionKickedNotice by SoulLinkRealtimeHub.sessionKickedNotice.collectAsState()
 
     LaunchedEffect(Unit) {
         delay(1500L)
@@ -295,11 +296,16 @@ fun SoulLinkApp(
             when (authState) {
                 is AuthState.Authenticated -> {
                     sessionExpiredNotice = null
+                    SoulLinkRealtimeHub.clearSessionKickedNotice()
                     status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
                 }
                 is AuthState.Unauthenticated -> {
                     stateViewModel.resetOnLogout()
-                    sessionExpiredNotice = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
+                    sessionExpiredNotice = if (SoulLinkRealtimeHub.sessionKickedNotice.value != null) {
+                        null
+                    } else {
+                        "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
+                    }
                     status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
                 }
                 is AuthState.GateRequired -> {
@@ -475,6 +481,12 @@ fun SoulLinkApp(
             deviceBannedReason?.let { activeBanReason ->
                 DeviceBannedScreen(reason = activeBanReason)
             }
+            sessionKickedNotice?.let { kicked ->
+                SessionKickedAlertDialog(
+                    notice = kicked,
+                    onDismiss = { SoulLinkRealtimeHub.clearSessionKickedNotice() },
+                )
+            }
             AnimatedVisibility(
                 visible = showSplash,
                 enter = EnterTransition.None,
@@ -484,6 +496,57 @@ fun SoulLinkApp(
             }
         }
     }
+}
+
+@Composable
+private fun SessionKickedAlertDialog(
+    notice: SoulLinkRealtimeHub.SessionKickedNotice,
+    onDismiss: () -> Unit,
+) {
+    val formattedTime = remember(notice.kickedAtIso) {
+        notice.kickedAtIso?.let { iso ->
+            runCatching {
+                val instant = java.time.Instant.parse(iso)
+                val vnZone = java.time.ZoneId.of("Asia/Ho_Chi_Minh")
+                val formatter = java.time.format.DateTimeFormatter.ofPattern("HH:mm dd/MM/yyyy")
+                    .withZone(vnZone)
+                formatter.format(instant)
+            }.getOrNull()
+        }
+    }
+    val bodyText = remember(notice, formattedTime) {
+        val model = notice.newDeviceModel
+        when {
+            !model.isNullOrBlank() && !formattedTime.isNullOrBlank() ->
+                "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác ($model) lúc $formattedTime, nên phiên trên thiết bị này đã bị đăng xuất."
+            !model.isNullOrBlank() ->
+                "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác ($model), nên phiên trên thiết bị này đã bị đăng xuất."
+            !formattedTime.isNullOrBlank() ->
+                "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác lúc $formattedTime, nên phiên trên thiết bị này đã bị đăng xuất."
+            else -> notice.reason
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = "Tài khoản đã đăng nhập ở nơi khác",
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Text(
+                text = bodyText,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text("Đã hiểu")
+            }
+        },
+    )
 }
 
 @Composable
