@@ -378,40 +378,7 @@ impl LocalCacheDb {
             })?;
 
         let rows = stmt
-            .query_map(params![conv_id], |row| {
-                let imgs_raw: String = row.get(7)?;
-                let image_media_ids: Vec<String> =
-                    serde_json::from_str(&imgs_raw).unwrap_or_default();
-                let is_mine: i32 = row.get(10)?;
-                let is_liked: i32 = row.get(11)?;
-                let is_recalled: i32 = row.get(12)?;
-                let is_encrypted: i32 = row.get(14)?;
-                let delivery_status: String = row.get(15)?;
-                let reply_to_story_json: Option<String> = row.get(16)?;
-
-                Ok(MessageRecord {
-                    id: row.get(0)?,
-                    message_type: row.get(1)?,
-                    sender_id: row.get(2)?,
-                    sender_name: row.get(3)?,
-                    content: row.get(4)?,
-                    reply_to_id: row.get(5)?,
-                    reply_preview: row.get(6)?,
-                    reply_to_story_json,
-                    image_media_ids,
-                    video_url: row.get(8)?,
-                    video_thumbnail_media_id: row.get(9)?,
-                    memory_title: None,
-                    memory_date: None,
-                    is_mine: is_mine != 0,
-                    is_liked: is_liked != 0,
-                    is_recalled: is_recalled != 0,
-                    sent_at: row.get(13)?,
-                    is_encrypted: is_encrypted != 0,
-                    decrypt_error: None,
-                    delivery_status,
-                })
-            })
+            .query_map(params![conv_id], Self::decode_message_row)
             .map_err(|err| AppError::Storage {
                 reason: format!("Failed to query local messages: {err}"),
             })?;
@@ -423,6 +390,78 @@ impl LocalCacheDb {
             })?);
         }
         Ok(items)
+    }
+
+    pub fn get_all_cached_messages(&self) -> Result<Vec<MessageRecord>, AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT m.id, m.message_type, m.sender_id, m.sender_name, m.content,
+                        m.reply_to_id, m.reply_preview, m.image_media_ids_json,
+                        m.video_url, m.video_thumbnail_media_id, m.is_mine, m.is_liked,
+                        m.is_recalled, m.sent_at, m.is_encrypted,
+                        COALESCE(m.delivery_status, 'SENT') AS delivery_status,
+                        m.reply_to_story_json
+                 FROM messages m
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM deleted_message_tombstones t WHERE t.message_id = m.id
+                 )
+                 ORDER BY m.created_at_iso DESC, m.rowid DESC
+                 LIMIT 200",
+            )
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to prepare cached messages query: {err}"),
+            })?;
+
+        let rows = stmt
+            .query_map([], Self::decode_message_row)
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to query all cached messages: {err}"),
+            })?;
+
+        let mut items = Vec::new();
+        for r in rows {
+            items.push(r.map_err(|err| AppError::Storage {
+                reason: format!("Failed to decode cached message row: {err}"),
+            })?);
+        }
+        Ok(items)
+    }
+
+    fn decode_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRecord> {
+        let imgs_raw: String = row.get(7)?;
+        let image_media_ids: Vec<String> = serde_json::from_str(&imgs_raw).unwrap_or_default();
+        let is_mine: i32 = row.get(10)?;
+        let is_liked: i32 = row.get(11)?;
+        let is_recalled: i32 = row.get(12)?;
+        let is_encrypted: i32 = row.get(14)?;
+        let delivery_status: String = row.get(15)?;
+        let reply_to_story_json: Option<String> = row.get(16)?;
+
+        Ok(MessageRecord {
+            id: row.get(0)?,
+            message_type: row.get(1)?,
+            sender_id: row.get(2)?,
+            sender_name: row.get(3)?,
+            content: row.get(4)?,
+            reply_to_id: row.get(5)?,
+            reply_preview: row.get(6)?,
+            reply_to_story_json,
+            image_media_ids,
+            video_url: row.get(8)?,
+            video_thumbnail_media_id: row.get(9)?,
+            memory_title: None,
+            memory_date: None,
+            is_mine: is_mine != 0,
+            is_liked: is_liked != 0,
+            is_recalled: is_recalled != 0,
+            sent_at: row.get(13)?,
+            is_encrypted: is_encrypted != 0,
+            decrypt_error: None,
+            delivery_status,
+        })
     }
 
     pub fn delete_message_locally(&self, message_id: &str) -> Result<(), AppError> {
@@ -780,5 +819,39 @@ impl LocalCacheDb {
             reason: format!("Failed to toggle message like state: {err}"),
         })?;
         Ok(Some((conv_type, target_id, next_liked)))
+    }
+
+    pub fn set_message_like_state(
+        &self,
+        message_id: &str,
+        is_liked: bool,
+    ) -> Result<Option<(String, String)>, AppError> {
+        let clean_id = message_id.trim();
+        if clean_id.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.conn.lock().map_err(|_| AppError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        let found: Option<(String, String)> = conn
+            .query_row(
+                "SELECT conv_type, target_id FROM messages WHERE LOWER(id) = LOWER(?1) LIMIT 1",
+                params![clean_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to find message for reaction update: {err}"),
+            })?;
+
+        conn.execute(
+            "UPDATE messages SET is_liked = ?1 WHERE LOWER(id) = LOWER(?2)",
+            params![i32::from(is_liked), clean_id],
+        )
+        .map_err(|err| AppError::Storage {
+            reason: format!("Failed to update message reaction state: {err}"),
+        })?;
+
+        Ok(found)
     }
 }

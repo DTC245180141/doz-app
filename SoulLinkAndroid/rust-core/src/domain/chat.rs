@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::{
     ArchivedConversationRecord, GroupFeedEntryRecord, MessageRecord,
-    domain::crypto::{DirectE2eeEnvelope, IdentityKeyPair},
+    domain::crypto::{DirectE2eeEnvelope, IdentityKeyPair, is_valid_x25519_public_key_b64},
     error::{AppError, CoreDiagnosticError, DiagnosticScope},
     events::{CoreEvent, CoreEventBus},
     network::client::CoreHttpContext,
@@ -102,21 +102,34 @@ impl ChatMessageItem {
     }
 }
 
-pub fn build_message_preview(msg_type: &str, content: &str, video_url: Option<&str>, has_images: bool) -> String {
+pub fn build_message_preview(
+    msg_type: &str,
+    content: &str,
+    video_url: Option<&str>,
+    has_images: bool,
+) -> String {
     let upper = msg_type.trim().to_uppercase();
     if upper == "LOCATION" {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(content) {
-            if let Some(addr) = v.get("address").and_then(|a| a.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
-                return format!("📍 Vị trí: {addr}").chars().take(80).collect();
-            }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(content)
+            && let Some(addr) = v
+                .get("address")
+                .and_then(|a| a.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            return format!("📍 Vị trí: {addr}").chars().take(80).collect();
         }
         return "📍 Vị trí đã chia sẻ".to_string();
     }
     if upper == "PRODUCT_INQUIRY" {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(content) {
-            if let Some(title) = v.get("title").and_then(|t| t.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
-                return format!("🛍️ Hỏi mua: {title}").chars().take(80).collect();
-            }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(content)
+            && let Some(title) = v
+                .get("title")
+                .and_then(|t| t.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            return format!("🛍️ Hỏi mua: {title}").chars().take(80).collect();
         }
         return "🛍️ Quan tâm sản phẩm".to_string();
     }
@@ -294,13 +307,12 @@ impl ChatDomainService {
             .decrypt_e2ee_text(peer_public_key_b64, ciphertext_b64, nonce_b64)
     }
 
-    pub async fn resolve_peer_contact(&self, peer_id: &str) -> Result<ResolvedPeerContact, AppError> {
-        if let Some((display_name, pk)) = self.local_cache.get_friend_contact(peer_id) {
-            return Ok(ResolvedPeerContact {
-                display_name,
-                public_key_x25519: pk,
-            });
-        }
+    /// Fetches the peer's latest profile & X25519 public key directly from the server
+    /// and updates the local SQLite `cached_friends` table when valid.
+    pub async fn fetch_and_cache_peer_contact(
+        &self,
+        peer_id: &str,
+    ) -> Result<ResolvedPeerContact, AppError> {
         let path = format!("{}/{}", obfstr!("/api/v1/users"), peer_id.trim());
         let contact: UserContactDto = self
             .http_ctx
@@ -311,16 +323,46 @@ impl ChatDomainService {
                 Some(DiagnosticScope::ChatDirect),
             )
             .await?;
-        self.local_cache.upsert_friend_public_key(
-            &contact.id.to_string(),
-            &contact.username,
-            &contact.display_name,
-            &contact.public_key_x25519,
-        );
+        let clean_pk = contact.public_key_x25519.trim().to_string();
+        if is_valid_x25519_public_key_b64(&clean_pk) {
+            self.local_cache.upsert_friend_public_key(
+                &contact.id.to_string(),
+                &contact.username,
+                &contact.display_name,
+                &clean_pk,
+            );
+        }
         Ok(ResolvedPeerContact {
             display_name: contact.display_name,
-            public_key_x25519: contact.public_key_x25519,
+            public_key_x25519: clean_pk,
         })
+    }
+
+    async fn resolve_peer_contact_with_source(
+        &self,
+        peer_id: &str,
+    ) -> Result<(ResolvedPeerContact, bool), AppError> {
+        if let Some((display_name, pk)) = self.local_cache.get_friend_contact(peer_id)
+            && is_valid_x25519_public_key_b64(&pk)
+        {
+            return Ok((
+                ResolvedPeerContact {
+                    display_name,
+                    public_key_x25519: pk,
+                },
+                true,
+            ));
+        }
+        let fresh = self.fetch_and_cache_peer_contact(peer_id).await?;
+        Ok((fresh, false))
+    }
+
+    pub async fn resolve_peer_contact(
+        &self,
+        peer_id: &str,
+    ) -> Result<ResolvedPeerContact, AppError> {
+        let (contact, _) = self.resolve_peer_contact_with_source(peer_id).await?;
+        Ok(contact)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -337,56 +379,91 @@ impl ChatDomainService {
         is_recalled: bool,
         sent_at: String,
     ) -> MessageRecord {
+        self.decode_direct_message_record_with_cid(
+            id,
+            sender_id,
+            sender_name,
+            msg_type,
+            ciphertext,
+            nonce,
+            peer_public_key_b64,
+            is_mine,
+            is_recalled,
+            sent_at,
+        )
+        .0
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decode_direct_message_record_with_cid(
+        &self,
+        id: String,
+        sender_id: String,
+        sender_name: String,
+        msg_type: MessageType,
+        ciphertext: &str,
+        nonce: &str,
+        peer_public_key_b64: &str,
+        is_mine: bool,
+        is_recalled: bool,
+        sent_at: String,
+    ) -> (MessageRecord, Option<String>) {
         if is_recalled {
-            return MessageRecord {
-                id,
-                message_type: "TEXT".to_string(),
-                sender_id,
-                sender_name,
-                content: "Tin nhắn đã bị thu hồi".to_string(),
-                reply_to_id: None,
-                reply_preview: None,
-                reply_to_story_json: None,
-                image_media_ids: Vec::new(),
-                video_url: None,
-                video_thumbnail_media_id: None,
-                memory_title: None,
-                memory_date: None,
-                is_mine,
-                is_liked: false,
-                is_recalled: true,
-                sent_at,
-                is_encrypted: true,
-                decrypt_error: None,
-                delivery_status: "SENT".to_string(),
-            };
+            return (
+                MessageRecord {
+                    id,
+                    message_type: "TEXT".to_string(),
+                    sender_id,
+                    sender_name,
+                    content: "Tin nhắn đã bị thu hồi".to_string(),
+                    reply_to_id: None,
+                    reply_preview: None,
+                    reply_to_story_json: None,
+                    image_media_ids: Vec::new(),
+                    video_url: None,
+                    video_thumbnail_media_id: None,
+                    memory_title: None,
+                    memory_date: None,
+                    is_mine,
+                    is_liked: false,
+                    is_recalled: true,
+                    sent_at,
+                    is_encrypted: true,
+                    decrypt_error: None,
+                    delivery_status: "SENT".to_string(),
+                },
+                None,
+            );
         }
 
         if matches!(msg_type, MessageType::CallLog)
             || (matches!(msg_type, MessageType::System) && nonce == "CALL_LOG")
         {
-            return MessageRecord {
-                id,
-                message_type: "CALL_LOG".to_string(),
-                sender_id,
-                sender_name,
-                content: ciphertext.to_string(),
-                reply_to_id: None,
-                reply_preview: None,
-                reply_to_story_json: None,
-                image_media_ids: Vec::new(),
-                video_url: None,
-                video_thumbnail_media_id: None,
-                memory_title: None,
-                memory_date: None,
-                is_mine,
-                is_liked: false,
-                is_recalled: false,
-                sent_at,
-                is_encrypted: false,
-                decrypt_error: None,
-                delivery_status: "SENT".to_string(),
-            };
+            return (
+                MessageRecord {
+                    id,
+                    message_type: "CALL_LOG".to_string(),
+                    sender_id,
+                    sender_name,
+                    content: ciphertext.to_string(),
+                    reply_to_id: None,
+                    reply_preview: None,
+                    reply_to_story_json: None,
+                    image_media_ids: Vec::new(),
+                    video_url: None,
+                    video_thumbnail_media_id: None,
+                    memory_title: None,
+                    memory_date: None,
+                    is_mine,
+                    is_liked: false,
+                    is_recalled: false,
+                    sent_at,
+                    is_encrypted: false,
+                    decrypt_error: None,
+                    delivery_status: "SENT".to_string(),
+                },
+                None,
+            );
         }
 
         let (decrypted, decrypt_err_msg) = if !peer_public_key_b64.trim().is_empty() {
@@ -394,7 +471,9 @@ impl ChatDomainService {
                 Ok(plain) => (Some(plain), None),
                 Err(err) => (
                     None,
-                    Some(format!("{err} tại rust-core::domain::chat::decrypt_message")),
+                    Some(format!(
+                        "{err} tại rust-core::domain::chat::decrypt_message"
+                    )),
                 ),
             }
         } else {
@@ -435,18 +514,49 @@ impl ChatDomainService {
                     .story_reply
                     .as_ref()
                     .and_then(|sr| serde_json::to_string(sr).ok());
-                return MessageRecord {
+                let client_msg_id = env
+                    .cid
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                return (
+                    MessageRecord {
+                        id,
+                        message_type: resolved_type,
+                        sender_id,
+                        sender_name,
+                        content: env.c,
+                        reply_to_id: env.rid,
+                        reply_preview: env.rp,
+                        reply_to_story_json,
+                        image_media_ids: env.imgs,
+                        video_url: env.vurl,
+                        video_thumbnail_media_id: thumb_id,
+                        memory_title: None,
+                        memory_date: None,
+                        is_mine,
+                        is_liked: false,
+                        is_recalled: false,
+                        sent_at,
+                        is_encrypted: true,
+                        decrypt_error: None,
+                        delivery_status: "SENT".to_string(),
+                    },
+                    client_msg_id,
+                );
+            }
+            return (
+                MessageRecord {
                     id,
-                    message_type: resolved_type,
+                    message_type: fallback_type.to_string(),
                     sender_id,
                     sender_name,
-                    content: env.c,
-                    reply_to_id: env.rid,
-                    reply_preview: env.rp,
-                    reply_to_story_json,
-                    image_media_ids: env.imgs,
-                    video_url: env.vurl,
-                    video_thumbnail_media_id: thumb_id,
+                    content: plain,
+                    reply_to_id: None,
+                    reply_preview: None,
+                    reply_to_story_json: None,
+                    image_media_ids: Vec::new(),
+                    video_url: None,
+                    video_thumbnail_media_id: None,
                     memory_title: None,
                     memory_date: None,
                     is_mine,
@@ -456,14 +566,18 @@ impl ChatDomainService {
                     is_encrypted: true,
                     decrypt_error: None,
                     delivery_status: "SENT".to_string(),
-                };
-            }
-            return MessageRecord {
+                },
+                None,
+            );
+        }
+
+        (
+            MessageRecord {
                 id,
                 message_type: fallback_type.to_string(),
                 sender_id,
                 sender_name,
-                content: plain,
+                content: "[Tin nhắn E2EE chưa thể giải mã trên thiết bị này]".to_string(),
                 reply_to_id: None,
                 reply_preview: None,
                 reply_to_story_json: None,
@@ -477,33 +591,11 @@ impl ChatDomainService {
                 is_recalled: false,
                 sent_at,
                 is_encrypted: true,
-                decrypt_error: None,
+                decrypt_error: decrypt_err_msg,
                 delivery_status: "SENT".to_string(),
-            };
-        }
-
-        MessageRecord {
-            id,
-            message_type: fallback_type.to_string(),
-            sender_id,
-            sender_name,
-            content: "[Tin nhắn E2EE chưa thể giải mã trên thiết bị này]".to_string(),
-            reply_to_id: None,
-            reply_preview: None,
-            reply_to_story_json: None,
-            image_media_ids: Vec::new(),
-            video_url: None,
-            video_thumbnail_media_id: None,
-            memory_title: None,
-            memory_date: None,
-            is_mine,
-            is_liked: false,
-            is_recalled: false,
-            sent_at,
-            is_encrypted: true,
-            decrypt_error: decrypt_err_msg,
-            delivery_status: "SENT".to_string(),
-        }
+            },
+            None,
+        )
     }
 
     pub fn get_thread_state(
@@ -515,11 +607,7 @@ impl ChatDomainService {
         let norm_target = target_id.trim().to_string();
         let key = LocalCacheDb::make_conv_id(&norm_type, &norm_target);
 
-        let existing = self
-            .threads
-            .read()
-            .ok()
-            .and_then(|g| g.get(&key).cloned());
+        let existing = self.threads.read().ok().and_then(|g| g.get(&key).cloned());
 
         let messages = match existing {
             Some(list) if !list.is_empty() => list,
@@ -611,13 +699,17 @@ impl ChatDomainService {
 
     /// Loads authoritative direct message history, decrypts inside Rust, persists to SQLite WAL,
     /// pushes ChatThreadUpdated + E2EE diagnostic if any message failed decryption.
-    pub async fn fetch_direct_messages(&self, peer_id: &str) -> Result<Vec<MessageRecord>, AppError> {
+    pub async fn fetch_direct_messages(
+        &self,
+        peer_id: &str,
+    ) -> Result<Vec<MessageRecord>, AppError> {
         let parsed_peer = Uuid::parse_str(peer_id.trim()).map_err(|_| AppError::InvalidInput {
             reason: "peer_id phải là UUID hợp lệ".to_string(),
         })?;
         let peer_str = parsed_peer.to_string();
         let my_id = self.http_ctx.current_user_id();
-        let peer_contact = self.resolve_peer_contact(&peer_str).await?;
+        let (mut peer_contact, from_cache) =
+            self.resolve_peer_contact_with_source(&peer_str).await?;
         let _ = self.local_cache.upsert_conversation_meta(
             "DIRECT",
             &peer_str,
@@ -640,8 +732,7 @@ impl ChatDomainService {
             .await?;
 
         let mut records = Vec::with_capacity(resp.messages.len());
-        let mut first_decrypt_err: Option<String> = None;
-        for dto in resp.messages {
+        for dto in &resp.messages {
             let is_mine = dto.sender_id.to_string().eq_ignore_ascii_case(&my_id);
             let sender_name = if is_mine {
                 "Bạn".to_string()
@@ -665,13 +756,58 @@ impl ChatDomainService {
             } else {
                 "SENT".to_string()
             };
-            if first_decrypt_err.is_none()
-                && let Some(ref derr) = record.decrypt_error
-            {
-                first_decrypt_err = Some(derr.clone());
-            }
             records.push(record);
         }
+
+        // If any message failed decryption against a cached public key, the peer may have
+        // rotated/restored their E2EE key: fetch the latest key from the server once and
+        // re-decode only the failed messages (preserving older messages encrypted under the old key).
+        if from_cache
+            && records.iter().any(|r| r.decrypt_error.is_some())
+            && let Ok(fresh_contact) = self.fetch_and_cache_peer_contact(&peer_str).await
+            && fresh_contact.public_key_x25519 != peer_contact.public_key_x25519
+            && is_valid_x25519_public_key_b64(&fresh_contact.public_key_x25519)
+        {
+            for (idx, dto) in resp.messages.iter().enumerate() {
+                if records[idx].decrypt_error.is_none() {
+                    continue;
+                }
+                let is_mine = dto.sender_id.to_string().eq_ignore_ascii_case(&my_id);
+                let sender_name = if is_mine {
+                    "Bạn".to_string()
+                } else {
+                    fresh_contact.display_name.clone()
+                };
+                let mut retried = self.decode_direct_message_record(
+                    dto.id.to_string(),
+                    dto.sender_id.to_string(),
+                    sender_name,
+                    dto.msg_type,
+                    &dto.ciphertext,
+                    &dto.nonce,
+                    &fresh_contact.public_key_x25519,
+                    is_mine,
+                    dto.is_recalled,
+                    dto.created_at.to_rfc3339(),
+                );
+                if retried.decrypt_error.is_none() {
+                    retried.delivery_status = records[idx].delivery_status.clone();
+                    records[idx] = retried;
+                }
+            }
+            peer_contact = fresh_contact;
+            let _ = self.local_cache.upsert_conversation_meta(
+                "DIRECT",
+                &peer_str,
+                &peer_contact.display_name,
+                "",
+                None,
+                None,
+                None,
+            );
+        }
+
+        let first_decrypt_err = records.iter().find_map(|r| r.decrypt_error.clone());
 
         let visible = self
             .local_cache
@@ -842,6 +978,7 @@ impl ChatDomainService {
             .as_ref()
             .and_then(|sr| serde_json::to_string(sr).ok());
 
+        let client_msg_id = format!("local-{}", Uuid::new_v4());
         let envelope = DirectE2eeEnvelope {
             v: 1,
             t: norm_msg_type.clone(),
@@ -852,19 +989,22 @@ impl ChatDomainService {
             rid: reply_to_id.clone(),
             rp: reply_preview.clone(),
             story_reply,
+            cid: Some(client_msg_id.clone()),
         };
         let plaintext_json =
             serde_json::to_string(&envelope).map_err(|err| AppError::InvalidInput {
                 reason: err.to_string(),
             })?;
-        let encrypted = match self.encrypt_message(&peer_contact.public_key_x25519, &plaintext_json) {
+        let encrypted = match self.encrypt_message(&peer_contact.public_key_x25519, &plaintext_json)
+        {
             Ok(enc) => enc,
             Err(err) => {
-                self.event_bus.raise_diagnostic(CoreDiagnosticError::from_app_error(
-                    DiagnosticScope::ChatDirect,
-                    "rust-core::domain::chat::encrypt_message",
-                    &err,
-                ));
+                self.event_bus
+                    .raise_diagnostic(CoreDiagnosticError::from_app_error(
+                        DiagnosticScope::ChatDirect,
+                        "rust-core::domain::chat::encrypt_message",
+                        &err,
+                    ));
                 return Err(err);
             }
         };
@@ -881,7 +1021,7 @@ impl ChatDomainService {
         };
 
         let optimistic_record = MessageRecord {
-            id: format!("local-{}", Uuid::new_v4()),
+            id: client_msg_id.clone(),
             message_type: norm_msg_type,
             sender_id: my_id,
             sender_name: my_name,
@@ -905,17 +1045,19 @@ impl ChatDomainService {
 
         // Insert optimistic message first so UI updates at 60fps immediately
         let optimistic_item = ChatMessageItem::from_record("DIRECT", &peer_str, &optimistic_record);
-        self.prepend_message_in_ram("DIRECT", &peer_str, optimistic_item, false);
+        self.prepend_message_in_ram("DIRECT", &peer_str, optimistic_item, false, None);
 
         if let Err(err) = send_ws_frame(ws_msg).await {
+            self.rollback_optimistic_message_in_ram("DIRECT", &peer_str, &client_msg_id);
             let ws_endpoint = crate::realtime::ws_client::format_ws_endpoint(
                 &self.http_ctx.full_endpoint_url(""),
             );
-            self.event_bus.raise_diagnostic(CoreDiagnosticError::from_app_error(
-                DiagnosticScope::ChatDirect,
-                ws_endpoint,
-                &err,
-            ));
+            self.event_bus
+                .raise_diagnostic(CoreDiagnosticError::from_app_error(
+                    DiagnosticScope::ChatDirect,
+                    ws_endpoint,
+                    &err,
+                ));
             return Err(err);
         }
 
@@ -934,9 +1076,10 @@ impl ChatDomainService {
         reply_to_id: Option<String>,
         reply_preview: Option<String>,
     ) -> Result<GroupFeedEntryRecord, AppError> {
-        let parsed_group = Uuid::parse_str(group_id.trim()).map_err(|_| AppError::InvalidInput {
-            reason: "group_id phải là UUID hợp lệ".to_string(),
-        })?;
+        let parsed_group =
+            Uuid::parse_str(group_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "group_id phải là UUID hợp lệ".to_string(),
+            })?;
         let parsed_reply = reply_to_id
             .as_deref()
             .map(str::trim)
@@ -981,6 +1124,7 @@ impl ChatDomainService {
         msg_type: MessageType,
         ciphertext: &str,
         nonce: &str,
+        sender_public_key: Option<&str>,
         created_at_iso: String,
     ) {
         let my_id = self.http_ctx.current_user_id();
@@ -988,11 +1132,22 @@ impl ChatDomainService {
         let peer_uuid = if is_mine { receiver_id } else { sender_id };
         let peer_str = peer_uuid.to_string();
 
-        let (peer_contact, resolve_err) = match self.resolve_peer_contact(&peer_str).await {
-            Ok(c) => (Some(c), None),
-            Err(err) => (None, Some(err.to_string())),
+        // Only incoming messages from the peer carry the peer's own X25519 public key in
+        // `sender_public_key`. For self-echoed outgoing messages, `sender_public_key` is ours.
+        let valid_packet_pk = if !is_mine {
+            sender_public_key
+                .map(str::trim)
+                .filter(|pk| is_valid_x25519_public_key_b64(pk))
+        } else {
+            None
         };
-        let pub_key = peer_contact
+
+        let (peer_contact, from_cache, resolve_err) =
+            match self.resolve_peer_contact_with_source(&peer_str).await {
+                Ok((c, fc)) => (Some(c), fc, None),
+                Err(err) => (None, false, Some(err.to_string())),
+            };
+        let cached_pk = peer_contact
             .as_ref()
             .map(|c| c.public_key_x25519.as_str())
             .unwrap_or("");
@@ -1005,20 +1160,88 @@ impl ChatDomainService {
                 .unwrap_or_else(|| "Bạn bè".to_string())
         };
 
-        let mut msg_record = self.decode_direct_message_record(
+        let primary_pk = valid_packet_pk.unwrap_or(cached_pk);
+        let (mut msg_record, mut client_msg_id) = self.decode_direct_message_record_with_cid(
             id.to_string(),
             sender_id.to_string(),
-            sender_name,
+            sender_name.clone(),
             msg_type,
             ciphertext,
             nonce,
-            pub_key,
+            primary_pk,
             is_mine,
             false,
             created_at_iso.clone(),
         );
-        if msg_record.decrypt_error.is_none() && resolve_err.is_some() {
-            msg_record.decrypt_error = resolve_err;
+
+        if let Some(packet_pk) = valid_packet_pk {
+            if msg_record.decrypt_error.is_none() {
+                // Packet key succeeded; keep local SQLite friend key in sync if peer rotated keys.
+                if peer_contact
+                    .as_ref()
+                    .is_none_or(|c| c.public_key_x25519 != packet_pk)
+                {
+                    self.local_cache
+                        .update_friend_public_key_if_present(&peer_str, packet_pk);
+                }
+            } else if !cached_pk.is_empty() && cached_pk != packet_pk {
+                // Fall back to cached/server key if the packet key did not match.
+                let (fallback, fallback_cid) = self.decode_direct_message_record_with_cid(
+                    id.to_string(),
+                    sender_id.to_string(),
+                    sender_name.clone(),
+                    msg_type,
+                    ciphertext,
+                    nonce,
+                    cached_pk,
+                    is_mine,
+                    false,
+                    created_at_iso.clone(),
+                );
+                if fallback.decrypt_error.is_none() {
+                    msg_record = fallback;
+                    client_msg_id = fallback_cid;
+                }
+            }
+        }
+
+        // If decryption still failed against a cached key, fetch the peer's latest key from the
+        // server (in case they rotated/restored keys without sending `sender_public_key`).
+        if msg_record.decrypt_error.is_some()
+            && from_cache
+            && let Ok(fresh_contact) = self.fetch_and_cache_peer_contact(&peer_str).await
+            && is_valid_x25519_public_key_b64(&fresh_contact.public_key_x25519)
+            && fresh_contact.public_key_x25519 != cached_pk
+            && valid_packet_pk != Some(fresh_contact.public_key_x25519.as_str())
+        {
+            let fresh_sender_name = if is_mine {
+                "Bạn".to_string()
+            } else {
+                fresh_contact.display_name.clone()
+            };
+            let (retried, retried_cid) = self.decode_direct_message_record_with_cid(
+                id.to_string(),
+                sender_id.to_string(),
+                fresh_sender_name,
+                msg_type,
+                ciphertext,
+                nonce,
+                &fresh_contact.public_key_x25519,
+                is_mine,
+                false,
+                created_at_iso.clone(),
+            );
+            if retried.decrypt_error.is_none() {
+                msg_record = retried;
+                client_msg_id = retried_cid;
+            }
+        }
+
+        if msg_record.decrypt_error.is_some()
+            && primary_pk.is_empty()
+            && let Some(err_str) = resolve_err
+        {
+            msg_record.decrypt_error = Some(err_str);
         }
 
         if let Some(ref derr) = msg_record.decrypt_error {
@@ -1060,8 +1283,13 @@ impl ChatDomainService {
         );
 
         let item = ChatMessageItem::from_record("DIRECT", &peer_str, &msg_record);
-        let (reconciled_local_id, inserted_new) =
-            self.prepend_message_in_ram("DIRECT", &peer_str, item, is_mine);
+        let (reconciled_local_id, inserted_new) = self.prepend_message_in_ram(
+            "DIRECT",
+            &peer_str,
+            item,
+            is_mine,
+            client_msg_id.as_deref(),
+        );
 
         let unread = if !is_mine && inserted_new {
             self.unread_messages_count.fetch_add(1, Ordering::Relaxed) + 1
@@ -1075,9 +1303,10 @@ impl ChatDomainService {
             .unwrap_or(false)
             && let Ok(archived_list) = self.local_cache.list_archived_conversations()
         {
-            self.event_bus.emit(CoreEvent::ArchivedConversationsUpdated {
-                conversations: archived_list,
-            });
+            self.event_bus
+                .emit(CoreEvent::ArchivedConversationsUpdated {
+                    conversations: archived_list,
+                });
         }
 
         self.event_bus.emit(CoreEvent::DirectMessageReceived {
@@ -1128,7 +1357,7 @@ impl ChatDomainService {
         );
 
         let item = ChatMessageItem::from_record("GROUP", &record.group_id, &cache_msg);
-        let _ = self.prepend_message_in_ram("GROUP", &record.group_id, item, cache_msg.is_mine);
+        let _ = self.prepend_message_in_ram("GROUP", &record.group_id, item, cache_msg.is_mine, None);
 
         if self
             .local_cache
@@ -1136,9 +1365,10 @@ impl ChatDomainService {
             .unwrap_or(false)
             && let Ok(archived_list) = self.local_cache.list_archived_conversations()
         {
-            self.event_bus.emit(CoreEvent::ArchivedConversationsUpdated {
-                conversations: archived_list,
-            });
+            self.event_bus
+                .emit(CoreEvent::ArchivedConversationsUpdated {
+                    conversations: archived_list,
+                });
         }
     }
 
@@ -1146,7 +1376,12 @@ impl ChatDomainService {
         let norm_type = conv_type.trim().to_uppercase();
         let norm_target = target_id.trim().to_string();
         let key = LocalCacheDb::make_conv_id(&norm_type, &norm_target);
-        if self.threads.read().ok().is_some_and(|g| g.contains_key(&key)) {
+        if self
+            .threads
+            .read()
+            .ok()
+            .is_some_and(|g| g.contains_key(&key))
+        {
             return;
         }
         let cached: Vec<ChatMessageItem> = self
@@ -1161,15 +1396,44 @@ impl ChatDomainService {
         }
     }
 
+    /// Removes a failed optimistic `local-*` message from RAM and notifies UI via `ChatThreadUpdated`.
+    fn rollback_optimistic_message_in_ram(&self, conv_type: &str, target_id: &str, local_id: &str) {
+        let norm_type = conv_type.trim().to_uppercase();
+        let norm_target = target_id.trim().to_string();
+        let key = LocalCacheDb::make_conv_id(&norm_type, &norm_target);
+
+        let updated_list = {
+            let mut guard = match self.threads.write() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            let Some(list) = guard.get_mut(&key) else {
+                return;
+            };
+            let before = list.len();
+            list.retain(|existing| existing.id != local_id);
+            if list.len() == before {
+                return;
+            }
+            list.clone()
+        };
+
+        let thread = self.compose_thread_state(&norm_type, &norm_target, updated_list);
+        self.event_bus.emit(CoreEvent::ChatThreadUpdated { thread });
+    }
+
     /// Inserts an item into the in-memory thread list (hydrating from SQLite first if empty),
-    /// reconciles matching optimistic `local-*` placeholder when `reconcile_optimistic == true`,
-    /// emits `CoreEvent::ChatThreadUpdated`, and returns `(reconciled_local_id, inserted_new)`.
+    /// reconciles matching optimistic `local-*` placeholder when `reconcile_optimistic == true`
+    /// (preferring exact `client_msg_id` match when present, falling back to `content + message_type`
+    /// only for legacy messages without `cid`), emits `CoreEvent::ChatThreadUpdated`, and returns
+    /// `(reconciled_local_id, inserted_new)`.
     fn prepend_message_in_ram(
         &self,
         conv_type: &str,
         target_id: &str,
         item: ChatMessageItem,
         reconcile_optimistic: bool,
+        client_msg_id: Option<&str>,
     ) -> (Option<String>, bool) {
         let norm_type = conv_type.trim().to_uppercase();
         let norm_target = target_id.trim().to_string();
@@ -1190,16 +1454,24 @@ impl ChatDomainService {
             });
 
             let mut reconciled: Option<String> = None;
-            if reconcile_optimistic
-                && let Some(pos) = list.iter().position(|existing| {
-                    existing.is_optimistic
-                        && existing.is_mine
-                        && existing.content == item.content
-                        && existing.message_type == item.message_type
-                })
-            {
-                reconciled = Some(list[pos].id.clone());
-                list.remove(pos);
+            if reconcile_optimistic {
+                let clean_cid = client_msg_id.map(str::trim).filter(|s| !s.is_empty());
+                let pos = if let Some(cid) = clean_cid {
+                    list.iter().position(|existing| {
+                        existing.is_optimistic && existing.is_mine && existing.id == cid
+                    })
+                } else {
+                    list.iter().position(|existing| {
+                        existing.is_optimistic
+                            && existing.is_mine
+                            && existing.content == item.content
+                            && existing.message_type == item.message_type
+                    })
+                };
+                if let Some(pos) = pos {
+                    reconciled = Some(list[pos].id.clone());
+                    list.remove(pos);
+                }
             }
 
             let inserted_new = if list.iter().any(|existing| existing.id == item.id) {
@@ -1402,8 +1674,8 @@ impl ChatDomainService {
         cleared_by: Uuid,
     ) {
         let my_id = self.http_ctx.current_user_id();
-        let cleared_by_self = !my_id.is_empty()
-            && cleared_by.to_string().eq_ignore_ascii_case(&my_id);
+        let cleared_by_self =
+            !my_id.is_empty() && cleared_by.to_string().eq_ignore_ascii_case(&my_id);
         let target: Option<(String, String)> = match conversation_type {
             ConversationKind::Direct => {
                 let tid = if cleared_by_self {
@@ -1413,9 +1685,7 @@ impl ChatDomainService {
                 };
                 tid.map(|id| ("DIRECT".to_string(), id))
             }
-            ConversationKind::Group => {
-                group_id.map(|id| ("GROUP".to_string(), id.to_string()))
-            }
+            ConversationKind::Group => group_id.map(|id| ("GROUP".to_string(), id.to_string())),
         };
         if let Some((ctype, tid)) = target {
             let _ = self.clear_conversation_locally(&ctype, &tid);
@@ -1475,9 +1745,10 @@ impl ChatDomainService {
             )
             .await?;
         let synced = self.local_cache.sync_archived_conversations(&archives)?;
-        self.event_bus.emit(CoreEvent::ArchivedConversationsUpdated {
-            conversations: synced.clone(),
-        });
+        self.event_bus
+            .emit(CoreEvent::ArchivedConversationsUpdated {
+                conversations: synced.clone(),
+            });
         Ok(synced)
     }
 
@@ -1497,9 +1768,10 @@ impl ChatDomainService {
                 reason: "conversation_type phải là DIRECT hoặc GROUP".to_string(),
             }
         })?;
-        let parsed_target = Uuid::parse_str(target_id.trim()).map_err(|_| AppError::InvalidInput {
-            reason: "target_id phải là UUID hợp lệ".to_string(),
-        })?;
+        let parsed_target =
+            Uuid::parse_str(target_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "target_id phải là UUID hợp lệ".to_string(),
+            })?;
         let norm_type = kind.as_db_str();
         let target_str = parsed_target.to_string();
 
@@ -1521,9 +1793,10 @@ impl ChatDomainService {
             fallback_preview.as_deref(),
         );
         if let Ok(optimistic_list) = self.local_cache.list_archived_conversations() {
-            self.event_bus.emit(CoreEvent::ArchivedConversationsUpdated {
-                conversations: optimistic_list,
-            });
+            self.event_bus
+                .emit(CoreEvent::ArchivedConversationsUpdated {
+                    conversations: optimistic_list,
+                });
         }
 
         let path = obfstr!("/api/v1/conversations/archives").to_string();
@@ -1556,9 +1829,10 @@ impl ChatDomainService {
                     fallback_preview.as_deref(),
                 );
                 if let Ok(rolled_back) = self.local_cache.list_archived_conversations() {
-                    self.event_bus.emit(CoreEvent::ArchivedConversationsUpdated {
-                        conversations: rolled_back,
-                    });
+                    self.event_bus
+                        .emit(CoreEvent::ArchivedConversationsUpdated {
+                            conversations: rolled_back,
+                        });
                 }
                 return Err(err);
             }
@@ -1576,9 +1850,10 @@ impl ChatDomainService {
         )?;
 
         let updated = self.local_cache.list_archived_conversations()?;
-        self.event_bus.emit(CoreEvent::ArchivedConversationsUpdated {
-            conversations: updated.clone(),
-        });
+        self.event_bus
+            .emit(CoreEvent::ArchivedConversationsUpdated {
+                conversations: updated.clone(),
+            });
         self.emit_thread_state(norm_type, &target_str);
         Ok(updated)
     }
@@ -1627,11 +1902,7 @@ impl ChatDomainService {
                         changed = true;
                     }
                 }
-                if changed {
-                    Some(list.clone())
-                } else {
-                    None
-                }
+                if changed { Some(list.clone()) } else { None }
             })
         } else {
             None
@@ -1660,11 +1931,7 @@ impl ChatDomainService {
                         changed = true;
                     }
                 }
-                if changed {
-                    Some(list.clone())
-                } else {
-                    None
-                }
+                if changed { Some(list.clone()) } else { None }
             })
         } else {
             None
@@ -1672,6 +1939,86 @@ impl ChatDomainService {
         if let Some(items) = updated_items {
             let thread = self.compose_thread_state("DIRECT", clean_peer, items);
             self.event_bus.emit(CoreEvent::ChatThreadUpdated { thread });
+        }
+    }
+
+    pub fn on_message_reaction_updated(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+        has_reactions: bool,
+    ) {
+        let clean_msg = message_id.trim();
+        if clean_msg.is_empty() {
+            return;
+        }
+        let sql_target = self
+            .local_cache
+            .set_message_like_state(clean_msg, has_reactions)
+            .ok()
+            .flatten();
+
+        let my_id = self.http_ctx.current_user_id();
+        let resolved_conv = sql_target.or_else(|| {
+            let trimmed = conversation_id.trim();
+            if let Some(group_id) = trimmed.strip_prefix("group:") {
+                let g = group_id.trim();
+                if !g.is_empty() {
+                    return Some(("GROUP".to_string(), g.to_string()));
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("direct:") {
+                let mut parts = rest.split(':').filter(|p| !p.trim().is_empty());
+                if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
+                    let target = if !my_id.is_empty() && a.eq_ignore_ascii_case(&my_id) {
+                        b.trim()
+                    } else {
+                        a.trim()
+                    };
+                    if !target.is_empty() {
+                        return Some(("DIRECT".to_string(), target.to_string()));
+                    }
+                }
+            }
+            None
+        });
+
+        let mut threads_to_emit: Vec<(String, String, Vec<ChatMessageItem>)> = Vec::new();
+        if let Ok(mut guard) = self.threads.write() {
+            if let Some((ref conv_type, ref target_id)) = resolved_conv {
+                let key = LocalCacheDb::make_conv_id(conv_type, target_id);
+                if let Some(list) = guard.get_mut(&key) {
+                    for m in list.iter_mut() {
+                        if m.id.eq_ignore_ascii_case(clean_msg) {
+                            m.is_liked = has_reactions;
+                        }
+                    }
+                    threads_to_emit.push((conv_type.clone(), target_id.clone(), list.clone()));
+                }
+            } else {
+                for (key, list) in guard.iter_mut() {
+                    let mut changed = false;
+                    for m in list.iter_mut() {
+                        if m.id.eq_ignore_ascii_case(clean_msg) {
+                            m.is_liked = has_reactions;
+                            changed = true;
+                        }
+                    }
+                    if changed && let Some((ct, tid)) = key.split_once(':') {
+                        threads_to_emit.push((ct.to_string(), tid.to_string(), list.clone()));
+                    }
+                }
+            }
+        }
+
+        if threads_to_emit.is_empty()
+            && let Some((conv_type, target_id)) = resolved_conv
+        {
+            self.emit_thread_state(&conv_type, &target_id);
+        } else {
+            for (conv_type, target_id, items) in threads_to_emit {
+                let thread = self.compose_thread_state(&conv_type, &target_id, items);
+                self.event_bus.emit(CoreEvent::ChatThreadUpdated { thread });
+            }
         }
     }
 
@@ -1727,9 +2074,9 @@ fn mark_item_recalled(m: &mut ChatMessageItem) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PersistedSession;
     use crate::core_vault::build_vault;
     use crate::events::CoreEventListener;
-    use crate::PersistedSession;
     use std::sync::{
         Mutex,
         atomic::{AtomicBool, AtomicI64},
@@ -1773,6 +2120,7 @@ mod tests {
             event_bus: Arc::clone(&bus),
             device_id: identity.device_id.clone(),
             device_fingerprint: Arc::new(RwLock::new(None)),
+            device_model: Arc::new(RwLock::new(String::new())),
             api_base_url: Arc::new(RwLock::new("https://api.soullink.test".to_string())),
             session,
             server_time_offset_secs: Arc::new(AtomicI64::new(0)),
@@ -1781,6 +2129,7 @@ mod tests {
             app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_cleanup_hook: Arc::new(RwLock::new(None)),
         });
         let svc = Arc::new(ChatDomainService::new(
             Arc::clone(&identity),
@@ -1806,7 +2155,7 @@ mod tests {
             &bob_id.to_string(),
             "bob",
             "Bob",
-            &bob_keys.public_key_b64,
+            &bob_keys.public_key_b64(),
         );
 
         let captured = Arc::new(Mutex::new(Vec::new()));
@@ -1854,7 +2203,7 @@ mod tests {
             other => panic!("unexpected ws message: {other:?}"),
         };
         let bob_plain = bob_keys
-            .decrypt_e2ee_text(&alice_id_keys.public_key_b64, &ciphertext, &nonce)
+            .decrypt_e2ee_text(&alice_id_keys.public_key_b64(), &ciphertext, &nonce)
             .expect("bob decrypt");
         assert!(bob_plain.contains("Chào Bob từ Rust E2EE"));
 
@@ -1868,6 +2217,7 @@ mod tests {
                 MessageType::Text,
                 &ciphertext,
                 &nonce,
+                Some(&alice_id_keys.public_key_b64()),
                 Utc::now().to_rfc3339(),
             )
             .await;
@@ -1918,6 +2268,7 @@ mod tests {
                 MessageType::Text,
                 "invalid-cipher",
                 "invalid-nonce",
+                None,
                 Utc::now().to_rfc3339(),
             )
             .await;
@@ -1942,6 +2293,313 @@ mod tests {
             CoreEvent::DiagnosticErrorRaised { error }
                 if error.scope == DiagnosticScope::ChatDirect && error.error_code == "ERR_E2EE_DECRYPT"
         )));
+
+        let _ = std::fs::remove_dir_all(dir_alice);
+        let _ = std::fs::remove_dir_all(dir_bob);
+    }
+
+    #[tokio::test]
+    async fn auto_refreshes_peer_public_key_from_server_on_decrypt_failure() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir_alice = std::env::temp_dir().join(format!("sl_chat_ref_a_{}", Uuid::new_v4()));
+        let dir_bob_old = std::env::temp_dir().join(format!("sl_chat_ref_bo_{}", Uuid::new_v4()));
+        let dir_bob_new = std::env::temp_dir().join(format!("sl_chat_ref_bn_{}", Uuid::new_v4()));
+        let alice_id = Uuid::new_v4();
+        let bob_id = Uuid::new_v4();
+
+        let alice_keys = Arc::new(IdentityKeyPair::load_or_create(&dir_alice).expect("alice"));
+        let bob_old_keys = IdentityKeyPair::load_or_create(&dir_bob_old).expect("bob old");
+        let bob_new_keys = IdentityKeyPair::load_or_create(&dir_bob_new).expect("bob new");
+
+        let db = LocalCacheDb::open(&dir_alice).expect("db");
+        db.upsert_friend_public_key(
+            &bob_id.to_string(),
+            "bob",
+            "Bob",
+            &bob_old_keys.public_key_b64(),
+        );
+
+        let enc_old = bob_old_keys
+            .encrypt_e2ee_text(&alice_keys.public_key_b64(), "Tin cũ trước khi đổi khóa")
+            .expect("enc old");
+        let enc_new_ws = bob_new_keys
+            .encrypt_e2ee_text(&alice_keys.public_key_b64(), "Tin mới sau khi đổi khóa")
+            .expect("enc new ws");
+        let enc_new_hist = bob_new_keys
+            .encrypt_e2ee_text(&alice_keys.public_key_b64(), "Tin mới trong lịch sử")
+            .expect("enc new hist");
+
+        let user_contact_json = serde_json::json!({
+            "success": true,
+            "data": {
+                "id": bob_id,
+                "username": "bob",
+                "display_name": "Bob New",
+                "public_key_x25519": bob_new_keys.public_key_b64(),
+                "avatar_url": null,
+                "is_online": true,
+                "is_verified_real_user": false,
+                "last_seen_at": Utc::now()
+            },
+            "error_code": null,
+            "message": null
+        })
+        .to_string();
+
+        let history_json = serde_json::json!({
+            "success": true,
+            "data": {
+                "messages": [
+                    {
+                        "id": Uuid::new_v4(),
+                        "sender_id": bob_id,
+                        "receiver_id": alice_id,
+                        "msg_type": "TEXT",
+                        "ciphertext": enc_new_hist.ciphertext_b64,
+                        "nonce": enc_new_hist.nonce_b64,
+                        "is_read": false,
+                        "is_recalled": false,
+                        "reactions": [],
+                        "created_at": Utc::now()
+                    },
+                    {
+                        "id": Uuid::new_v4(),
+                        "sender_id": bob_id,
+                        "receiver_id": alice_id,
+                        "msg_type": "TEXT",
+                        "ciphertext": enc_old.ciphertext_b64,
+                        "nonce": enc_old.nonce_b64,
+                        "is_read": true,
+                        "is_recalled": false,
+                        "reactions": [],
+                        "created_at": Utc::now()
+                    }
+                ],
+                "has_more": false
+            },
+            "error_code": null,
+            "message": null
+        })
+        .to_string();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let user_path = format!("/api/v1/users/{bob_id}");
+        tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.contains(&user_path) {
+                    user_contact_json.as_str()
+                } else {
+                    history_json.as_str()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let bus = Arc::new(CoreEventBus::new());
+        let http_ctx = Arc::new(CoreHttpContext {
+            session_file_path: dir_alice.join("session.json"),
+            http: reqwest::Client::new(),
+            vault: build_vault(),
+            local_cache: db.clone(),
+            event_bus: Arc::clone(&bus),
+            device_id: alice_keys.device_id.clone(),
+            device_fingerprint: Arc::new(RwLock::new(None)),
+            device_model: Arc::new(RwLock::new(String::new())),
+            api_base_url: Arc::new(RwLock::new(format!("http://{addr}"))),
+            session: Arc::new(RwLock::new(PersistedSession {
+                user_id: Some(alice_id.to_string()),
+                display_name: Some("Alice".to_string()),
+                access_token: Some("test-jwt".to_string()),
+                ..PersistedSession::default()
+            })),
+            server_time_offset_secs: Arc::new(AtomicI64::new(0)),
+            clock_synced: Arc::new(AtomicBool::new(true)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
+            app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
+            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_cleanup_hook: Arc::new(RwLock::new(None)),
+        });
+        let chat = ChatDomainService::new(alice_keys, http_ctx, db.clone(), bus);
+
+        // 1. Incoming WS packet without sender_public_key fails on cached old key -> refreshes from server
+        chat.on_incoming_direct_message(
+            Uuid::new_v4(),
+            bob_id,
+            alice_id,
+            MessageType::Text,
+            &enc_new_ws.ciphertext_b64,
+            &enc_new_ws.nonce_b64,
+            None,
+            Utc::now().to_rfc3339(),
+        )
+        .await;
+        let thread = chat
+            .get_thread_state("DIRECT", &bob_id.to_string())
+            .expect("thread");
+        assert_eq!(thread.messages[0].content, "Tin mới sau khi đổi khóa");
+        assert!(thread.messages[0].decrypt_error.is_none());
+
+        // 2. Reset cache back to old key and verify fetch_direct_messages refreshes and decodes BOTH old & new
+        db.upsert_friend_public_key(
+            &bob_id.to_string(),
+            "bob",
+            "Bob",
+            &bob_old_keys.public_key_b64(),
+        );
+        let fetched = chat
+            .fetch_direct_messages(&bob_id.to_string())
+            .await
+            .expect("fetch direct");
+        assert!(
+            fetched
+                .iter()
+                .any(|m| m.content == "Tin mới trong lịch sử" && m.decrypt_error.is_none())
+        );
+        assert!(
+            fetched
+                .iter()
+                .any(|m| m.content == "Tin cũ trước khi đổi khóa" && m.decrypt_error.is_none())
+        );
+
+        let _ = std::fs::remove_dir_all(dir_alice);
+        let _ = std::fs::remove_dir_all(dir_bob_old);
+        let _ = std::fs::remove_dir_all(dir_bob_new);
+    }
+
+    #[tokio::test]
+    async fn send_direct_message_rolls_back_optimistic_item_and_reconciles_by_client_msg_id() {
+        let dir_alice = std::env::temp_dir().join(format!("sl_cid_a_{}", Uuid::new_v4()));
+        let dir_bob = std::env::temp_dir().join(format!("sl_cid_b_{}", Uuid::new_v4()));
+        let alice_id = Uuid::new_v4();
+        let bob_id = Uuid::new_v4();
+
+        let (alice_keys, alice_db, _alice_bus, alice_chat) =
+            make_test_chat_service(&dir_alice, alice_id);
+        let bob_keys = IdentityKeyPair::load_or_create(&dir_bob).expect("bob identity");
+        alice_db.upsert_friend_public_key(
+            &bob_id.to_string(),
+            "bob",
+            "Bob",
+            &bob_keys.public_key_b64(),
+        );
+
+        // 1. When WS send fails, optimistic message must be rolled back (not stuck in SENDING)
+        let fail_res = alice_chat
+            .send_direct_message(
+                &bob_id.to_string(),
+                "TEXT",
+                "Tin nhắn bị rớt mạng".to_string(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                None,
+                |_| async {
+                    Err(AppError::Network {
+                        reason: "WS disconnected".to_string(),
+                    })
+                },
+            )
+            .await;
+        assert!(fail_res.is_err());
+        let thread_after_fail = alice_chat
+            .get_thread_state("DIRECT", &bob_id.to_string())
+            .expect("thread");
+        assert!(
+            thread_after_fail.messages.is_empty(),
+            "failed optimistic message must be rolled back"
+        );
+
+        // 2. Sending two identical "ok" messages embeds distinct `cid` and reconciles each exact one
+        let mut payloads = Vec::new();
+        let mut opt_ids = Vec::new();
+        for _ in 0..2 {
+            let sent_box = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let sent_ref = std::sync::Arc::clone(&sent_box);
+            let opt = alice_chat
+                .send_direct_message(
+                    &bob_id.to_string(),
+                    "TEXT",
+                    "ok".to_string(),
+                    Vec::new(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    move |msg| {
+                        *sent_ref.lock().expect("lock") = Some(msg);
+                        async { Ok(()) }
+                    },
+                )
+                .await
+                .expect("send ok");
+            opt_ids.push(opt.id);
+            let ws_msg = sent_box.lock().expect("lock").take().expect("ws msg");
+            if let WsClientMessage::SendMessage {
+                ciphertext, nonce, ..
+            } = ws_msg
+            {
+                payloads.push((ciphertext, nonce));
+            }
+        }
+        assert_ne!(opt_ids[0], opt_ids[1]);
+
+        // Echo the SECOND message first; client_msg_id must remove opt_ids[1] and keep opt_ids[0]
+        let srv_2 = Uuid::new_v4();
+        alice_chat
+            .on_incoming_direct_message(
+                srv_2,
+                alice_id,
+                bob_id,
+                MessageType::Text,
+                &payloads[1].0,
+                &payloads[1].1,
+                Some(&alice_keys.public_key_b64()),
+                Utc::now().to_rfc3339(),
+            )
+            .await;
+        let mid_thread = alice_chat
+            .get_thread_state("DIRECT", &bob_id.to_string())
+            .expect("mid thread");
+        assert!(mid_thread.messages.iter().any(|m| m.id == opt_ids[0]));
+        assert!(!mid_thread.messages.iter().any(|m| m.id == opt_ids[1]));
+        assert!(mid_thread.messages.iter().any(|m| m.id == srv_2.to_string()));
+
+        // Echo the FIRST message; now opt_ids[0] is reconciled too
+        let srv_1 = Uuid::new_v4();
+        alice_chat
+            .on_incoming_direct_message(
+                srv_1,
+                alice_id,
+                bob_id,
+                MessageType::Text,
+                &payloads[0].0,
+                &payloads[0].1,
+                Some(&alice_keys.public_key_b64()),
+                Utc::now().to_rfc3339(),
+            )
+            .await;
+        let final_thread = alice_chat
+            .get_thread_state("DIRECT", &bob_id.to_string())
+            .expect("final thread");
+        assert!(!final_thread.messages.iter().any(|m| m.is_optimistic));
+        assert_eq!(final_thread.messages.len(), 2);
 
         let _ = std::fs::remove_dir_all(dir_alice);
         let _ = std::fs::remove_dir_all(dir_bob);

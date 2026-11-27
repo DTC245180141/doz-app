@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use shared_types::{PresenceStatus, WsClientMessage, WsEvent};
+use shared_types::{PostUpdateAction, PresenceStatus, WsClientMessage, WsEvent};
 
 use crate::{
-    CallSignalRecord,
-    domain::chat::ChatDomainService,
+    CallSignalRecord, MoodRecord, NotificationRecord,
+    domain::{chat::ChatDomainService, state_store::FeedStateStore},
     events::{CoreEvent, CoreEventBus},
     group_summary_dto_to_record,
     network::client::CoreHttpContext,
@@ -19,6 +19,7 @@ use crate::{
 /// Dependencies needed by the Rust realtime event pipeline.
 pub struct EventPipelineDeps {
     pub chat_service: Arc<ChatDomainService>,
+    pub feed_store: Arc<FeedStateStore>,
     pub call_machine: Arc<CallStateMachine>,
     pub ws_client: Arc<WsClient>,
     pub http_ctx: Arc<CoreHttpContext>,
@@ -49,6 +50,7 @@ pub async fn process_ws_event(deps: Arc<EventPipelineDeps>, event: WsEvent) {
                     msg_type,
                     &packet.ciphertext,
                     &packet.nonce,
+                    packet.sender_public_key.as_deref(),
                     created_at.to_rfc3339(),
                 )
                 .await;
@@ -212,7 +214,7 @@ pub async fn process_ws_event(deps: Arc<EventPipelineDeps>, event: WsEvent) {
                     signal,
                     busy_message,
                 } => {
-                    if let Ok(encoded) = serde_json::to_string(&busy_message) {
+                    if let Ok(encoded) = serde_json::to_string(busy_message.as_ref()) {
                         let _ = deps.ws_client.send_json(encoded);
                     }
                     deps.event_bus.emit(CoreEvent::CallSignalingReceived {
@@ -366,12 +368,187 @@ pub async fn process_ws_event(deps: Arc<EventPipelineDeps>, event: WsEvent) {
                 deps.chat_service.on_messages_read(&reader_id.to_string());
             }
         }
-        WsEvent::PostUpdated { .. }
-        | WsEvent::MoodUpdated { .. }
-        | WsEvent::FriendRequestReceived { .. }
-        | WsEvent::FriendRequestAccepted { .. }
-        | WsEvent::FriendLocationUpdated { .. }
-        | WsEvent::MessageReactionUpdated { .. } => {}
+        WsEvent::PostUpdated {
+            post_id, action, ..
+        } => {
+            let post_id_str = post_id.to_string();
+            match action {
+                PostUpdateAction::Deleted => {
+                    let _ = deps.local_cache.remove_cached_post(&post_id_str);
+                    deps.feed_store.remove_post(&post_id_str);
+                }
+                PostUpdateAction::Created
+                | PostUpdateAction::Updated
+                | PostUpdateAction::ReactionChanged
+                | PostUpdateAction::CommentAdded => {
+                    let _ = crate::network::endpoints::fetch_feed_posts(
+                        &deps.http_ctx,
+                        &deps.feed_store,
+                    )
+                    .await;
+                }
+            }
+        }
+        WsEvent::MoodUpdated {
+            user_id,
+            emoji,
+            status_text,
+            updated_at,
+        } => {
+            let my_id = deps.http_ctx.current_user_id();
+            let uid = user_id.to_string();
+            let mood = MoodRecord {
+                user_id: uid.clone(),
+                emoji,
+                status_text,
+                updated_at: updated_at.to_rfc3339(),
+            };
+            let is_mine = my_id.is_empty() || uid.eq_ignore_ascii_case(&my_id);
+            if is_mine {
+                let _ = deps.local_cache.upsert_current_mood(&mood);
+                if let Ok(Some(dashboard)) = deps.local_cache.update_cached_couple_mood(&mood) {
+                    deps.event_bus.emit(CoreEvent::CoupleDashboardUpdated {
+                        dashboard,
+                        pending_celebration: None,
+                    });
+                }
+            } else if let Ok(Some(dashboard)) = deps.local_cache.get_cached_couple_dashboard()
+                && dashboard
+                    .partner_id
+                    .as_deref()
+                    .is_some_and(|pid| pid.eq_ignore_ascii_case(&uid))
+            {
+                refresh_couple_dashboard_background(&deps).await;
+            }
+        }
+        WsEvent::FriendRequestReceived {
+            request_id,
+            requester,
+            relation_type,
+            created_at,
+        } => {
+            let is_couple = relation_type.eq_ignore_ascii_case("couple");
+            let preview_text = if is_couple {
+                format!("{} đã gửi lời mời ghép đôi cho bạn", requester.display_name)
+            } else {
+                format!("{} đã gửi lời mời kết bạn", requester.display_name)
+            };
+            let notif = NotificationRecord {
+                id: request_id.to_string(),
+                notification_type: if is_couple {
+                    "COUPLE_REQUEST"
+                } else {
+                    "FRIEND_REQUEST"
+                }
+                .to_string(),
+                actor_id: requester.id.to_string(),
+                actor_username: requester.username,
+                actor_display_name: requester.display_name,
+                actor_avatar_url: requester.avatar_url,
+                actor_is_verified_real_user: requester.is_verified_real_user,
+                post_id: None,
+                comment_id: None,
+                reference_id: Some(request_id.to_string()),
+                preview_text,
+                is_read: false,
+                created_at: created_at.to_rfc3339(),
+            };
+            let unread_count = deps
+                .local_cache
+                .upsert_notification_cache(&notif)
+                .unwrap_or(1);
+            deps.event_bus.emit(CoreEvent::NotificationReceived {
+                notification: notif,
+                unread_notifications_count: unread_count,
+            });
+        }
+        WsEvent::FriendRequestAccepted {
+            friendship_id,
+            friend,
+            relation_type,
+            accepted_at,
+        } => {
+            let _ = deps.local_cache.upsert_friend_from_contact(
+                &friendship_id.to_string(),
+                &friend,
+                &relation_type,
+                accepted_at,
+            );
+            let friend_id_str = friend.id.to_string();
+            deps.event_bus.emit(CoreEvent::PresenceUpdated {
+                user_id: friend_id_str.clone(),
+                is_online: friend.is_online,
+            });
+            let is_couple = relation_type.eq_ignore_ascii_case("couple");
+            let notif = NotificationRecord {
+                id: friendship_id.to_string(),
+                notification_type: if is_couple {
+                    "COUPLE_PAIRED"
+                } else {
+                    "FRIEND_ACCEPTED"
+                }
+                .to_string(),
+                actor_id: friend_id_str.clone(),
+                actor_username: friend.username,
+                actor_display_name: friend.display_name.clone(),
+                actor_avatar_url: friend.avatar_url,
+                actor_is_verified_real_user: friend.is_verified_real_user,
+                post_id: None,
+                comment_id: None,
+                reference_id: Some(friendship_id.to_string()),
+                preview_text: if is_couple {
+                    format!("{} đã đồng ý ghép đôi cùng bạn!", friend.display_name)
+                } else {
+                    format!("{} đã chấp nhận lời mời kết bạn", friend.display_name)
+                },
+                is_read: false,
+                created_at: accepted_at.to_rfc3339(),
+            };
+            let unread_count = deps
+                .local_cache
+                .upsert_notification_cache(&notif)
+                .unwrap_or(1);
+            deps.event_bus.emit(CoreEvent::NotificationReceived {
+                notification: notif,
+                unread_notifications_count: unread_count,
+            });
+            if is_couple {
+                deps.event_bus.emit(CoreEvent::CoupleLifecycleNotified {
+                    actor_id: Some(friend_id_str),
+                    message: Some("Hai bạn đã ghép đôi thành công!".to_string()),
+                });
+                refresh_couple_dashboard_background(&deps).await;
+            }
+        }
+        WsEvent::FriendLocationUpdated {
+            user_id,
+            latitude,
+            longitude,
+            city_district,
+            is_sharing_enabled,
+            updated_at,
+        } => {
+            let _ = deps.local_cache.update_friend_location_by_user(
+                &user_id.to_string(),
+                latitude,
+                longitude,
+                &city_district,
+                is_sharing_enabled,
+                updated_at,
+            );
+        }
+        WsEvent::MessageReactionUpdated {
+            conversation_id,
+            message_id,
+            reactions,
+            ..
+        } => {
+            deps.chat_service.on_message_reaction_updated(
+                &conversation_id,
+                &message_id.to_string(),
+                !reactions.is_empty(),
+            );
+        }
     }
 }
 
@@ -421,9 +598,9 @@ mod tests {
         let peer_id = Uuid::new_v4();
 
         let my_keys = Arc::new(IdentityKeyPair::load_or_create(&dir_me).expect("my keys"));
-        let peer_keys = IdentityKeyPair::load_or_create(&dir_peer).expect("peer keys");
+        let peer_keys = Arc::new(IdentityKeyPair::load_or_create(&dir_peer).expect("peer keys"));
         let db = LocalCacheDb::open(&dir_me).expect("open db");
-        db.upsert_friend_public_key(&peer_id.to_string(), "lan", "Lan", &peer_keys.public_key_b64);
+        db.upsert_friend_public_key(&peer_id.to_string(), "lan", "Lan", &peer_keys.public_key_b64());
 
         let bus = Arc::new(CoreEventBus::new());
         let captured = Arc::new(Mutex::new(Vec::new()));
@@ -439,6 +616,7 @@ mod tests {
             event_bus: Arc::clone(&bus),
             device_id: my_keys.device_id.clone(),
             device_fingerprint: Arc::new(RwLock::new(None)),
+            device_model: Arc::new(RwLock::new(String::new())),
             api_base_url: Arc::new(RwLock::new("https://api.soullink.test".to_string())),
             session: Arc::new(RwLock::new(PersistedSession {
                 user_id: Some(my_id.to_string()),
@@ -452,6 +630,7 @@ mod tests {
             app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_cleanup_hook: Arc::new(RwLock::new(None)),
         });
         let chat_service = Arc::new(ChatDomainService::new(
             Arc::clone(&my_keys),
@@ -459,10 +638,12 @@ mod tests {
             db.clone(),
             Arc::clone(&bus),
         ));
+        let feed_store = Arc::new(FeedStateStore::new(&db, Arc::clone(&bus)));
         let call_machine = Arc::new(CallStateMachine::new());
         let ws_client = Arc::new(WsClient::new(Arc::clone(&bus)));
         let deps = Arc::new(EventPipelineDeps {
             chat_service: Arc::clone(&chat_service),
+            feed_store,
             call_machine: Arc::clone(&call_machine),
             ws_client,
             http_ctx,
@@ -472,7 +653,7 @@ mod tests {
 
         // 1. Incoming encrypted E2EE message from peer
         let encrypted = peer_keys
-            .encrypt_e2ee_text(&my_keys.public_key_b64, "Hẹn 7h tối nhé!")
+            .encrypt_e2ee_text(&my_keys.public_key_b64(), "Hẹn 7h tối nhé!")
             .expect("peer encrypt");
         process_ws_event(
             Arc::clone(&deps),
@@ -484,7 +665,7 @@ mod tests {
                 packet: EncryptedPacket {
                     ciphertext: encrypted.ciphertext_b64,
                     nonce: encrypted.nonce_b64,
-                    sender_public_key: Some(peer_keys.public_key_b64.clone()),
+                    sender_public_key: Some(peer_keys.public_key_b64()),
                     algorithm: EncryptionAlgorithm::ChaCha20Poly1305,
                 },
                 created_at: Utc::now(),
@@ -534,7 +715,7 @@ mod tests {
         // 4. Outgoing message delivery & read receipt lifecycle (SENT -> DELIVERED -> READ)
         let out_id = Uuid::new_v4();
         let out_enc = my_keys
-            .encrypt_e2ee_text(&peer_keys.public_key_b64, "Nghe rõ nhé!")
+            .encrypt_e2ee_text(&peer_keys.public_key_b64(), "Nghe rõ nhé!")
             .expect("my encrypt");
         process_ws_event(
             Arc::clone(&deps),
@@ -546,7 +727,7 @@ mod tests {
                 packet: EncryptedPacket {
                     ciphertext: out_enc.ciphertext_b64,
                     nonce: out_enc.nonce_b64,
-                    sender_public_key: Some(my_keys.public_key_b64.clone()),
+                    sender_public_key: Some(my_keys.public_key_b64()),
                     algorithm: EncryptionAlgorithm::ChaCha20Poly1305,
                 },
                 created_at: Utc::now(),
@@ -631,5 +812,365 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir_me);
         let _ = std::fs::remove_dir_all(dir_peer);
+    }
+
+    #[tokio::test]
+    async fn process_ws_event_uses_valid_sender_public_key_when_peer_rotated_key() {
+        let dir_me = std::env::temp_dir().join(format!("sl_rot_me_{}", Uuid::new_v4()));
+        let dir_old = std::env::temp_dir().join(format!("sl_rot_old_{}", Uuid::new_v4()));
+        let dir_new = std::env::temp_dir().join(format!("sl_rot_new_{}", Uuid::new_v4()));
+        let my_id = Uuid::new_v4();
+        let peer_id = Uuid::new_v4();
+
+        let my_keys = Arc::new(IdentityKeyPair::load_or_create(&dir_me).expect("my keys"));
+        let peer_old_keys = IdentityKeyPair::load_or_create(&dir_old).expect("old keys");
+        let peer_new_keys = IdentityKeyPair::load_or_create(&dir_new).expect("new keys");
+        let db = LocalCacheDb::open(&dir_me).expect("open db");
+        // Cache still holds peer's OLD key
+        db.upsert_friend_public_key(&peer_id.to_string(), "lan", "Lan", &peer_old_keys.public_key_b64());
+
+        let bus = Arc::new(CoreEventBus::new());
+        let http_ctx = Arc::new(CoreHttpContext {
+            session_file_path: dir_me.join("session.json"),
+            http: reqwest::Client::new(),
+            vault: build_vault(),
+            local_cache: db.clone(),
+            event_bus: Arc::clone(&bus),
+            device_id: my_keys.device_id.clone(),
+            device_fingerprint: Arc::new(RwLock::new(None)),
+            device_model: Arc::new(RwLock::new(String::new())),
+            api_base_url: Arc::new(RwLock::new("https://api.soullink.test".to_string())),
+            session: Arc::new(RwLock::new(PersistedSession {
+                user_id: Some(my_id.to_string()),
+                display_name: Some("Minh".to_string()),
+                access_token: Some("tok".to_string()),
+                ..PersistedSession::default()
+            })),
+            server_time_offset_secs: Arc::new(AtomicI64::new(0)),
+            clock_synced: Arc::new(AtomicBool::new(true)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
+            app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
+            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_cleanup_hook: Arc::new(RwLock::new(None)),
+        });
+        let chat_service = Arc::new(ChatDomainService::new(
+            Arc::clone(&my_keys),
+            Arc::clone(&http_ctx),
+            db.clone(),
+            Arc::clone(&bus),
+        ));
+        let feed_store = Arc::new(FeedStateStore::new(&db, Arc::clone(&bus)));
+        let deps = Arc::new(EventPipelineDeps {
+            chat_service: Arc::clone(&chat_service),
+            feed_store,
+            call_machine: Arc::new(CallStateMachine::new()),
+            ws_client: Arc::new(WsClient::new(Arc::clone(&bus))),
+            http_ctx,
+            local_cache: db.clone(),
+            event_bus: Arc::clone(&bus),
+        });
+
+        let enc = peer_new_keys
+            .encrypt_e2ee_text(&my_keys.public_key_b64(), "Tin nhắn sau khi đổi khóa")
+            .expect("encrypt with new key");
+        process_ws_event(
+            Arc::clone(&deps),
+            WsEvent::NewMessage {
+                id: Uuid::new_v4(),
+                sender_id: peer_id,
+                receiver_id: my_id,
+                msg_type: MessageType::Text,
+                packet: EncryptedPacket {
+                    ciphertext: enc.ciphertext_b64,
+                    nonce: enc.nonce_b64,
+                    sender_public_key: Some(peer_new_keys.public_key_b64()),
+                    algorithm: EncryptionAlgorithm::ChaCha20Poly1305,
+                },
+                created_at: Utc::now(),
+                file_url: None,
+                file_name: None,
+                file_size: None,
+                mime_type: None,
+            },
+        )
+        .await;
+
+        let thread = chat_service
+            .get_thread_state("DIRECT", &peer_id.to_string())
+            .expect("thread");
+        assert_eq!(thread.messages[0].content, "Tin nhắn sau khi đổi khóa");
+        assert!(thread.messages[0].decrypt_error.is_none());
+        let (_, cached_pk) = db.get_friend_contact(&peer_id.to_string()).expect("cached");
+        assert_eq!(cached_pk, peer_new_keys.public_key_b64());
+
+        let _ = std::fs::remove_dir_all(dir_me);
+        let _ = std::fs::remove_dir_all(dir_old);
+        let _ = std::fs::remove_dir_all(dir_new);
+    }
+
+    #[tokio::test]
+    async fn event_pipeline_handles_social_mood_friends_location_and_reactions() {
+        let dir_me = std::env::temp_dir().join(format!("sl_pipe_all_{}", Uuid::new_v4()));
+        let my_id = Uuid::new_v4();
+        let peer_id = Uuid::new_v4();
+        let post_id = Uuid::new_v4();
+        let msg_id = Uuid::new_v4();
+
+        let my_keys = Arc::new(IdentityKeyPair::load_or_create(&dir_me).expect("my keys"));
+        let db = LocalCacheDb::open(&dir_me).expect("open db");
+        let bus = Arc::new(CoreEventBus::new());
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let lid = bus.register_listener(Box::new(RecordingListener {
+            events: Arc::clone(&captured),
+        }));
+
+        let http_ctx = Arc::new(CoreHttpContext {
+            session_file_path: dir_me.join("session.json"),
+            http: reqwest::Client::new(),
+            vault: build_vault(),
+            local_cache: db.clone(),
+            event_bus: Arc::clone(&bus),
+            device_id: my_keys.device_id.clone(),
+            device_fingerprint: Arc::new(RwLock::new(None)),
+            device_model: Arc::new(RwLock::new(String::new())),
+            api_base_url: Arc::new(RwLock::new("https://api.soullink.test".to_string())),
+            session: Arc::new(RwLock::new(PersistedSession {
+                user_id: Some(my_id.to_string()),
+                display_name: Some("Minh".to_string()),
+                access_token: Some("tok".to_string()),
+                ..PersistedSession::default()
+            })),
+            server_time_offset_secs: Arc::new(AtomicI64::new(0)),
+            clock_synced: Arc::new(AtomicBool::new(true)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
+            app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
+            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_cleanup_hook: Arc::new(RwLock::new(None)),
+        });
+
+        let post = crate::FeedPostRecord {
+            id: post_id.to_string(),
+            author_id: my_id.to_string(),
+            author_username: "minh".to_string(),
+            author_display_name: "Minh".to_string(),
+            author_avatar_url: None,
+            author_is_verified_real_user: false,
+            content: "Bài viết cần xóa".to_string(),
+            image_urls: Vec::new(),
+            video_url: None,
+            video_thumbnail_url: None,
+            video_thumbnail_media_id: None,
+            media_type: "text".to_string(),
+            visibility: "PUBLIC".to_string(),
+            likes_count: 0,
+            comments_count: 0,
+            is_liked: false,
+            is_bookmarked: false,
+            allow_download: true,
+            music_id: None,
+            has_music: false,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        db.replace_feed_bucket("FEED", &[post])
+            .expect("seed feed cache");
+
+        db.upsert_messages(
+            "DIRECT",
+            &peer_id.to_string(),
+            &[crate::MessageRecord {
+                id: msg_id.to_string(),
+                message_type: "TEXT".to_string(),
+                sender_id: peer_id.to_string(),
+                sender_name: "Lan".to_string(),
+                content: "Chào cậu".to_string(),
+                reply_to_id: None,
+                reply_preview: None,
+                reply_to_story_json: None,
+                image_media_ids: Vec::new(),
+                video_url: None,
+                video_thumbnail_media_id: None,
+                memory_title: None,
+                memory_date: None,
+                is_mine: false,
+                is_liked: false,
+                is_recalled: false,
+                sent_at: Utc::now().to_rfc3339(),
+                is_encrypted: true,
+                decrypt_error: None,
+                delivery_status: "SENT".to_string(),
+            }],
+        )
+        .expect("seed direct message");
+
+        db.upsert_couple_dashboard_record(&crate::CoupleDashboardRecord {
+            is_paired: true,
+            couple_status: "ACTIVE".to_string(),
+            love_days_count: 10,
+            partner_id: Some(peer_id.to_string()),
+            partner_name: Some("Lan".to_string()),
+            partner_username: Some("lan".to_string()),
+            partner_avatar_url: None,
+            partner_is_verified: false,
+            invite_code: None,
+            married_at: None,
+            frozen_days: None,
+            marriage_confirmed_by: Vec::new(),
+            breakup_requested_at: None,
+            breakup_requested_by: None,
+            scheduled_delete_at: None,
+            reunion_confirmed_by: Vec::new(),
+            next_milestone_days: None,
+            latest_unlocked_milestone_days: None,
+            anniversary_years: None,
+            milestones: Vec::new(),
+            status_message: None,
+            current_mood: None,
+            anniversaries: Vec::new(),
+            memories: Vec::new(),
+        })
+        .expect("seed couple dashboard");
+
+        let feed_store = Arc::new(FeedStateStore::new(&db, Arc::clone(&bus)));
+        let chat_service = Arc::new(ChatDomainService::new(
+            Arc::clone(&my_keys),
+            Arc::clone(&http_ctx),
+            db.clone(),
+            Arc::clone(&bus),
+        ));
+        let deps = Arc::new(EventPipelineDeps {
+            chat_service: Arc::clone(&chat_service),
+            feed_store: Arc::clone(&feed_store),
+            call_machine: Arc::new(CallStateMachine::new()),
+            ws_client: Arc::new(WsClient::new(Arc::clone(&bus))),
+            http_ctx,
+            local_cache: db.clone(),
+            event_bus: Arc::clone(&bus),
+        });
+
+        // 1. PostUpdated (Deleted)
+        process_ws_event(
+            Arc::clone(&deps),
+            WsEvent::PostUpdated {
+                post_id,
+                author_id: my_id,
+                action: PostUpdateAction::Deleted,
+                updated_at: Utc::now(),
+            },
+        )
+        .await;
+        assert!(db.get_feed_bucket("FEED").expect("feed bucket").is_empty());
+        assert!(feed_store.snapshot().feed_posts.is_empty());
+
+        // 2. MoodUpdated (self)
+        process_ws_event(
+            Arc::clone(&deps),
+            WsEvent::MoodUpdated {
+                user_id: my_id,
+                emoji: "🥰".to_string(),
+                status_text: "Đang vui".to_string(),
+                updated_at: Utc::now(),
+            },
+        )
+        .await;
+        let saved_mood = db.get_current_mood().expect("mood query").expect("mood some");
+        assert_eq!(saved_mood.emoji, "🥰");
+        assert_eq!(saved_mood.status_text, "Đang vui");
+
+        // 3. FriendRequestReceived
+        let req_id = Uuid::new_v4();
+        let req_user = shared_types::UserContactDto {
+            id: peer_id,
+            username: "lan".to_string(),
+            display_name: "Lan".to_string(),
+            public_key_x25519: "pk-lan".to_string(),
+            avatar_url: None,
+            is_online: true,
+            is_verified_real_user: true,
+            last_seen_at: Utc::now(),
+        };
+        process_ws_event(
+            Arc::clone(&deps),
+            WsEvent::FriendRequestReceived {
+                request_id: req_id,
+                requester: req_user.clone(),
+                relation_type: "friend".to_string(),
+                created_at: Utc::now(),
+            },
+        )
+        .await;
+        let notifs = db.get_cached_notifications().expect("notifs");
+        assert!(notifs.iter().any(|n| n.id == req_id.to_string() && n.notification_type == "FRIEND_REQUEST"));
+
+        // 4. FriendRequestAccepted
+        process_ws_event(
+            Arc::clone(&deps),
+            WsEvent::FriendRequestAccepted {
+                friendship_id: Uuid::new_v4(),
+                friend: req_user,
+                relation_type: "friend".to_string(),
+                accepted_at: Utc::now(),
+            },
+        )
+        .await;
+        assert!(db.get_friend_contact(&peer_id.to_string()).is_some());
+
+        // 5. FriendLocationUpdated
+        let now_str = Utc::now().to_rfc3339();
+        db.upsert_my_location(10.762622, 106.660172, "Quận 10", true, &now_str)
+            .expect("my location");
+        process_ws_event(
+            Arc::clone(&deps),
+            WsEvent::FriendLocationUpdated {
+                user_id: peer_id,
+                latitude: Some(10.776889),
+                longitude: Some(106.700806),
+                city_district: "Quận 1, TP.HCM".to_string(),
+                is_sharing_enabled: true,
+                updated_at: Utc::now(),
+            },
+        )
+        .await;
+        let friends = db
+            .query_friends_by_area(Some("Quận 1"))
+            .expect("friends by area");
+        assert_eq!(friends.len(), 1);
+        assert_eq!(friends[0].city_district, "Quận 1, TP.HCM");
+        assert!(friends[0].distance_km.is_some());
+
+        // 6. MessageReactionUpdated
+        let conv_id = shared_types::direct_conversation_id(my_id, peer_id);
+        process_ws_event(
+            Arc::clone(&deps),
+            WsEvent::MessageReactionUpdated {
+                conversation_id: conv_id,
+                message_id: msg_id,
+                reactions: vec![shared_types::MessageReactionDto {
+                    user_id: my_id,
+                    emoji: "❤️".to_string(),
+                    created_at: Some(Utc::now()),
+                }],
+                actor_id: Some(my_id),
+                emoji: Some("❤️".to_string()),
+                updated_at: Utc::now(),
+            },
+        )
+        .await;
+        let thread = chat_service
+            .get_thread_state("DIRECT", &peer_id.to_string())
+            .expect("thread");
+        assert!(thread.messages[0].is_liked);
+
+        bus.flush();
+        let events = captured.lock().expect("lock captured").clone();
+        assert!(events.iter().any(|e| matches!(e, CoreEvent::FeedSnapshotUpdated { .. })));
+        assert!(events.iter().any(|e| matches!(e, CoreEvent::CoupleDashboardUpdated { .. })));
+        assert!(events.iter().any(|e| matches!(e, CoreEvent::NotificationReceived { .. })));
+        assert!(events.iter().any(|e| matches!(e, CoreEvent::PresenceUpdated { is_online: true, .. })));
+        assert!(events.iter().any(|e| matches!(e, CoreEvent::ChatThreadUpdated { .. })));
+
+        bus.unregister_listener(lid);
+        let _ = std::fs::remove_dir_all(dir_me);
     }
 }

@@ -634,7 +634,12 @@ pub async fn list_members(
     Extension(auth): Extension<AuthenticatedUser>,
     Path(group_id): Path<Uuid>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<Vec<GroupMemberDto>>>)> {
-    let _ = require_group_membership(&state, group_id, auth.user_id).await?;
+    let (_, role) = require_group_membership(&state, group_id, auth.user_id).await?;
+    if !matches!(role, GroupRole::Owner | GroupRole::Admin) {
+        return Err(AppError::Forbidden(
+            "Chỉ chủ nhóm hoặc quản trị viên mới có quyền mời thành viên".to_string(),
+        ));
+    }
 
     let rows = sqlx::query(
         "SELECT gm.user_id, gm.role, gm.joined_at, \
@@ -679,7 +684,12 @@ pub async fn invite_member(
     Path(group_id): Path<Uuid>,
     Json(payload): Json<InviteGroupMemberRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<GroupMemberDto>>)> {
-    let _ = require_group_membership(&state, group_id, auth.user_id).await?;
+    let (_, role) = require_group_membership(&state, group_id, auth.user_id).await?;
+    if !matches!(role, GroupRole::Owner | GroupRole::Admin) {
+        return Err(AppError::Forbidden(
+            "Chỉ chủ nhóm hoặc quản trị viên mới có quyền mời thành viên".to_string(),
+        ));
+    }
 
     let target_row = if let Some(target_id) = payload.target_user_id {
         sqlx::query(
@@ -773,7 +783,12 @@ pub async fn list_group_feed(
     Extension(auth): Extension<AuthenticatedUser>,
     Path(group_id): Path<Uuid>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<Vec<GroupFeedEntryDto>>>)> {
-    let _ = require_group_membership(&state, group_id, auth.user_id).await?;
+    let (_, role) = require_group_membership(&state, group_id, auth.user_id).await?;
+    if !matches!(role, GroupRole::Owner | GroupRole::Admin) {
+        return Err(AppError::Forbidden(
+            "Chỉ chủ nhóm hoặc quản trị viên mới có quyền mời thành viên".to_string(),
+        ));
+    }
 
     let group_conv_id = group_conversation_id(group_id);
     let cleared_at: Option<DateTime<Utc>> = sqlx::query_scalar(
@@ -1085,7 +1100,12 @@ pub async fn list_group_entry_comments(
     Extension(auth): Extension<AuthenticatedUser>,
     Path((group_id, entry_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<Vec<PostCommentDto>>>)> {
-    let _ = require_group_membership(&state, group_id, auth.user_id).await?;
+    let (_, role) = require_group_membership(&state, group_id, auth.user_id).await?;
+    if !matches!(role, GroupRole::Owner | GroupRole::Admin) {
+        return Err(AppError::Forbidden(
+            "Chỉ chủ nhóm hoặc quản trị viên mới có quyền mời thành viên".to_string(),
+        ));
+    }
 
     let entry_exists = sqlx::query(
         "SELECT 1 FROM group_messages_or_posts WHERE id = $1 AND group_id = $2",
@@ -1145,7 +1165,12 @@ pub async fn create_group_entry_comment(
     Path((group_id, entry_id)): Path<(Uuid, Uuid)>,
     Json(payload): Json<CreateCommentRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<PostCommentDto>>)> {
-    let _ = require_group_membership(&state, group_id, auth.user_id).await?;
+    let (_, role) = require_group_membership(&state, group_id, auth.user_id).await?;
+    if !matches!(role, GroupRole::Owner | GroupRole::Admin) {
+        return Err(AppError::Forbidden(
+            "Chỉ chủ nhóm hoặc quản trị viên mới có quyền mời thành viên".to_string(),
+        ));
+    }
 
     let content = payload.content.trim().to_string();
     if content.is_empty() || content.chars().count() > MAX_GROUP_COMMENT_CHARS {

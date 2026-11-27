@@ -32,7 +32,8 @@ use crate::{
         GateClaims, REFRESH_TOKEN_TTL_SECS,
     },
     middleware::{
-        app_version::detect_client_platform, jwt_auth::AuthenticatedUser, zero_trust::VerifiedDevice,
+        app_version::detect_client_platform, jwt_auth::AuthenticatedUser,
+        zero_trust::VerifiedDevice,
     },
     state::AppState,
 };
@@ -130,7 +131,7 @@ pub(crate) fn validate_password(password: &str) -> AppResult<()> {
 
     let lower = password.to_ascii_lowercase();
     if COMMON_WEAK_PASSWORDS.contains(&lower.as_str())
-        || password.chars().all(|c| Some(c) == password.chars().next())
+        || password.chars().all(|c| password.starts_with(c))
     {
         return Err(AppError::BadRequest(
             "Mật khẩu quá yếu hoặc quá phổ biến, vui lòng chọn mật khẩu an toàn hơn.".to_string(),
@@ -335,7 +336,7 @@ fn extract_cf_country(headers: &HeaderMap) -> String {
         .unwrap_or_else(|| "UNKNOWN".to_string())
 }
 
-async fn revoke_all_user_sessions_and_tokens(state: &AppState, user_id: Uuid) {
+pub(crate) async fn revoke_all_user_sessions_and_tokens(state: &AppState, user_id: Uuid) {
     let _ = sqlx::query("DELETE FROM user_sessions WHERE user_id = $1")
         .bind(user_id)
         .execute(&state.db.pg_pool)
@@ -348,14 +349,31 @@ async fn revoke_all_user_sessions_and_tokens(state: &AppState, user_id: Uuid) {
         .await
     {
         let pattern = format!("refresh:{user_id}:*");
-        if let Ok(keys) = redis::cmd("KEYS")
-            .arg(&pattern)
-            .query_async::<Vec<String>>(&mut conn)
-            .await
-        {
-            if !keys.is_empty() {
-                let _: Result<i64, _> = redis::cmd("DEL").arg(&keys).query_async(&mut conn).await;
+        let mut cursor: u64 = 0;
+        let mut keys_to_delete: Vec<String> = Vec::new();
+        loop {
+            let Ok((next_cursor, batch)) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(&pattern)
+                .arg("COUNT")
+                .arg(200)
+                .query_async::<(u64, Vec<String>)>(&mut conn)
+                .await
+            else {
+                break;
+            };
+            keys_to_delete.extend(batch);
+            cursor = next_cursor;
+            if cursor == 0 {
+                break;
             }
+        }
+        if !keys_to_delete.is_empty() {
+            let _: Result<i64, _> = redis::cmd("DEL")
+                .arg(&keys_to_delete)
+                .query_async(&mut conn)
+                .await;
         }
         let revoked_after_key = format!("revoked_after:{user_id}");
         let _: Result<String, _> = redis::cmd("SET")
@@ -368,7 +386,18 @@ async fn revoke_all_user_sessions_and_tokens(state: &AppState, user_id: Uuid) {
     }
 }
 
-fn temp_locked_geo_response(unlock_at: DateTime<Utc>, message: &str) -> Response {
+pub(crate) fn check_temp_lock_response(
+    temp_locked_until: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Option<Response> {
+    let unlock_at = temp_locked_until.filter(|ts| *ts > now)?;
+    Some(temp_locked_geo_response(
+        unlock_at,
+        "Tài khoản đang bị tạm khóa 24 giờ do phát hiện đăng nhập bất thường từ thiết bị lạ ở quốc gia khác.",
+    ))
+}
+
+pub(crate) fn temp_locked_geo_response(unlock_at: DateTime<Utc>, message: &str) -> Response {
     (
         StatusCode::LOCKED,
         Json(serde_json::json!({
@@ -450,14 +479,24 @@ pub async fn register(
         ));
     }
 
+    // Fast-fail pre-check (non-authoritative) so a full device does not pay the Argon2 cost.
+    // The authoritative check is repeated below inside the same transaction as INSERT INTO users.
     enforce_and_record_device_account(&state.db.pg_pool, &verified_device.device_id, None).await?;
 
+    // Expensive work (Argon2id, handle generation) happens BEFORE opening the transaction so the
+    // per-device advisory lock is held only for the short check + insert window.
     let generated_handle = generate_unique_handle(&state.db.pg_pool, &login_username).await?;
     let password_hash = hash_password_argon2id(payload.password).await?;
     let user_id = Uuid::now_v7();
     let accepted_terms_version = normalize_terms_version(payload.accepted_terms_version.as_deref());
     let current_country = extract_cf_country(&headers);
     let initial_country = (current_country != "UNKNOWN").then_some(current_country.as_str());
+
+    // Single transaction: advisory lock (device_id) -> 3-account limit check -> INSERT users ->
+    // INSERT device_accounts. Any failure drops `tx` and rolls everything back, so concurrent
+    // registrations cannot exceed the limit (no TOCTOU) and no orphan user row is left behind.
+    let mut tx = state.db.pg_pool.begin().await?;
+    enforce_and_record_device_account_tx(&mut tx, &verified_device.device_id, None).await?;
 
     let insert_result = sqlx::query(
         "INSERT INTO users (id, access_key_id, login_username, username, handle, display_name, password_hash, public_key_x25519, accepted_terms_version, terms_accepted_at, last_login_country) \
@@ -473,7 +512,7 @@ pub async fn register(
     .bind(public_key_x25519)
     .bind(accepted_terms_version.as_deref())
     .bind(initial_country)
-    .fetch_one(&state.db.pg_pool)
+    .fetch_one(&mut *tx)
     .await;
 
     let row = match insert_result {
@@ -489,8 +528,11 @@ pub async fn register(
     };
 
     let user = row_to_user_profile(&row)?;
-    enforce_and_record_device_account(&state.db.pg_pool, &verified_device.device_id, Some(user.id))
+    // Same tx => advisory lock is still held; the count check is re-run and the binding is
+    // inserted atomically together with the user row.
+    enforce_and_record_device_account_tx(&mut tx, &verified_device.device_id, Some(user.id))
         .await?;
+    tx.commit().await?;
 
     let _ = sqlx::query(
         "INSERT INTO user_login_devices (id, user_id, device_fingerprint, country_code, first_seen_at, last_seen_at) \
@@ -651,13 +693,8 @@ pub async fn login(
         .await?;
 
     let now = Utc::now();
-    if let Some(unlock_at) = temp_locked_until {
-        if unlock_at > now {
-            return Ok(temp_locked_geo_response(
-                unlock_at,
-                "Tài khoản đang bị tạm khóa 24 giờ do phát hiện đăng nhập bất thường từ thiết bị lạ ở quốc gia khác.",
-            ));
-        }
+    if let Some(resp) = check_temp_lock_response(temp_locked_until, now) {
+        return Ok(resp);
     }
 
     let current_country = extract_cf_country(&headers);
@@ -890,13 +927,28 @@ fn constant_time_hex_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
+/// Lua: `GET key`; if it equals ARGV[1] then `DEL key` in the same atomic step. Returns the stored
+/// value (or nil). A mismatching value is left untouched so a forged token cannot revoke a session.
+const REFRESH_CONSUME_LUA: &str = r#"
+local v = redis.call('GET', KEYS[1])
+if v and v == ARGV[1] then
+    redis.call('DEL', KEYS[1])
+end
+return v
+"#;
+
+fn refresh_consume_script() -> &'static redis::Script {
+    static SCRIPT: std::sync::OnceLock<redis::Script> = std::sync::OnceLock::new();
+    SCRIPT.get_or_init(|| redis::Script::new(REFRESH_CONSUME_LUA))
+}
+
 pub async fn refresh(
     State(state): State<AppState>,
     Extension(verified_device): Extension<VerifiedDevice>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Json(payload): Json<RefreshTokenRequest>,
-) -> AppResult<(StatusCode, Json<ApiResponse<AuthResponse>>)> {
+) -> AppResult<Response> {
     let raw_refresh = payload.refresh_token.trim();
     if raw_refresh.is_empty() {
         return Err(AppError::BadRequest(
@@ -919,9 +971,14 @@ pub async fn refresh(
         .get_multiplexed_async_connection()
         .await?;
 
-    let stored_hash: Option<String> = redis::cmd("GET")
-        .arg(&redis_key)
-        .query_async(&mut conn)
+    // Atomic compare-and-delete (single Lua script, executed atomically by Redis):
+    // the old JTI is consumed only when the stored hash matches, and exactly one concurrent
+    // refresh request can ever observe the matching value (replaces the racy GET + DEL pair).
+    // The stored value is returned so the hash is still verified in constant time in Rust.
+    let stored_hash: Option<String> = refresh_consume_script()
+        .key(&redis_key)
+        .arg(&provided_hash)
+        .invoke_async(&mut conn)
         .await?;
 
     let Some(stored_hash) = stored_hash else {
@@ -936,11 +993,22 @@ pub async fn refresh(
         ));
     }
 
-    // Rotate refresh token: revoke old JTI immediately so it cannot be reused
-    let _: i64 = redis::cmd("DEL")
-        .arg(&redis_key)
-        .query_async(&mut conn)
+    let lock_row = sqlx::query("SELECT temp_locked_until FROM users WHERE id = $1 LIMIT 1")
+        .bind(claims.sub)
+        .fetch_optional(&state.db.pg_pool)
         .await?;
+
+    let Some(lock_row) = lock_row else {
+        return Err(AppError::Unauthorized(
+            "Account associated with refresh token no longer exists".to_string(),
+        ));
+    };
+
+    let temp_locked_until: Option<DateTime<Utc>> =
+        lock_row.try_get("temp_locked_until").ok().flatten();
+    if let Some(resp) = check_temp_lock_response(temp_locked_until, Utc::now()) {
+        return Ok(resp);
+    }
 
     let user_row = sqlx::query(
         "UPDATE users \
@@ -1025,7 +1093,8 @@ pub async fn refresh(
             grace_expires_at,
             sensitive_change_locked_until: None,
         })),
-    ))
+    )
+        .into_response())
 }
 
 pub async fn logout(
@@ -1034,6 +1103,22 @@ pub async fn logout(
     Json(payload): Json<LogoutRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<LogoutResponse>>)> {
     let mut revoked = false;
+
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    {
+        let jti_key = format!("revoked_jti:{}", auth.jti);
+        let _: Result<String, _> = redis::cmd("SET")
+            .arg(&jti_key)
+            .arg("1")
+            .arg("EX")
+            .arg(crate::jwt::ACCESS_TOKEN_TTL_SECS)
+            .query_async(&mut conn)
+            .await;
+    }
 
     if let Some(raw_refresh) = payload
         .refresh_token
@@ -1135,6 +1220,120 @@ pub struct ForgotPasswordResponse {
     pub message: String,
 }
 
+#[derive(Debug, serde::Deserialize)]
+pub struct ForgotPasswordVerifyOtpRequest {
+    pub email: String,
+    pub otp_code: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct ForgotPasswordVerifyOtpResponse {
+    pub verified: bool,
+    pub reset_token: String,
+    pub message: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct ForgotPasswordResetRequest {
+    pub email: String,
+    #[serde(default)]
+    pub reset_token: Option<String>,
+    #[serde(default)]
+    pub otp_code: Option<String>,
+    pub new_password: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct ForgotPasswordResetResponse {
+    pub reset: bool,
+    pub message: String,
+}
+
+const FORGOT_OTP_MAX_ATTEMPTS: i64 = 5;
+const FORGOT_OTP_TTL_SECS: i64 = 600;
+
+fn normalize_forgot_email(raw: &str) -> AppResult<String> {
+    let email = raw.trim().to_lowercase();
+    if email.is_empty() || !email.contains('@') || !email.contains('.') {
+        return Err(AppError::BadRequest(
+            "Vui lòng nhập địa chỉ email hợp lệ.".to_string(),
+        ));
+    }
+    Ok(email)
+}
+
+fn generate_reset_token_secret() -> String {
+    use argon2::password_hash::rand_core::RngCore;
+    let mut bytes = [0_u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+async fn consume_forgot_otp(
+    conn: &mut redis::aio::MultiplexedConnection,
+    email: &str,
+    provided_otp: &str,
+) -> AppResult<()> {
+    let clean_otp = provided_otp.trim();
+    if clean_otp.len() != 6 || !clean_otp.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(AppError::BadRequest(
+            "Mã OTP phải gồm đúng 6 chữ số.".to_string(),
+        ));
+    }
+
+    let otp_key = format!("forgot_otp:{email}");
+    let attempts_key = format!("forgot_otp_attempts:{email}");
+
+    let attempts: i64 = redis::cmd("GET")
+        .arg(&attempts_key)
+        .query_async::<Option<i64>>(conn)
+        .await?
+        .unwrap_or(0);
+    if attempts >= FORGOT_OTP_MAX_ATTEMPTS {
+        let _: Result<i64, _> = redis::cmd("DEL").arg(&otp_key).query_async(conn).await;
+        return Err(AppError::TooManyRequests(
+            "Bạn đã nhập sai mã OTP quá nhiều lần. Vui lòng yêu cầu gửi lại mã mới.".to_string(),
+        ));
+    }
+
+    let stored_otp: Option<String> = redis::cmd("GET").arg(&otp_key).query_async(conn).await?;
+    let Some(expected_otp) = stored_otp else {
+        return Err(AppError::Unauthorized(
+            "Mã OTP không chính xác hoặc đã hết hạn.".to_string(),
+        ));
+    };
+
+    if !constant_time_hex_eq(expected_otp.trim(), clean_otp) {
+        let new_attempts: i64 = redis::cmd("INCR")
+            .arg(&attempts_key)
+            .query_async(conn)
+            .await
+            .unwrap_or(attempts + 1);
+        let _: Result<i64, _> = redis::cmd("EXPIRE")
+            .arg(&attempts_key)
+            .arg(FORGOT_OTP_TTL_SECS)
+            .query_async(conn)
+            .await;
+        if new_attempts >= FORGOT_OTP_MAX_ATTEMPTS {
+            let _: Result<i64, _> = redis::cmd("DEL").arg(&otp_key).query_async(conn).await;
+            return Err(AppError::TooManyRequests(
+                "Bạn đã nhập sai mã OTP quá nhiều lần. Vui lòng yêu cầu gửi lại mã mới."
+                    .to_string(),
+            ));
+        }
+        return Err(AppError::Unauthorized(
+            "Mã OTP không chính xác hoặc đã hết hạn.".to_string(),
+        ));
+    }
+
+    let _: Result<i64, _> = redis::cmd("DEL")
+        .arg(&otp_key)
+        .arg(&attempts_key)
+        .query_async(conn)
+        .await;
+    Ok(())
+}
+
 fn generate_six_digit_otp() -> String {
     use argon2::password_hash::rand_core::RngCore;
     let code = (OsRng.next_u32() % 900_000) + 100_000;
@@ -1199,12 +1398,7 @@ pub async fn forgot_password_request(
     State(state): State<AppState>,
     Json(payload): Json<ForgotPasswordRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<ForgotPasswordResponse>>)> {
-    let email = payload.email.trim().to_lowercase();
-    if email.is_empty() || !email.contains('@') || !email.contains('.') {
-        return Err(AppError::BadRequest(
-            "Vui lòng nhập địa chỉ email hợp lệ.".to_string(),
-        ));
-    }
+    let email = normalize_forgot_email(&payload.email)?;
 
     let user_row = sqlx::query("SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1")
         .bind(&email)
@@ -1223,6 +1417,7 @@ pub async fn forgot_password_request(
 
     let otp_code = generate_six_digit_otp();
     let redis_key = format!("forgot_otp:{email}");
+    let attempts_key = format!("forgot_otp_attempts:{email}");
     let mut conn = state
         .db
         .redis_client
@@ -1233,9 +1428,13 @@ pub async fn forgot_password_request(
         .arg(&redis_key)
         .arg(&otp_code)
         .arg("EX")
-        .arg(600)
+        .arg(FORGOT_OTP_TTL_SECS)
         .query_async(&mut conn)
         .await?;
+    let _: Result<i64, _> = redis::cmd("DEL")
+        .arg(&attempts_key)
+        .query_async(&mut conn)
+        .await;
 
     if let Err(err) = send_forgot_password_otp_email(&state.config, &email, &otp_code).await {
         tracing::error!(email = %email, error = %err, "Failed to send forgot-password OTP email");
@@ -1252,10 +1451,143 @@ pub async fn forgot_password_request(
     ))
 }
 
+/// POST /api/v1/auth/forgot-password/verify-otp
+pub async fn forgot_password_verify_otp(
+    State(state): State<AppState>,
+    Json(payload): Json<ForgotPasswordVerifyOtpRequest>,
+) -> AppResult<(
+    StatusCode,
+    Json<ApiResponse<ForgotPasswordVerifyOtpResponse>>,
+)> {
+    let email = normalize_forgot_email(&payload.email)?;
+    let mut conn = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await?;
+
+    consume_forgot_otp(&mut conn, &email, &payload.otp_code).await?;
+
+    let reset_token = generate_reset_token_secret();
+    let token_hash = hex::encode(Sha256::digest(reset_token.as_bytes()));
+    let reset_key = format!("forgot_reset:{email}");
+    let _: String = redis::cmd("SET")
+        .arg(&reset_key)
+        .arg(&token_hash)
+        .arg("EX")
+        .arg(FORGOT_OTP_TTL_SECS)
+        .query_async(&mut conn)
+        .await?;
+
+    Ok((
+        StatusCode::OK,
+        Json(ApiResponse::ok(ForgotPasswordVerifyOtpResponse {
+            verified: true,
+            reset_token,
+            message: "Xác thực OTP thành công. Bạn có thể đặt lại mật khẩu mới.".to_string(),
+        })),
+    ))
+}
+
+/// POST /api/v1/auth/forgot-password/reset & /api/v1/auth/forgot-password/confirm
+pub async fn forgot_password_reset(
+    State(state): State<AppState>,
+    Json(payload): Json<ForgotPasswordResetRequest>,
+) -> AppResult<(StatusCode, Json<ApiResponse<ForgotPasswordResetResponse>>)> {
+    let email = normalize_forgot_email(&payload.email)?;
+    validate_password(&payload.new_password)?;
+
+    let mut conn = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await?;
+
+    if let Some(raw_reset_token) = payload
+        .reset_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let provided_hash = hex::encode(Sha256::digest(raw_reset_token.as_bytes()));
+        let reset_key = format!("forgot_reset:{email}");
+        let stored_hash: Option<String> = refresh_consume_script()
+            .key(&reset_key)
+            .arg(&provided_hash)
+            .invoke_async(&mut conn)
+            .await?;
+        let Some(expected_hash) = stored_hash else {
+            return Err(AppError::Unauthorized(
+                "Phiên đặt lại mật khẩu đã hết hạn hoặc không hợp lệ.".to_string(),
+            ));
+        };
+        if !constant_time_hex_eq(&expected_hash, &provided_hash) {
+            return Err(AppError::Unauthorized(
+                "Token đặt lại mật khẩu không hợp lệ.".to_string(),
+            ));
+        }
+    } else if let Some(otp_code) = payload
+        .otp_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        consume_forgot_otp(&mut conn, &email, otp_code).await?;
+    } else {
+        return Err(AppError::BadRequest(
+            "Vui lòng cung cấp reset_token hoặc mã OTP để đặt lại mật khẩu.".to_string(),
+        ));
+    }
+
+    let user_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1")
+            .bind(&email)
+            .fetch_optional(&state.db.pg_pool)
+            .await?;
+    let Some(user_id) = user_id else {
+        return Err(AppError::NotFound(
+            "Không tìm thấy tài khoản gắn với email này.".to_string(),
+        ));
+    };
+
+    let new_hash = hash_password_argon2id(payload.new_password).await?;
+    sqlx::query("UPDATE users SET password_hash = $1, last_seen_at = NOW() WHERE id = $2")
+        .bind(&new_hash)
+        .bind(user_id)
+        .execute(&state.db.pg_pool)
+        .await?;
+
+    revoke_all_user_sessions_and_tokens(&state, user_id).await;
+
+    Ok((
+        StatusCode::OK,
+        Json(ApiResponse::ok(ForgotPasswordResetResponse {
+            reset: true,
+            message: "Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại bằng mật khẩu mới."
+                .to_string(),
+        })),
+    ))
+}
+
 /// Checks the 3-account-per-device limit and records `(device_id, user_id)` when `user_id` is provided.
 /// Re-authenticating an account already stored on `device_id` only updates `last_login_at`.
 pub(crate) async fn enforce_and_record_device_account(
     pool: &sqlx::PgPool,
+    device_id: &str,
+    user_id: Option<Uuid>,
+) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
+    enforce_and_record_device_account_tx(&mut tx, device_id, user_id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Transaction-scoped variant: acquires `pg_advisory_xact_lock(hashtext(device_id))` on `tx`,
+/// checks the 3-account limit and records the binding. The advisory lock is held until the
+/// caller commits/rolls back `tx`, so any further writes on `tx` (e.g. `INSERT INTO users`)
+/// are serialized with the limit check (no TOCTOU between check and insert).
+pub(crate) async fn enforce_and_record_device_account_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     device_id: &str,
     user_id: Option<Uuid>,
 ) -> AppResult<()> {
@@ -1264,12 +1596,10 @@ pub(crate) async fn enforce_and_record_device_account(
         return Err(AppError::BadRequest("device_id is required".to_string()));
     }
 
-    let mut tx = pool.begin().await?;
-
     // Serialize concurrent logins/registrations on the same device_id
     let _ = sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(clean_device_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
 
     if let Some(uid) = user_id {
@@ -1278,7 +1608,7 @@ pub(crate) async fn enforce_and_record_device_account(
         )
         .bind(clean_device_id)
         .bind(uid)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
 
         if already_linked.is_some() {
@@ -1288,9 +1618,8 @@ pub(crate) async fn enforce_and_record_device_account(
             )
             .bind(clean_device_id)
             .bind(uid)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
-            tx.commit().await?;
             return Ok(());
         }
     }
@@ -1298,7 +1627,7 @@ pub(crate) async fn enforce_and_record_device_account(
     let linked_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM device_accounts WHERE device_id = $1")
             .bind(clean_device_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await?;
 
     if linked_count >= MAX_ACCOUNTS_PER_DEVICE {
@@ -1315,11 +1644,10 @@ pub(crate) async fn enforce_and_record_device_account(
         )
         .bind(clean_device_id)
         .bind(uid)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     }
 
-    tx.commit().await?;
     Ok(())
 }
 
@@ -1520,4 +1848,34 @@ pub async fn unlink_device_account(
             user_id: target_user_id,
         })),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    #[test]
+    fn check_temp_lock_response_blocks_active_lock_and_allows_expired_or_absent() {
+        let now = Utc::now();
+        assert!(check_temp_lock_response(None, now).is_none());
+        assert!(check_temp_lock_response(Some(now - Duration::seconds(1)), now).is_none());
+        assert!(check_temp_lock_response(Some(now), now).is_none());
+
+        let active_resp = check_temp_lock_response(Some(now + Duration::hours(12)), now)
+            .expect("active temp lock must return 423 Locked");
+        assert_eq!(active_resp.status(), StatusCode::LOCKED);
+    }
+
+    #[test]
+    fn normalize_forgot_email_validates_and_lowercases() {
+        assert_eq!(
+            normalize_forgot_email("  User@Example.COM ")
+                .ok()
+                .as_deref(),
+            Some("user@example.com")
+        );
+        assert!(normalize_forgot_email("invalid-email").is_err());
+        assert!(normalize_forgot_email("   ").is_err());
+    }
 }

@@ -8,6 +8,7 @@ struct CreatePostSheetView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @Environment(\.dismiss) private var dismiss
 
+    var isEmbeddedInTab: Bool = false
     let onPostCreated: (FeedPostRecord) -> Void
 
     @State private var contentText: String = ""
@@ -28,8 +29,27 @@ struct CreatePostSheetView: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
+        Group {
+            if isEmbeddedInTab {
+                composerContent
+            } else {
+                NavigationStack {
+                    composerContent
+                        .navigationTitle("Tạo bài viết mới")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Hủy") { dismiss() }
+                                    .disabled(isPublishing)
+                            }
+                        }
+                }
+            }
+        }
+    }
+
+    private var composerContent: some View {
+        ScrollView {
                 VStack(spacing: 16) {
                     authorHeader
                     textEditorCard
@@ -71,18 +91,10 @@ struct CreatePostSheetView: View {
                     .buttonStyle(SolidPrimaryButtonStyle(isDisabled: !canPublish))
                     .disabled(!canPublish)
                 }
-                .padding(18)
-            }
-            .background(AppPalette.background.ignoresSafeArea())
-            .navigationTitle("Tạo bài viết mới")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Hủy") { dismiss() }
-                        .disabled(isPublishing)
-                }
-            }
-            .onChange(of: selectedPhotoItems) { newItems in
+            .padding(18)
+        }
+        .background(AppPalette.background.ignoresSafeArea())
+        .onChange(of: selectedPhotoItems) { newItems in
                 Task { await loadPickedImages(newItems) }
             }
             .onChange(of: selectedVideoItem) { newItem in
@@ -122,7 +134,6 @@ struct CreatePostSheetView: View {
                         .environmentObject(engineManager)
                 }
             }
-        }
     }
 
     private var canPublish: Bool {
@@ -424,8 +435,19 @@ struct CreatePostSheetView: View {
             )
             uploadProgress = 1.0
             HapticFeedback.success()
-            onPostCreated(created)
-            dismiss()
+            if isEmbeddedInTab {
+                contentText = ""
+                selectedPhotoItems = []
+                selectedVideoItem = nil
+                pickedImagesData = []
+                pickedVideoUrl = nil
+                statusLabel = nil
+                uploadProgress = 0
+                onPostCreated(created)
+            } else {
+                onPostCreated(created)
+                dismiss()
+            }
         } catch {
             HapticFeedback.error()
             errorMessage = EngineManager.formatCoreError(error)

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use shared_types::WsClientMessage;
 
 use crate::{
-    domain::chat::ChatDomainService,
+    domain::{chat::ChatDomainService, state_store::FeedStateStore},
     error::AppError,
     events::{CoreEventBus, WsConnectionState},
     network::client::CoreHttpContext,
@@ -33,6 +33,7 @@ pub struct RealtimeCoordinator {
 impl RealtimeCoordinator {
     pub fn new(
         chat_service: Arc<ChatDomainService>,
+        feed_store: Arc<FeedStateStore>,
         http_ctx: Arc<CoreHttpContext>,
         local_cache: LocalCacheDb,
         event_bus: Arc<CoreEventBus>,
@@ -41,6 +42,7 @@ impl RealtimeCoordinator {
         let call_machine = Arc::new(CallStateMachine::new());
         let pipeline_deps = Arc::new(EventPipelineDeps {
             chat_service,
+            feed_store,
             call_machine: Arc::clone(&call_machine),
             ws_client: Arc::clone(&ws_client),
             http_ctx,

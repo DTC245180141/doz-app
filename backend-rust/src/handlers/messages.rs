@@ -948,36 +948,44 @@ pub async fn set_conversation_archive(
     ))
 }
 
+fn parse_direct_conversation_id(
+    trimmed: &str,
+    viewer_id: Uuid,
+) -> AppResult<Option<(String, Uuid)>> {
+    let Some(rest) = trimmed.strip_prefix("direct:") else {
+        return Ok(None);
+    };
+    let mut parts = rest.split('_');
+    let u1 = parts
+        .next()
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or_else(|| AppError::BadRequest("conversation_id direct không hợp lệ".to_string()))?;
+    let u2 = parts
+        .next()
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or_else(|| AppError::BadRequest("conversation_id direct không hợp lệ".to_string()))?;
+    if parts.next().is_some() {
+        return Err(AppError::BadRequest(
+            "conversation_id direct không hợp lệ".to_string(),
+        ));
+    }
+    if viewer_id != u1 && viewer_id != u2 {
+        return Err(AppError::Forbidden(
+            "Bạn không thuộc cuộc trò chuyện này".to_string(),
+        ));
+    }
+    let peer_id = if viewer_id == u1 { u2 } else { u1 };
+    Ok(Some((direct_conversation_id(u1, u2), peer_id)))
+}
+
 async fn resolve_conversation_membership(
     state: &AppState,
     viewer_id: Uuid,
     raw_conv_id: &str,
 ) -> AppResult<(String, ConversationKind, Uuid)> {
     let trimmed = raw_conv_id.trim();
-    if let Some(rest) = trimmed.strip_prefix("direct:") {
-        let mut parts = rest.split(':');
-        let u1 = parts
-            .next()
-            .and_then(|s| Uuid::parse_str(s).ok())
-            .ok_or_else(|| AppError::BadRequest("conversation_id direct không hợp lệ".to_string()))?;
-        let u2 = parts
-            .next()
-            .and_then(|s| Uuid::parse_str(s).ok())
-            .ok_or_else(|| AppError::BadRequest("conversation_id direct không hợp lệ".to_string()))?;
-        if parts.next().is_some() {
-            return Err(AppError::BadRequest("conversation_id direct không hợp lệ".to_string()));
-        }
-        if viewer_id != u1 && viewer_id != u2 {
-            return Err(AppError::Forbidden(
-                "Bạn không thuộc cuộc trò chuyện này".to_string(),
-            ));
-        }
-        let peer_id = if viewer_id == u1 { u2 } else { u1 };
-        return Ok((
-            direct_conversation_id(u1, u2),
-            ConversationKind::Direct,
-            peer_id,
-        ));
+    if let Some((conv_id, peer_id)) = parse_direct_conversation_id(trimmed, viewer_id)? {
+        return Ok((conv_id, ConversationKind::Direct, peer_id));
     }
 
     if let Some(rest) = trimmed.strip_prefix("group:") {
@@ -1100,6 +1108,20 @@ pub async fn clear_conversation_messages(
                 .await?;
             }
             ConversationKind::Group => {
+                let role: Option<String> = sqlx::query_scalar(
+                    "SELECT role FROM group_members WHERE group_id = $1 AND user_id = $2",
+                )
+                .bind(target_id)
+                .bind(auth.user_id)
+                .fetch_optional(&state.db.pg_pool)
+                .await?;
+                if !matches!(role.as_deref(), Some("OWNER" | "ADMIN")) {
+                    return Err(AppError::Forbidden(
+                        "Chỉ chủ nhóm hoặc quản trị viên mới có thể xóa tin nhắn cho mọi người"
+                            .to_string(),
+                    ));
+                }
+
                 let deleted_rows = sqlx::query(
                     "DELETE FROM group_messages_or_posts \
                      WHERE group_id = $1 AND entry_kind = 'CHAT' \
@@ -1236,7 +1258,7 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
     }
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in padded.chunks_exact(64) {
+    for chunk in padded.as_chunks::<64>().0 {
         let mut w = [0_u32; 80];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -1435,5 +1457,36 @@ mod tests {
             generate_coturn_hmac_sha1_credentials("super-secret", None, uid, now, 86_400);
         assert_eq!(username, format!("{}:{uid}", now + 86_400));
         assert!(!credential.is_empty());
+    }
+
+    #[test]
+    fn parse_direct_conversation_id_accepts_underscore_format() {
+        let u1 = Uuid::new_v4();
+        let u2 = Uuid::new_v4();
+        let conv_id = direct_conversation_id(u1, u2);
+        let parsed = parse_direct_conversation_id(&conv_id, u1)
+            .expect("valid direct conversation id")
+            .expect("should match direct prefix");
+        assert_eq!(parsed.0, conv_id);
+        assert_eq!(parsed.1, u2);
+    }
+
+    #[test]
+    fn parse_direct_conversation_id_rejects_colon_or_non_member() {
+        let u1 = Uuid::new_v4();
+        let u2 = Uuid::new_v4();
+        let outsider = Uuid::new_v4();
+
+        let legacy_colon = format!("direct:{u1}:{u2}");
+        assert!(matches!(
+            parse_direct_conversation_id(&legacy_colon, u1),
+            Err(AppError::BadRequest(_))
+        ));
+
+        let conv_id = direct_conversation_id(u1, u2);
+        assert!(matches!(
+            parse_direct_conversation_id(&conv_id, outsider),
+            Err(AppError::Forbidden(_))
+        ));
     }
 }

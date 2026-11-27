@@ -614,6 +614,51 @@ fn parse_upload_uuid(raw: &str) -> AppResult<Uuid> {
         .map_err(|_| AppError::BadRequest("upload_id không hợp lệ".to_string()))
 }
 
+/// Per-`upload_id` async mutex registry guarding read-modify-write of `uploads/tmp/{upload_id}.json`.
+/// Entries are stored as `Weak` so a lock is freed automatically once no request holds it; dead
+/// entries are pruned opportunistically on each acquisition (no unbounded growth).
+type UploadLockMap = std::collections::HashMap<Uuid, std::sync::Weak<tokio::sync::Mutex<()>>>;
+
+fn upload_meta_lock(upload_id: Uuid) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<std::sync::Mutex<UploadLockMap>> = std::sync::OnceLock::new();
+    let registry = LOCKS.get_or_init(|| std::sync::Mutex::new(UploadLockMap::new()));
+    // A poisoned std mutex only means another thread panicked mid-update; the map is still valid.
+    let mut map = registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(existing) = map.get(&upload_id).and_then(std::sync::Weak::upgrade) {
+        return existing;
+    }
+    map.retain(|_, weak| weak.strong_count() > 0);
+    let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+    map.insert(upload_id, std::sync::Arc::downgrade(&lock));
+    lock
+}
+
+/// Atomically replaces the metadata file (write temp + rename) so lock-free readers such as
+/// `check_video_upload_status` never observe a truncated / half-written JSON document.
+async fn persist_pending_upload_meta(
+    meta_path: &std::path::Path,
+    meta: &PendingChunkedVideoMeta,
+) -> AppResult<()> {
+    let json = serde_json::to_vec(meta)
+        .map_err(|err| AppError::Internal(format!("Lỗi serialize trạng thái chunk: {err}")))?;
+    let tmp_path = meta_path.with_extension(format!("json.{}.tmp", Uuid::now_v7()));
+    if let Err(err) = tokio::fs::write(&tmp_path, &json).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(AppError::Internal(format!(
+            "Không thể ghi metadata upload tạm: {err}"
+        )));
+    }
+    if let Err(err) = tokio::fs::rename(&tmp_path, meta_path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(AppError::Internal(format!(
+            "Không thể thay thế metadata upload: {err}"
+        )));
+    }
+    Ok(())
+}
+
 fn tmp_upload_paths(
     upload_dir: &std::path::Path,
     upload_id: Uuid,
@@ -794,7 +839,7 @@ async fn write_video_chunk_internal(
 ) -> AppResult<(StatusCode, Json<ApiResponse<VideoChunkUploadResponse>>)> {
     let upload_id = parse_upload_uuid(upload_id_raw)?;
     let (part_path, meta_path) = tmp_upload_paths(&state.config.upload_dir, upload_id);
-    let mut meta = load_pending_upload_meta(&meta_path, auth.user_id).await?;
+    let meta = load_pending_upload_meta(&meta_path, auth.user_id).await?;
 
     if chunk_index >= meta.total_chunks {
         return Err(AppError::BadRequest(format!(
@@ -827,6 +872,8 @@ async fn write_video_chunk_internal(
             prefix_len += n;
         }
         if let Err(err) = validate_supported_media_magic_bytes(&prefix_buf[..prefix_len]) {
+            let lock = upload_meta_lock(upload_id);
+            let _guard = lock.lock().await;
             let _ = tokio::fs::remove_file(&part_path).await;
             let _ = tokio::fs::remove_file(&meta_path).await;
             return Err(err);
@@ -890,17 +937,18 @@ async fn write_video_chunk_internal(
     }
 
     if !meta.received_chunks.contains(&chunk_index) {
-        meta.received_chunks.push(chunk_index);
-        meta.received_chunks.sort_unstable();
-        let updated_json = serde_json::to_vec(&meta)
-            .map_err(|err| AppError::Internal(format!("Lỗi serialize trạng thái chunk: {err}")))?;
-        tokio::fs::write(&meta_path, &updated_json)
-            .await
-            .map_err(|err| {
-                AppError::Internal(format!(
-                    "Không thể lưu trạng thái chunk {chunk_index}: {err}"
-                ))
-            })?;
+        // Serialize read-modify-write of `{upload_id}.json` per upload_id: re-read the latest
+        // metadata UNDER the lock (the copy loaded at the start may already be stale because
+        // other chunks finished in parallel), merge this chunk, then persist atomically.
+        // Only the tiny JSON update is locked; the 2 MB chunk body streaming above stays parallel.
+        let lock = upload_meta_lock(upload_id);
+        let _guard = lock.lock().await;
+        let mut latest = load_pending_upload_meta(&meta_path, auth.user_id).await?;
+        if !latest.received_chunks.contains(&chunk_index) {
+            latest.received_chunks.push(chunk_index);
+            latest.received_chunks.sort_unstable();
+            persist_pending_upload_meta(&meta_path, &latest).await?;
+        }
     }
 
     Ok((
@@ -960,6 +1008,10 @@ pub async fn complete_chunked_video_upload(
 ) -> AppResult<(StatusCode, Json<ApiResponse<VideoUploadCompleteResponse>>)> {
     let upload_id = parse_upload_uuid(&upload_id_raw)?;
     let (part_path, meta_path) = tmp_upload_paths(&state.config.upload_dir, upload_id);
+    // Hold the per-upload lock for the whole finalize step so a late chunk metadata update
+    // cannot interleave with reading/removing `{upload_id}.json` and moving the `.part` file.
+    let lock = upload_meta_lock(upload_id);
+    let _guard = lock.lock().await;
     let meta = load_pending_upload_meta(&meta_path, auth.user_id).await?;
 
     let part_meta = tokio::fs::metadata(&part_path).await.map_err(|err| {

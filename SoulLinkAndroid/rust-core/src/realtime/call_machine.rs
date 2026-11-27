@@ -10,7 +10,7 @@ pub enum IncomingCallDecision {
     /// Device is already in another active call; Rust automatically sends CALL_BUSY.
     AutoBusy {
         signal: CallSignalRecord,
-        busy_message: WsClientMessage,
+        busy_message: Box<WsClientMessage>,
     },
     /// Ready to present incoming call UI / ringtone on platform.
     Incoming { signal: CallSignalRecord },
@@ -91,11 +91,11 @@ impl CallStateMachine {
         {
             return IncomingCallDecision::AutoBusy {
                 signal,
-                busy_message: WsClientMessage::CallBusy {
+                busy_message: Box::new(WsClientMessage::CallBusy {
                     target_user_id: caller_id,
                     call_id,
                     duration_sec: 0,
-                },
+                }),
             };
         }
 
@@ -173,7 +173,7 @@ mod tests {
             } => {
                 assert_eq!(signal.call_id, "call-2");
                 assert!(matches!(
-                    busy_message,
+                    *busy_message,
                     WsClientMessage::CallBusy {
                         target_user_id,
                         ref call_id,

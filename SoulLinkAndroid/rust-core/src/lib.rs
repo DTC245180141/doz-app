@@ -282,7 +282,7 @@ pub struct ArchivedMessageSearchHitRecord {
     pub created_at_iso: String,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct AnniversaryRecord {
     pub id: String,
     pub couple_id: String,
@@ -293,7 +293,7 @@ pub struct AnniversaryRecord {
     pub days_remaining: i64,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct MoodRecord {
     pub user_id: String,
     pub emoji: String,
@@ -301,7 +301,7 @@ pub struct MoodRecord {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct JournalMemoryRecord {
     pub id: String,
     pub title: String,
@@ -313,7 +313,7 @@ pub struct JournalMemoryRecord {
     pub is_favorite: bool,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct CoupleMilestoneRecord {
     pub milestone_days: i64,
     pub icon_key: String,
@@ -339,7 +339,7 @@ pub struct CachedCoupleWidgetRecord {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct CoupleDashboardRecord {
     pub is_paired: bool,
     pub couple_status: String,
@@ -732,7 +732,7 @@ pub(crate) struct PersistedSession {
 pub struct SoulLinkEngine {
     data_dir: PathBuf,
     media_cache_dir: PathBuf,
-    disk_cache_key: [u8; 32],
+    disk_cache_key: Arc<RwLock<[u8; 32]>>,
     local_cache: local_cache::LocalCacheDb,
     vault: SharedVault,
     api_base_url: Arc<RwLock<String>>,
@@ -758,7 +758,9 @@ impl SoulLinkEngine {
         let media_cache_dir = dir.join("media_cache");
         let identity = Arc::new(IdentityKeyPair::load_or_create(&dir)?);
         let local_cache = local_cache::LocalCacheDb::open(&dir)?;
-        let disk_cache_key = media_cache::derive_disk_cache_key(identity.secret_key_bytes())?;
+        let disk_cache_key = Arc::new(RwLock::new(media_cache::derive_disk_cache_key(
+            &identity.secret_key_bytes(),
+        )?));
         let vault = build_vault();
         let resolved_url = if api_base_url.trim().is_empty() {
             vault.api_base_url()
@@ -853,6 +855,7 @@ impl SoulLinkEngine {
             app_version_code: Arc::new(AtomicI32::new(0)),
             app_version_name: Arc::new(RwLock::new(String::new())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_cleanup_hook: Arc::new(RwLock::new(None)),
         });
         http_ctx.reconcile_session_device_mismatch();
         let feed_store = Arc::new(domain::state_store::FeedStateStore::new(
@@ -867,10 +870,25 @@ impl SoulLinkEngine {
         ));
         let realtime = Arc::new(realtime::RealtimeCoordinator::new(
             chat_service.clone(),
+            feed_store.clone(),
             http_ctx.clone(),
             local_cache.clone(),
             event_bus.clone(),
         ));
+        let weak_realtime = Arc::downgrade(&realtime);
+        let weak_chat = Arc::downgrade(&chat_service);
+        let weak_feed = Arc::downgrade(&feed_store);
+        http_ctx.set_session_cleanup_hook(Arc::new(move || {
+            if let Some(rt) = weak_realtime.upgrade() {
+                rt.disconnect();
+            }
+            if let Some(chat) = weak_chat.upgrade() {
+                chat.reset_on_logout();
+            }
+            if let Some(feed) = weak_feed.upgrade() {
+                feed.reset_on_logout();
+            }
+        }));
 
         Ok(Arc::new(Self {
             data_dir: dir,
@@ -1160,7 +1178,7 @@ impl SoulLinkEngine {
         domain::video_chunker::upload_video_from_stream_chunked(
             &self.http_ctx,
             &self.media_cache_dir,
-            &self.disk_cache_key,
+            &self.current_disk_cache_key(),
             resume_key,
             file_name,
             total_size,
@@ -1313,7 +1331,7 @@ impl SoulLinkEngine {
 
         CoreStatusDto {
             device_id: self.http_ctx.effective_device_id(),
-            public_key_x25519: self.identity.public_key_b64.clone(),
+            public_key_x25519: self.identity.public_key_b64(),
             api_base_url: api_url,
             stage,
             core_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -1541,7 +1559,7 @@ impl SoulLinkEngine {
         let payload = LoginRequest {
             username: username.trim().to_string(),
             password,
-            public_key_x25519: self.identity.public_key_b64.clone(),
+            public_key_x25519: self.identity.public_key_b64(),
             accepted_terms_version: accepted_terms_version
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty()),
@@ -1617,7 +1635,7 @@ impl SoulLinkEngine {
             username: username.trim().to_string(),
             display_name: display_name.trim().to_string(),
             password,
-            public_key_x25519: self.identity.public_key_b64.clone(),
+            public_key_x25519: self.identity.public_key_b64(),
             accepted_terms_version: accepted_terms_version
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty()),
@@ -1756,8 +1774,11 @@ impl SoulLinkEngine {
     }
 
     pub fn logout(&self) -> Result<(), AppError> {
+        self.http_ctx.reset_login_grace_window();
         self.realtime.disconnect();
         self.chat_service.reset_on_logout();
+        self.feed_store.reset_on_logout();
+        let _ = self.local_cache.clear_user_cache_on_logout();
         self.event_bus.clear_all_diagnostics();
         self.update_session(|s| {
             s.access_token = None;
@@ -1879,7 +1900,7 @@ impl SoulLinkEngine {
             device_id: self.http_ctx.effective_device_id(),
             challenge_id: parsed_challenge_id,
             signature: signature_b64.trim().to_string(),
-            public_key_x25519: Some(self.identity.public_key_b64.clone()),
+            public_key_x25519: Some(self.identity.public_key_b64()),
             device_model: self.http_ctx.effective_device_model(),
         };
 
@@ -2005,13 +2026,8 @@ impl SoulLinkEngine {
         }
 
         let token = self.http_ctx.current_bearer_token().ok_or_else(|| {
-            let msg = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.";
             self.http_ctx
-                .clear_auth_tokens_and_emit_session_expired(msg);
-            AppError::Api {
-                code: "ERR_SESSION_EXPIRED".to_string(),
-                detail: msg.to_string(),
-            }
+                .missing_token_error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.")
         })?;
 
         let path = obfstr!("/api/v1/auth/verify-owner").to_string();
@@ -2307,7 +2323,28 @@ impl SoulLinkEngine {
     }
 
     pub fn import_e2ee_key_backup(&self, backup_b64: String) -> Result<String, AppError> {
-        self.identity.import_key_backup(&self.data_dir, &backup_b64)
+        // Hold the cache-key write lock for the whole import: no media blob can be written or
+        // read with a stale key while identity.json, the RAM keypair and media_cache/*.enc are
+        // being switched over. Readers simply wait for the (rare, user-initiated) import.
+        let mut cache_key_guard = self
+            .disk_cache_key
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let imported = self.identity.import_key_backup(&self.data_dir, &backup_b64)?;
+        let old_cache_key = media_cache::derive_disk_cache_key(&imported.previous_secret)?;
+        let new_cache_key = media_cache::derive_disk_cache_key(&imported.new_secret)?;
+        if old_cache_key != new_cache_key {
+            let stats =
+                media_cache::reencrypt_cache_dir(&self.media_cache_dir, &old_cache_key, &new_cache_key);
+            tracing::info!(
+                reencrypted = stats.reencrypted,
+                already_current = stats.already_current,
+                purged = stats.purged,
+                "Re-keyed encrypted media cache after E2EE key import"
+            );
+        }
+        *cache_key_guard = new_cache_key;
+        Ok(imported.public_key_b64)
     }
 
     pub async fn verify_cccd(
@@ -2412,7 +2449,7 @@ impl SoulLinkEngine {
     }
 
     pub fn get_current_mood(&self) -> Option<MoodRecord> {
-        None
+        self.local_cache.get_current_mood().ok().flatten()
     }
 
     pub async fn fetch_current_mood(&self) -> Result<Option<MoodRecord>, AppError> {
@@ -2421,12 +2458,18 @@ impl SoulLinkEngine {
             .authenticated_request::<(), Option<UserMoodDto>>(reqwest::Method::GET, &path, None)
             .await?;
 
-        Ok(mood_opt.map(|m| MoodRecord {
+        let mapped = mood_opt.map(|m| MoodRecord {
             user_id: m.user_id.to_string(),
             emoji: m.emoji,
             status_text: m.status_text,
             updated_at: m.updated_at.to_rfc3339(),
-        }))
+        });
+        if let Some(ref rec) = mapped {
+            let _ = self.local_cache.upsert_current_mood(rec);
+        } else {
+            let _ = self.local_cache.clear_current_mood();
+        }
+        Ok(mapped)
     }
 
     pub async fn update_my_mood(
@@ -2443,17 +2486,21 @@ impl SoulLinkEngine {
             .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
             .await?;
 
-        Ok(MoodRecord {
+        let record = MoodRecord {
             user_id: dto.user_id.to_string(),
             emoji: dto.emoji,
             status_text: dto.status_text,
             updated_at: dto.updated_at.to_rfc3339(),
-        })
+        };
+        let _ = self.local_cache.upsert_current_mood(&record);
+        Ok(record)
     }
 
     /// Returns cached messages ordered newest-first for `LazyColumn(reverseLayout = true)`.
     pub fn get_cached_messages(&self) -> Vec<MessageRecord> {
-        Vec::new()
+        self.local_cache
+            .get_all_cached_messages()
+            .unwrap_or_default()
     }
 
     pub async fn store_encrypted_media(
@@ -2462,8 +2509,10 @@ impl SoulLinkEngine {
         plaintext_image_bytes: Vec<u8>,
     ) -> Result<(), AppError> {
         let cache_dir = self.media_cache_dir.clone();
-        let key = self.disk_cache_key;
+        let key_lock = Arc::clone(&self.disk_cache_key);
         tokio::task::spawn_blocking(move || {
+            // Read lock held for the whole IO so an E2EE key import cannot re-key the cache mid-write.
+            let key = key_lock.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             media_cache::store_encrypted_blob(&cache_dir, &key, &media_id, &plaintext_image_bytes)?;
             Ok(())
         })
@@ -2480,8 +2529,9 @@ impl SoulLinkEngine {
         target_height: u32,
     ) -> Result<Vec<u8>, AppError> {
         let cache_dir = self.media_cache_dir.clone();
-        let key = self.disk_cache_key;
+        let key_lock = Arc::clone(&self.disk_cache_key);
         tokio::task::spawn_blocking(move || {
+            let key = key_lock.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             media_cache::decrypt_and_downsample_from_disk(
                 &cache_dir,
                 &key,
@@ -2497,11 +2547,15 @@ impl SoulLinkEngine {
     }
 
     pub fn get_cached_anniversaries(&self) -> Vec<AnniversaryRecord> {
-        Vec::new()
+        self.local_cache
+            .get_cached_anniversaries_recomputed()
+            .unwrap_or_default()
     }
 
     pub fn get_cached_journal_memories(&self) -> Vec<JournalMemoryRecord> {
-        Vec::new()
+        self.local_cache
+            .get_cached_journal_memories()
+            .unwrap_or_default()
     }
 
     pub fn get_cached_couple_widget(&self) -> Option<CachedCoupleWidgetRecord> {
@@ -2671,8 +2725,9 @@ impl SoulLinkEngine {
         raw_image_bytes: Vec<u8>,
     ) -> Result<(), AppError> {
         let cache_dir = self.media_cache_dir.clone();
-        let key = self.disk_cache_key;
+        let key_lock = Arc::clone(&self.disk_cache_key);
         tokio::task::spawn_blocking(move || {
+            let key = key_lock.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             media_cache::cache_video_thumbnail_from_bytes(
                 &cache_dir,
                 &key,
@@ -2725,6 +2780,67 @@ impl SoulLinkEngine {
         &self,
         path_or_url: String,
     ) -> Result<MediaAuthHeadersDto, AppError> {
+        let trimmed_input = path_or_url.trim();
+        if trimmed_input.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "URL media trống".to_string(),
+            });
+        }
+
+        let base_url = self
+            .api_base_url
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|_| self.vault.api_base_url());
+        let clean_base = base_url.trim_end_matches('/');
+        let parsed_base =
+            reqwest::Url::parse(clean_base).map_err(|err| AppError::InvalidInput {
+                reason: format!("Base URL không hợp lệ ({clean_base}): {err}"),
+            })?;
+
+        let has_http_scheme = trimmed_input
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+            || trimmed_input
+                .get(..8)
+                .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+
+        let parsed_target = if has_http_scheme {
+            reqwest::Url::parse(trimmed_input).map_err(|err| AppError::InvalidInput {
+                reason: format!("URL media không hợp lệ ({trimmed_input}): {err}"),
+            })?
+        } else {
+            if let Ok(other_scheme) = reqwest::Url::parse(trimmed_input) {
+                return Err(AppError::InvalidInput {
+                    reason: format!(
+                        "Scheme URL media không được hỗ trợ: {}",
+                        other_scheme.scheme()
+                    ),
+                });
+            }
+            let rel_path = if trimmed_input.starts_with('/') {
+                trimmed_input.to_string()
+            } else {
+                format!("/{trimmed_input}")
+            };
+            let joined = format!("{clean_base}{rel_path}");
+            reqwest::Url::parse(&joined).map_err(|err| AppError::InvalidInput {
+                reason: format!("Đường dẫn media không hợp lệ ({trimmed_input}): {err}"),
+            })?
+        };
+
+        // Never attach Bearer token or Zero-Trust HMAC signatures to external hosts.
+        if !network::client::CoreHttpContext::url_matches_base_origin(&parsed_base, &parsed_target) {
+            return Ok(MediaAuthHeadersDto {
+                full_url: parsed_target.to_string(),
+                authorization: String::new(),
+                device_id: String::new(),
+                timestamp: String::new(),
+                nonce: String::new(),
+                signature: String::new(),
+            });
+        }
+
         let access_token = self
             .session
             .read()
@@ -2733,37 +2849,14 @@ impl SoulLinkEngine {
             .filter(|t| !t.trim().is_empty())
             .ok_or_else(|| {
                 self.http_ctx
-                    .clear_auth_tokens_and_emit_session_expired("Cần đăng nhập để phát media");
-                AppError::Api {
-                    code: "ERR_SESSION_EXPIRED".to_string(),
-                    detail: "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.".to_string(),
-                }
+                    .missing_token_error("Cần đăng nhập để phát media")
             })?;
 
-        let base_url = self
-            .api_base_url
-            .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_else(|_| self.vault.api_base_url());
-
-        let trimmed_input = path_or_url.trim();
-        let clean_path = if let Some(stripped) = trimmed_input.strip_prefix(&base_url) {
-            stripped.to_string()
-        } else if trimmed_input.starts_with('/') {
-            trimmed_input.to_string()
-        } else if let Some(idx) = trimmed_input.find("/api/") {
-            trimmed_input[idx..].to_string()
-        } else if let Some(idx) = trimmed_input.find("/media/") {
-            trimmed_input[idx..].to_string()
-        } else if let Some(idx) = trimmed_input.find("/uploads/") {
-            trimmed_input[idx..].to_string()
-        } else {
-            format!("/{}", trimmed_input.trim_start_matches('/'))
-        };
-
-        let signed = self.sign_zero_trust_bytes("GET", &clean_path, &[])?;
+        let sign_path =
+            network::client::CoreHttpContext::canonical_sign_path_from_url(&parsed_target);
+        let signed = self.sign_zero_trust_bytes("GET", &sign_path, &[])?;
         Ok(MediaAuthHeadersDto {
-            full_url: format!("{base_url}{clean_path}"),
+            full_url: format!("{clean_base}{sign_path}"),
             authorization: format!("Bearer {access_token}"),
             device_id: signed.device_id,
             timestamp: signed.timestamp,
@@ -3121,38 +3214,48 @@ impl SoulLinkEngine {
                 .unwrap_or(&auth.authorization)
                 .to_string();
             let mut headers = HeaderMap::new();
-            headers.insert(
-                AUTHORIZATION,
-                HeaderValue::from_str(&auth.authorization).map_err(|err| {
-                    AppError::InvalidInput {
+            if !auth.authorization.trim().is_empty() {
+                headers.insert(
+                    AUTHORIZATION,
+                    HeaderValue::from_str(&auth.authorization).map_err(|err| {
+                        AppError::InvalidInput {
+                            reason: err.to_string(),
+                        }
+                    })?,
+                );
+            }
+            if !auth.signature.trim().is_empty() {
+                headers.insert(
+                    HeaderName::from_static("x-device-id"),
+                    HeaderValue::from_str(&auth.device_id).map_err(|err| {
+                        AppError::InvalidInput {
+                            reason: err.to_string(),
+                        }
+                    })?,
+                );
+                headers.insert(
+                    HeaderName::from_static("x-timestamp"),
+                    HeaderValue::from_str(&auth.timestamp).map_err(|err| {
+                        AppError::InvalidInput {
+                            reason: err.to_string(),
+                        }
+                    })?,
+                );
+                headers.insert(
+                    HeaderName::from_static("x-nonce"),
+                    HeaderValue::from_str(&auth.nonce).map_err(|err| AppError::InvalidInput {
                         reason: err.to_string(),
-                    }
-                })?,
-            );
-            headers.insert(
-                HeaderName::from_static("x-device-id"),
-                HeaderValue::from_str(&auth.device_id).map_err(|err| AppError::InvalidInput {
-                    reason: err.to_string(),
-                })?,
-            );
-            headers.insert(
-                HeaderName::from_static("x-timestamp"),
-                HeaderValue::from_str(&auth.timestamp).map_err(|err| AppError::InvalidInput {
-                    reason: err.to_string(),
-                })?,
-            );
-            headers.insert(
-                HeaderName::from_static("x-nonce"),
-                HeaderValue::from_str(&auth.nonce).map_err(|err| AppError::InvalidInput {
-                    reason: err.to_string(),
-                })?,
-            );
-            headers.insert(
-                HeaderName::from_static("x-signature"),
-                HeaderValue::from_str(&auth.signature).map_err(|err| AppError::InvalidInput {
-                    reason: err.to_string(),
-                })?,
-            );
+                    })?,
+                );
+                headers.insert(
+                    HeaderName::from_static("x-signature"),
+                    HeaderValue::from_str(&auth.signature).map_err(|err| {
+                        AppError::InvalidInput {
+                            reason: err.to_string(),
+                        }
+                    })?,
+                );
+            }
 
             let resp = self
                 .http
@@ -3178,7 +3281,7 @@ impl SoulLinkEngine {
                         continue;
                     }
                 }
-                if !retried_after_refresh && !is_clock_error {
+                if !retried_after_refresh && !is_clock_error && !used_token.is_empty() {
                     retried_after_refresh = true;
                     self.http_ctx
                         .try_refresh_access_token(Some(&used_token))
@@ -5058,6 +5161,13 @@ impl SoulLinkEngine {
             .await
     }
 
+    fn current_disk_cache_key(&self) -> [u8; 32] {
+        *self
+            .disk_cache_key
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     async fn complete_video_upload_internal(
         &self,
         upload_id: &str,
@@ -5069,7 +5179,7 @@ impl SoulLinkEngine {
         domain::video_chunker::complete_video_upload(
             &self.http_ctx,
             &self.media_cache_dir,
-            &self.disk_cache_key,
+            &self.current_disk_cache_key(),
             "",
             upload_id,
             thumbnail_bytes,
@@ -5092,7 +5202,7 @@ impl SoulLinkEngine {
         domain::video_chunker::upload_video_file_chunked(
             &self.http_ctx,
             &self.media_cache_dir,
-            &self.disk_cache_key,
+            &self.current_disk_cache_key(),
             file_path,
             thumbnail_bytes,
             width,
@@ -5127,10 +5237,16 @@ impl SoulLinkEngine {
             })?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, peer_id, msg_type, plaintext, created_at \
+                "SELECT id, target_id, message_type, content, sent_at, created_at_iso \
                  FROM messages \
-                 WHERE plaintext IS NOT NULL AND plaintext != '' \
-                 ORDER BY created_at ASC \
+                 WHERE conv_type = 'DIRECT' \
+                   AND is_recalled = 0 \
+                   AND content IS NOT NULL \
+                   AND content != '' \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM deleted_message_tombstones t WHERE t.message_id = messages.id \
+                   ) \
+                 ORDER BY COALESCE(NULLIF(created_at_iso, ''), sent_at) ASC, rowid ASC \
                  LIMIT 2000",
             )
             .map_err(|err| AppError::Storage {
@@ -5138,12 +5254,19 @@ impl SoulLinkEngine {
             })?;
         let rows = stmt
             .query_map([], |row| {
+                let sent_at: String = row.get(4)?;
+                let created_at_iso: String = row.get(5)?;
+                let created_at = if created_at_iso.trim().is_empty() {
+                    sent_at
+                } else {
+                    created_at_iso
+                };
                 Ok(CloudBackupMessageSource {
                     id: row.get(0)?,
                     peer_id: row.get(1)?,
                     msg_type: row.get(2)?,
                     plaintext: row.get(3)?,
-                    created_at: row.get(4)?,
+                    created_at,
                 })
             })
             .map_err(|err| AppError::Storage {
@@ -5415,5 +5538,272 @@ mod tests {
         )
         .expect_err("200 empty body must return clear error");
         assert!(!err_200_empty.to_string().contains("EOF while parsing"));
+    }
+
+    #[tokio::test]
+    async fn import_e2ee_key_backup_updates_ram_identity_and_rekeys_media_cache_across_restarts() {
+        let dir_backup =
+            std::env::temp_dir().join(format!("sl_engine_bkp_src_{}", Uuid::new_v4()));
+        let dir_app = std::env::temp_dir().join(format!("sl_engine_app_{}", Uuid::new_v4()));
+
+        let backup_source = IdentityKeyPair::load_or_create(&dir_backup).expect("source");
+        let backup_b64 = backup_source.export_key_backup(&dir_backup).expect("export");
+        let expected_pub = backup_source.public_key_b64();
+        let expected_fp = backup_source.fingerprint();
+
+        // Tiny valid 1x1 PNG image bytes
+        let mut png_bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            2,
+            image::Rgba([255, 0, 128, 255]),
+        ))
+        .write_to(&mut png_bytes, image::ImageFormat::Png)
+        .expect("encode png");
+        let png_bytes = png_bytes.into_inner();
+
+        {
+            let engine = SoulLinkEngine::new(
+                dir_app.to_string_lossy().to_string(),
+                "https://api.duanlqd.tech".to_string(),
+            )
+            .expect("engine1");
+            assert_ne!(engine.identity.public_key_b64(), expected_pub);
+
+            engine
+                .store_encrypted_media("avatar-1".to_string(), png_bytes.clone())
+                .await
+                .expect("store media before import");
+
+            let imported_pub = engine
+                .import_e2ee_key_backup(backup_b64.clone())
+                .expect("import backup");
+            assert_eq!(imported_pub, expected_pub);
+            assert_eq!(engine.identity.public_key_b64(), expected_pub);
+            assert_eq!(engine.get_e2ee_key_fingerprint(), expected_fp);
+
+            // Same-session decryption must succeed after key import
+            let decoded = engine
+                .decrypt_and_downsample_image("avatar-1".to_string(), 64, 64)
+                .await
+                .expect("same-session decrypt after import");
+            assert!(!decoded.is_empty());
+        }
+
+        // Simulated restart: open a brand new SoulLinkEngine on the same data_dir
+        let restarted = SoulLinkEngine::new(
+            dir_app.to_string_lossy().to_string(),
+            "https://api.duanlqd.tech".to_string(),
+        )
+        .expect("engine2");
+        assert_eq!(restarted.identity.public_key_b64(), expected_pub);
+        assert_eq!(restarted.get_e2ee_key_fingerprint(), expected_fp);
+        let decoded_after_restart = restarted
+            .decrypt_and_downsample_image("avatar-1".to_string(), 64, 64)
+            .await
+            .expect("post-restart decrypt after import");
+        assert!(!decoded_after_restart.is_empty());
+
+        let _ = fs::remove_dir_all(dir_backup);
+        let _ = fs::remove_dir_all(dir_app);
+    }
+
+    #[test]
+    fn get_media_auth_headers_attaches_bearer_and_hmac_only_for_server_origin() {
+        let temp_dir = std::env::temp_dir().join(format!("sl_media_hdr_{}", Uuid::new_v4()));
+        let engine = SoulLinkEngine::new(
+            temp_dir.to_string_lossy().to_string(),
+            "https://api.duanlqd.tech".to_string(),
+        )
+        .expect("engine init");
+        engine
+            .http_ctx
+            .update_session(|s| {
+                s.access_token = Some("jwt-secret-token".to_string());
+            })
+            .expect("set session");
+
+        let rel = engine
+            .get_media_auth_headers("/media/videos/clip.mp4?q=1#frag".to_string())
+            .expect("relative path");
+        assert_eq!(
+            rel.full_url,
+            "https://api.duanlqd.tech/media/videos/clip.mp4?q=1"
+        );
+        assert_eq!(rel.authorization, "Bearer jwt-secret-token");
+        assert!(!rel.device_id.is_empty());
+        assert!(!rel.timestamp.is_empty());
+        assert!(!rel.nonce.is_empty());
+        assert!(!rel.signature.is_empty());
+
+        let same_host = engine
+            .get_media_auth_headers("https://API.DUANLQD.TECH:443/api/v1/users/me".to_string())
+            .expect("same origin with uppercase & explicit port");
+        assert_eq!(same_host.authorization, "Bearer jwt-secret-token");
+        assert!(!same_host.signature.is_empty());
+
+        for external in [
+            "https://cdn.example.com/media/clip.mp4",
+            "https://api.duanlqd.tech.evil.com/media/clip.mp4",
+            "http://api.duanlqd.tech/media/clip.mp4",
+        ] {
+            let ext = engine
+                .get_media_auth_headers(external.to_string())
+                .expect("external url");
+            assert_eq!(ext.full_url, external);
+            assert!(
+                ext.authorization.is_empty(),
+                "Bearer leaked for {external}"
+            );
+            assert!(ext.device_id.is_empty());
+            assert!(ext.timestamp.is_empty());
+            assert!(ext.nonce.is_empty());
+            assert!(ext.signature.is_empty());
+        }
+
+        let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn cloud_backup_query_and_cache_getters_use_real_sqlite_schema() {
+        let temp_dir = std::env::temp_dir().join(format!("sl_cache_getters_{}", Uuid::new_v4()));
+        let engine = SoulLinkEngine::new(
+            temp_dir.to_string_lossy().to_string(),
+            "https://api.duanlqd.tech".to_string(),
+        )
+        .expect("engine init");
+
+        let peer_id = Uuid::new_v4().to_string();
+        let msg_1 = MessageRecord {
+            id: Uuid::new_v4().to_string(),
+            message_type: "TEXT".to_string(),
+            sender_id: peer_id.clone(),
+            sender_name: "Lan".to_string(),
+            content: "Tin nhắn 1".to_string(),
+            reply_to_id: None,
+            reply_preview: None,
+            reply_to_story_json: None,
+            image_media_ids: Vec::new(),
+            video_url: None,
+            video_thumbnail_media_id: None,
+            memory_title: None,
+            memory_date: None,
+            is_mine: false,
+            is_liked: false,
+            is_recalled: false,
+            sent_at: "2026-01-01T10:00:00Z".to_string(),
+            is_encrypted: true,
+            decrypt_error: None,
+            delivery_status: "SENT".to_string(),
+        };
+        let msg_recalled = MessageRecord {
+            id: Uuid::new_v4().to_string(),
+            is_recalled: true,
+            content: "Tin nhắn đã bị thu hồi".to_string(),
+            sent_at: "2026-01-01T10:01:00Z".to_string(),
+            ..msg_1.clone()
+        };
+        engine
+            .local_cache
+            .upsert_messages("DIRECT", &peer_id, &[msg_1.clone(), msg_recalled.clone()])
+            .expect("upsert direct messages");
+
+        let group_msg = MessageRecord {
+            id: Uuid::new_v4().to_string(),
+            content: "Tin nhóm".to_string(),
+            sent_at: "2026-01-01T10:02:00Z".to_string(),
+            ..msg_1.clone()
+        };
+        engine
+            .local_cache
+            .upsert_messages("GROUP", &Uuid::new_v4().to_string(), &[group_msg])
+            .expect("upsert group message");
+
+        let backup_rows = engine
+            .get_local_messages_for_cloud_backup()
+            .expect("cloud backup query");
+        assert_eq!(backup_rows.len(), 1);
+        assert_eq!(backup_rows[0].id, msg_1.id);
+        assert_eq!(backup_rows[0].peer_id, peer_id);
+        assert_eq!(backup_rows[0].msg_type, "TEXT");
+        assert_eq!(backup_rows[0].plaintext, "Tin nhắn 1");
+        assert!(!backup_rows[0].created_at.is_empty());
+
+        let cached_messages = engine.get_cached_messages();
+        assert_eq!(cached_messages.len(), 3);
+
+        let mood = MoodRecord {
+            user_id: Uuid::new_v4().to_string(),
+            emoji: "✨".to_string(),
+            status_text: "Yêu đời".to_string(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        };
+        engine
+            .local_cache
+            .upsert_current_mood(&mood)
+            .expect("upsert mood");
+        let cached_mood = engine.get_current_mood().expect("cached mood");
+        assert_eq!(cached_mood.emoji, "✨");
+        assert_eq!(cached_mood.status_text, "Yêu đời");
+
+        let future_event = (chrono::Utc::now() + chrono::Duration::days(15)).to_rfc3339();
+        let dashboard = CoupleDashboardRecord {
+            is_paired: true,
+            couple_status: "ACTIVE".to_string(),
+            love_days_count: 100,
+            partner_id: Some(peer_id),
+            partner_name: Some("Lan".to_string()),
+            partner_username: Some("lan".to_string()),
+            partner_avatar_url: None,
+            partner_is_verified: true,
+            invite_code: Some("ABCDEF".to_string()),
+            married_at: None,
+            frozen_days: None,
+            marriage_confirmed_by: Vec::new(),
+            breakup_requested_at: None,
+            breakup_requested_by: None,
+            scheduled_delete_at: None,
+            reunion_confirmed_by: Vec::new(),
+            next_milestone_days: Some(200),
+            latest_unlocked_milestone_days: Some(100),
+            anniversary_years: None,
+            milestones: Vec::new(),
+            status_message: None,
+            current_mood: Some(mood),
+            anniversaries: vec![AnniversaryRecord {
+                id: Uuid::new_v4().to_string(),
+                couple_id: Uuid::new_v4().to_string(),
+                title: "Kỷ niệm".to_string(),
+                event_date: future_event,
+                is_recurring: false,
+                icon: "💖".to_string(),
+                days_remaining: 999,
+            }],
+            memories: vec![JournalMemoryRecord {
+                id: Uuid::new_v4().to_string(),
+                title: "Chuyến đi Đà Lạt".to_string(),
+                note: "Trời lạnh".to_string(),
+                memory_date: "14/02/2026".to_string(),
+                media_id: "mem-1".to_string(),
+                aspect_ratio: 1.0,
+                location: "Đà Lạt".to_string(),
+                is_favorite: true,
+            }],
+        };
+        engine
+            .local_cache
+            .upsert_couple_dashboard_record(&dashboard)
+            .expect("upsert couple dashboard");
+
+        let anniversaries = engine.get_cached_anniversaries();
+        assert_eq!(anniversaries.len(), 1);
+        assert_eq!(anniversaries[0].title, "Kỷ niệm");
+        assert!((14..=15).contains(&anniversaries[0].days_remaining));
+
+        let memories = engine.get_cached_journal_memories();
+        assert_eq!(memories.len(), 1);
+        assert_eq!(memories[0].title, "Chuyến đi Đà Lạt");
+
+        let _ = fs::remove_dir_all(temp_dir);
     }
 }

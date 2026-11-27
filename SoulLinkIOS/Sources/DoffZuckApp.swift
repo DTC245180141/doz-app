@@ -16,6 +16,7 @@ struct DoffZuckApp: App {
                 .environmentObject(engineManager)
                 .environmentObject(layoutMetrics)
                 .tint(AppPalette.primary)
+                .preferredColorScheme(engineManager.preferredAppearance.colorScheme)
         }
     }
 

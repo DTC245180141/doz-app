@@ -45,6 +45,21 @@ impl FeedStateStore {
         }
     }
 
+    pub fn reset_on_logout(&self) {
+        if let Ok(mut guard) = self.buckets.write() {
+            guard.feed_posts.clear();
+            guard.bookmarked_posts.clear();
+            guard.liked_posts.clear();
+        }
+        self.event_bus.emit(CoreEvent::FeedSnapshotUpdated {
+            snapshot: FeedStateRecord {
+                feed_posts: Vec::new(),
+                bookmarked_posts: Vec::new(),
+                liked_posts: Vec::new(),
+            },
+        });
+    }
+
     pub fn replace_bucket(&self, bucket: &str, items: Vec<FeedPostRecord>) {
         let snapshot = {
             let Ok(mut guard) = self.buckets.write() else {

@@ -143,17 +143,18 @@ pub fn issue_auth_tokens(
     let encoding_key = EncodingKey::from_secret(jwt_secret.as_bytes());
     let header = Header::new(Algorithm::HS256);
 
+    let session_jti = Uuid::now_v7();
     let access_claims = AuthClaims {
         sub: user_id,
         access_key_id,
         device_id: device_id.to_string(),
         token_type: TOKEN_TYPE_ACCESS.to_string(),
-        jti: Uuid::now_v7(),
+        jti: session_jti,
         iat: now.timestamp(),
         exp: access_expires_at.timestamp(),
     };
 
-    let refresh_jti = Uuid::now_v7();
+    let refresh_jti = session_jti;
     let refresh_claims = AuthClaims {
         sub: user_id,
         access_key_id,

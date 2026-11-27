@@ -1,55 +1,56 @@
 import SwiftUI
 
 enum MainTab: Int, CaseIterable, Identifiable {
-    case home = 0
-    case notifications = 1
-    case market = 2
-    case friends = 3
+    case feed = 0
+    case chat = 1
+    case createPost = 2
+    case notifications = 3
     case profile = 4
 
     var id: Int { rawValue }
 
     var title: String {
         switch self {
-        case .home:
-            return "Trang chủ"
+        case .feed:
+            return "Feed"
+        case .chat:
+            return "Chat"
+        case .createPost:
+            return "Đăng bài"
         case .notifications:
             return "Thông báo"
-        case .market:
-            return "Cửa hàng"
-        case .friends:
-            return "Bạn bè"
         case .profile:
-            return "Hồ sơ"
+            return "Cá nhân"
         }
     }
 
     var systemImage: String {
         switch self {
-        case .home:
+        case .feed:
             return "house.fill"
+        case .chat:
+            return "bubble.left.and.bubble.right.fill"
+        case .createPost:
+            return "plus.circle.fill"
         case .notifications:
             return "bell.fill"
-        case .market:
-            return "storefront.fill"
-        case .friends:
-            return "safari.fill"
         case .profile:
             return "person.fill"
         }
     }
 }
 
-/// 5-Tab root shell mirroring `SoulLinkApp.kt` (`Trang chủ`, `Thông báo`, `Cửa hàng`, `Bạn bè`, `Hồ sơ`)
-/// with a `.safeAreaInset(edge: .bottom)` Floating Tab Bar and adaptive top headers across all iPhone sizes.
+/// 5-Tab SwiftUI root shell (`Feed`, `Chat`, `Đăng bài`, `Thông báo`, `Cá nhân`)
+/// with a `.safeAreaInset(edge: .bottom)` Floating Tab Bar, Light/Dark mode support, and adaptive top headers.
 struct MainHomeView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
 
-    @State private var selectedTab: MainTab = .home
-    @State private var visitedTabs: Set<MainTab> = [.home]
-    @State private var showMessagesSubScreen: Bool = false
+    @State private var selectedTab: MainTab = .feed
+    @State private var visitedTabs: Set<MainTab> = [.feed]
     @State private var showCoupleSubScreen: Bool = false
+    @State private var showFriendsSubScreen: Bool = false
+    @State private var showMarketSubScreen: Bool = false
     @State private var showCommunityGroupsSubScreen: Bool = false
     @State private var showCloudStorageSettings: Bool = false
     @State private var showPinSettingsSheet: Bool = false
@@ -58,51 +59,49 @@ struct MainHomeView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if selectedTab != .home {
+                if selectedTab != .feed {
                     subTabTopHeader
                     Divider().opacity(0.45)
                 }
 
                 ZStack {
-                    if visitedTabs.contains(.home) {
+                    if visitedTabs.contains(.feed) {
                         FeedTabView(
-                            onOpenMessages: { showMessagesSubScreen = true },
+                            onOpenMessages: { selectTab(.chat) },
                             onOpenCouple: { showCoupleSubScreen = true },
                             onOpenCommunityGroups: { showCommunityGroupsSubScreen = true }
                         )
-                        .opacity(selectedTab == .home ? 1 : 0)
-                        .allowsHitTesting(selectedTab == .home)
-                        .accessibilityHidden(selectedTab != .home)
+                        .opacity(selectedTab == .feed ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .feed)
+                        .accessibilityHidden(selectedTab != .feed)
+                    }
+
+                    if visitedTabs.contains(.chat) {
+                        MessagesView()
+                            .opacity(selectedTab == .chat ? 1 : 0)
+                            .allowsHitTesting(selectedTab == .chat)
+                            .accessibilityHidden(selectedTab != .chat)
+                    }
+
+                    if visitedTabs.contains(.createPost) {
+                        CreatePostSheetView(isEmbeddedInTab: true) { createdPost in
+                            engineManager.latestCreatedPost = createdPost
+                            selectTab(.feed)
+                        }
+                        .opacity(selectedTab == .createPost ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .createPost)
+                        .accessibilityHidden(selectedTab != .createPost)
                     }
 
                     if visitedTabs.contains(.notifications) {
                         NotificationsTabView(
-                            onOpenFriendsTab: { selectTab(.friends) },
+                            onOpenFriendsTab: { showFriendsSubScreen = true },
                             onOpenCouple: { showCoupleSubScreen = true },
                             onOpenCommunityGroups: { showCommunityGroupsSubScreen = true }
                         )
                         .opacity(selectedTab == .notifications ? 1 : 0)
                         .allowsHitTesting(selectedTab == .notifications)
                         .accessibilityHidden(selectedTab != .notifications)
-                    }
-
-                    if visitedTabs.contains(.market) {
-                        MarketView(
-                            onNavigateToCccdVerification: {
-                                openCccdOnProfileAppear = true
-                                selectTab(.profile)
-                            }
-                        )
-                        .opacity(selectedTab == .market ? 1 : 0)
-                        .allowsHitTesting(selectedTab == .market)
-                        .accessibilityHidden(selectedTab != .market)
-                    }
-
-                    if visitedTabs.contains(.friends) {
-                        FriendsAreaView()
-                            .opacity(selectedTab == .friends ? 1 : 0)
-                            .allowsHitTesting(selectedTab == .friends)
-                            .accessibilityHidden(selectedTab != .friends)
                     }
 
                     if visitedTabs.contains(.profile) {
@@ -125,22 +124,37 @@ struct MainHomeView: View {
                 floatingBottomTabBar
             }
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(isPresented: $showMessagesSubScreen) {
-                MessagesView()
+            .navigationDestination(isPresented: $showFriendsSubScreen) {
+                FriendsAreaView()
                     .environmentObject(engineManager)
                     .environmentObject(layoutMetrics)
+                    .navigationTitle("Bạn bè")
                     .toolbar(.visible, for: .navigationBar)
                     .toolbar(.hidden, for: .tabBar)
+            }
+            .navigationDestination(isPresented: $showMarketSubScreen) {
+                MarketView(
+                    onNavigateToCccdVerification: {
+                        showMarketSubScreen = false
+                        openCccdOnProfileAppear = true
+                        selectTab(.profile)
+                    }
+                )
+                .environmentObject(engineManager)
+                .environmentObject(layoutMetrics)
+                .navigationTitle("Cửa hàng")
+                .toolbar(.visible, for: .navigationBar)
+                .toolbar(.hidden, for: .tabBar)
             }
             .navigationDestination(isPresented: $showCoupleSubScreen) {
                 CoupleView(
                     onOpenMessages: {
                         showCoupleSubScreen = false
-                        showMessagesSubScreen = true
+                        selectTab(.chat)
                     },
                     onOpenFriendsTab: {
                         showCoupleSubScreen = false
-                        selectTab(.friends)
+                        showFriendsSubScreen = true
                     }
                 )
                 .environmentObject(engineManager)
@@ -196,6 +210,46 @@ struct MainHomeView: View {
 
             Button {
                 HapticFeedback.light()
+                engineManager.cycleAppearanceMode()
+            } label: {
+                Image(systemName: engineManager.preferredAppearance.systemImage)
+                    .font(.system(size: iconFont, weight: .semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .frame(width: iconSize, height: iconSize)
+                    .aspectRatio(1, contentMode: .fit)
+                    .background(AppPalette.surface)
+                    .clipShape(Circle())
+                    .overlay(
+                        Circle()
+                            .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
+                    )
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Đổi giao diện: \(engineManager.preferredAppearance.label)")
+
+            Button {
+                HapticFeedback.light()
+                showFriendsSubScreen = true
+            } label: {
+                Image(systemName: "person.2.fill")
+                    .font(.system(size: iconFont, weight: .semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .frame(width: iconSize, height: iconSize)
+                    .aspectRatio(1, contentMode: .fit)
+                    .background(AppPalette.surface)
+                    .clipShape(Circle())
+                    .overlay(
+                        Circle()
+                            .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
+                    )
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Mở Bạn bè")
+
+            Button {
+                HapticFeedback.light()
                 showCoupleSubScreen = true
             } label: {
                 Image(systemName: "heart.fill")
@@ -209,38 +263,6 @@ struct MainHomeView: View {
             .buttonStyle(.plain)
             .fixedSize()
             .accessibilityLabel("Mở Couple")
-
-            Button {
-                HapticFeedback.light()
-                showMessagesSubScreen = true
-            } label: {
-                Image(systemName: "bubble.left.and.bubble.right.fill")
-                    .font(.system(size: iconFont, weight: .semibold))
-                    .foregroundColor(AppPalette.textPrimary)
-                    .frame(width: iconSize, height: iconSize)
-                    .aspectRatio(1, contentMode: .fit)
-                    .background(AppPalette.surface)
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
-                    )
-                    .overlay(alignment: .topTrailing) {
-                        if engineManager.unreadMessagesCount > 0 {
-                            Text(engineManager.unreadMessagesCount > 99 ? "99+" : "\(engineManager.unreadMessagesCount)")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(AppPalette.danger)
-                                .clipShape(Capsule())
-                                .offset(x: 4, y: -3)
-                        }
-                    }
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .accessibilityLabel("Mở Tin nhắn")
         }
         .padding(.horizontal, layoutMetrics.horizontalPadding)
         .padding(.vertical, layoutMetrics.isCompact ? 8 : 10)
@@ -264,8 +286,18 @@ struct MainHomeView: View {
                                 .font(.system(size: layoutMetrics.isCompact ? 17 : 19, weight: .semibold))
                                 .frame(width: 24, height: 22)
 
-                            if tab == .notifications && engineManager.unreadNotificationsCount > 0 {
-                                Text(engineManager.unreadNotificationsCount > 99 ? "99+" : "\(engineManager.unreadNotificationsCount)")
+                            let badgeCount: Int = {
+                                switch tab {
+                                case .notifications:
+                                    return engineManager.unreadNotificationsCount
+                                case .chat:
+                                    return engineManager.unreadMessagesCount
+                                default:
+                                    return 0
+                                }
+                            }()
+                            if badgeCount > 0 {
+                                Text(badgeCount > 99 ? "99+" : "\(badgeCount)")
                                     .font(.system(size: 8, weight: .bold))
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 4)

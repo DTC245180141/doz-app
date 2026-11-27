@@ -127,6 +127,9 @@ async fn run() -> AppResult<()> {
          CREATE INDEX IF NOT EXISTS idx_story_reactions_story_id ON story_reactions(story_id); \
          CREATE INDEX IF NOT EXISTS idx_story_reactions_user_id ON story_reactions(user_id); \
          ALTER TABLE users ADD COLUMN IF NOT EXISTS cccd_identity_hash VARCHAR(64); \
+         ALTER TABLE users ADD COLUMN IF NOT EXISTS cccd_full_name_hash VARCHAR(64); \
+         ALTER TABLE messages ADD COLUMN IF NOT EXISTS sender_delivered_local BOOLEAN NOT NULL DEFAULT FALSE; \
+         ALTER TABLE messages ADD COLUMN IF NOT EXISTS receiver_delivered_local BOOLEAN NOT NULL DEFAULT FALSE; \
          CREATE UNIQUE INDEX IF NOT EXISTS idx_users_cccd_hash_unique ON users (cccd_hash) WHERE cccd_hash IS NOT NULL; \
          ALTER TABLE users ADD COLUMN IF NOT EXISTS login_username VARCHAR(32); \
          ALTER TABLE users ADD COLUMN IF NOT EXISTS handle VARCHAR(15); \
@@ -737,6 +740,18 @@ async fn run() -> AppResult<()> {
         .route(
             "/api/v1/auth/forgot-password/request",
             post(auth::forgot_password_request),
+        )
+        .route(
+            "/api/v1/auth/forgot-password/verify-otp",
+            post(auth::forgot_password_verify_otp),
+        )
+        .route(
+            "/api/v1/auth/forgot-password/reset",
+            post(auth::forgot_password_reset),
+        )
+        .route(
+            "/api/v1/auth/forgot-password/confirm",
+            post(auth::forgot_password_reset),
         )
         .merge(jwt_protected_router)
         // Kiểm tra thiết bị / tài khoản bị cấm trước khi đi vào mọi endpoint API

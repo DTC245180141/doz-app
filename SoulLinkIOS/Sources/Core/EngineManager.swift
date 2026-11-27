@@ -57,6 +57,7 @@ final class EngineManager: ObservableObject {
 
     private static let apiUrlDefaultsKey = "com.doffzuck.ios.api_base_url"
     private static let acceptedTermsDefaultsKey = "com.doffzuck.ios.accepted_terms_version"
+    private static let appearanceDefaultsKey = "com.doffzuck.ios.appearance_mode"
 
     private(set) var engine: SoulLinkEngine?
     let eventBridge: CoreEventBridge
@@ -126,6 +127,9 @@ final class EngineManager: ObservableObject {
 
     @Published var isLockedGracePeriod: Bool = false
     @Published var graceExpiresAt: String?
+    @Published var sensitiveChangeLockedUntil: String?
+    @Published var preferredAppearance: AppAppearanceMode = .system
+    @Published var latestCreatedPost: FeedPostRecord?
 
     var hasAcceptedCurrentTerms: Bool {
         UserDefaults.standard.string(forKey: Self.acceptedTermsDefaultsKey) == Self.currentTermsVersion
@@ -168,6 +172,8 @@ final class EngineManager: ObservableObject {
         self.keychain = keychain
         let storedUrl = UserDefaults.standard.string(forKey: Self.apiUrlDefaultsKey)
         self.apiBaseUrl = Self.normalizeServerUrlOrDefault(storedUrl)
+        let storedAppearance = UserDefaults.standard.string(forKey: Self.appearanceDefaultsKey) ?? ""
+        self.preferredAppearance = AppAppearanceMode(rawValue: storedAppearance) ?? .system
         self.eventBridge = CoreEventBridge()
         self.eventBridge.setHandler { [weak self] event in
             self?.handleCoreEvent(event)
@@ -409,6 +415,7 @@ final class EngineManager: ObservableObject {
                 vendorIdentifier: UIDevice.current.identifierForVendor?.uuidString
             )
             created.setDeviceFingerprint(fingerprint: fixedFingerprint)
+            created.setDeviceModel(deviceModel: UIDevice.current.model)
 
             let versionName = Self.resolvedAppVersionName()
             let versionCode = Self.resolvedAppVersionCode()
@@ -454,6 +461,7 @@ final class EngineManager: ObservableObject {
         self.wsState = engine.getWsConnectionState()
         self.pinSecurityState = engine.getPinSecurityState()
         self.activeDiagnostics = engine.getActiveDiagnosticErrors()
+        self.sensitiveChangeLockedUntil = engine.getSensitiveChangeLockedUntil()
         self.savedQuickAccounts = keychain.loadSavedAccountSlots()
         self.savedBiometricAccounts = keychain.loadBiometricAccounts()
 
@@ -958,6 +966,8 @@ final class EngineManager: ObservableObject {
         self.isAppLocked = false
         self.isLockedGracePeriod = false
         self.graceExpiresAt = nil
+        self.sensitiveChangeLockedUntil = nil
+        self.latestCreatedPost = nil
         self.unreadMessagesCount = 0
         self.unreadNotificationsCount = 0
         self.lastSyncErrorMessage = nil
@@ -1335,6 +1345,69 @@ final class EngineManager: ObservableObject {
         return false
     }
 
+    // MARK: - Appearance & Extended Rust Core Wrappers
+
+    func setAppearanceMode(_ mode: AppAppearanceMode) {
+        preferredAppearance = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: Self.appearanceDefaultsKey)
+        try? engine?.setAppSetting(key: "ios_appearance_mode", value: mode.rawValue)
+    }
+
+    func cycleAppearanceMode() {
+        setAppearanceMode(preferredAppearance.next)
+    }
+
+    func fetchActiveSessions() async throws -> [ActiveSessionItemDto] {
+        guard let engine else {
+            throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
+        }
+        return try await engine.listSessions()
+    }
+
+    func revokeActiveSession(sessionId: String) async throws -> Bool {
+        guard let engine else {
+            throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
+        }
+        return try await engine.revokeSession(sessionId: sessionId)
+    }
+
+    func reactivateAccount() async throws -> ReactivateAccountRecord {
+        guard let engine else {
+            throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
+        }
+        return try await engine.reactivateAccount()
+    }
+
+    func getFeedStateSnapshot() -> FeedStateRecord? {
+        engine?.getFeedStateSnapshot()
+    }
+
+    func fetchMyBookmarkedPosts() async throws -> [FeedPostRecord] {
+        guard let engine else {
+            throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
+        }
+        return try await engine.fetchMyBookmarkedPosts()
+    }
+
+    func fetchMyLikedPosts() async throws -> [FeedPostRecord] {
+        guard let engine else {
+            throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
+        }
+        return try await engine.fetchMyLikedPosts()
+    }
+
+    func moderateTextLocally(_ text: String) -> ModerationCheckDto? {
+        engine?.moderateText(text: text)
+    }
+
+    func getAppSetting(key: String) -> String? {
+        engine?.getAppSetting(key: key)
+    }
+
+    func setAppSetting(key: String, value: String) {
+        try? engine?.setAppSetting(key: key, value: value)
+    }
+
     // MARK: - Helpers
 
     private func completeAuthentication(session: AuthSessionDto, existingAvatarUrl: String? = nil) {
@@ -1347,6 +1420,7 @@ final class EngineManager: ObservableObject {
         self.wasPreviouslyDisconnected = false
         self.isLockedGracePeriod = session.isLockedGracePeriod
         self.graceExpiresAt = session.graceExpiresAt
+        self.sensitiveChangeLockedUntil = session.sensitiveChangeLockedUntil ?? engine?.getSensitiveChangeLockedUntil()
 
         let refreshToken = engine?.getCurrentRefreshToken() ?? ""
         keychain.saveSessionTokens(

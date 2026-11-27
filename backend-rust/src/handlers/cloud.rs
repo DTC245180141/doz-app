@@ -209,13 +209,14 @@ pub async fn sync_cloud_backup(
         let payload_size = item.encrypted_payload.len() as i64;
 
         let prev_size: Option<i64> = sqlx::query_scalar(
-            "SELECT payload_size_bytes FROM messages WHERE id = $1",
+            "SELECT payload_size_bytes FROM messages WHERE id = $1 AND (sender_id = $2 OR receiver_id = $2)",
         )
         .bind(msg_id)
+        .bind(auth.user_id)
         .fetch_optional(&mut *tx)
         .await?;
 
-        sqlx::query(
+        let upsert_res = sqlx::query(
             "INSERT INTO messages \
                  (id, sender_id, receiver_id, msg_type, ciphertext, nonce, is_read, \
                   is_encrypted_backup, encrypted_payload, payload_size_bytes, delivered_to_local, created_at) \
@@ -224,7 +225,8 @@ pub async fn sync_cloud_backup(
                  is_encrypted_backup = TRUE, \
                  encrypted_payload = EXCLUDED.encrypted_payload, \
                  payload_size_bytes = EXCLUDED.payload_size_bytes, \
-                 delivered_to_local = TRUE",
+                 delivered_to_local = TRUE \
+             WHERE messages.sender_id = EXCLUDED.sender_id OR messages.receiver_id = EXCLUDED.sender_id",
         )
         .bind(msg_id)
         .bind(auth.user_id)
@@ -237,6 +239,12 @@ pub async fn sync_cloud_backup(
         .bind(created_at)
         .execute(&mut *tx)
         .await?;
+
+        if upsert_res.rows_affected() == 0 {
+            return Err(AppError::Forbidden(
+                "Không có quyền đồng bộ bản sao lưu cho tin nhắn không thuộc về bạn".to_string(),
+            ));
+        }
 
         let delta = payload_size - prev_size.unwrap_or(0);
         added_bytes = added_bytes.saturating_add(delta);
@@ -346,41 +354,38 @@ pub async fn ack_delivered(
 
     let message_ids: Vec<Uuid> = payload.message_ids.into_iter().take(MAX_ACK_IDS).collect();
 
-    let cloud_enabled: bool = sqlx::query_scalar(
-        "SELECT cloud_backup_enabled FROM users WHERE id = $1",
+    // Ghi nhận phía gọi (sender hoặc receiver) đã tải tin nhắn về máy cục bộ.
+    let ack_res = sqlx::query(
+        "UPDATE messages \
+         SET sender_delivered_local = sender_delivered_local OR (sender_id = $2), \
+             receiver_delivered_local = receiver_delivered_local OR (receiver_id = $2), \
+             delivered_to_local = ( \
+                 (sender_delivered_local OR (sender_id = $2)) \
+                 AND (receiver_delivered_local OR (receiver_id = $2)) \
+             ) \
+         WHERE id = ANY($1) AND (receiver_id = $2 OR sender_id = $2)",
     )
+    .bind(&message_ids)
     .bind(auth.user_id)
-    .fetch_optional(&state.db.pg_pool)
-    .await?
-    .unwrap_or(true);
+    .execute(&state.db.pg_pool)
+    .await?;
+    let acknowledged_count = ack_res.rows_affected();
 
-    if cloud_enabled {
-        let res = sqlx::query(
-            "UPDATE messages \
-             SET delivered_to_local = TRUE \
-             WHERE id = ANY($1) AND (receiver_id = $2 OR sender_id = $2)",
-        )
-        .bind(&message_ids)
-        .bind(auth.user_id)
-        .execute(&state.db.pg_pool)
-        .await?;
-
-        return Ok((
-            StatusCode::OK,
-            Json(ApiResponse::ok(AckDeliveredResponse {
-                acknowledged_count: res.rows_affected(),
-                deleted_from_server_count: 0,
-            })),
-        ));
-    }
-
-    // Cloud backup disabled: delete non-backup messages immediately and release attached chat media
+    // Chỉ dọn dẹp row khỏi server khi CẢ HAI BÊN đã xác nhận nhận về máy cục bộ
+    // VÀ cả hai đều tắt cloud_backup_enabled (không còn nhu cầu lưu/backup).
     let deleted_rows = sqlx::query(
-        "DELETE FROM messages \
-         WHERE id = ANY($1) \
-           AND (receiver_id = $2 OR sender_id = $2) \
-           AND is_encrypted_backup = FALSE \
-         RETURNING ciphertext, encrypted_payload",
+        "DELETE FROM messages m \
+         USING users u_s, users u_r \
+         WHERE m.id = ANY($1) \
+           AND (m.receiver_id = $2 OR m.sender_id = $2) \
+           AND m.sender_id = u_s.id \
+           AND m.receiver_id = u_r.id \
+           AND m.is_encrypted_backup = FALSE \
+           AND m.sender_delivered_local = TRUE \
+           AND m.receiver_delivered_local = TRUE \
+           AND COALESCE(u_s.cloud_backup_enabled, TRUE) = FALSE \
+           AND COALESCE(u_r.cloud_backup_enabled, TRUE) = FALSE \
+         RETURNING m.ciphertext, m.encrypted_payload",
     )
     .bind(&message_ids)
     .bind(auth.user_id)
@@ -404,7 +409,7 @@ pub async fn ack_delivered(
     Ok((
         StatusCode::OK,
         Json(ApiResponse::ok(AckDeliveredResponse {
-            acknowledged_count: deleted_count,
+            acknowledged_count,
             deleted_from_server_count: deleted_count,
         })),
     ))

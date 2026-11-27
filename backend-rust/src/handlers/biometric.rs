@@ -24,7 +24,8 @@ use crate::{
     error::{AppError, AppResult},
     handlers::{
         auth::{
-            hash_password_argon2id, row_to_user_profile, store_refresh_token_hash,
+            check_temp_lock_response, hash_password_argon2id,
+            revoke_all_user_sessions_and_tokens, row_to_user_profile, store_refresh_token_hash,
             validate_password, validate_public_key_x25519, verify_gate_for_device,
         },
         telemetry::{
@@ -234,7 +235,7 @@ pub async fn biometric_login(
     let challenge_b64 = consume_auth_challenge(&state, payload.challenge_id).await?;
 
     let row = sqlx::query(
-        "SELECT u.id AS user_id, u.public_key_x25519, u.account_status, u.locked_at, k.public_key_spki \
+        "SELECT u.id AS user_id, u.public_key_x25519, u.account_status, u.locked_at, u.temp_locked_until, k.public_key_spki \
          FROM users u \
          INNER JOIN user_biometric_keys k ON k.user_id = u.id \
          WHERE (LOWER(COALESCE(u.login_username, u.username)) = LOWER($1) OR LOWER(u.username) = LOWER($1)) \
@@ -258,6 +259,8 @@ pub async fn biometric_login(
         .try_get("account_status")
         .unwrap_or_else(|_| "active".to_string());
     let locked_at: Option<chrono::DateTime<chrono::Utc>> = row.try_get("locked_at").ok().flatten();
+    let temp_locked_until: Option<chrono::DateTime<chrono::Utc>> =
+        row.try_get("temp_locked_until").ok().flatten();
     let public_key_spki: String = row.try_get("public_key_spki")?;
 
     verify_p256_signature(&public_key_spki, &challenge_b64, &payload.signature)?;
@@ -288,6 +291,10 @@ pub async fn biometric_login(
         Some(user_id),
     )
     .await?;
+
+    if let Some(resp) = check_temp_lock_response(temp_locked_until, chrono::Utc::now()) {
+        return Ok(resp);
+    }
 
     let (is_locked_grace_period, grace_expires_at) = if account_status == "locked_inactive" {
         let Some(expires) = locked_at.map(|ts| ts + chrono::Duration::days(7)) else {
@@ -475,6 +482,8 @@ pub async fn biometric_reset_password(
         .bind(user_id)
         .execute(&state.db.pg_pool)
         .await?;
+
+    revoke_all_user_sessions_and_tokens(&state, user_id).await;
 
     let _ = sqlx::query(
         "UPDATE user_biometric_keys SET last_used_at = NOW() WHERE user_id = $1 AND device_id = $2",

@@ -1,4 +1,8 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    sync::{PoisonError, RwLock, RwLockReadGuard},
+};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use chacha20poly1305::{
@@ -19,6 +23,18 @@ const HKDF_INFO: &[u8] = b"soul-link-chacha20poly1305-message-key";
 const X25519_KEY_LEN: usize = 32;
 const CHACHA_KEY_LEN: usize = 32;
 const CHACHA_NONCE_LEN: usize = 12;
+
+/// Returns `true` if `public_key_b64` decodes as Base64 to a valid 32-byte non-zero X25519 key.
+pub fn is_valid_x25519_public_key_b64(public_key_b64: &str) -> bool {
+    let trimmed = public_key_b64.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Ok(bytes) = BASE64_STANDARD.decode(trimmed) else {
+        return false;
+    };
+    bytes.len() == X25519_KEY_LEN && bytes.iter().any(|&b| b != 0)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedIdentity {
@@ -44,13 +60,63 @@ pub struct DirectE2eeEnvelope {
     pub rp: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub story_reply: Option<shared_types::StoryReplyMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "client_msg_id")]
+    pub cid: Option<String>,
 }
 
 /// Device-bound X25519 identity keypair + ChaCha20-Poly1305 E2EE crypto primitives.
+///
+/// The keypair lives behind an `RwLock` so `import_key_backup` can hot-swap it in RAM: every
+/// holder of the shared `Arc<IdentityKeyPair>` (engine, `ChatDomainService`, ...) immediately
+/// encrypts/decrypts with the restored key in the current session, without an app restart.
 pub struct IdentityKeyPair {
     pub device_id: String,
+    keys: RwLock<IdentityKeys>,
+}
+
+struct IdentityKeys {
     secret_key: StaticSecret,
+    public_key_b64: String,
+}
+
+impl IdentityKeys {
+    fn from_secret(secret_key: StaticSecret) -> Self {
+        let public_key = PublicKey::from(&secret_key);
+        Self {
+            secret_key,
+            public_key_b64: BASE64_STANDARD.encode(public_key.as_bytes()),
+        }
+    }
+}
+
+/// Result of a successful key-backup import, used by the engine to re-key the disk media cache.
+pub(crate) struct ImportedIdentity {
     pub public_key_b64: String,
+    pub previous_secret: [u8; X25519_KEY_LEN],
+    pub new_secret: [u8; X25519_KEY_LEN],
+}
+
+/// Writes `identity.json` atomically (temp file + rename) so a crash mid-write can never leave
+/// a truncated identity file that would brick E2EE on the next launch.
+fn persist_identity_atomic(data_dir: &Path, persisted: &PersistedIdentity) -> Result<(), AppError> {
+    let encoded = serde_json::to_string_pretty(persisted).map_err(|err| AppError::Storage {
+        reason: format!("Không thể đóng gói khóa E2EE: {err}"),
+    })?;
+    let final_path = data_dir.join("identity.json");
+    let tmp_path = data_dir.join(format!("identity.json.{}.tmp", Uuid::new_v4().simple()));
+    if let Err(err) = fs::write(&tmp_path, encoded) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AppError::Storage {
+            reason: format!("Không thể lưu khóa E2EE: {err}"),
+        });
+    }
+    if let Err(err) = fs::rename(&tmp_path, &final_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AppError::Storage {
+            reason: format!("Không thể thay thế khóa E2EE: {err}"),
+        });
+    }
+    Ok(())
 }
 
 impl IdentityKeyPair {
@@ -77,19 +143,15 @@ impl IdentityKeyPair {
                 key_bytes.try_into().map_err(|_| AppError::Crypto {
                     reason: "Stored X25519 key must be 32 bytes".to_string(),
                 })?;
-            let secret_key = StaticSecret::from(key_arr);
-            let public_key = PublicKey::from(&secret_key);
             return Ok(Self {
                 device_id: persisted.device_id,
-                secret_key,
-                public_key_b64: BASE64_STANDARD.encode(public_key.as_bytes()),
+                keys: RwLock::new(IdentityKeys::from_secret(StaticSecret::from(key_arr))),
             });
         }
 
         let mut key_bytes = [0_u8; X25519_KEY_LEN];
         OsRng.fill_bytes(&mut key_bytes);
         let secret_key = StaticSecret::from(key_bytes);
-        let public_key = PublicKey::from(&secret_key);
         let device_id = format!("android-{}", Uuid::new_v4());
 
         let persisted = PersistedIdentity {
@@ -106,13 +168,24 @@ impl IdentityKeyPair {
 
         Ok(Self {
             device_id,
-            secret_key,
-            public_key_b64: BASE64_STANDARD.encode(public_key.as_bytes()),
+            keys: RwLock::new(IdentityKeys::from_secret(secret_key)),
         })
     }
 
-    pub fn secret_key_bytes(&self) -> &[u8; 32] {
-        self.secret_key.as_bytes()
+    fn read_keys(&self) -> RwLockReadGuard<'_, IdentityKeys> {
+        // A poisoned lock only means a panic happened while another thread held it; the key
+        // material itself is always fully written (swap is a single assignment), so recover.
+        self.keys.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Current X25519 public key (Base64). Reflects an imported backup immediately.
+    pub fn public_key_b64(&self) -> String {
+        self.read_keys().public_key_b64.clone()
+    }
+
+    /// Copy of the current X25519 secret (used to derive the disk media-cache key).
+    pub fn secret_key_bytes(&self) -> [u8; X25519_KEY_LEN] {
+        self.read_keys().secret_key.to_bytes()
     }
 
     pub fn derive_shared_key(
@@ -130,7 +203,7 @@ impl IdentityKeyPair {
             })?;
 
         let peer_pub = PublicKey::from(peer_arr);
-        let shared = self.secret_key.diffie_hellman(&peer_pub);
+        let shared = self.read_keys().secret_key.diffie_hellman(&peer_pub);
         let hkdf = Hkdf::<Sha256>::new(Some(HKDF_SALT), shared.as_bytes());
         let mut derived = [0_u8; CHACHA_KEY_LEN];
         hkdf.expand(HKDF_INFO, &mut derived)
@@ -199,7 +272,7 @@ impl IdentityKeyPair {
     }
 
     pub fn fingerprint(&self) -> String {
-        let digest = Sha256::digest(self.public_key_b64.as_bytes());
+        let digest = Sha256::digest(self.public_key_b64().as_bytes());
         let hex_upper = hex::encode_upper(digest);
         hex_upper
             .as_bytes()
@@ -218,7 +291,16 @@ impl IdentityKeyPair {
         Ok(BASE64_STANDARD.encode(raw.as_bytes()))
     }
 
-    pub fn import_key_backup(&self, data_dir: &Path, backup_b64: &str) -> Result<String, AppError> {
+    /// Restores an X25519 identity from a backup, persists it atomically to `identity.json`
+    /// and hot-swaps the in-RAM keypair in the same critical section (disk and RAM never diverge).
+    ///
+    /// The current `device_id` is always kept: it is bound to the gate/access/refresh JWTs, so
+    /// adopting the backup's `device_id` would trigger `ERR_DEVICE_MISMATCH` after a restart.
+    pub(crate) fn import_key_backup(
+        &self,
+        data_dir: &Path,
+        backup_b64: &str,
+    ) -> Result<ImportedIdentity, AppError> {
         let trimmed = backup_b64.trim();
         let decoded_bytes = BASE64_STANDARD
             .decode(trimmed)
@@ -226,24 +308,21 @@ impl IdentityKeyPair {
                 reason: format!("Chuỗi sao lưu Base64 không hợp lệ: {err}"),
             })?;
 
-        let persisted = if decoded_bytes.len() == X25519_KEY_LEN {
-            PersistedIdentity {
-                device_id: self.device_id.clone(),
-                private_key_b64: BASE64_STANDARD.encode(&decoded_bytes),
-            }
+        let private_key_b64 = if decoded_bytes.len() == X25519_KEY_LEN {
+            BASE64_STANDARD.encode(&decoded_bytes)
         } else {
             let json_str = String::from_utf8(decoded_bytes).map_err(|_| AppError::Crypto {
                 reason: "Bản sao lưu khóa E2EE không đúng định dạng".to_string(),
             })?;
-            serde_json::from_str::<PersistedIdentity>(&json_str).map_err(|err| {
-                AppError::Crypto {
+            serde_json::from_str::<PersistedIdentity>(&json_str)
+                .map_err(|err| AppError::Crypto {
                     reason: format!("Cấu trúc bản sao lưu khóa không hợp lệ: {err}"),
-                }
-            })?
+                })?
+                .private_key_b64
         };
 
         let key_bytes = BASE64_STANDARD
-            .decode(persisted.private_key_b64.trim())
+            .decode(private_key_b64.trim())
             .map_err(|err| AppError::Crypto {
                 reason: format!("Khóa bí mật X25519 trong bản sao lưu lỗi: {err}"),
             })?;
@@ -251,19 +330,25 @@ impl IdentityKeyPair {
             key_bytes.try_into().map_err(|_| AppError::Crypto {
                 reason: "Khóa X25519 phải có độ dài đúng 32 bytes".to_string(),
             })?;
-        let secret = StaticSecret::from(key_arr);
-        let pub_key = PublicKey::from(&secret);
-        let pub_b64 = BASE64_STANDARD.encode(pub_key.as_bytes());
+        let new_keys = IdentityKeys::from_secret(StaticSecret::from(key_arr));
+        let public_key_b64 = new_keys.public_key_b64.clone();
 
-        let encoded =
-            serde_json::to_string_pretty(&persisted).map_err(|err| AppError::Storage {
-                reason: format!("Không thể đóng gói khóa E2EE: {err}"),
-            })?;
-        fs::write(data_dir.join("identity.json"), encoded).map_err(|err| AppError::Storage {
-            reason: format!("Không thể lưu khóa E2EE: {err}"),
-        })?;
+        let persisted = PersistedIdentity {
+            device_id: self.device_id.clone(),
+            private_key_b64: BASE64_STANDARD.encode(key_arr),
+        };
 
-        Ok(pub_b64)
+        let mut guard = self.keys.write().unwrap_or_else(PoisonError::into_inner);
+        let previous_secret = guard.secret_key.to_bytes();
+        persist_identity_atomic(data_dir, &persisted)?;
+        *guard = new_keys;
+        drop(guard);
+
+        Ok(ImportedIdentity {
+            public_key_b64,
+            previous_secret,
+            new_secret: key_arr,
+        })
     }
 }
 
@@ -280,11 +365,11 @@ mod tests {
 
         let msg = "Xin chào từ SoulLink E2EE Phase 3 🔒";
         let encrypted = alice
-            .encrypt_e2ee_text(&bob.public_key_b64, msg)
+            .encrypt_e2ee_text(&bob.public_key_b64(), msg)
             .expect("encrypt");
         let decrypted = bob
             .decrypt_e2ee_text(
-                &alice.public_key_b64,
+                &alice.public_key_b64(),
                 &encrypted.ciphertext_b64,
                 &encrypted.nonce_b64,
             )
@@ -293,7 +378,7 @@ mod tests {
 
         // Tampered ciphertext must fail authentication cleanly without panicking
         let bad = bob.decrypt_e2ee_text(
-            &alice.public_key_b64,
+            &alice.public_key_b64(),
             "AAAA",
             &encrypted.nonce_b64,
         );
@@ -301,5 +386,41 @@ mod tests {
 
         let _ = fs::remove_dir_all(dir_a);
         let _ = fs::remove_dir_all(dir_b);
+    }
+
+    #[test]
+    fn import_key_backup_hot_swaps_ram_and_persists_with_current_device_id() {
+        let dir_a = std::env::temp_dir().join(format!("sl_imp_a_{}", Uuid::new_v4()));
+        let dir_b = std::env::temp_dir().join(format!("sl_imp_b_{}", Uuid::new_v4()));
+        let dir_peer = std::env::temp_dir().join(format!("sl_imp_p_{}", Uuid::new_v4()));
+        let source = IdentityKeyPair::load_or_create(&dir_a).expect("source identity");
+        let target = IdentityKeyPair::load_or_create(&dir_b).expect("target identity");
+        let peer = IdentityKeyPair::load_or_create(&dir_peer).expect("peer identity");
+        let target_device = target.device_id.clone();
+
+        let backup = source.export_key_backup(&dir_a).expect("export");
+        let outcome = target.import_key_backup(&dir_b, &backup).expect("import");
+
+        // RAM updated immediately (no restart): same public key, can decrypt for the source key
+        assert_eq!(outcome.public_key_b64, source.public_key_b64());
+        assert_eq!(target.public_key_b64(), source.public_key_b64());
+        assert_eq!(outcome.new_secret, source.secret_key_bytes());
+        assert_ne!(outcome.previous_secret, outcome.new_secret);
+        let enc = peer
+            .encrypt_e2ee_text(&source.public_key_b64(), "sau khi khôi phục")
+            .expect("peer encrypt");
+        let plain = target
+            .decrypt_e2ee_text(&peer.public_key_b64(), &enc.ciphertext_b64, &enc.nonce_b64)
+            .expect("decrypt with hot-swapped key");
+        assert_eq!(plain, "sau khi khôi phục");
+
+        // Disk persisted: reload == restart; device_id of the target device is preserved
+        let reloaded = IdentityKeyPair::load_or_create(&dir_b).expect("reload");
+        assert_eq!(reloaded.public_key_b64(), source.public_key_b64());
+        assert_eq!(reloaded.device_id, target_device);
+
+        let _ = fs::remove_dir_all(dir_a);
+        let _ = fs::remove_dir_all(dir_b);
+        let _ = fs::remove_dir_all(dir_peer);
     }
 }

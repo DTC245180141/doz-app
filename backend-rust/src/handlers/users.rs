@@ -23,7 +23,9 @@ use uuid::Uuid;
 use crate::{
     error::{AppError, AppResult},
     handlers::{
-        auth::{hash_password_argon2id, row_to_user_profile, validate_password, verify_password_argon2},
+        auth::{
+            hash_password_argon2id, row_to_user_profile, validate_password, verify_password_argon2,
+        },
         feed::{find_active_partner_id, hydrate_feed_posts_from_rows},
         media::stream_file_with_range,
         telemetry::{extract_client_ip, record_audit_log},
@@ -246,9 +248,27 @@ pub async fn get_my_profile(
 /// GET /api/v1/users/{id} & GET /api/users/{id} -> Get target user full profile (strictly hides login_username)
 pub async fn get_user_profile(
     State(state): State<AppState>,
-    Extension(_auth): Extension<AuthenticatedUser>,
+    Extension(auth): Extension<AuthenticatedUser>,
     Path(user_id): Path<Uuid>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<UserProfile>>)> {
+    if user_id != auth.user_id {
+        let is_blocked = sqlx::query(
+            "SELECT 1 FROM user_blocks \
+             WHERE (blocker_id = $1 AND blocked_id = $2) \
+                OR (blocker_id = $2 AND blocked_id = $1) \
+             LIMIT 1",
+        )
+        .bind(auth.user_id)
+        .bind(user_id)
+        .fetch_optional(&state.db.pg_pool)
+        .await?;
+        if is_blocked.is_some() {
+            return Err(AppError::Forbidden(
+                "Không thể xem hồ sơ này do thiết lập chặn giữa hai tài khoản".to_string(),
+            ));
+        }
+    }
+
     let row = sqlx::query(
         "SELECT id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, \
                 nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, \
@@ -268,6 +288,28 @@ pub async fn get_user_profile(
     let is_online = online_flags.first().copied().unwrap_or(false);
 
     let mut profile = row_to_user_profile(&row)?;
+    if user_id != auth.user_id && profile.is_private {
+        let has_relation = sqlx::query_scalar::<_, i32>(
+            "SELECT 1 FROM friendships \
+             WHERE status = 'ACCEPTED' \
+               AND ((requester_id = $1 AND addressee_id = $2) OR (requester_id = $2 AND addressee_id = $1)) \
+             UNION ALL \
+             SELECT 1 FROM couples \
+             WHERE status IN ('ACTIVE', 'MARRIED', 'BREAKUP_PENDING') \
+               AND ((user_1_id = $1 AND user_2_id = $2) OR (user_1_id = $2 AND user_2_id = $1)) \
+             LIMIT 1",
+        )
+        .bind(auth.user_id)
+        .bind(user_id)
+        .fetch_optional(&state.db.pg_pool)
+        .await?
+        .is_some();
+        if !has_relation {
+            return Err(AppError::Forbidden(
+                "Tài khoản này đang ở chế độ riêng tư".to_string(),
+            ));
+        }
+    }
     profile.is_online = is_online;
 
     Ok((StatusCode::OK, Json(ApiResponse::ok(profile))))
@@ -572,13 +614,12 @@ async fn check_sensitive_action_cooldown(
     pool: &sqlx::PgPool,
     user_id: Uuid,
 ) -> AppResult<Option<Response>> {
-    let locked_until: Option<DateTime<Utc>> = sqlx::query_scalar(
-        "SELECT sensitive_change_locked_until FROM users WHERE id = $1",
-    )
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await?
-    .flatten();
+    let locked_until: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT sensitive_change_locked_until FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?
+            .flatten();
 
     if let Some(unlock_at) = locked_until {
         if unlock_at > Utc::now() {
@@ -702,9 +743,7 @@ pub async fn update_my_handle(
         .ok()
         .flatten()
         .unwrap_or(new_handle);
-    let saved_updated_at: DateTime<Utc> = updated_row
-        .try_get("handle_updated_at")
-        .unwrap_or(now);
+    let saved_updated_at: DateTime<Utc> = updated_row.try_get("handle_updated_at").unwrap_or(now);
     let next_available_at = saved_updated_at + chrono::Duration::days(7);
 
     Ok((
@@ -771,16 +810,22 @@ pub async fn update_my_profile(
     let mut mood_status: String = current_row.try_get("mood_status").unwrap_or_default();
     let mut avatar_url: Option<String> = current_row.try_get("avatar_url")?;
     let mut cover_url: Option<String> = current_row.try_get("cover_url").ok().flatten();
-    let mut nickname_for_partner: String = current_row.try_get("nickname_for_partner").unwrap_or_default();
+    let mut nickname_for_partner: String = current_row
+        .try_get("nickname_for_partner")
+        .unwrap_or_default();
     let mut birthday: Option<NaiveDate> = current_row.try_get("birthday").ok().flatten();
     let mut gender: String = current_row.try_get("gender").unwrap_or_default();
-    let mut profile_theme: String = current_row.try_get("profile_theme").unwrap_or_else(|_| "indigo".to_string());
+    let mut profile_theme: String = current_row
+        .try_get("profile_theme")
+        .unwrap_or_else(|_| "indigo".to_string());
     let mut public_key_x25519: String = current_row.try_get("public_key_x25519")?;
 
     if let Some(new_name) = payload.display_name {
         let trimmed = new_name.trim();
         if trimmed.is_empty() || trimmed.chars().count() > 64 {
-            return Err(AppError::BadRequest("Tên hiển thị phải từ 1 đến 64 ký tự".to_string()));
+            return Err(AppError::BadRequest(
+                "Tên hiển thị phải từ 1 đến 64 ký tự".to_string(),
+            ));
         }
         display_name = trimmed.to_string();
     }
@@ -788,7 +833,9 @@ pub async fn update_my_profile(
     if let Some(new_bio) = payload.bio {
         let trimmed = new_bio.trim();
         if trimmed.chars().count() > 160 {
-            return Err(AppError::BadRequest("Tiểu sử không được vượt quá 160 ký tự".to_string()));
+            return Err(AppError::BadRequest(
+                "Tiểu sử không được vượt quá 160 ký tự".to_string(),
+            ));
         }
         bio = trimmed.to_string();
     }
@@ -796,25 +843,37 @@ pub async fn update_my_profile(
     if let Some(new_mood) = payload.mood_status {
         let trimmed = new_mood.trim();
         if trimmed.chars().count() > 64 {
-            return Err(AppError::BadRequest("Tâm trạng không được vượt quá 64 ký tự".to_string()));
+            return Err(AppError::BadRequest(
+                "Tâm trạng không được vượt quá 64 ký tự".to_string(),
+            ));
         }
         mood_status = trimmed.to_string();
     }
 
     if let Some(new_avatar) = payload.avatar_url {
         let trimmed = new_avatar.trim();
-        avatar_url = if trimmed.is_empty() { None } else { Some(trimmed.to_string()) };
+        avatar_url = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
     }
 
     if let Some(new_cover) = payload.cover_url {
         let trimmed = new_cover.trim();
-        cover_url = if trimmed.is_empty() { None } else { Some(trimmed.to_string()) };
+        cover_url = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
     }
 
     if let Some(new_nick) = payload.nickname_for_partner {
         let trimmed = new_nick.trim();
         if trimmed.chars().count() > 64 {
-            return Err(AppError::BadRequest("Biệt danh cho người yêu không được quá 64 ký tự".to_string()));
+            return Err(AppError::BadRequest(
+                "Biệt danh cho người yêu không được quá 64 ký tự".to_string(),
+            ));
         }
         nickname_for_partner = trimmed.to_string();
     }
@@ -876,10 +935,14 @@ pub async fn upload_avatar(
     body: Bytes,
 ) -> AppResult<(StatusCode, Json<ApiResponse<UploadedMediaResponse>>)> {
     if body.is_empty() {
-        return Err(AppError::BadRequest("Ảnh đại diện tải lên bị trống".to_string()));
+        return Err(AppError::BadRequest(
+            "Ảnh đại diện tải lên bị trống".to_string(),
+        ));
     }
     if body.len() > MAX_AVATAR_UPLOAD_BYTES {
-        return Err(AppError::BadRequest("Ảnh vượt quá giới hạn 500KB".to_string()));
+        return Err(AppError::BadRequest(
+            "Ảnh vượt quá giới hạn 500KB".to_string(),
+        ));
     }
 
     let Some(detected) = DetectedImageType::detect(&body) else {
@@ -928,7 +991,9 @@ pub async fn serve_avatar_upload(
     headers: HeaderMap,
 ) -> AppResult<impl IntoResponse> {
     let Some(content_type) = validate_avatar_image_filename(&filename) else {
-        return Err(AppError::BadRequest("Tên file ảnh không hợp lệ".to_string()));
+        return Err(AppError::BadRequest(
+            "Tên file ảnh không hợp lệ".to_string(),
+        ));
     };
 
     let safe_path = state.config.upload_dir.join("avatars").join(&filename);
@@ -958,7 +1023,9 @@ pub async fn upload_cover(
         return Err(AppError::BadRequest("Ảnh bìa tải lên bị trống".to_string()));
     }
     if body.len() > MAX_COVER_UPLOAD_BYTES {
-        return Err(AppError::BadRequest("Ảnh bìa vượt quá giới hạn 2MB".to_string()));
+        return Err(AppError::BadRequest(
+            "Ảnh bìa vượt quá giới hạn 2MB".to_string(),
+        ));
     }
 
     let Some(detected) = DetectedImageType::detect(&body) else {
@@ -1007,7 +1074,9 @@ pub async fn serve_cover_upload(
     headers: HeaderMap,
 ) -> AppResult<impl IntoResponse> {
     let Some(content_type) = validate_avatar_image_filename(&filename) else {
-        return Err(AppError::BadRequest("Tên file ảnh bìa không hợp lệ".to_string()));
+        return Err(AppError::BadRequest(
+            "Tên file ảnh bìa không hợp lệ".to_string(),
+        ));
     };
 
     let safe_path = state.config.upload_dir.join("covers").join(&filename);
@@ -1048,7 +1117,9 @@ pub async fn change_password(
     let current_hash: String = user_row.try_get("password_hash")?;
     let valid_old = verify_password_argon2(payload.current_password, current_hash).await?;
     if !valid_old {
-        return Err(AppError::Unauthorized("Mật khẩu hiện tại không chính xác".to_string()));
+        return Err(AppError::Unauthorized(
+            "Mật khẩu hiện tại không chính xác".to_string(),
+        ));
     }
 
     let new_hash = hash_password_argon2id(payload.new_password).await?;
@@ -1057,6 +1128,8 @@ pub async fn change_password(
         .bind(auth.user_id)
         .execute(&state.db.pg_pool)
         .await?;
+
+    crate::handlers::auth::revoke_all_user_sessions_and_tokens(&state, auth.user_id).await;
 
     Ok((StatusCode::OK, Json(ApiResponse::ok(true))).into_response())
 }
@@ -1124,20 +1197,48 @@ pub async fn revoke_session(
     Extension(auth): Extension<AuthenticatedUser>,
     Path(session_id): Path<Uuid>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<bool>>)> {
-    let row = sqlx::query("SELECT jti FROM user_sessions WHERE id = $1 AND user_id = $2")
-        .bind(session_id)
-        .bind(auth.user_id)
-        .fetch_optional(&state.db.pg_pool)
-        .await?;
+    let row =
+        sqlx::query("SELECT jti, device_id FROM user_sessions WHERE id = $1 AND user_id = $2")
+            .bind(session_id)
+            .bind(auth.user_id)
+            .fetch_optional(&state.db.pg_pool)
+            .await?;
 
     let Some(row) = row else {
-        return Err(AppError::NotFound("Phiên đăng nhập không tồn tại".to_string()));
+        return Err(AppError::NotFound(
+            "Phiên đăng nhập không tồn tại".to_string(),
+        ));
     };
 
     let jti: Uuid = row.try_get("jti")?;
+    let device_id: String = row.try_get("device_id")?;
     let redis_key = format!("refresh:{}:{jti}", auth.user_id);
-    if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
-        let _: Result<i64, _> = redis::cmd("DEL").arg(&redis_key).query_async(&mut conn).await;
+    let revoked_jti_key = format!("revoked_jti:{jti}");
+    let revoked_device_after_key = format!("revoked_device_after:{}:{device_id}", auth.user_id);
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    {
+        let _: Result<i64, _> = redis::cmd("DEL")
+            .arg(&redis_key)
+            .query_async(&mut conn)
+            .await;
+        let _: Result<String, _> = redis::cmd("SET")
+            .arg(&revoked_jti_key)
+            .arg("1")
+            .arg("EX")
+            .arg(crate::jwt::ACCESS_TOKEN_TTL_SECS)
+            .query_async(&mut conn)
+            .await;
+        let _: Result<String, _> = redis::cmd("SET")
+            .arg(&revoked_device_after_key)
+            .arg(Utc::now().timestamp())
+            .arg("EX")
+            .arg(crate::jwt::ACCESS_TOKEN_TTL_SECS)
+            .query_async(&mut conn)
+            .await;
     }
 
     sqlx::query("DELETE FROM user_sessions WHERE id = $1 AND user_id = $2")
@@ -1186,7 +1287,9 @@ pub async fn block_user(
     Json(payload): Json<BlockUserRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<bool>>)> {
     if payload.target_user_id == auth.user_id {
-        return Err(AppError::BadRequest("Không thể tự chặn chính mình".to_string()));
+        return Err(AppError::BadRequest(
+            "Không thể tự chặn chính mình".to_string(),
+        ));
     }
 
     sqlx::query(
@@ -1235,7 +1338,9 @@ pub async fn delete_account(
     let current_hash: String = user_row.try_get("password_hash")?;
     let valid = verify_password_argon2(payload.password, current_hash).await?;
     if !valid {
-        return Err(AppError::Unauthorized("Mật khẩu xác nhận không chính xác".to_string()));
+        return Err(AppError::Unauthorized(
+            "Mật khẩu xác nhận không chính xác".to_string(),
+        ));
     }
 
     // Delete user from DB (Cascades messages, posts, reactions, comments, couples, blocks, sessions)
@@ -1244,10 +1349,19 @@ pub async fn delete_account(
         .execute(&state.db.pg_pool)
         .await?;
 
-    // Clear online presence
+    // Revoke all refresh tokens & access tokens immediately and clear online presence
+    crate::handlers::auth::revoke_all_user_sessions_and_tokens(&state, auth.user_id).await;
     let presence_key = format!("presence:{}", auth.user_id);
-    if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
-        let _: Result<i64, _> = redis::cmd("DEL").arg(&presence_key).query_async(&mut conn).await;
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    {
+        let _: Result<i64, _> = redis::cmd("DEL")
+            .arg(&presence_key)
+            .query_async(&mut conn)
+            .await;
     }
 
     Ok((StatusCode::OK, Json(ApiResponse::ok(true))))
@@ -1286,7 +1400,12 @@ pub async fn save_and_broadcast_user_mood(
 
     // 1. Cache in Redis for instant <1ms retrieval
     let redis_key = format!("user_mood:{user_id}");
-    if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    {
         if let Ok(json_str) = serde_json::to_string(&mood_dto) {
             let _: Result<(), _> = redis::cmd("SET")
                 .arg(&redis_key)
@@ -1343,7 +1462,12 @@ pub async fn save_and_broadcast_user_mood(
     };
 
     if let Ok(encoded) = serde_json::to_string(&event) {
-        if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
+        if let Ok(mut conn) = state
+            .db
+            .redis_client
+            .get_multiplexed_async_connection()
+            .await
+        {
             // Send to partner's user channel
             if let Some(pid) = partner_id {
                 let _: Result<i64, _> = redis::cmd("PUBLISH")
@@ -1369,7 +1493,12 @@ pub async fn get_user_mood_internal(
     user_id: Uuid,
 ) -> AppResult<Option<UserMoodDto>> {
     let redis_key = format!("user_mood:{user_id}");
-    if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    {
         let cached_opt: Result<Option<String>, _> = redis::cmd("GET")
             .arg(&redis_key)
             .query_async(&mut conn)
@@ -1381,18 +1510,15 @@ pub async fn get_user_mood_internal(
         }
     }
 
-    let row = sqlx::query(
-        "SELECT mood_emoji, mood_text, mood_updated_at FROM users WHERE id = $1",
-    )
-    .bind(user_id)
-    .fetch_optional(&state.db.pg_pool)
-    .await?;
+    let row = sqlx::query("SELECT mood_emoji, mood_text, mood_updated_at FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(&state.db.pg_pool)
+        .await?;
 
     if let Some(row) = row {
         let emoji: String = row.try_get("mood_emoji").unwrap_or_default();
         let status_text: String = row.try_get("mood_text").unwrap_or_default();
-        let updated_at: Option<DateTime<Utc>> =
-            row.try_get("mood_updated_at").ok().flatten();
+        let updated_at: Option<DateTime<Utc>> = row.try_get("mood_updated_at").ok().flatten();
 
         if !emoji.is_empty() || !status_text.is_empty() {
             let mood = UserMoodDto {
@@ -1401,7 +1527,12 @@ pub async fn get_user_mood_internal(
                 status_text,
                 updated_at: updated_at.unwrap_or_else(Utc::now),
             };
-            if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
+            if let Ok(mut conn) = state
+                .db
+                .redis_client
+                .get_multiplexed_async_connection()
+                .await
+            {
                 if let Ok(json_str) = serde_json::to_string(&mood) {
                     let _: Result<(), _> = redis::cmd("SET")
                         .arg(&redis_key)
@@ -1423,13 +1554,9 @@ pub async fn update_my_mood(
     Extension(auth): Extension<AuthenticatedUser>,
     Json(payload): Json<UpdateMoodRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<UserMoodDto>>)> {
-    let mood = save_and_broadcast_user_mood(
-        &state,
-        auth.user_id,
-        &payload.emoji,
-        &payload.status_text,
-    )
-    .await?;
+    let mood =
+        save_and_broadcast_user_mood(&state, auth.user_id, &payload.emoji, &payload.status_text)
+            .await?;
     Ok((StatusCode::OK, Json(ApiResponse::ok(mood))))
 }
 
@@ -1445,9 +1572,57 @@ pub async fn get_my_mood(
 /// GET /api/user/mood/{user_id} -> Get target user's current mood
 pub async fn get_target_user_mood(
     State(state): State<AppState>,
-    Extension(_auth): Extension<AuthenticatedUser>,
+    Extension(auth): Extension<AuthenticatedUser>,
     Path(target_id): Path<Uuid>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<Option<UserMoodDto>>>)> {
+    if target_id != auth.user_id {
+        let is_blocked = sqlx::query(
+            "SELECT 1 FROM user_blocks \
+             WHERE (blocker_id = $1 AND blocked_id = $2) \
+                OR (blocker_id = $2 AND blocked_id = $1) \
+             LIMIT 1",
+        )
+        .bind(auth.user_id)
+        .bind(target_id)
+        .fetch_optional(&state.db.pg_pool)
+        .await?;
+        if is_blocked.is_some() {
+            return Err(AppError::Forbidden(
+                "Không thể xem trạng thái này do thiết lập chặn giữa hai tài khoản".to_string(),
+            ));
+        }
+
+        let is_private: bool =
+            sqlx::query_scalar("SELECT COALESCE(is_private, FALSE) FROM users WHERE id = $1")
+                .bind(target_id)
+                .fetch_optional(&state.db.pg_pool)
+                .await?
+                .unwrap_or(false);
+
+        if is_private {
+            let has_relation = sqlx::query_scalar::<_, i32>(
+                "SELECT 1 FROM friendships \
+                 WHERE status = 'ACCEPTED' \
+                   AND ((requester_id = $1 AND addressee_id = $2) OR (requester_id = $2 AND addressee_id = $1)) \
+                 UNION ALL \
+                 SELECT 1 FROM couples \
+                 WHERE status IN ('ACTIVE', 'MARRIED', 'BREAKUP_PENDING') \
+                   AND ((user_1_id = $1 AND user_2_id = $2) OR (user_1_id = $2 AND user_2_id = $1)) \
+                 LIMIT 1",
+            )
+            .bind(auth.user_id)
+            .bind(target_id)
+            .fetch_optional(&state.db.pg_pool)
+            .await?
+            .is_some();
+            if !has_relation {
+                return Err(AppError::Forbidden(
+                    "Tài khoản này đang ở chế độ riêng tư".to_string(),
+                ));
+            }
+        }
+    }
+
     let mood = get_user_mood_internal(&state, target_id).await?;
     Ok((StatusCode::OK, Json(ApiResponse::ok(mood))))
 }
@@ -1466,7 +1641,25 @@ fn compute_cccd_hash(cccd_number: &str) -> String {
     hex::encode(Sha256::digest(cccd_number.trim().as_bytes()))
 }
 
-fn validate_and_extract_cccd_number(payload: &VerifyCccdRequest) -> AppResult<(String, Option<String>)> {
+fn normalize_cccd_full_name(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn compute_cccd_full_name_hash(raw: &str) -> Option<String> {
+    let normalized = normalize_cccd_full_name(raw);
+    if normalized.is_empty() {
+        None
+    } else {
+        Some(hex::encode(Sha256::digest(normalized.as_bytes())))
+    }
+}
+
+fn validate_and_extract_cccd_number(
+    payload: &VerifyCccdRequest,
+) -> AppResult<(String, Option<String>)> {
     let mut birth_year_hint = payload.birth_year;
     let mut expected_is_female: Option<bool> = None;
     let mut extracted_full_name: Option<String> = payload
@@ -1519,7 +1712,10 @@ fn validate_and_extract_cccd_number(payload: &VerifyCccdRequest) -> AppResult<(S
             birth_year_hint = Some(year);
         }
 
-        let gender_raw = parts.get(4).map(|s| s.trim().to_lowercase()).unwrap_or_default();
+        let gender_raw = parts
+            .get(4)
+            .map(|s| s.trim().to_lowercase())
+            .unwrap_or_default();
         if !gender_raw.is_empty() {
             if gender_raw == "nam" || gender_raw == "male" {
                 expected_is_female = Some(false);
@@ -1622,8 +1818,9 @@ pub async fn verify_cccd(
     if let Some(blocked) = check_sensitive_action_cooldown(&state.db.pg_pool, auth.user_id).await? {
         return Ok(blocked);
     }
-    let (cccd_number, _full_name) = validate_and_extract_cccd_number(&payload)?;
+    let (cccd_number, full_name) = validate_and_extract_cccd_number(&payload)?;
     let cccd_hash = compute_cccd_hash(&cccd_number);
+    let full_name_hash = full_name.as_deref().and_then(compute_cccd_full_name_hash);
 
     let blacklist_row = sqlx::query(
         "SELECT banned_until, reason FROM cccd_blacklist \
@@ -1639,19 +1836,22 @@ pub async fn verify_cccd(
         return Err(AppError::Forbidden(format!(
             "Số CCCD này đang bị khóa định danh đến {}. Lý do: {}",
             banned_until.format("%d/%m/%Y %H:%M UTC"),
-            if reason.is_empty() { "Vi phạm chính sách" } else { &reason }
+            if reason.is_empty() {
+                "Vi phạm chính sách"
+            } else {
+                &reason
+            }
         )));
     }
 
     let mut tx = state.db.pg_pool.begin().await?;
 
-    let existing_owner: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM users WHERE cccd_hash = $1 AND id <> $2 LIMIT 1",
-    )
-    .bind(&cccd_hash)
-    .bind(auth.user_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let existing_owner: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM users WHERE cccd_hash = $1 AND id <> $2 LIMIT 1")
+            .bind(&cccd_hash)
+            .bind(auth.user_id)
+            .fetch_optional(&mut *tx)
+            .await?;
 
     if existing_owner.is_some() {
         return Err(AppError::Conflict(
@@ -1661,10 +1861,11 @@ pub async fn verify_cccd(
 
     let update_res = sqlx::query(
         "UPDATE users \
-         SET is_verified_real_user = TRUE, cccd_hash = $1, last_seen_at = NOW() \
-         WHERE id = $2",
+         SET is_verified_real_user = TRUE, cccd_hash = $1, cccd_full_name_hash = $2, last_seen_at = NOW() \
+         WHERE id = $3",
     )
     .bind(&cccd_hash)
+    .bind(full_name_hash.as_deref())
     .bind(auth.user_id)
     .execute(&mut *tx)
     .await;
@@ -1715,7 +1916,7 @@ pub async fn revoke_cccd(
         return Ok(blocked);
     }
     let row = sqlx::query(
-        "SELECT is_verified_real_user, cccd_hash FROM users WHERE id = $1",
+        "SELECT is_verified_real_user, cccd_hash, cccd_full_name_hash FROM users WHERE id = $1",
     )
     .bind(auth.user_id)
     .fetch_optional(&state.db.pg_pool)
@@ -1724,6 +1925,12 @@ pub async fn revoke_cccd(
 
     let is_verified: bool = row.try_get("is_verified_real_user").unwrap_or(false);
     let stored_cccd_hash: Option<String> = row.try_get("cccd_hash").ok().flatten();
+    let stored_full_name_hash: Option<String> = row
+        .try_get::<Option<String>, _>("cccd_full_name_hash")
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     let Some(expected_cccd_hash) = stored_cccd_hash.filter(|s| !s.trim().is_empty()) else {
         return Err(AppError::BadRequest(
@@ -1748,7 +1955,7 @@ pub async fn revoke_cccd(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let (cccd_number, _qr_name) = validate_and_extract_cccd_number(&VerifyCccdRequest {
+        let (cccd_number, qr_name) = validate_and_extract_cccd_number(&VerifyCccdRequest {
             qr_payload: Some(qr.to_string()),
             cccd_number: None,
             birth_year: None,
@@ -1759,6 +1966,12 @@ pub async fn revoke_cccd(
         let provided_cccd_hash = compute_cccd_hash(&cccd_number);
         if provided_cccd_hash != expected_cccd_hash {
             return Err(mismatch_err());
+        }
+        if let Some(expected_name_hash) = stored_full_name_hash.as_deref() {
+            let provided_name_hash = qr_name.as_deref().and_then(compute_cccd_full_name_hash);
+            if provided_name_hash.as_deref() != Some(expected_name_hash) {
+                return Err(mismatch_err());
+            }
         }
     } else {
         let cccd_number = payload
@@ -1772,15 +1985,13 @@ pub async fn revoke_cccd(
                         .to_string(),
                 )
             })?;
-        payload
+        let raw_full_name = payload
             .full_name
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                AppError::BadRequest(
-                    "Vui lòng nhập đầy đủ Họ và tên theo thẻ CCCD cũ.".to_string(),
-                )
+                AppError::BadRequest("Vui lòng nhập đầy đủ Họ và tên theo thẻ CCCD cũ.".to_string())
             })?;
 
         if cccd_number.len() != 12 || !cccd_number.bytes().all(|b| b.is_ascii_digit()) {
@@ -1791,11 +2002,17 @@ pub async fn revoke_cccd(
         if provided_cccd_hash != expected_cccd_hash {
             return Err(mismatch_err());
         }
+        if let Some(expected_name_hash) = stored_full_name_hash.as_deref() {
+            let provided_name_hash = compute_cccd_full_name_hash(raw_full_name);
+            if provided_name_hash.as_deref() != Some(expected_name_hash) {
+                return Err(mismatch_err());
+            }
+        }
     }
 
     sqlx::query(
         "UPDATE users \
-         SET is_verified_real_user = FALSE, cccd_hash = NULL, last_seen_at = NOW() \
+         SET is_verified_real_user = FALSE, cccd_hash = NULL, cccd_full_name_hash = NULL, last_seen_at = NOW() \
          WHERE id = $1",
     )
     .bind(auth.user_id)
@@ -1830,12 +2047,15 @@ mod tests {
     #[test]
     fn cccd_qr_and_manual_validation_enforces_province_and_birth_year() {
         let valid_qr = VerifyCccdRequest {
-            qr_payload: Some("079201001234|123456789|NGUYEN VAN A|15082001|Nam|TP HCM|10052021".to_string()),
+            qr_payload: Some(
+                "079201001234|123456789|NGUYEN VAN A|15082001|Nam|TP HCM|10052021".to_string(),
+            ),
             cccd_number: None,
             birth_year: None,
             full_name: None,
         };
-        let (num, name) = validate_and_extract_cccd_number(&valid_qr).expect("valid QR should pass");
+        let (num, name) =
+            validate_and_extract_cccd_number(&valid_qr).expect("valid QR should pass");
         assert_eq!(num, "079201001234");
         assert_eq!(name.as_deref(), Some("NGUYEN VAN A"));
 
@@ -1862,8 +2082,25 @@ mod tests {
             full_name: None,
         };
         assert_eq!(
-            validate_and_extract_cccd_number(&valid_manual).expect("valid manual should pass").0,
+            validate_and_extract_cccd_number(&valid_manual)
+                .expect("valid manual should pass")
+                .0,
             "001300009999"
         );
+    }
+
+    #[test]
+    fn cccd_full_name_normalization_matches_case_and_whitespace_variants() {
+        assert_eq!(
+            normalize_cccd_full_name("  Nguyễn   Văn   A \t"),
+            "nguyễn văn a"
+        );
+        let h1 = compute_cccd_full_name_hash("NGUYỄN VĂN A");
+        let h2 = compute_cccd_full_name_hash("  nguyễn   văn  a ");
+        let h3 = compute_cccd_full_name_hash("NGUYỄN VĂN B");
+        assert!(h1.is_some());
+        assert_eq!(h1, h2);
+        assert_ne!(h1, h3);
+        assert!(compute_cccd_full_name_hash("   ").is_none());
     }
 }

@@ -425,7 +425,7 @@ pub async fn purge_expired_breakups(state: &AppState) -> AppResult<u64> {
         if let Some(u2) = user_2_id {
             sqlx::query(
                 "DELETE FROM friendships \
-                 WHERE ((user_id = $1 AND friend_id = $2) OR (user_id = $2 AND friend_id = $1)) \
+                 WHERE ((requester_id = $1 AND addressee_id = $2) OR (requester_id = $2 AND addressee_id = $1)) \
                    AND relation_type = 'couple'",
             )
             .bind(user_1_id)
@@ -1124,6 +1124,25 @@ pub async fn list_memories(
     ))
 }
 
+fn extract_required_marriage_password(payload: &MarryCoupleRequest) -> AppResult<&str> {
+    let _ = (payload.pin_verified, payload.require_partner_confirm);
+    payload
+        .password
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            AppError::Unauthorized(
+                "Vui lòng nhập mật khẩu tài khoản để xác nhận kết hôn (server không chấp nhận bỏ qua xác thực bằng cờ PIN từ client)."
+                    .to_string(),
+            )
+        })
+}
+
+fn should_finalize_marriage(confirmed: &[Uuid], user_1_id: Uuid, user_2_id: Uuid) -> bool {
+    confirmed.contains(&user_1_id) && confirmed.contains(&user_2_id)
+}
+
 /// POST /api/v1/couple/marry -> Transition ACTIVE couple into permanent MARRIED keepsake mode
 pub async fn marry_couple(
     State(state): State<AppState>,
@@ -1132,24 +1151,22 @@ pub async fn marry_couple(
 ) -> AppResult<(StatusCode, Json<ApiResponse<CoupleStatusResponse>>)> {
     let _ = purge_expired_breakups(&state).await;
 
-    if let Some(pwd) = payload.password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let stored_hash: Option<String> =
-            sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
-                .bind(auth.user_id)
-                .fetch_optional(&state.db.pg_pool)
-                .await?;
-        let Some(hash) = stored_hash else {
-            return Err(AppError::Unauthorized("Tài khoản không tồn tại".to_string()));
-        };
-        let valid = crate::handlers::auth::verify_password_argon2(pwd.to_string(), hash).await?;
-        if !valid {
-            return Err(AppError::Unauthorized(
-                "Mật khẩu tài khoản không chính xác".to_string(),
-            ));
-        }
-    } else if !payload.pin_verified {
-        return Err(AppError::BadRequest(
-            "Vui lòng xác nhận bằng mật khẩu tài khoản hoặc mã PIN".to_string(),
+    // Bảo mật: không tin cờ `pin_verified` hay `require_partner_confirm = false` từ client.
+    // Bắt buộc xác thực mật khẩu tài khoản trên server và luôn yêu cầu cả hai người xác nhận.
+    let pwd = extract_required_marriage_password(&payload)?;
+
+    let stored_hash: Option<String> =
+        sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+            .bind(auth.user_id)
+            .fetch_optional(&state.db.pg_pool)
+            .await?;
+    let Some(hash) = stored_hash else {
+        return Err(AppError::Unauthorized("Tài khoản không tồn tại".to_string()));
+    };
+    let valid = crate::handlers::auth::verify_password_argon2(pwd.to_string(), hash).await?;
+    if !valid {
+        return Err(AppError::Unauthorized(
+            "Mật khẩu tài khoản không chính xác".to_string(),
         ));
     }
 
@@ -1196,9 +1213,8 @@ pub async fn marry_couple(
     if !confirmed.contains(&auth.user_id) {
         confirmed.push(auth.user_id);
     }
-    let both_confirmed =
-        confirmed.contains(&current.user_1_id) && confirmed.contains(&user_2_id);
-    let finalize_now = !payload.require_partner_confirm || both_confirmed;
+    let both_confirmed = should_finalize_marriage(&confirmed, current.user_1_id, user_2_id);
+    let finalize_now = both_confirmed;
     let confirmed_json = serde_json::to_value(&confirmed)
         .map_err(|e| AppError::Internal(format!("Serialize marriage_confirmed_by failed: {e}")))?;
 
@@ -1987,5 +2003,37 @@ mod tests {
         let late_confirm = Utc.with_ymd_and_hms(2026, 11, 29, 10, 0, 0).unwrap();
         let sched2 = compute_termination_schedule(breakup_at, late_confirm);
         assert_eq!(sched2, breakup_at + Duration::days(30));
+    }
+
+    #[test]
+    fn marry_couple_rejects_client_pin_bypass_and_requires_both_partners() {
+        let bypass_req = MarryCoupleRequest {
+            password: None,
+            pin_verified: true,
+            require_partner_confirm: false,
+        };
+        assert!(extract_required_marriage_password(&bypass_req).is_err());
+
+        let blank_pwd_req = MarryCoupleRequest {
+            password: Some("   ".to_string()),
+            pin_verified: true,
+            require_partner_confirm: false,
+        };
+        assert!(extract_required_marriage_password(&blank_pwd_req).is_err());
+
+        let valid_pwd_req = MarryCoupleRequest {
+            password: Some("SecretPass1!".to_string()),
+            pin_verified: false,
+            require_partner_confirm: false,
+        };
+        assert_eq!(
+            extract_required_marriage_password(&valid_pwd_req).ok(),
+            Some("SecretPass1!")
+        );
+
+        let u1 = Uuid::from_u128(1);
+        let u2 = Uuid::from_u128(2);
+        assert!(!should_finalize_marriage(&[u1], u1, u2));
+        assert!(should_finalize_marriage(&[u1, u2], u1, u2));
     }
 }

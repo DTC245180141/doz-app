@@ -437,6 +437,11 @@ struct FeedTabView: View {
         .task {
             await vm.loadInitialIfNeeded(using: engineManager)
         }
+        .onReceive(engineManager.$latestCreatedPost) { created in
+            if let created {
+                vm.prependCreatedPost(created)
+            }
+        }
         .sheet(isPresented: $showCreatePostSheet) {
             CreatePostSheetView { created in
                 vm.prependCreatedPost(created)

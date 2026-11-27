@@ -2,7 +2,12 @@ use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, params};
 use shared_types::{calculate_continuous_love_days, canonical_milestone_specs};
 
-use crate::{CachedCoupleWidgetRecord, error::AppError, storage::LocalCacheDb};
+use crate::{
+    AnniversaryRecord, CachedCoupleWidgetRecord, CoupleDashboardRecord, JournalMemoryRecord,
+    MoodRecord, error::AppError, storage::LocalCacheDb,
+};
+
+const SETTING_KEY_CURRENT_MOOD: &str = "cache.current_mood";
 
 impl LocalCacheDb {
     pub fn upsert_couple_widget(&self, record: &CachedCoupleWidgetRecord) -> Result<(), AppError> {
@@ -191,5 +196,89 @@ impl LocalCacheDb {
             reason: format!("Failed to update last_celebrated_milestone_days: {err}"),
         })?;
         Ok(())
+    }
+
+    pub fn upsert_couple_dashboard_record(
+        &self,
+        dashboard: &CoupleDashboardRecord,
+    ) -> Result<(), AppError> {
+        let json = serde_json::to_string(dashboard).map_err(|err| AppError::Storage {
+            reason: format!("Failed to serialize CoupleDashboardRecord: {err}"),
+        })?;
+        self.upsert_couple_dashboard_json(&json)
+    }
+
+    pub fn get_cached_couple_dashboard(&self) -> Result<Option<CoupleDashboardRecord>, AppError> {
+        let Some(raw) = self.get_couple_dashboard_json()? else {
+            return Ok(None);
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed == "{}" {
+            return Ok(None);
+        }
+        Ok(serde_json::from_str::<CoupleDashboardRecord>(trimmed).ok())
+    }
+
+    pub fn get_cached_anniversaries_recomputed(&self) -> Result<Vec<AnniversaryRecord>, AppError> {
+        let Some(dashboard) = self.get_cached_couple_dashboard()? else {
+            return Ok(Vec::new());
+        };
+        let now = Utc::now();
+        let items = dashboard
+            .anniversaries
+            .into_iter()
+            .map(|mut item| {
+                if let Ok(dt) = DateTime::parse_from_rfc3339(item.event_date.trim()) {
+                    item.days_remaining = crate::domain::couple::compute_days_remaining(
+                        dt.with_timezone(&Utc),
+                        item.is_recurring,
+                        now,
+                    );
+                }
+                item
+            })
+            .collect();
+        Ok(items)
+    }
+
+    pub fn get_cached_journal_memories(&self) -> Result<Vec<JournalMemoryRecord>, AppError> {
+        Ok(self
+            .get_cached_couple_dashboard()?
+            .map(|d| d.memories)
+            .unwrap_or_default())
+    }
+
+    pub fn upsert_current_mood(&self, mood: &MoodRecord) -> Result<(), AppError> {
+        let json = serde_json::to_string(mood).map_err(|err| AppError::Storage {
+            reason: format!("Failed to serialize MoodRecord: {err}"),
+        })?;
+        self.set_app_setting(SETTING_KEY_CURRENT_MOOD, &json)
+    }
+
+    pub fn clear_current_mood(&self) -> Result<(), AppError> {
+        self.remove_app_setting(SETTING_KEY_CURRENT_MOOD)
+    }
+
+    pub fn get_current_mood(&self) -> Result<Option<MoodRecord>, AppError> {
+        if let Some(raw) = self.get_app_setting(SETTING_KEY_CURRENT_MOOD)?
+            && let Ok(mood) = serde_json::from_str::<MoodRecord>(raw.trim())
+        {
+            return Ok(Some(mood));
+        }
+        Ok(self
+            .get_cached_couple_dashboard()?
+            .and_then(|d| d.current_mood))
+    }
+
+    pub fn update_cached_couple_mood(
+        &self,
+        mood: &MoodRecord,
+    ) -> Result<Option<CoupleDashboardRecord>, AppError> {
+        let Some(mut dashboard) = self.get_cached_couple_dashboard()? else {
+            return Ok(None);
+        };
+        dashboard.current_mood = Some(mood.clone());
+        self.upsert_couple_dashboard_record(&dashboard)?;
+        Ok(Some(dashboard))
     }
 }

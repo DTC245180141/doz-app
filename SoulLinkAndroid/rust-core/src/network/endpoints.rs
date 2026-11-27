@@ -448,6 +448,15 @@ fn build_couple_state_from_status_with_parts(
         my_display_name,
     );
 
+    let _ = ctx
+        .local_cache
+        .upsert_couple_dashboard_record(&state.dashboard);
+    if let Some(ref mood) = state.dashboard.current_mood {
+        let _ = ctx.local_cache.upsert_current_mood(mood);
+    } else {
+        let _ = ctx.local_cache.clear_current_mood();
+    }
+
     ctx.event_bus.emit(CoreEvent::CoupleDashboardUpdated {
         dashboard: state.dashboard.clone(),
         pending_celebration: state.pending_celebration.clone(),

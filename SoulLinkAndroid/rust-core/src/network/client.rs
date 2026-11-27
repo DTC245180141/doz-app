@@ -7,7 +7,7 @@ use std::time::Duration;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
 use obfstr::obfstr;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use shared_types::{
@@ -90,6 +90,8 @@ pub struct DeviceTelemetrySubmitResult {
     pub last_seen_at: String,
 }
 
+pub type SessionCleanupHook = Arc<dyn Fn() + Send + Sync>;
+
 /// Thành phần mạng trung tâm (Reqwest + Zero-Trust HMAC + Token Refresh Single-Flight + Auto Retry + Diagnostic Push).
 pub struct CoreHttpContext {
     pub session_file_path: PathBuf,
@@ -108,6 +110,7 @@ pub struct CoreHttpContext {
     pub app_version_code: Arc<AtomicI32>,
     pub app_version_name: Arc<RwLock<String>>,
     pub last_login_epoch_ms: Arc<AtomicI64>,
+    pub(crate) session_cleanup_hook: Arc<RwLock<Option<SessionCleanupHook>>>,
 }
 
 impl CoreHttpContext {
@@ -466,6 +469,22 @@ impl CoreHttpContext {
         }
     }
 
+    /// Strict origin check: scheme, case-insensitive host, effective port, and absence of
+    /// userinfo must match `base` before attaching Bearer tokens or Zero-Trust HMAC headers.
+    pub(crate) fn url_matches_base_origin(base: &reqwest::Url, target: &reqwest::Url) -> bool {
+        if !base.scheme().eq_ignore_ascii_case(target.scheme()) {
+            return false;
+        }
+        if !target.username().is_empty() || target.password().is_some() {
+            return false;
+        }
+        let (Some(base_host), Some(target_host)) = (base.host_str(), target.host_str()) else {
+            return false;
+        };
+        base_host.eq_ignore_ascii_case(target_host)
+            && base.port_or_known_default() == target.port_or_known_default()
+    }
+
     pub async fn send_signed_raw<Res: DeserializeOwned>(
         &self,
         method: reqwest::Method,
@@ -677,9 +696,19 @@ impl CoreHttpContext {
             .await
     }
 
+    pub fn set_session_cleanup_hook(&self, hook: SessionCleanupHook) {
+        if let Ok(mut guard) = self.session_cleanup_hook.write() {
+            *guard = Some(hook);
+        }
+    }
+
     pub fn mark_login_grace_window(&self) {
         self.last_login_epoch_ms
             .store(Utc::now().timestamp_millis(), Ordering::Relaxed);
+    }
+
+    pub fn reset_login_grace_window(&self) {
+        self.last_login_epoch_ms.store(0, Ordering::Relaxed);
     }
 
     pub fn is_within_login_grace_window(&self) -> bool {
@@ -689,6 +718,22 @@ impl CoreHttpContext {
         }
         let elapsed_ms = Utc::now().timestamp_millis().saturating_sub(last_ms);
         (0..5_000).contains(&elapsed_ms)
+    }
+
+    /// Trả lỗi an toàn khi thiếu token hoặc làm mới thất bại trong grace window 5s sau login:
+    /// tuyệt đối không trả `ERR_SESSION_EXPIRED` để tránh caller đá oan user về màn hình đăng nhập.
+    pub fn missing_token_error(&self, reason: &str) -> SoulLinkError {
+        if self.is_within_login_grace_window() {
+            return SoulLinkError::Api {
+                code: "ERR_AUTH_RETRY_GRACE".to_string(),
+                detail: "Phiên đăng nhập vừa được cập nhật, vui lòng thử lại.".to_string(),
+            };
+        }
+        self.clear_auth_tokens_and_emit_session_expired(reason);
+        SoulLinkError::Api {
+            code: "ERR_SESSION_EXPIRED".to_string(),
+            detail: "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.".to_string(),
+        }
     }
 
     pub fn clear_auth_tokens_and_emit_session_expired(&self, reason: &str) {
@@ -718,9 +763,19 @@ impl CoreHttpContext {
             s.user_id = None;
             s.username = None;
             s.display_name = None;
+            s.sensitive_change_locked_until = None;
         });
-        let _ = self.local_cache.remove_app_setting("auth.access_token");
-        let _ = self.local_cache.remove_app_setting("auth.refresh_token");
+        let _ = self.local_cache.clear_user_cache_on_logout();
+
+        let hook = self
+            .session_cleanup_hook
+            .read()
+            .ok()
+            .and_then(|g| g.clone());
+        if let Some(cleanup) = hook {
+            cleanup();
+        }
+
         self.event_bus.clear_all_diagnostics();
 
         if had_tokens {
@@ -741,7 +796,8 @@ impl CoreHttpContext {
         let _guard = self.refresh_lock.lock().await;
 
         if let Some(current) = self.current_bearer_token()
-            && stale_token.is_some_and(|old| old != current)
+            && (stale_token.is_some_and(|old| old != current)
+                || (stale_token.is_none() && self.is_within_login_grace_window()))
         {
             return Ok(current);
         }
@@ -755,6 +811,12 @@ impl CoreHttpContext {
             .filter(|t| !t.is_empty());
 
         let Some(refresh_token) = refresh_token else {
+            if self.is_within_login_grace_window() {
+                return Err(SoulLinkError::Api {
+                    code: "ERR_AUTH_RETRY_GRACE".to_string(),
+                    detail: "Phiên đăng nhập vừa được cập nhật, vui lòng thử lại.".to_string(),
+                });
+            }
             let msg = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.";
             self.clear_auth_tokens_and_emit_session_expired(msg);
             return Err(SoulLinkError::Api {
@@ -789,6 +851,17 @@ impl CoreHttpContext {
                         | "ERR_DEVICE_MISMATCH"
                 ) =>
             {
+                if self.is_within_login_grace_window() {
+                    if let Some(current) = self.current_bearer_token()
+                        && stale_token.is_none_or(|old| old != current)
+                    {
+                        return Ok(current);
+                    }
+                    return Err(SoulLinkError::Api {
+                        code: "ERR_AUTH_RETRY_GRACE".to_string(),
+                        detail: "Phiên đăng nhập vừa được cập nhật, vui lòng thử lại.".to_string(),
+                    });
+                }
                 self.clear_auth_tokens_and_emit_session_expired(&detail);
                 return Err(SoulLinkError::Api {
                     code: "ERR_SESSION_EXPIRED".to_string(),
@@ -805,6 +878,17 @@ impl CoreHttpContext {
                 Some("ERR_UNAUTHORIZED" | "ERR_FORBIDDEN" | "ERR_TOKEN_EXPIRED" | "ERR_DEVICE_MISMATCH")
             )
         {
+            if self.is_within_login_grace_window() {
+                if let Some(current) = self.current_bearer_token()
+                    && stale_token.is_none_or(|old| old != current)
+                {
+                    return Ok(current);
+                }
+                return Err(SoulLinkError::Api {
+                    code: "ERR_AUTH_RETRY_GRACE".to_string(),
+                    detail: "Phiên đăng nhập vừa được cập nhật, vui lòng thử lại.".to_string(),
+                });
+            }
             let msg = outcome
                 .response
                 .message
@@ -909,14 +993,7 @@ impl CoreHttpContext {
         let endpoint = self.full_endpoint_url(path);
         let token = self
             .current_bearer_token()
-            .ok_or_else(|| {
-                let msg = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.";
-                self.clear_auth_tokens_and_emit_session_expired(msg);
-                SoulLinkError::Api {
-                    code: "ERR_SESSION_EXPIRED".to_string(),
-                    detail: msg.to_string(),
-                }
-            })?;
+            .ok_or_else(|| self.missing_token_error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."))?;
 
         let first = self
             .send_signed::<Req, Res>(method.clone(), path, body, Some(&token))
@@ -970,15 +1047,9 @@ impl CoreHttpContext {
         content_type: &str,
         bytes: Vec<u8>,
     ) -> Result<Res, SoulLinkError> {
-        let token = self.current_bearer_token().ok_or_else(|| {
-            self.clear_auth_tokens_and_emit_session_expired(
-                "Bạn chưa đăng nhập phiên tài khoản hợp lệ",
-            );
-            SoulLinkError::Api {
-                code: "ERR_SESSION_EXPIRED".to_string(),
-                detail: "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.".to_string(),
-            }
-        })?;
+        let token = self
+            .current_bearer_token()
+            .ok_or_else(|| self.missing_token_error("Bạn chưa đăng nhập phiên tài khoản hợp lệ"))?;
 
         let outcome = self
             .send_signed_raw::<Res>(
@@ -1029,15 +1100,9 @@ impl CoreHttpContext {
         let url = self.full_endpoint_url(&chunk_path);
         let chunk_timeout = Duration::from_secs(120);
 
-        let mut token = self.current_bearer_token().ok_or_else(|| {
-            self.clear_auth_tokens_and_emit_session_expired(
-                "Bạn chưa đăng nhập phiên tài khoản hợp lệ",
-            );
-            SoulLinkError::Api {
-                code: "ERR_SESSION_EXPIRED".to_string(),
-                detail: "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.".to_string(),
-            }
-        })?;
+        let mut token = self
+            .current_bearer_token()
+            .ok_or_else(|| self.missing_token_error("Bạn chưa đăng nhập phiên tài khoản hợp lệ"))?;
 
         let mut last_err: Option<SoulLinkError> = None;
         for attempt in 0..3usize {
@@ -1146,16 +1211,42 @@ impl CoreHttpContext {
             .read()
             .map(|g| g.trim_end_matches('/').to_string())
             .unwrap_or_else(|_| self.vault.api_base_url());
+        let parsed_base =
+            reqwest::Url::parse(&base_url).map_err(|err| SoulLinkError::InvalidInput {
+                reason: format!("Base URL không hợp lệ ({base_url}): {err}"),
+            })?;
 
-        let is_external_non_api = (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
-            && !trimmed.starts_with(&base_url);
+        let has_explicit_http_scheme = trimmed
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+            || trimmed
+                .get(..8)
+                .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
 
-        if is_external_non_api {
+        let target_url_str = if has_explicit_http_scheme {
+            trimmed.to_string()
+        } else {
+            if let Ok(other_scheme) = reqwest::Url::parse(trimmed) {
+                return Err(SoulLinkError::InvalidInput {
+                    reason: format!("Scheme URL không được hỗ trợ: {}", other_scheme.scheme()),
+                });
+            }
+            self.full_endpoint_url(trimmed)
+        };
+
+        let parsed_target =
+            reqwest::Url::parse(&target_url_str).map_err(|err| SoulLinkError::InvalidInput {
+                reason: format!("URL không hợp lệ ({target_url_str}): {err}"),
+            })?;
+
+        if !Self::url_matches_base_origin(&parsed_base, &parsed_target) {
+            // External domain/origin: NEVER attach Bearer token, device ID, access key, or HMAC headers.
+            let target_url = parsed_target.as_str();
             let max_external_attempts = 3usize;
             for attempt in 0..max_external_attempts {
                 let resp = match self
                     .http
-                    .get(trimmed)
+                    .get(target_url)
                     .timeout(Duration::from_secs(20))
                     .send()
                     .await
@@ -1163,7 +1254,7 @@ impl CoreHttpContext {
                     Ok(r) => r,
                     Err(err) => {
                         let mapped = SoulLinkError::Network {
-                            reason: format_reqwest_error(&err, trimmed),
+                            reason: format_reqwest_error(&err, target_url),
                         };
                         if is_retryable_reqwest_error(&err) && attempt + 1 < max_external_attempts {
                             let backoff_ms = if attempt == 0 { 800u64 } else { 1500u64 };
@@ -1182,55 +1273,43 @@ impl CoreHttpContext {
                 if !status.is_success() {
                     return Err(SoulLinkError::Api {
                         code: format!("HTTP_{}", status.as_u16()),
-                        detail: format!("Tải tệp thất bại (HTTP {}) từ {trimmed}", status.as_u16()),
+                        detail: format!("Tải tệp thất bại (HTTP {}) từ {target_url}", status.as_u16()),
                     });
                 }
                 let bytes = resp.bytes().await.map_err(|err| SoulLinkError::Network {
-                    reason: format!("Không đọc được dữ liệu tải về từ {trimmed}: {err}"),
+                    reason: format!("Không đọc được dữ liệu tải về từ {target_url}: {err}"),
                 })?;
                 return Ok(bytes.to_vec());
             }
         }
 
-        let target_url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            trimmed.to_string()
-        } else {
-            self.full_endpoint_url(trimmed)
-        };
+        if !self.clock_synced.load(Ordering::Relaxed) {
+            let _ = self.sync_server_time_offset().await;
+        }
 
-        let mut token = self.current_bearer_token().ok_or_else(|| {
-            self.clear_auth_tokens_and_emit_session_expired(
-                "Bạn chưa đăng nhập phiên tài khoản hợp lệ",
-            );
-            SoulLinkError::Api {
-                code: "ERR_SESSION_EXPIRED".to_string(),
-                detail: "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.".to_string(),
-            }
-        })?;
+        let sign_path = Self::canonical_sign_path_from_url(&parsed_target);
+        let target_url = parsed_target.as_str();
+        let mut token = self
+            .current_bearer_token()
+            .ok_or_else(|| self.missing_token_error("Bạn chưa đăng nhập phiên tài khoản hợp lệ"))?;
 
-        let max_attempts = 3usize;
+        let max_attempts = 4usize;
+        let mut did_resync_clock = false;
+        let mut did_refresh_token = false;
         for attempt in 0..max_attempts {
-            let mut headers = HeaderMap::new();
-            headers.insert(
-                AUTHORIZATION,
-                HeaderValue::from_str(&format!("Bearer {token}")).map_err(|err| {
-                    SoulLinkError::InvalidInput {
-                        reason: err.to_string(),
-                    }
-                })?,
-            );
-            if let Ok(dev_hv) = HeaderValue::from_str(&self.effective_device_id()) {
-                headers.insert(reqwest::header::HeaderName::from_static("x-device-id"), dev_hv);
-            }
-            if let Some(key) = self.current_access_key()
-                && let Ok(key_hv) = HeaderValue::from_str(&key)
-            {
-                headers.insert(reqwest::header::HeaderName::from_static("x-access-key"), key_hv);
-            }
+            // Protected server request: attach Zero-Trust HMAC headers (x-device-id, x-timestamp,
+            // x-nonce, x-signature), x-access-key, and Bearer token via build_signed_headers.
+            let headers = self.build_signed_headers(
+                "GET",
+                &sign_path,
+                b"",
+                None,
+                Some(&token),
+            )?;
 
             let resp = match self
                 .http
-                .get(&target_url)
+                .get(target_url)
                 .timeout(Duration::from_secs(25))
                 .headers(headers)
                 .send()
@@ -1239,7 +1318,7 @@ impl CoreHttpContext {
                 Ok(r) => r,
                 Err(err) => {
                     let mapped = SoulLinkError::Network {
-                        reason: format_reqwest_error(&err, &target_url),
+                        reason: format_reqwest_error(&err, target_url),
                     };
                     if is_retryable_reqwest_error(&err) && attempt + 1 < max_attempts {
                         let backoff_ms = if attempt == 0 { 800u64 } else { 1500u64 };
@@ -1251,9 +1330,33 @@ impl CoreHttpContext {
             };
 
             let status = resp.status();
-            if status == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
-                token = self.try_refresh_access_token(Some(&token)).await?;
-                continue;
+            self.update_clock_offset_from_headers(resp.headers());
+            if status == reqwest::StatusCode::UNAUTHORIZED {
+                let err_body = resp.text().await.unwrap_or_default();
+                let is_clock_error = err_body.contains("ERR_TIMESTAMP_EXPIRED")
+                    || err_body.contains("ERR_REQUEST_EXPIRED")
+                    || err_body.contains("Request Expired");
+                if is_clock_error && !did_resync_clock && attempt + 1 < max_attempts {
+                    did_resync_clock = true;
+                    if self.sync_server_time_offset().await.is_ok() {
+                        continue;
+                    }
+                }
+                if !is_clock_error && !did_refresh_token && attempt + 1 < max_attempts {
+                    did_refresh_token = true;
+                    token = self.try_refresh_access_token(Some(&token)).await?;
+                    continue;
+                }
+                let snippet: String = err_body.trim().chars().take(200).collect();
+                let detail = if snippet.is_empty() {
+                    format!("Tải tệp thất bại (HTTP 401) tại {target_url}")
+                } else {
+                    format!("Tải tệp thất bại (HTTP 401) tại {target_url}: {snippet}")
+                };
+                return Err(SoulLinkError::Api {
+                    code: "ERR_UNAUTHORIZED".to_string(),
+                    detail,
+                });
             }
             if is_retryable_status(status.as_u16()) && attempt + 1 < max_attempts {
                 let backoff_ms = if attempt == 0 { 800u64 } else { 1500u64 };
@@ -1486,6 +1589,7 @@ mod tests {
             event_bus: Arc::clone(&bus),
             device_id: "dev-1".to_string(),
             device_fingerprint: Arc::new(RwLock::new(None)),
+            device_model: Arc::new(RwLock::new(String::new())),
             api_base_url: Arc::new(RwLock::new("https://api.soullink.test".to_string())),
             session: Arc::new(RwLock::new(initial_session)),
             server_time_offset_secs: Arc::new(AtomicI64::new(0)),
@@ -1494,6 +1598,7 @@ mod tests {
             app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_cleanup_hook: Arc::new(RwLock::new(None)),
         };
 
         let expired_err = SoulLinkError::Api {
@@ -1569,6 +1674,7 @@ mod tests {
             event_bus: Arc::clone(&bus),
             device_id: "android-old-uuid".to_string(),
             device_fingerprint: Arc::new(RwLock::new(Some("fp-new-sha256".to_string()))),
+            device_model: Arc::new(RwLock::new(String::new())),
             api_base_url: Arc::new(RwLock::new("https://api.soullink.test".to_string())),
             session: Arc::new(RwLock::new(initial_session)),
             server_time_offset_secs: Arc::new(AtomicI64::new(0)),
@@ -1577,6 +1683,7 @@ mod tests {
             app_version_code: Arc::new(AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_cleanup_hook: Arc::new(RwLock::new(None)),
         };
 
         ctx.reconcile_session_device_mismatch();
@@ -1605,6 +1712,222 @@ mod tests {
             assert!(guard.gate_token.is_none());
             assert!(guard.access_key.is_none());
         }
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn url_matches_base_origin_prevents_prefix_spoofing_and_downgrades() {
+        let base = reqwest::Url::parse("https://api.duanlqd.tech").expect("base");
+        assert!(CoreHttpContext::url_matches_base_origin(
+            &base,
+            &reqwest::Url::parse("https://api.duanlqd.tech/media/a.jpg").expect("exact")
+        ));
+        assert!(CoreHttpContext::url_matches_base_origin(
+            &base,
+            &reqwest::Url::parse("https://API.DUANLQD.TECH:443/media/a.jpg").expect("case+port")
+        ));
+        assert!(!CoreHttpContext::url_matches_base_origin(
+            &base,
+            &reqwest::Url::parse("https://api.duanlqd.tech.evil.com/media/a.jpg")
+                .expect("prefix spoof")
+        ));
+        assert!(!CoreHttpContext::url_matches_base_origin(
+            &base,
+            &reqwest::Url::parse("http://api.duanlqd.tech/media/a.jpg").expect("http downgrade")
+        ));
+        assert!(!CoreHttpContext::url_matches_base_origin(
+            &base,
+            &reqwest::Url::parse("https://user:pass@api.duanlqd.tech/media/a.jpg")
+                .expect("userinfo")
+        ));
+    }
+
+    #[tokio::test]
+    async fn fetch_external_or_protected_bytes_sends_hmac_and_bearer_only_to_server_origin() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn spawn_capture_server(body: &'static [u8]) -> (String, tokio::sync::oneshot::Receiver<String>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req_raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let _ = tx.send(req_raw);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(body).await;
+                }
+            });
+            (format!("http://{addr}"), rx)
+        }
+
+        let (server_base, server_rx) = spawn_capture_server(b"protected-bytes").await;
+        let (ext_base, ext_rx) = spawn_capture_server(b"external-bytes").await;
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("soullink_fetch_hdr_test_{}", uuid::Uuid::new_v4()));
+        let db = LocalCacheDb::open(&tmp_dir).expect("open sqlite");
+        let bus = Arc::new(CoreEventBus::new());
+        let ctx = CoreHttpContext {
+            session_file_path: tmp_dir.join("session.json"),
+            http: reqwest::Client::new(),
+            vault: crate::core_vault::build_vault(),
+            local_cache: db,
+            event_bus: bus,
+            device_id: "dev-fetch-1".to_string(),
+            device_fingerprint: Arc::new(RwLock::new(None)),
+            device_model: Arc::new(RwLock::new(String::new())),
+            api_base_url: Arc::new(RwLock::new(server_base.clone())),
+            session: Arc::new(RwLock::new(PersistedSession {
+                access_token: Some("secret-bearer-jwt".to_string()),
+                access_key: Some("SL-ACCESS-1".to_string()),
+                ..PersistedSession::default()
+            })),
+            server_time_offset_secs: Arc::new(AtomicI64::new(0)),
+            clock_synced: Arc::new(AtomicBool::new(true)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            app_version_code: Arc::new(AtomicI32::new(1)),
+            app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
+            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_cleanup_hook: Arc::new(RwLock::new(None)),
+        };
+
+        let protected = ctx
+            .fetch_external_or_protected_bytes("/media/videos/test.mp4?v=2")
+            .await
+            .expect("protected fetch");
+        assert_eq!(protected, b"protected-bytes");
+        let server_req = server_rx.await.expect("captured server req").to_lowercase();
+        assert!(server_req.contains("authorization: bearer secret-bearer-jwt"));
+        assert!(server_req.contains("x-device-id: dev-fetch-1"));
+        assert!(server_req.contains("x-timestamp:"));
+        assert!(server_req.contains("x-nonce:"));
+        assert!(server_req.contains("x-signature:"));
+
+        let ext_url = format!("{ext_base}/public/music.mp3");
+        let external = ctx
+            .fetch_external_or_protected_bytes(&ext_url)
+            .await
+            .expect("external fetch");
+        assert_eq!(external, b"external-bytes");
+        let ext_req = ext_rx.await.expect("captured external req").to_lowercase();
+        assert!(!ext_req.contains("authorization:"));
+        assert!(!ext_req.contains("secret-bearer-jwt"));
+        assert!(!ext_req.contains("x-signature:"));
+        assert!(!ext_req.contains("x-nonce:"));
+        assert!(!ext_req.contains("x-timestamp:"));
+        assert!(!ext_req.contains("x-device-id:"));
+        assert!(!ext_req.contains("x-access-key:"));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn clear_auth_tokens_runs_cleanup_hook_and_grace_window_suppresses_session_expired_err() {
+        use std::sync::atomic::AtomicBool as StdAtomicBool;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"success":false,"data":null,"error_code":"ERR_UNAUTHORIZED","message":"Revoked"}"#;
+                let resp = format!(
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("soullink_grace_refresh_{}", uuid::Uuid::new_v4()));
+        let db = LocalCacheDb::open(&tmp_dir).expect("open sqlite");
+        db.set_app_setting("auth.access_key", "SL-KEEP-KEY")
+            .expect("keep access key");
+        db.set_app_setting("auth.access_token", "tok-clear")
+            .expect("set access token");
+        db.upsert_friend_public_key("peer-1", "bob", "Bob", "pk");
+
+        let bus = Arc::new(CoreEventBus::new());
+        let ctx = CoreHttpContext {
+            session_file_path: tmp_dir.join("session.json"),
+            http: reqwest::Client::new(),
+            vault: crate::core_vault::build_vault(),
+            local_cache: db.clone(),
+            event_bus: Arc::clone(&bus),
+            device_id: "dev-grace-1".to_string(),
+            device_fingerprint: Arc::new(RwLock::new(None)),
+            device_model: Arc::new(RwLock::new(String::new())),
+            api_base_url: Arc::new(RwLock::new(format!("http://{addr}"))),
+            session: Arc::new(RwLock::new(PersistedSession {
+                gate_token: Some("gate-ok".to_string()),
+                access_token: Some("new-login-access".to_string()),
+                refresh_token: Some("new-login-refresh".to_string()),
+                user_id: Some("user-1".to_string()),
+                access_key: Some("SL-KEEP-KEY".to_string()),
+                ..PersistedSession::default()
+            })),
+            server_time_offset_secs: Arc::new(AtomicI64::new(0)),
+            clock_synced: Arc::new(AtomicBool::new(true)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            app_version_code: Arc::new(AtomicI32::new(1)),
+            app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
+            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_cleanup_hook: Arc::new(RwLock::new(None)),
+        };
+
+        let hook_called = Arc::new(StdAtomicBool::new(false));
+        let hook_flag = Arc::clone(&hook_called);
+        ctx.set_session_cleanup_hook(Arc::new(move || {
+            hook_flag.store(true, Ordering::SeqCst);
+        }));
+
+        // 1. Inside 5s post-login grace window:
+        // - old stale token resolves immediately to current token
+        ctx.mark_login_grace_window();
+        let recovered = ctx
+            .try_refresh_access_token(Some("old-stale-token"))
+            .await
+            .expect("stale token in grace window returns new token");
+        assert_eq!(recovered, "new-login-access");
+
+        // - even if refresh endpoint returns 401 for current token inside grace window,
+        //   try_refresh_access_token must NOT return ERR_SESSION_EXPIRED and must NOT clear session/caches
+        let err = ctx
+            .try_refresh_access_token(Some("new-login-access"))
+            .await
+            .expect_err("refresh 401 still errors when current token failed");
+        assert!(!is_session_expired_error(&err));
+        assert!(!hook_called.load(Ordering::SeqCst));
+        assert!(ctx.current_bearer_token().is_some());
+
+        // 2. Outside grace window: clear_auth_tokens_and_emit_session_expired clears tokens, SQLite user
+        //    caches (preserving auth.access_key), and runs the cleanup hook (WsClient/CallStateMachine/RAM)
+        ctx.reset_login_grace_window();
+        ctx.clear_auth_tokens_and_emit_session_expired("Token revoked");
+        assert!(hook_called.load(Ordering::SeqCst));
+        assert!(ctx.current_bearer_token().is_none());
+        assert!(db.get_friend_contact("peer-1").is_none());
+        assert!(db.get_app_setting("auth.access_token").expect("get").is_none());
+        assert_eq!(
+            db.get_app_setting("auth.access_key").expect("get").as_deref(),
+            Some("SL-KEEP-KEY")
+        );
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

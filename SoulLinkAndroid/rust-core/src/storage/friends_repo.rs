@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, params};
-use shared_types::{FriendItemDto, FriendLocationDto};
+use shared_types::{FriendItemDto, FriendLocationDto, UserContactDto};
 
 use crate::{FriendLocationInfo, error::AppError, storage::LocalCacheDb};
 
@@ -383,6 +383,119 @@ impl LocalCacheDb {
         Ok(())
     }
 
+    pub fn upsert_friend_from_contact(
+        &self,
+        friendship_id: &str,
+        contact: &UserContactDto,
+        relation_type: &str,
+        accepted_at: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        let now = accepted_at.to_rfc3339();
+        let conn = self.conn.lock().map_err(|_| AppError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        conn.execute(
+            "INSERT INTO cached_friends (
+                 user_id, friendship_id, username, display_name, public_key_x25519,
+                 avatar_url, bio, relation_type, is_online, is_verified_real_user,
+                 mood_emoji, mood_text, last_seen_at, cached_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', ?7, ?8, ?9, '', '', ?10, ?11)
+             ON CONFLICT(user_id) DO UPDATE SET
+                 friendship_id = CASE WHEN excluded.friendship_id <> '' THEN excluded.friendship_id ELSE cached_friends.friendship_id END,
+                 username = CASE WHEN excluded.username <> '' THEN excluded.username ELSE cached_friends.username END,
+                 display_name = CASE WHEN excluded.display_name <> '' THEN excluded.display_name ELSE cached_friends.display_name END,
+                 public_key_x25519 = CASE WHEN excluded.public_key_x25519 <> '' THEN excluded.public_key_x25519 ELSE cached_friends.public_key_x25519 END,
+                 avatar_url = COALESCE(excluded.avatar_url, cached_friends.avatar_url),
+                 relation_type = CASE WHEN excluded.relation_type <> '' THEN excluded.relation_type ELSE cached_friends.relation_type END,
+                 is_online = excluded.is_online,
+                 is_verified_real_user = excluded.is_verified_real_user,
+                 last_seen_at = excluded.last_seen_at,
+                 cached_at = excluded.cached_at",
+            params![
+                contact.id.to_string(),
+                friendship_id.trim(),
+                contact.username,
+                contact.display_name,
+                contact.public_key_x25519,
+                contact.avatar_url,
+                relation_type,
+                i32::from(contact.is_online),
+                i32::from(contact.is_verified_real_user),
+                contact.last_seen_at.to_rfc3339(),
+                now,
+            ],
+        )
+        .map_err(|err| AppError::Storage {
+            reason: format!("Failed to upsert accepted friend contact: {err}"),
+        })?;
+        Ok(())
+    }
+
+    pub fn update_friend_location_by_user(
+        &self,
+        user_id: &str,
+        latitude: Option<f64>,
+        longitude: Option<f64>,
+        city_district: &str,
+        is_sharing_enabled: bool,
+        updated_at: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        let clean = user_id.trim();
+        if clean.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().map_err(|_| AppError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        let my_coords: Option<(f64, f64)> = conn
+            .query_row(
+                "SELECT latitude, longitude FROM my_location_state WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to read my_location_state for distance calc: {err}"),
+            })?;
+        let distance_km = if is_sharing_enabled {
+            match (my_coords, latitude, longitude) {
+                (Some((my_lat, my_lng)), Some(lat), Some(lng)) => {
+                    Some(haversine_km(my_lat, my_lng, lat, lng))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let eff_lat = if is_sharing_enabled { latitude } else { None };
+        let eff_lng = if is_sharing_enabled { longitude } else { None };
+        conn.execute(
+            "UPDATE cached_friends
+             SET latitude = ?1,
+                 longitude = ?2,
+                 city_district = ?3,
+                 distance_km = ?4,
+                 is_sharing_enabled = ?5,
+                 location_updated_at = ?6,
+                 cached_at = ?7
+             WHERE LOWER(user_id) = LOWER(?8)",
+            params![
+                eff_lat,
+                eff_lng,
+                city_district,
+                distance_km,
+                i32::from(is_sharing_enabled),
+                updated_at.to_rfc3339(),
+                Utc::now().to_rfc3339(),
+                clean,
+            ],
+        )
+        .map_err(|err| AppError::Storage {
+            reason: format!("Failed to update cached friend location: {err}"),
+        })?;
+        Ok(())
+    }
+
     pub fn upsert_friend_public_key(
         &self,
         user_id: &str,
@@ -405,5 +518,26 @@ impl LocalCacheDb {
                  cached_at = excluded.cached_at",
             params![user_id.trim(), username, display_name, public_key.trim(), now],
         );
+    }
+
+    /// Updates `public_key_x25519` for an already-cached friend without overwriting their
+    /// `username` or `display_name`. Returns `true` if a row existed and was updated.
+    pub fn update_friend_public_key_if_present(&self, user_id: &str, public_key: &str) -> bool {
+        let clean_pk = public_key.trim();
+        if clean_pk.is_empty() {
+            return false;
+        }
+        let Ok(conn) = self.conn.lock() else {
+            return false;
+        };
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE cached_friends
+             SET public_key_x25519 = ?1, cached_at = ?2
+             WHERE LOWER(user_id) = LOWER(?3)",
+            params![clean_pk, now, user_id.trim()],
+        )
+        .map(|rows| rows > 0)
+        .unwrap_or(false)
     }
 }

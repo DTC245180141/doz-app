@@ -17,10 +17,39 @@ pub struct AuthenticatedUser {
     pub user_id: Uuid,
     pub access_key_id: Uuid,
     pub device_id: String,
+    pub jti: Uuid,
 }
 
 fn is_ws_route(path: &str) -> bool {
     path == "/api/v1/ws" || path == "/api/v1/ws/chat"
+}
+
+fn evaluate_token_revocation(
+    claims_iat: i64,
+    revoked_jti_present: bool,
+    revoked_after: Option<i64>,
+    revoked_device_after: Option<i64>,
+) -> AppResult<()> {
+    if revoked_jti_present {
+        return Err(AppError::TokenExpired(
+            "Phiên đăng nhập đã bị thu hồi".to_string(),
+        ));
+    }
+    if let Some(ts) = revoked_after {
+        if claims_iat <= ts {
+            return Err(AppError::TokenExpired(
+                "Phiên đăng nhập đã bị thu hồi".to_string(),
+            ));
+        }
+    }
+    if let Some(ts) = revoked_device_after {
+        if claims_iat <= ts {
+            return Err(AppError::TokenExpired(
+                "Phiên đăng nhập trên thiết bị này đã bị thu hồi".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub async fn require_jwt_auth(
@@ -69,26 +98,44 @@ pub async fn require_jwt_auth(
         err
     })?;
 
-    // Kiểm tra xem phiên đăng nhập của user đã bị admin thu hồi trên Redis chưa
+    // Kiểm tra jti bị thu hồi (revoke_session / logout), mốc revoked_after:{user_id} và revoked_device_after
     if let Ok(mut conn) = state
         .db
         .redis_client
         .get_multiplexed_async_connection()
         .await
     {
-        if let Ok(Some(revoked_after)) = redis::cmd("GET")
-            .arg(format!("revoked_after:{}", claims.sub))
-            .query_async::<Option<i64>>(&mut conn)
+        let jti_key = format!("revoked_jti:{}", claims.jti);
+        let user_revoked_key = format!("revoked_after:{}", claims.sub);
+        let device_revoked_key = format!("revoked_device_after:{}:{}", claims.sub, claims.device_id);
+        if let Ok(vals) = redis::cmd("MGET")
+            .arg(&jti_key)
+            .arg(&user_revoked_key)
+            .arg(&device_revoked_key)
+            .query_async::<Vec<Option<String>>>(&mut conn)
             .await
         {
-            if claims.iat <= revoked_after {
-                let err = AppError::TokenExpired(
-                    "Phiên đăng nhập đã bị thu hồi bởi quản trị viên".to_string(),
-                );
+            let jti_revoked = vals.first().and_then(|v| v.as_ref()).is_some();
+            let user_revoked_after = vals
+                .get(1)
+                .and_then(|v| v.as_deref())
+                .and_then(|s| s.parse::<i64>().ok());
+            let device_revoked_after = vals
+                .get(2)
+                .and_then(|v| v.as_deref())
+                .and_then(|s| s.parse::<i64>().ok());
+
+            if let Err(err) = evaluate_token_revocation(
+                claims.iat,
+                jti_revoked,
+                user_revoked_after,
+                device_revoked_after,
+            ) {
                 if is_ws {
                     tracing::warn!(
                         path = %req_path,
                         user_id = %claims.sub,
+                        jti = %claims.jti,
                         device_id = %device_id,
                         reason = %err,
                         "WebSocket handshake rejected: session revoked"
@@ -103,7 +150,23 @@ pub async fn require_jwt_auth(
         user_id: claims.sub,
         access_key_id: claims.access_key_id,
         device_id,
+        jti: claims.jti,
     });
 
     Ok(next.run(request).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluate_token_revocation_rejects_revoked_jti_and_revoked_after_timestamps() {
+        assert!(evaluate_token_revocation(1_700_000_100, true, None, None).is_err());
+        assert!(evaluate_token_revocation(1_700_000_100, false, Some(1_700_000_100), None).is_err());
+        assert!(evaluate_token_revocation(1_700_000_099, false, Some(1_700_000_100), None).is_err());
+        assert!(evaluate_token_revocation(1_700_000_100, false, None, Some(1_700_000_100)).is_err());
+        assert!(evaluate_token_revocation(1_700_000_101, false, Some(1_700_000_100), Some(1_700_000_100)).is_ok());
+        assert!(evaluate_token_revocation(1_700_000_100, false, None, None).is_ok());
+    }
 }

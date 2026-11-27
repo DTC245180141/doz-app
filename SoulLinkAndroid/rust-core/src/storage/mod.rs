@@ -62,6 +62,39 @@ impl LocalCacheDb {
                 reason: format!("Failed to query SQLite journal_mode: {err}"),
             })
     }
+
+    /// Xóa toàn bộ dữ liệu cache gắn với tài khoản người dùng khi logout hoặc hết phiên tự động,
+    /// giữ lại cấu hình thiết bị (`auth.access_key`, `device.fingerprint`, PIN cục bộ).
+    pub fn clear_user_cache_on_logout(&self) -> Result<(), SoulLinkError> {
+        let mut conn = self.conn.lock().map_err(|_| SoulLinkError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        let tx = conn.transaction().map_err(|err| SoulLinkError::Storage {
+            reason: format!("Failed to start SQLite logout cleanup transaction: {err}"),
+        })?;
+        tx.execute_batch(
+            "DELETE FROM messages;
+             DELETE FROM conversations;
+             DELETE FROM deleted_message_tombstones;
+             DELETE FROM cached_friends;
+             DELETE FROM my_location_state;
+             DELETE FROM cached_couple_widget;
+             DELETE FROM cached_couple_dashboard;
+             DELETE FROM cached_feed_posts;
+             DELETE FROM cached_video_meta;
+             DELETE FROM viewed_stories;
+             DELETE FROM notifications_cache;
+             DELETE FROM pending_video_uploads;
+             DELETE FROM app_settings WHERE key IN ('auth.access_token', 'auth.refresh_token', 'cache.current_mood');",
+        )
+        .map_err(|err| SoulLinkError::Storage {
+            reason: format!("Failed to clear user cache tables on logout: {err}"),
+        })?;
+        tx.commit().map_err(|err| SoulLinkError::Storage {
+            reason: format!("Failed to commit SQLite logout cleanup: {err}"),
+        })?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

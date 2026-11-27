@@ -1468,17 +1468,18 @@ pub async fn admin_delete_story(
 }
 
 /// `POST /api/admin/moderation/cleanup`:
-/// Dọn dẹp story quá hạn (`expires_at <= NOW()`), file media mồ côi trong `posts/` & `videos/`
-/// và file tạm `.part`/`.json` cũ trong `tmp/`.
+/// Dọn dẹp story quá hạn chưa lưu trữ (`expires_at <= NOW() AND is_archived = FALSE`),
+/// file media mồ côi trong `posts/` & `videos/` và file tạm `.part`/`.json` cũ trong `tmp/`.
 pub async fn admin_cleanup_media(
     State(state): State<AppState>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
 ) -> AppResult<(StatusCode, Json<ApiResponse<AdminCleanupMediaResponse>>)> {
-    // 1. Xóa story quá hạn (> 24h)
-    let expired_res = sqlx::query("DELETE FROM stories WHERE expires_at <= NOW()")
-        .execute(&state.db.pg_pool)
-        .await?;
+    // 1. Xóa story quá hạn (> 24h) chưa được lưu trữ
+    let expired_res =
+        sqlx::query("DELETE FROM stories WHERE expires_at <= NOW() AND is_archived = FALSE")
+            .execute(&state.db.pg_pool)
+            .await?;
     let deleted_expired_stories = i64::try_from(expired_res.rows_affected()).unwrap_or(0);
 
     // 2. Thu thập toàn bộ đường dẫn media còn đang được tham chiếu trong DB

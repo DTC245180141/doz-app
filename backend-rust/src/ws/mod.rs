@@ -14,9 +14,9 @@ use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use shared_types::{
-    CreateGroupFeedEntryRequest, EncryptedPacket, EncryptionAlgorithm, GroupEntryKind,
-    MessageType, PresenceStatus, WsClientMessage, WsEvent, conversation_redis_channel,
-    direct_conversation_id, group_conversation_id,
+    conversation_redis_channel, direct_conversation_id, group_conversation_id,
+    CreateGroupFeedEntryRequest, EncryptedPacket, EncryptionAlgorithm, GroupEntryKind, MessageType,
+    PresenceStatus, WsClientMessage, WsEvent,
 };
 use sqlx::Row;
 use uuid::Uuid;
@@ -74,6 +74,38 @@ fn presence_key(user_id: Uuid) -> String {
     format!("presence:{user_id}")
 }
 
+fn presence_connections_key(user_id: Uuid) -> String {
+    format!("ws_connections:{user_id}")
+}
+
+const WS_DISCONNECT_LUA: &str = r#"
+redis.call('SREM', KEYS[1], ARGV[1])
+local remaining = redis.call('SCARD', KEYS[1])
+if remaining == 0 then
+    redis.call('DEL', KEYS[1])
+    redis.call('DEL', KEYS[2])
+end
+return remaining
+"#;
+
+fn ws_disconnect_script() -> &'static redis::Script {
+    static SCRIPT: std::sync::OnceLock<redis::Script> = std::sync::OnceLock::new();
+    SCRIPT.get_or_init(|| redis::Script::new(WS_DISCONNECT_LUA))
+}
+
+fn should_broadcast_offline_for_remaining(remaining_connections: i64) -> bool {
+    remaining_connections <= 0
+}
+
+fn verify_call_session_peers(
+    session: &CallSessionCache,
+    sender_id: Uuid,
+    target_user_id: Uuid,
+) -> bool {
+    (sender_id == session.caller_id && target_user_id == session.callee_id)
+        || (sender_id == session.callee_id && target_user_id == session.caller_id)
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct WsChatQuery {
     pub conversation_id: Option<String>,
@@ -97,7 +129,8 @@ pub async fn ws_handler(
     let device_id = auth.device_id.clone();
     let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
     let platform = detect_client_platform(&headers).as_str().to_string();
-    let device_model = resolve_device_model(&state.db.pg_pool, &device_id, &headers, None, &platform).await;
+    let device_model =
+        resolve_device_model(&state.db.pg_pool, &device_id, &headers, None, &platform).await;
     upsert_device_activity(
         &state.db.pg_pool,
         &device_id,
@@ -184,7 +217,8 @@ pub async fn ws_chat_handler(
     let device_id = auth.device_id.clone();
     let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
     let platform = detect_client_platform(&headers).as_str().to_string();
-    let device_model = resolve_device_model(&state.db.pg_pool, &device_id, &headers, None, &platform).await;
+    let device_model =
+        resolve_device_model(&state.db.pg_pool, &device_id, &headers, None, &platform).await;
     upsert_device_activity(
         &state.db.pg_pool,
         &device_id,
@@ -202,7 +236,9 @@ pub async fn ws_chat_handler(
         conversation_id = ?authorized_conv,
         "Upgrading WebSocket connection on /api/v1/ws/chat"
     );
-    Ok(ws.on_upgrade(move |socket| handle_socket(socket, state, user_id, device_id, authorized_conv)))
+    Ok(ws.on_upgrade(move |socket| {
+        handle_socket(socket, state, user_id, device_id, authorized_conv)
+    }))
 }
 
 async fn validate_conversation_access(state: &AppState, user_id: Uuid, raw_conv_id: &str) -> bool {
@@ -221,9 +257,7 @@ async fn validate_conversation_access(state: &AppState, user_id: Uuid, raw_conv_
         let Ok(gid) = Uuid::parse_str(rest) else {
             return false;
         };
-        return require_group_membership(state, gid, user_id)
-            .await
-            .is_ok();
+        return require_group_membership(state, gid, user_id).await.is_ok();
     }
     false
 }
@@ -274,12 +308,11 @@ async fn load_user_conversation_channels(
         }
     }
 
-    if let Ok(group_ids) = sqlx::query_scalar::<_, Uuid>(
-        "SELECT group_id FROM group_members WHERE user_id = $1",
-    )
-    .bind(user_id)
-    .fetch_all(&state.db.pg_pool)
-    .await
+    if let Ok(group_ids) =
+        sqlx::query_scalar::<_, Uuid>("SELECT group_id FROM group_members WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_all(&state.db.pg_pool)
+            .await
     {
         for gid in group_ids {
             channels.insert(conversation_redis_channel(&group_conversation_id(gid)));
@@ -289,7 +322,7 @@ async fn load_user_conversation_channels(
     channels.into_iter().collect()
 }
 
-async fn set_presence_online(state: &AppState, user_id: Uuid) {
+async fn set_presence_online(state: &AppState, user_id: Uuid, conn_id: &str) {
     crate::middleware::activity_lifecycle::touch_user_activity(state, user_id).await;
     let now = Utc::now();
 
@@ -299,6 +332,18 @@ async fn set_presence_online(state: &AppState, user_id: Uuid) {
         .get_multiplexed_async_connection()
         .await
     {
+        let conns_key = presence_connections_key(user_id);
+        let _: Result<i64, _> = redis::cmd("SADD")
+            .arg(&conns_key)
+            .arg(conn_id)
+            .query_async(&mut conn)
+            .await;
+        let _: Result<i64, _> = redis::cmd("EXPIRE")
+            .arg(&conns_key)
+            .arg(PRESENCE_TTL_SECS * 2)
+            .query_async(&mut conn)
+            .await;
+
         let _: Result<String, _> = redis::cmd("SET")
             .arg(presence_key(user_id))
             .arg("1")
@@ -327,13 +372,24 @@ async fn set_presence_online(state: &AppState, user_id: Uuid) {
         .await;
 }
 
-async fn refresh_presence_ttl(state: &AppState, user_id: Uuid) {
+async fn refresh_presence_ttl(state: &AppState, user_id: Uuid, conn_id: &str) {
     if let Ok(mut conn) = state
         .db
         .redis_client
         .get_multiplexed_async_connection()
         .await
     {
+        let conns_key = presence_connections_key(user_id);
+        let _: Result<i64, _> = redis::cmd("SADD")
+            .arg(&conns_key)
+            .arg(conn_id)
+            .query_async(&mut conn)
+            .await;
+        let _: Result<i64, _> = redis::cmd("EXPIRE")
+            .arg(&conns_key)
+            .arg(PRESENCE_TTL_SECS * 2)
+            .query_async(&mut conn)
+            .await;
         let _: Result<String, _> = redis::cmd("SET")
             .arg(presence_key(user_id))
             .arg("1")
@@ -344,8 +400,9 @@ async fn refresh_presence_ttl(state: &AppState, user_id: Uuid) {
     }
 }
 
-async fn set_presence_offline(state: &AppState, user_id: Uuid) {
+async fn set_presence_offline(state: &AppState, user_id: Uuid, conn_id: &str) {
     let now = Utc::now();
+    let mut went_offline = false;
 
     if let Ok(mut conn) = state
         .db
@@ -353,29 +410,39 @@ async fn set_presence_offline(state: &AppState, user_id: Uuid) {
         .get_multiplexed_async_connection()
         .await
     {
-        let _: Result<i64, _> = redis::cmd("DEL")
-            .arg(presence_key(user_id))
-            .query_async(&mut conn)
-            .await;
+        let conns_key = presence_connections_key(user_id);
+        let p_key = presence_key(user_id);
+        let remaining: i64 = ws_disconnect_script()
+            .key(&conns_key)
+            .key(&p_key)
+            .arg(conn_id)
+            .invoke_async(&mut conn)
+            .await
+            .unwrap_or(0);
 
-        let event = WsEvent::PresenceUpdate {
-            user_id,
-            status: PresenceStatus::Offline,
-            last_seen_at: now,
-        };
-        if let Ok(payload) = serde_json::to_string(&event) {
-            let _: Result<i64, _> = redis::cmd("PUBLISH")
-                .arg(PRESENCE_BROADCAST_CHANNEL)
-                .arg(payload)
-                .query_async(&mut conn)
-                .await;
+        if should_broadcast_offline_for_remaining(remaining) {
+            went_offline = true;
+            let event = WsEvent::PresenceUpdate {
+                user_id,
+                status: PresenceStatus::Offline,
+                last_seen_at: now,
+            };
+            if let Ok(payload) = serde_json::to_string(&event) {
+                let _: Result<i64, _> = redis::cmd("PUBLISH")
+                    .arg(PRESENCE_BROADCAST_CHANNEL)
+                    .arg(payload)
+                    .query_async(&mut conn)
+                    .await;
+            }
         }
     }
 
-    let _ = sqlx::query("UPDATE users SET last_seen_at = NOW() WHERE id = $1")
-        .bind(user_id)
-        .execute(&state.db.pg_pool)
-        .await;
+    if went_offline {
+        let _ = sqlx::query("UPDATE users SET last_seen_at = NOW() WHERE id = $1")
+            .bind(user_id)
+            .execute(&state.db.pg_pool)
+            .await;
+    }
 }
 
 async fn handle_socket(
@@ -385,8 +452,9 @@ async fn handle_socket(
     device_id: String,
     initial_conv_id: Option<String>,
 ) {
-    tracing::info!(%user_id, conversation_id = ?initial_conv_id, "WebSocket client connected");
-    set_presence_online(&state, user_id).await;
+    let conn_id = Uuid::now_v7().to_string();
+    tracing::info!(%user_id, %conn_id, conversation_id = ?initial_conv_id, "WebSocket client connected");
+    set_presence_online(&state, user_id, &conn_id).await;
 
     let (mut ws_sender, mut ws_receiver) = socket.split();
     let (ctrl_tx, mut ctrl_rx) = tokio::sync::mpsc::channel::<WriterCommand>(32);
@@ -433,7 +501,8 @@ async fn handle_socket(
         }
 
         let mut recent_payloads: VecDeque<(Instant, String)> = VecDeque::with_capacity(64);
-        let mut keepalive_interval = tokio::time::interval(Duration::from_secs(WS_PING_INTERVAL_SECS));
+        let mut keepalive_interval =
+            tokio::time::interval(Duration::from_secs(WS_PING_INTERVAL_SECS));
         keepalive_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         keepalive_interval.tick().await;
 
@@ -514,6 +583,7 @@ async fn handle_socket(
     // Dedicated reader task: receives encrypted packets from WS client, persists & relays via Redis
     let reader_state = state.clone();
     let reader_device_id = device_id.clone();
+    let reader_conn_id = conn_id.clone();
     let reader_ctrl_tx = ctrl_tx.clone();
     let mut reader_task = tokio::spawn(async move {
         while let Some(frame_res) = ws_receiver.next().await {
@@ -527,12 +597,24 @@ async fn handle_socket(
 
             match frame {
                 Message::Text(text) => {
-                    handle_client_text(&reader_state, user_id, text.as_str(), &reader_ctrl_tx)
-                        .await;
+                    handle_client_text(
+                        &reader_state,
+                        user_id,
+                        &reader_conn_id,
+                        text.as_str(),
+                        &reader_ctrl_tx,
+                    )
+                    .await;
                 }
                 Message::Ping(payload) => {
-                    refresh_presence_ttl(&reader_state, user_id).await;
-                    touch_ws_device_activity(&reader_state.db.pg_pool, &reader_device_id, user_id, None).await;
+                    refresh_presence_ttl(&reader_state, user_id, &reader_conn_id).await;
+                    touch_ws_device_activity(
+                        &reader_state.db.pg_pool,
+                        &reader_device_id,
+                        user_id,
+                        None,
+                    )
+                    .await;
                     if reader_ctrl_tx
                         .send(WriterCommand::Frame(Message::Pong(payload)))
                         .await
@@ -542,8 +624,14 @@ async fn handle_socket(
                     }
                 }
                 Message::Pong(_) => {
-                    refresh_presence_ttl(&reader_state, user_id).await;
-                    touch_ws_device_activity(&reader_state.db.pg_pool, &reader_device_id, user_id, None).await;
+                    refresh_presence_ttl(&reader_state, user_id, &reader_conn_id).await;
+                    touch_ws_device_activity(
+                        &reader_state.db.pg_pool,
+                        &reader_device_id,
+                        user_id,
+                        None,
+                    )
+                    .await;
                 }
                 Message::Close(_) => break,
                 Message::Binary(_) => {}
@@ -560,13 +648,14 @@ async fn handle_socket(
         }
     }
 
-    set_presence_offline(&state, user_id).await;
-    tracing::info!(%user_id, "WebSocket client disconnected");
+    set_presence_offline(&state, user_id, &conn_id).await;
+    tracing::info!(%user_id, %conn_id, "WebSocket client disconnected");
 }
 
 async fn handle_client_text(
     state: &AppState,
     sender_id: Uuid,
+    conn_id: &str,
     raw_json: &str,
     ctrl_tx: &tokio::sync::mpsc::Sender<WriterCommand>,
 ) {
@@ -575,12 +664,13 @@ async fn handle_client_text(
         return;
     };
 
-    refresh_presence_ttl(state, sender_id).await;
+    refresh_presence_ttl(state, sender_id, conn_id).await;
 
     match client_msg {
         WsClientMessage::JoinConversation { conversation_id } => {
             let clean_id = conversation_id.trim();
-            if !clean_id.is_empty() && validate_conversation_access(state, sender_id, clean_id).await
+            if !clean_id.is_empty()
+                && validate_conversation_access(state, sender_id, clean_id).await
             {
                 let _ = ctrl_tx.try_send(WriterCommand::SubscribeConversation(
                     conversation_redis_channel(clean_id),
@@ -607,8 +697,28 @@ async fn handle_client_text(
                 return;
             }
 
+            let is_blocked = sqlx::query(
+                "SELECT 1 FROM user_blocks \
+                 WHERE (blocker_id = $1 AND blocked_id = $2) \
+                    OR (blocker_id = $2 AND blocked_id = $1) \
+                 LIMIT 1",
+            )
+            .bind(sender_id)
+            .bind(to_user_id)
+            .fetch_optional(&state.db.pg_pool)
+            .await
+            .ok()
+            .flatten()
+            .is_some();
+            if is_blocked {
+                tracing::warn!(%sender_id, %to_user_id, "Blocked WS direct message due to user_blocks");
+                return;
+            }
+
             let spam_fingerprint = format!("{}:{}", msg_type.as_db_str(), ciphertext);
-            if let Err(err) = crate::spam_guard::check_chat_spam(state, sender_id, &spam_fingerprint).await {
+            if let Err(err) =
+                crate::spam_guard::check_chat_spam(state, sender_id, &spam_fingerprint).await
+            {
                 let (_, error_code, message) = err.status_and_code();
                 tracing::warn!(%sender_id, %to_user_id, %error_code, "Blocked WS direct message by anti-spam guard");
                 let err_frame = serde_json::json!({
@@ -914,15 +1024,14 @@ async fn handle_client_text(
             {
                 return;
             }
-            let sender_name: String = sqlx::query_scalar(
-                "SELECT display_name FROM users WHERE id = $1",
-            )
-            .bind(sender_id)
-            .fetch_optional(&state.db.pg_pool)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "Thành viên".to_string());
+            let sender_name: String =
+                sqlx::query_scalar("SELECT display_name FROM users WHERE id = $1")
+                    .bind(sender_id)
+                    .fetch_optional(&state.db.pg_pool)
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "Thành viên".to_string());
 
             let event = WsEvent::GroupTyping {
                 group_id,
@@ -1202,14 +1311,30 @@ async fn handle_call_invite(
         return;
     }
 
-    let caller_row = sqlx::query(
-        "SELECT display_name, avatar_url FROM users WHERE id = $1",
+    let is_blocked = sqlx::query(
+        "SELECT 1 FROM user_blocks \
+         WHERE (blocker_id = $1 AND blocked_id = $2) \
+            OR (blocker_id = $2 AND blocked_id = $1) \
+         LIMIT 1",
     )
     .bind(sender_id)
+    .bind(target_user_id)
     .fetch_optional(&state.db.pg_pool)
     .await
     .ok()
-    .flatten();
+    .flatten()
+    .is_some();
+    if is_blocked {
+        tracing::warn!(%sender_id, %target_user_id, "Blocked WS CallInvite due to user_blocks");
+        return;
+    }
+
+    let caller_row = sqlx::query("SELECT display_name, avatar_url FROM users WHERE id = $1")
+        .bind(sender_id)
+        .fetch_optional(&state.db.pg_pool)
+        .await
+        .ok()
+        .flatten();
 
     let resolved_name = caller_row
         .as_ref()
@@ -1298,10 +1423,24 @@ async fn handle_call_answer(
         return;
     }
 
-    if let Some(mut session) = load_call_session(state, trimmed_call_id).await {
-        session.answered = true;
-        save_call_session(state, trimmed_call_id, &session).await;
+    let Some(mut session) = load_call_session(state, trimmed_call_id).await else {
+        tracing::warn!(%sender_id, %target_user_id, call_id = %trimmed_call_id, "Rejected CallAnswer: call_session not found on Redis");
+        return;
+    };
+    if !verify_call_session_peers(&session, sender_id, target_user_id) {
+        tracing::warn!(
+            %sender_id,
+            %target_user_id,
+            caller_id = %session.caller_id,
+            callee_id = %session.callee_id,
+            call_id = %trimmed_call_id,
+            "Rejected CallAnswer: sender_id/target_user_id not in call_session"
+        );
+        return;
     }
+
+    session.answered = true;
+    save_call_session(state, trimmed_call_id, &session).await;
 
     let target_online = is_user_online(state, target_user_id).await;
     tracing::info!(
@@ -1376,6 +1515,29 @@ async fn handle_call_termination(
         return;
     }
 
+    let Some(session) = load_call_session(state, trimmed_call_id).await else {
+        tracing::warn!(
+            %sender_id,
+            %target_user_id,
+            call_id = %trimmed_call_id,
+            ?kind,
+            "Ignored call termination: call_session not found on Redis (skipping relay and fake CallLog)"
+        );
+        return;
+    };
+    if !verify_call_session_peers(&session, sender_id, target_user_id) {
+        tracing::warn!(
+            %sender_id,
+            %target_user_id,
+            caller_id = %session.caller_id,
+            callee_id = %session.callee_id,
+            call_id = %trimmed_call_id,
+            ?kind,
+            "Rejected call termination: sender_id/target_user_id not in call_session"
+        );
+        return;
+    }
+
     let target_online = is_user_online(state, target_user_id).await;
     tracing::info!(
         %sender_id,
@@ -1406,21 +1568,15 @@ async fn handle_call_termination(
     };
     publish_ws_event_to_user(state, target_user_id, &relay_event).await;
 
-    let session = load_call_session(state, trimmed_call_id).await;
-    let (caller_id, callee_id, is_video, was_answered) = match session {
-        Some(s) => (s.caller_id, s.callee_id, s.is_video, s.answered),
-        None => (sender_id, target_user_id, false, duration_sec > 0),
-    };
-
     persist_and_broadcast_call_log(
         state,
         trimmed_call_id,
-        caller_id,
-        callee_id,
-        is_video,
+        session.caller_id,
+        session.callee_id,
+        session.is_video,
         duration_sec,
         kind,
-        was_answered,
+        session.answered,
         sender_id,
     )
     .await;
@@ -1560,4 +1716,35 @@ async fn persist_and_broadcast_call_log(
 
     publish_ws_event_to_user(state, caller_id, &event).await;
     publish_ws_event_to_user(state, callee_id, &event).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_call_session_peers_requires_exact_caller_and_callee() {
+        let caller = Uuid::new_v4();
+        let callee = Uuid::new_v4();
+        let intruder = Uuid::new_v4();
+        let session = CallSessionCache {
+            caller_id: caller,
+            callee_id: callee,
+            is_video: true,
+            answered: false,
+            created_at_unix: 1_700_000_000,
+        };
+
+        assert!(verify_call_session_peers(&session, caller, callee));
+        assert!(verify_call_session_peers(&session, callee, caller));
+        assert!(!verify_call_session_peers(&session, intruder, caller));
+        assert!(!verify_call_session_peers(&session, caller, intruder));
+    }
+
+    #[test]
+    fn presence_offline_broadcasts_only_when_no_connections_remain() {
+        assert!(should_broadcast_offline_for_remaining(0));
+        assert!(!should_broadcast_offline_for_remaining(1));
+        assert!(!should_broadcast_offline_for_remaining(2));
+    }
 }

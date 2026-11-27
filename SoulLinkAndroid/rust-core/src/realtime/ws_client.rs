@@ -70,6 +70,8 @@ pub struct WsConnectFailure {
     pub is_not_found: bool,
     pub is_timestamp_expired: bool,
     pub is_gate_expired: bool,
+    pub is_device_banned: bool,
+    pub is_unrecoverable_forbidden: bool,
     pub is_auth_rejection: bool,
 }
 
@@ -87,16 +89,37 @@ pub fn inspect_ws_connect_error(err: &WsError, endpoint: &str) -> WsConnectFailu
         let mut parsed_message: Option<String> = None;
         if let Some(ref raw) = body_text
             && raw.starts_with('{')
-            && let Ok(api_resp) = serde_json::from_str::<ApiResponse<serde_json::Value>>(raw)
         {
-            parsed_code = api_resp
-                .error_code
-                .map(|c| c.trim().to_string())
-                .filter(|c| !c.is_empty());
-            parsed_message = api_resp
-                .message
-                .map(|m| m.trim().to_string())
-                .filter(|m| !m.is_empty());
+            if let Ok(api_resp) = serde_json::from_str::<ApiResponse<serde_json::Value>>(raw) {
+                parsed_code = api_resp
+                    .error_code
+                    .map(|c| c.trim().to_string())
+                    .filter(|c| !c.is_empty());
+                parsed_message = api_resp
+                    .message
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty());
+            }
+            if (parsed_code.is_none() || parsed_message.is_none())
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(raw)
+            {
+                if parsed_code.is_none() {
+                    parsed_code = val
+                        .get("error_code")
+                        .or_else(|| val.get("error"))
+                        .and_then(|v| v.as_str())
+                        .map(|c| c.trim().to_string())
+                        .filter(|c| !c.is_empty());
+                }
+                if parsed_message.is_none() {
+                    parsed_message = val
+                        .get("message")
+                        .or_else(|| val.get("reason"))
+                        .and_then(|v| v.as_str())
+                        .map(|m| m.trim().to_string())
+                        .filter(|m| !m.is_empty());
+                }
+            }
         }
 
         let body_summary = match (&parsed_code, &parsed_message, &body_text) {
@@ -118,8 +141,13 @@ pub fn inspect_ws_connect_error(err: &WsError, endpoint: &str) -> WsConnectFailu
             || lower.contains("x-timestamp");
         let is_gate_expired = error_code.eq_ignore_ascii_case("ERR_GATE_EXPIRED")
             || lower.contains("gate token");
+        let is_device_banned = status == 403
+            && (error_code.eq_ignore_ascii_case("DEVICE_BANNED")
+                || body_summary.contains("DEVICE_BANNED"));
+        let is_unrecoverable_forbidden =
+            status == 403 && !is_timestamp_expired && !is_gate_expired;
         let is_auth_rejection =
-            matches!(status, 401 | 403) && !is_timestamp_expired && !is_gate_expired;
+            status == 401 && !is_timestamp_expired && !is_gate_expired;
 
         return WsConnectFailure {
             http_status: Some(status),
@@ -128,6 +156,8 @@ pub fn inspect_ws_connect_error(err: &WsError, endpoint: &str) -> WsConnectFailu
             is_not_found: status == 404,
             is_timestamp_expired,
             is_gate_expired,
+            is_device_banned,
+            is_unrecoverable_forbidden,
             is_auth_rejection,
         };
     }
@@ -159,6 +189,8 @@ pub fn inspect_ws_connect_error(err: &WsError, endpoint: &str) -> WsConnectFailu
         is_not_found: false,
         is_timestamp_expired: false,
         is_gate_expired: false,
+        is_device_banned: false,
+        is_unrecoverable_forbidden: false,
         is_auth_rejection: false,
     }
 }
@@ -241,8 +273,13 @@ impl WsClient {
         hooks: WsRecoveryHooks,
         on_event: EventDispatchFn,
     ) {
-        if let Ok(guard) = self.task_handle.lock()
-            && let Some(handle) = guard.as_ref()
+        // Hold `task_handle` mutex until the spawned task's AbortHandle is recorded so
+        // concurrent `ensure_started` calls cannot spawn duplicate WebSocket loops.
+        let mut task_guard = self
+            .task_handle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(handle) = task_guard.as_ref()
             && !handle.is_finished()
         {
             match self.connection_state() {
@@ -261,6 +298,7 @@ impl WsClient {
             .map(|rt| rt.handle().clone())
             .or_else(|| tokio::runtime::Handle::try_current().ok())
         else {
+            drop(task_guard);
             tracing::error!("No Tokio runtime available for realtime WebSocket worker");
             let reason = "Không thể khởi tạo Tokio runtime cho WebSocket".to_string();
             let diag = CoreDiagnosticError::new(
@@ -549,6 +587,79 @@ impl WsClient {
                         }
 
                         let mut detail_override: Option<String> = None;
+                        if failure.is_device_banned {
+                            tracing::error!(
+                                "WebSocket nhận HTTP 403 DEVICE_BANNED tại {}; dừng kết nối lại",
+                                endpoint_guess
+                            );
+                            let diag = CoreDiagnosticError::new(
+                                DiagnosticScope::WebSocket,
+                                Some(403),
+                                "DEVICE_BANNED",
+                                endpoint_guess.clone(),
+                                "Thiết bị đã bị khóa truy cập",
+                                failure.raw_detail.clone(),
+                            );
+                            event_bus.emit(CoreEvent::DeviceBanned {
+                                reason: failure.raw_detail.clone(),
+                            });
+                            Self::transition_state(
+                                &connected_flag,
+                                &connected_watch_tx,
+                                &state_ref,
+                                &last_diag_ref,
+                                &event_bus,
+                                WsConnectionState::Disconnected {
+                                    endpoint: endpoint_guess,
+                                    reason: failure.raw_detail,
+                                },
+                                Some(diag),
+                            );
+                            return;
+                        }
+
+                        if failure.http_status == Some(403)
+                            && (failure.is_unrecoverable_forbidden
+                                || (failure.is_gate_expired && retried_gate_refresh)
+                                || (failure.is_timestamp_expired && retried_clock_sync))
+                        {
+                            tracing::warn!(
+                                "WebSocket nhận HTTP 403 không thể phục hồi ({}); dừng retry",
+                                failure.raw_detail
+                            );
+                            if failure.error_code.eq_ignore_ascii_case("ERR_DEVICE_MISMATCH")
+                                && let Some(ref invalidate_fn) = invalidate_session
+                            {
+                                invalidate_fn(&failure.raw_detail);
+                            }
+                            if failure.is_gate_expired {
+                                event_bus.emit(CoreEvent::GateRequired {
+                                    reason: failure.raw_detail.clone(),
+                                });
+                            }
+                            let diag = CoreDiagnosticError::new(
+                                DiagnosticScope::WebSocket,
+                                Some(403),
+                                failure.error_code,
+                                endpoint_guess.clone(),
+                                "Kết nối WebSocket bị từ chối (403)",
+                                failure.raw_detail.clone(),
+                            );
+                            Self::transition_state(
+                                &connected_flag,
+                                &connected_watch_tx,
+                                &state_ref,
+                                &last_diag_ref,
+                                &event_bus,
+                                WsConnectionState::Disconnected {
+                                    endpoint: endpoint_guess,
+                                    reason: failure.raw_detail,
+                                },
+                                Some(diag),
+                            );
+                            return;
+                        }
+
                         if failure.is_auth_rejection {
                             if !retried_auth_refresh {
                                 if let Some(ref refresh_fn) = refresh_auth {
@@ -849,9 +960,7 @@ impl WsClient {
             }
         });
 
-        if let Ok(mut guard) = self.task_handle.lock() {
-            *guard = Some(join_handle.abort_handle());
-        }
+        *task_guard = Some(join_handle.abort_handle());
     }
 
     pub fn stop(&self) {
@@ -972,42 +1081,52 @@ impl WsClient {
         mut json_text: String,
         wait_timeout: Duration,
     ) -> Result<(), AppError> {
-        if self.is_connected() {
-            match self.try_send_outbound(json_text) {
-                Ok(()) => return Ok(()),
-                Err((recovered, _)) => {
-                    json_text = recovered;
-                }
-            }
-        }
-
-        // Wake sleeping backoff/auth loop if not actively handshaking.
-        if matches!(
-            self.connection_state(),
-            WsConnectionState::Reconnecting { .. } | WsConnectionState::Disconnected { .. }
-        ) {
-            self.wake_backoff_notify.notify_one();
-        }
-
         let deadline = tokio::time::Instant::now() + wait_timeout;
         let mut rx = self.connected_watch_rx.clone();
 
+        // Wake sleeping backoff/auth loop once upfront if not actively connected/handshaking.
+        if !self.is_connected()
+            && matches!(
+                self.connection_state(),
+                WsConnectionState::Reconnecting { .. } | WsConnectionState::Disconnected { .. }
+            )
+        {
+            self.wake_backoff_notify.notify_one();
+        }
+
         loop {
+            // Drain any pending watch notification before observing `is_connected`/`outbound_tx`
+            // so a state transition cannot be lost between check and await.
+            let _ = rx.borrow_and_update();
+
             if self.is_connected() {
-                match self.try_send_outbound(json_text) {
-                    Ok(()) => return Ok(()),
-                    Err((recovered, app_err)) => {
-                        json_text = recovered;
-                        if tokio::time::Instant::now() >= deadline {
-                            return Err(app_err);
+                let sender_opt = self.outbound_tx.lock().ok().and_then(|g| g.clone());
+                if let Some(sender) = sender_opt {
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining.is_zero() {
+                        return Err(self.build_not_connected_error(true));
+                    }
+                    match tokio::time::timeout(remaining, sender.send(json_text)).await {
+                        Ok(Ok(())) => return Ok(()),
+                        Ok(Err(mpsc::error::SendError(recovered))) => {
+                            // Outbound channel closed during reconnect swap; await next state change.
+                            json_text = recovered;
+                        }
+                        Err(_) => {
+                            return Err(self.build_not_connected_error(true));
                         }
                     }
                 }
-            }
-
-            if let WsConnectionState::Disconnected { reason, .. } = self.connection_state() {
+            } else if let WsConnectionState::Disconnected { reason, .. } = self.connection_state() {
                 let lower = reason.to_ascii_lowercase();
-                if lower.contains("chưa đăng nhập") || lower.contains("hết hạn") {
+                if lower.contains("chưa đăng nhập")
+                    || lower.contains("hết hạn")
+                    || lower.contains("http 403")
+                    || lower.contains("device_banned")
+                    || lower.contains("err_forbidden")
+                    || lower.contains("err_device_mismatch")
+                    || lower.contains("app_version_outdated")
+                {
                     return Err(self.build_not_connected_error(true));
                 }
             }
@@ -1017,8 +1136,8 @@ impl WsClient {
                 return Err(self.build_not_connected_error(true));
             }
 
-            match tokio::time::timeout(remaining, rx.wait_for(|&connected| connected)).await {
-                Ok(Ok(_)) => continue,
+            match tokio::time::timeout(remaining, rx.changed()).await {
+                Ok(Ok(())) => continue,
                 Ok(Err(_)) | Err(_) => return Err(self.build_not_connected_error(true)),
             }
         }
@@ -1369,5 +1488,220 @@ mod tests {
 
         client.stop();
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn concurrent_ensure_started_spawns_single_ws_connection() {
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local listener");
+        let addr = listener.local_addr().expect("local addr");
+        let accept_count = Arc::new(AtomicUsize::new(0));
+        let accept_count_srv = Arc::clone(&accept_count);
+
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    break;
+                };
+                accept_count_srv.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    if let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await {
+                        while let Some(Ok(frame)) = ws.next().await {
+                            if matches!(frame, WsMessage::Close(_)) {
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let bus = Arc::new(CoreEventBus::new());
+        let client = Arc::new(WsClient::new(bus));
+        let base_url = format!("http://{addr}");
+        let snapshot_auth: SnapshotAuthFn =
+            Arc::new(move || (base_url.clone(), Some("jwt-concurrent".to_string()), None, None));
+        let sign_fn: SignHeadersFn = Arc::new(|_m, _p, _b| {
+            Ok(SignedHeadersDto {
+                device_id: "dev-c".to_string(),
+                timestamp: "1700000000".to_string(),
+                nonce: "0123456789abcdef0123456789abcdef".to_string(),
+                signature: "sig".to_string(),
+            })
+        });
+        let on_event: EventDispatchFn = Arc::new(|_ev| {});
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let c = Arc::clone(&client);
+            let s = Arc::clone(&snapshot_auth);
+            let sf = Arc::clone(&sign_fn);
+            let oe = Arc::clone(&on_event);
+            handles.push(std::thread::spawn(move || {
+                c.ensure_started(s, sf, WsRecoveryHooks::default(), oe);
+            }));
+        }
+        for h in handles {
+            h.join().expect("thread join");
+        }
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !client.is_connected() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("client connected");
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        assert_eq!(accept_count.load(Ordering::SeqCst), 1);
+
+        client.stop();
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn send_json_wait_waits_for_channel_drain_without_spinning_when_full() {
+        let bus = Arc::new(CoreEventBus::new());
+        let client = Arc::new(WsClient::new(bus));
+        let (tx, mut rx) = mpsc::channel::<String>(1);
+        tx.try_send("pre-filled".to_string())
+            .expect("fill channel to capacity 1");
+        if let Ok(mut guard) = client.outbound_tx.lock() {
+            *guard = Some(tx);
+        }
+        client.connected.store(true, Ordering::Relaxed);
+        let _ = client.connected_watch_tx.send(true);
+
+        let drain_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let first = rx.recv().await.expect("first item");
+            assert_eq!(first, "pre-filled");
+            let second = rx.recv().await.expect("second item");
+            assert_eq!(second, r#"{"type":"ASYNC_DRAINED"}"#);
+        });
+
+        client
+            .send_json_wait(
+                r#"{"type":"ASYNC_DRAINED"}"#.to_string(),
+                Duration::from_secs(2),
+            )
+            .await
+            .expect("send_json_wait should resume cleanly when channel drains");
+        drain_task.await.expect("drain task");
+    }
+
+    #[tokio::test]
+    async fn ws_stops_retrying_on_unrecoverable_403_and_device_banned() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn run_403_case(
+            body_json: &'static str,
+            expect_device_banned_event: bool,
+        ) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind 403 listener");
+            let addr = listener.local_addr().expect("addr");
+            let hits = Arc::new(AtomicUsize::new(0));
+            let hits_srv = Arc::clone(&hits);
+
+            let srv = tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body_json.len(),
+                        body_json
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                }
+            });
+
+            struct EventCap {
+                banned: Arc<AtomicBool>,
+            }
+            impl crate::events::CoreEventListener for EventCap {
+                fn on_core_event(&self, event: CoreEvent) {
+                    if matches!(event, CoreEvent::DeviceBanned { .. }) {
+                        self.banned.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+
+            let bus = Arc::new(CoreEventBus::new());
+            let banned_flag = Arc::new(AtomicBool::new(false));
+            let lid = bus.register_listener(Box::new(EventCap {
+                banned: Arc::clone(&banned_flag),
+            }));
+            let client = WsClient::new(Arc::clone(&bus));
+            let base_url = format!("http://{addr}");
+            let snapshot_auth: SnapshotAuthFn =
+                Arc::new(move || (base_url.clone(), Some("jwt-403".to_string()), None, None));
+            let sign_fn: SignHeadersFn = Arc::new(|_m, _p, _b| {
+                Ok(SignedHeadersDto {
+                    device_id: "dev-403".to_string(),
+                    timestamp: "1700000000".to_string(),
+                    nonce: "0123456789abcdef0123456789abcdef".to_string(),
+                    signature: "sig".to_string(),
+                })
+            });
+
+            client.ensure_started(
+                snapshot_auth,
+                sign_fn,
+                WsRecoveryHooks::default(),
+                Arc::new(|_| {}),
+            );
+
+            // Wait until the worker terminates its loop on 403 (must NOT retry indefinitely)
+            tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let done = client
+                        .task_handle
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|h| h.is_finished()))
+                        .unwrap_or(false);
+                    if done {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("WS task must stop on unrecoverable 403");
+
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            assert_eq!(hits.load(Ordering::SeqCst), 1, "must stop after first 403");
+            assert!(matches!(
+                client.connection_state(),
+                WsConnectionState::Disconnected { .. }
+            ));
+            bus.flush();
+            assert_eq!(banned_flag.load(Ordering::SeqCst), expect_device_banned_event);
+
+            bus.unregister_listener(lid);
+            client.stop();
+            srv.abort();
+        }
+
+        run_403_case(
+            r#"{"success":false,"error_code":"ERR_FORBIDDEN","message":"Access denied"}"#,
+            false,
+        )
+        .await;
+        run_403_case(
+            r#"{"success":false,"error_code":"DEVICE_BANNED","message":"Thiết bị bị khóa"}"#,
+            true,
+        )
+        .await;
     }
 }

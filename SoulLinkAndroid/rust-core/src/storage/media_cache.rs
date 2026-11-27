@@ -206,10 +206,122 @@ pub fn cache_video_thumbnail_from_bytes(
     store_encrypted_blob(cache_dir, key, media_id, &webp_buf.into_inner())
 }
 
+/// Outcome counters of [`reencrypt_cache_dir`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CacheRekeyStats {
+    pub reencrypted: usize,
+    pub already_current: usize,
+    pub purged: usize,
+}
+
+fn decrypt_envelope(key: &[u8; CHACHA_KEY_LEN], envelope: &[u8]) -> Option<Vec<u8>> {
+    if envelope.len() <= CHACHA_NONCE_LEN {
+        return None;
+    }
+    let (nonce_bytes, ciphertext) = envelope.split_at(CHACHA_NONCE_LEN);
+    ChaCha20Poly1305::new(key.into())
+        .decrypt(Nonce::from_slice(nonce_bytes), ciphertext)
+        .ok()
+}
+
+fn encrypt_envelope(key: &[u8; CHACHA_KEY_LEN], plaintext: &[u8]) -> Result<Vec<u8>, AppError> {
+    let mut nonce_bytes = [0_u8; CHACHA_NONCE_LEN];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let ciphertext = ChaCha20Poly1305::new(key.into())
+        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext)
+        .map_err(|_| AppError::Crypto {
+            reason: "Media cache re-encryption failed".to_string(),
+        })?;
+    let mut envelope = Vec::with_capacity(CHACHA_NONCE_LEN + ciphertext.len());
+    envelope.extend_from_slice(&nonce_bytes);
+    envelope.extend_from_slice(&ciphertext);
+    Ok(envelope)
+}
+
+/// Re-keys every `media_cache/*.enc` blob from `old_key` to `new_key` (used after an E2EE
+/// identity import, since the disk cache key is HKDF-derived from the X25519 secret).
+/// Each file is replaced atomically (temp + rename). Blobs already under `new_key` are kept;
+/// blobs readable by neither key are unrecoverable cache garbage and are purged so the media
+/// is transparently re-downloaded instead of failing to decrypt forever.
+pub fn reencrypt_cache_dir(
+    cache_dir: &Path,
+    old_key: &[u8; CHACHA_KEY_LEN],
+    new_key: &[u8; CHACHA_KEY_LEN],
+) -> CacheRekeyStats {
+    let mut stats = CacheRekeyStats::default();
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return stats;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("enc") || !path.is_file() {
+            continue;
+        }
+        let Ok(envelope) = fs::read(&path) else {
+            continue;
+        };
+        if let Some(plain) = decrypt_envelope(old_key, &envelope) {
+            let rewritten = encrypt_envelope(new_key, &plain).and_then(|new_env| {
+                let tmp_path = cache_dir.join(format!("{}.tmp", uuid::Uuid::new_v4()));
+                if let Err(err) = fs::write(&tmp_path, &new_env) {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(AppError::Storage {
+                        reason: err.to_string(),
+                    });
+                }
+                fs::rename(&tmp_path, &path).map_err(|err| {
+                    let _ = fs::remove_file(&tmp_path);
+                    AppError::Storage {
+                        reason: err.to_string(),
+                    }
+                })
+            });
+            if rewritten.is_ok() {
+                stats.reencrypted += 1;
+            } else {
+                let _ = fs::remove_file(&path);
+                stats.purged += 1;
+            }
+        } else if decrypt_envelope(new_key, &envelope).is_some() {
+            stats.already_current += 1;
+        } else {
+            let _ = fs::remove_file(&path);
+            stats.purged += 1;
+        }
+    }
+    stats
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn reencrypt_cache_dir_migrates_old_blobs_and_purges_garbage() {
+        let dir = std::env::temp_dir().join(format!("soullink_rekey_{}", uuid::Uuid::new_v4()));
+        let old_key = derive_disk_cache_key(&[1_u8; 32]).expect("old key");
+        let new_key = derive_disk_cache_key(&[2_u8; 32]).expect("new key");
+        store_encrypted_blob(&dir, &old_key, "old-blob", b"old-bytes").expect("store old");
+        store_encrypted_blob(&dir, &new_key, "new-blob", b"new-bytes").expect("store new");
+        fs::write(cache_blob_path(&dir, "junk").expect("path"), b"not-an-envelope-xxxxxxxx")
+            .expect("write junk");
+
+        let stats = reencrypt_cache_dir(&dir, &old_key, &new_key);
+        assert_eq!(
+            stats,
+            CacheRekeyStats {
+                reencrypted: 1,
+                already_current: 1,
+                purged: 1
+            }
+        );
+        let migrated = fs::read(cache_blob_path(&dir, "old-blob").expect("path")).expect("read");
+        assert_eq!(decrypt_envelope(&new_key, &migrated).as_deref(), Some(&b"old-bytes"[..]));
+        assert!(!cache_blob_path(&dir, "junk").expect("path").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     fn seed_test_encrypted_media(cache_dir: &Path, key: &[u8; CHACHA_KEY_LEN], media_id: &str) {
         let img = RgbaImage::from_fn(1080, 720, |x, y| {
