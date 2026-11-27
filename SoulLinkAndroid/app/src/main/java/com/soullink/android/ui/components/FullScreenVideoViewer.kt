@@ -1615,68 +1615,37 @@ fun VerticalVideoFeedScreen(
                         ),
                 )
 
-                // Xác định chính xác ranh giới đáy của vùng hiển thị video (video viewport bottom)
-                // để toàn bộ overlay (tác giả, dock tương tác, thanh tua) luôn nằm phía trên vùng đen.
-                val navBarBottomPx = WindowInsets.navigationBars.getBottom(density)
-                val videoBottomInsetPx = remember(
-                    containerSize,
-                    videoWidth,
-                    videoHeight,
-                    videoPixelRatio,
-                    navBarBottomPx,
-                ) {
-                    val cW = containerSize.width.toFloat()
-                    val cH = containerSize.height.toFloat()
-                    val letterboxBottomPx = if (cW > 0f && cH > 0f && videoWidth > 0 && videoHeight > 0) {
-                        val videoAspect = (videoWidth.toFloat() * videoPixelRatio.coerceAtLeast(0.1f)) / videoHeight.toFloat()
-                        val containerAspect = cW / cH
-                        if (videoAspect > containerAspect) {
-                            val renderedH = cW / videoAspect
-                            ((cH - renderedH) / 2f).coerceAtLeast(0f)
-                        } else {
-                            0f
-                        }
-                    } else {
-                        0f
-                    }
-                    maxOf(letterboxBottomPx, navBarBottomPx.toFloat())
-                }
-                val bottomBoundaryDp = with(density) { videoBottomInsetPx.toDp() } + 10.dp
-
-                // Floating Glass Dock + Thanh tua tự ẩn nằm hoàn toàn phía trên vạch ranh giới đáy video
+                // Cố định cụm tác giả (dưới trái), cột nút tương tác (dưới phải) và thanh tua tự ẩn
+                // ở cùng một vị trí sát đáy màn hình cho cả video quay ngang (16:9) và quay dọc (9:16).
+                val bottomTextShadow = androidx.compose.ui.graphics.Shadow(
+                    color = Color.Black.copy(alpha = 0.72f),
+                    offset = Offset(0f, 2f),
+                    blurRadius = 6f,
+                )
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(start = 14.dp, end = 14.dp, bottom = bottomBoundaryDp)
+                        .navigationBarsPadding()
+                        .padding(start = 14.dp, end = 10.dp, bottom = 10.dp)
                         .zIndex(5f),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     val displayPosMs = if (isScrubbing) scrubPositionMs else currentPositionMs
                     val safeDurationMs = durationMs.coerceAtLeast(0L)
                     val isSeekbarVisible = (showSeekbarOverlay || isScrubbing) && safeDurationMs > 0L
 
-                    // Khối trái: Thẻ tác giả + nội dung ngắn gọn (Liquid Glass Card viền sáng tinh tế)
-                    LiquidGlassContainer(
-                        shape = RoundedCornerShape(20.dp),
-                        surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
-                        enableMirrorSwipe = false,
-                        motionState = viewerMotionState,
-                        useBackdropBlur = true,
-                        contentColor = Color.White,
-                        modifier = Modifier
-                            .fillMaxWidth(0.88f)
-                            .border(
-                                width = 0.8.dp,
-                                color = Color.White.copy(alpha = 0.22f),
-                                shape = RoundedCornerShape(20.dp),
-                            ),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
+                        // Khối dưới trái: Avatar + Tên tác giả + @handle + thời gian/địa điểm + nội dung trực tiếp trên video (không khung nền)
                         Column(
                             modifier = Modifier
-                                .background(Color.Black.copy(alpha = 0.24f))
-                                .padding(horizontal = 13.dp, vertical = 9.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                                .weight(1f)
+                                .padding(end = 12.dp, bottom = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1690,7 +1659,7 @@ fun VerticalVideoFeedScreen(
                                     avatarUrl = activePost.authorAvatarUrl,
                                     displayName = activePost.authorDisplayName.ifBlank { activePost.authorUsername },
                                     imageLoader = imageLoader,
-                                    sizeDp = 34,
+                                    sizeDp = 36,
                                 )
                                 Column(modifier = Modifier.weight(1f, fill = false)) {
                                     Row(
@@ -1699,7 +1668,7 @@ fun VerticalVideoFeedScreen(
                                     ) {
                                         Text(
                                             text = activePost.authorDisplayName.ifBlank { activePost.authorUsername },
-                                            style = MaterialTheme.typography.titleSmall,
+                                            style = MaterialTheme.typography.titleSmall.copy(shadow = bottomTextShadow),
                                             fontWeight = FontWeight.Bold,
                                             color = Color.White,
                                             maxLines = 1,
@@ -1715,7 +1684,7 @@ fun VerticalVideoFeedScreen(
                                         createdAtIso = activePost.createdAt,
                                         visibility = activePost.visibility,
                                         locationLabel = formatPostLocationBadge(activePost.distanceKm, activePost.province),
-                                        textColor = Color.White.copy(alpha = 0.82f),
+                                        textColor = Color.White.copy(alpha = 0.88f),
                                     )
                                 }
                             }
@@ -1723,29 +1692,28 @@ fun VerticalVideoFeedScreen(
                             if (activePost.content.isNotBlank()) {
                                 Text(
                                     text = activePost.content,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.94f),
-                                    maxLines = 2,
+                                    style = MaterialTheme.typography.bodyMedium.copy(shadow = bottomTextShadow),
+                                    color = Color.White.copy(alpha = 0.96f),
+                                    maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-                    }
 
-                    // Dải Floating Action Glass Pill nổi gọn phía trên thanh tua & vạch đáy video
-                    ReelsFloatingActionDock(
-                        post = activePost,
-                        isMuted = isMuted,
-                        motionState = viewerMotionState,
-                        onQuickLike = { onToggleLike(activePost) },
-                        onSelectReaction = { rx -> onSelectReaction(activePost, rx) },
-                        onOpenComments = { onOpenComments(activePost) },
-                        onToggleBookmark = { onToggleBookmark(activePost) },
-                        onToggleMute = {
-                            haptics.onSegmentTick()
-                            isMuted = !isMuted
-                        },
-                    )
+                        // Cột dọc sát cạnh phải: Tim, Bình luận, Lưu, Lượt xem, Loa (trực tiếp màu trắng, không khung/vòng tròn nền)
+                        ReelsRightActionColumn(
+                            post = activePost,
+                            isMuted = isMuted,
+                            onQuickLike = { onToggleLike(activePost) },
+                            onSelectReaction = { rx -> onSelectReaction(activePost, rx) },
+                            onOpenComments = { onOpenComments(activePost) },
+                            onToggleBookmark = { onToggleBookmark(activePost) },
+                            onToggleMute = {
+                                haptics.onSegmentTick()
+                                isMuted = !isMuted
+                            },
+                        )
+                    }
 
                     // Thanh tua mỏng tự ẩn khi phát bình thường; hiện kèm mm:ss / mm:ss và thumbnail preview khi chạm/tua
                     ReelsBottomThinSeekbar(
@@ -1993,10 +1961,9 @@ private fun ReelsVerticalVideoPage(
 }
 
 @Composable
-private fun ReelsFloatingActionDock(
+private fun ReelsRightActionColumn(
     post: FeedPostUiModel,
     isMuted: Boolean,
-    motionState: com.soullink.android.ui.theme.glass.LiquidGlassMotionState,
     onQuickLike: () -> Unit,
     onSelectReaction: (FeedReaction) -> Unit,
     onOpenComments: () -> Unit,
@@ -2038,284 +2005,276 @@ private fun ReelsFloatingActionDock(
         likeBounceStep = if (likeBounceStep % 2 == 0) likeBounceStep + 1 else likeBounceStep
     }
 
-    LiquidGlassContainer(
-        shape = RoundedCornerShape(999.dp),
-        surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
-        enableMirrorSwipe = false,
-        motionState = motionState,
-        useBackdropBlur = true,
-        contentColor = Color.White,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(
-                width = 0.85.dp,
-                color = Color.White.copy(alpha = 0.25f),
-                shape = RoundedCornerShape(999.dp),
-            ),
+    val whiteTextShadow = androidx.compose.ui.graphics.Shadow(
+        color = Color.Black.copy(alpha = 0.72f),
+        offset = Offset(0f, 2f),
+        blurRadius = 6f,
+    )
+
+    @Composable
+    fun ShadowedWhiteIcon(
+        imageVector: androidx.compose.ui.graphics.vector.ImageVector,
+        contentDescription: String?,
+        sizeDp: Int,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.28f))
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-        ) {
-            // 1. Nút 6 icon cảm xúc (Chạm nhanh thả tim kèm animation nảy, Nhấn giữ + kéo thả chọn 6 cảm xúc)
-            Box(contentAlignment = Alignment.Center) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                        .onGloballyPositioned { coords ->
-                            buttonWindowOffset = coords.positionInWindow()
-                        }
-                        .pointerInput(post.id) {
-                            val touchSlop = viewConfiguration.touchSlop
-                            val longPressTimeout = viewConfiguration.longPressTimeoutMillis
-                            val xPaddingPx = with(density) { 24.dp.toPx() }
-                            val xCancelPaddingPx = with(density) { 64.dp.toPx() }
-                            val yTopPaddingPx = with(density) { 110.dp.toPx() }
-                            val yBottomPaddingPx = with(density) { 140.dp.toPx() }
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = imageVector,
+                contentDescription = null,
+                tint = Color.Black.copy(alpha = 0.48f),
+                modifier = Modifier
+                    .offset(y = 1.dp)
+                    .size(sizeDp.dp),
+            )
+            Icon(
+                imageVector = imageVector,
+                contentDescription = contentDescription,
+                tint = Color.White,
+                modifier = Modifier.size(sizeDp.dp),
+            )
+        }
+    }
 
-                            fun resolveHovered(windowPos: Offset): FeedReaction? {
-                                val bounds = dockWindowBounds ?: return null
-                                if (windowPos.y < bounds.top - yTopPaddingPx || windowPos.y > bounds.bottom + yBottomPaddingPx) {
-                                    return null
-                                }
-                                if (windowPos.x < bounds.left - xCancelPaddingPx || windowPos.x > bounds.right + xCancelPaddingPx) {
-                                    return null
-                                }
-                                if (windowPos.x < bounds.left - xPaddingPx || windowPos.x > bounds.right + xPaddingPx) {
-                                    return null
-                                }
-                                val width = bounds.width.coerceAtLeast(1f)
-                                val slotWidth = width / FeedReaction.entries.size.toFloat()
-                                val index = ((windowPos.x - bounds.left) / slotWidth)
-                                    .toInt()
-                                    .coerceIn(0, FeedReaction.entries.lastIndex)
-                                return FeedReaction.entries[index]
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+    ) {
+        // 1. Nút 6 icon cảm xúc (Chạm nhanh thả tim kèm animation nảy, Nhấn giữ + kéo thả chọn 6 cảm xúc)
+        Box(contentAlignment = Alignment.Center) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier
+                    .onGloballyPositioned { coords ->
+                        buttonWindowOffset = coords.positionInWindow()
+                    }
+                    .pointerInput(post.id) {
+                        val touchSlop = viewConfiguration.touchSlop
+                        val longPressTimeout = viewConfiguration.longPressTimeoutMillis
+                        val xPaddingPx = with(density) { 24.dp.toPx() }
+                        val xCancelPaddingPx = with(density) { 64.dp.toPx() }
+                        val yTopPaddingPx = with(density) { 110.dp.toPx() }
+                        val yBottomPaddingPx = with(density) { 140.dp.toPx() }
+
+                        fun resolveHovered(windowPos: Offset): FeedReaction? {
+                            val bounds = dockWindowBounds ?: return null
+                            if (windowPos.y < bounds.top - yTopPaddingPx || windowPos.y > bounds.bottom + yBottomPaddingPx) {
+                                return null
                             }
+                            if (windowPos.x < bounds.left - xCancelPaddingPx || windowPos.x > bounds.right + xCancelPaddingPx) {
+                                return null
+                            }
+                            if (windowPos.x < bounds.left - xPaddingPx || windowPos.x > bounds.right + xPaddingPx) {
+                                return null
+                            }
+                            val width = bounds.width.coerceAtLeast(1f)
+                            val slotWidth = width / FeedReaction.entries.size.toFloat()
+                            val index = ((windowPos.x - bounds.left) / slotWidth)
+                                .toInt()
+                                .coerceIn(0, FeedReaction.entries.lastIndex)
+                            return FeedReaction.entries[index]
+                        }
 
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val startPos = down.position
-                                var releasedQuickly = false
-                                var cancelledByMove = false
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val startPos = down.position
+                            var releasedQuickly = false
+                            var cancelledByMove = false
 
-                                withTimeoutOrNull(longPressTimeout) {
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id }
-                                            ?: event.changes.firstOrNull()
-                                        if (change == null || !change.pressed) {
-                                            change?.consume()
-                                            releasedQuickly = true
-                                            break
-                                        }
-                                        if ((change.position - startPos).getDistance() > touchSlop) {
-                                            cancelledByMove = true
-                                            break
-                                        }
-                                    }
-                                }
-
-                                if (cancelledByMove) return@awaitEachGesture
-                                if (releasedQuickly) {
-                                    triggerLikeBounce()
-                                    latestOnQuickLike()
-                                    return@awaitEachGesture
-                                }
-
-                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                                hoveredReaction = null
-                                showReactionDock = true
-
-                                var maxDistanceFromStart = 0f
+                            withTimeoutOrNull(longPressTimeout) {
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     val change = event.changes.firstOrNull { it.id == down.id }
                                         ?: event.changes.firstOrNull()
                                     if (change == null || !change.pressed) {
                                         change?.consume()
+                                        releasedQuickly = true
                                         break
                                     }
-                                    change.consume()
-                                    val dist = (change.position - startPos).getDistance()
-                                    if (dist > maxDistanceFromStart) {
-                                        maxDistanceFromStart = dist
+                                    if ((change.position - startPos).getDistance() > touchSlop) {
+                                        cancelledByMove = true
+                                        break
                                     }
-                                    val nextHovered = resolveHovered(buttonWindowOffset + change.position)
-                                    if (nextHovered != hoveredReaction) {
-                                        hoveredReaction = nextHovered
-                                        if (nextHovered != null) {
-                                            hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
-                                    }
-                                }
-
-                                val selected = hoveredReaction
-                                hoveredReaction = null
-                                if (selected != null) {
-                                    showReactionDock = false
-                                    triggerLikeBounce()
-                                    latestOnSelectReaction(selected)
-                                } else if (maxDistanceFromStart <= touchSlop * 2f) {
-                                    showReactionDock = true
-                                } else {
-                                    showReactionDock = false
                                 }
                             }
+
+                            if (cancelledByMove) return@awaitEachGesture
+                            if (releasedQuickly) {
+                                triggerLikeBounce()
+                                latestOnQuickLike()
+                                return@awaitEachGesture
+                            }
+
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                            hoveredReaction = null
+                            showReactionDock = true
+
+                            var maxDistanceFromStart = 0f
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+                                if (change == null || !change.pressed) {
+                                    change?.consume()
+                                    break
+                                }
+                                change.consume()
+                                val dist = (change.position - startPos).getDistance()
+                                if (dist > maxDistanceFromStart) {
+                                    maxDistanceFromStart = dist
+                                }
+                                val nextHovered = resolveHovered(buttonWindowOffset + change.position)
+                                if (nextHovered != hoveredReaction) {
+                                    hoveredReaction = nextHovered
+                                    if (nextHovered != null) {
+                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                            }
+
+                            val selected = hoveredReaction
+                            hoveredReaction = null
+                            if (selected != null) {
+                                showReactionDock = false
+                                triggerLikeBounce()
+                                latestOnSelectReaction(selected)
+                            } else if (maxDistanceFromStart <= touchSlop * 2f) {
+                                showReactionDock = true
+                            } else {
+                                showReactionDock = false
+                            }
+                        }
+                    },
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .graphicsLayer {
+                            scaleX = likeScale
+                            scaleY = likeScale
                         },
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(24.dp)
-                            .graphicsLayer {
-                                scaleX = likeScale
-                                scaleY = likeScale
-                            },
-                    ) {
-                        if (activeReaction != null) {
-                            Text(
-                                text = activeReaction.emoji,
-                                fontSize = 18.sp,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.FavoriteBorder,
-                                contentDescription = "Thả cảm xúc",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                    Text(
-                        text = formatCompactViewCount(post.likesCount.toLong()),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                    )
-                }
-
-                ReactionPickerPopup(
-                    visible = showReactionDock,
-                    hoveredReaction = hoveredReaction,
-                    onDockBoundsChanged = { bounds -> dockWindowBounds = bounds },
-                    onDismissRequest = {
-                        hoveredReaction = null
-                        showReactionDock = false
-                    },
-                    onReactionSelect = { rx ->
-                        hoveredReaction = null
-                        showReactionDock = false
-                        triggerLikeBounce()
-                        latestOnSelectReaction(rx)
-                    },
-                    offset = IntOffset(
-                        x = with(density) { -4.dp.roundToPx() },
-                        y = with(density) { -76.dp.roundToPx() },
-                    ),
-                )
-            }
-
-            // 2. Nút Bình luận
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable(onClick = onOpenComments)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Chat,
-                    contentDescription = "Bình luận nhánh",
-                    tint = Color.White,
-                    modifier = Modifier.size(19.dp),
-                )
-                Text(
-                    text = formatCompactViewCount(post.commentsCount.toLong()),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                )
-            }
-
-            // 3. Nút Lưu
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable(onClick = onToggleBookmark)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-            ) {
-                Icon(
-                    imageVector = if (post.isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                    contentDescription = if (post.isBookmarked) "Bỏ lưu bài viết" else "Lưu bài viết",
-                    tint = if (post.isBookmarked) Color(0xFFF43F5E) else Color.White,
-                    modifier = Modifier.size(20.dp),
-                )
-                Text(
-                    text = if (post.isBookmarked) "Đã lưu" else "Lưu",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (post.isBookmarked) Color(0xFFF43F5E) else Color.White,
-                )
-            }
-
-            // 4. Chỉ số Lượt xem (chỉ số, không mở danh sách)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Visibility,
-                    contentDescription = "Lượt xem video",
-                    tint = Color.White.copy(alpha = 0.9f),
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = formatCompactViewCount(post.viewsCount),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                )
-            }
-
-            // Vạch ngăn mảnh tách cụm Loa
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(18.dp)
-                    .background(Color.White.copy(alpha = 0.24f)),
-            )
-
-            // 5. Nút Loa (Bật/Tắt tiếng)
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.14f))
-                    .clickable(onClick = onToggleMute),
-            ) {
-                Icon(
-                    imageVector = if (isMuted) {
-                        Icons.AutoMirrored.Filled.VolumeOff
+                    if (activeReaction != null) {
+                        Text(
+                            text = activeReaction.emoji,
+                            fontSize = 21.sp,
+                        )
                     } else {
-                        Icons.AutoMirrored.Filled.VolumeUp
-                    },
-                    contentDescription = if (isMuted) "Bật tiếng" else "Tắt tiếng",
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp),
+                        ShadowedWhiteIcon(
+                            imageVector = Icons.Default.FavoriteBorder,
+                            contentDescription = "Thả cảm xúc",
+                            sizeDp = 24,
+                        )
+                    }
+                }
+                Text(
+                    text = formatCompactViewCount(post.likesCount.toLong()),
+                    style = MaterialTheme.typography.labelSmall.copy(shadow = whiteTextShadow),
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
                 )
             }
+
+            ReactionPickerPopup(
+                visible = showReactionDock,
+                hoveredReaction = hoveredReaction,
+                onDockBoundsChanged = { bounds -> dockWindowBounds = bounds },
+                onDismissRequest = {
+                    hoveredReaction = null
+                    showReactionDock = false
+                },
+                onReactionSelect = { rx ->
+                    hoveredReaction = null
+                    showReactionDock = false
+                    triggerLikeBounce()
+                    latestOnSelectReaction(rx)
+                },
+                offset = IntOffset(
+                    x = with(density) { -136.dp.roundToPx() },
+                    y = with(density) { -72.dp.roundToPx() },
+                ),
+            )
+        }
+
+        // 2. Nút Bình luận
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier
+                .clickable(onClick = onOpenComments)
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+        ) {
+            ShadowedWhiteIcon(
+                imageVector = Icons.AutoMirrored.Filled.Chat,
+                contentDescription = "Bình luận nhánh",
+                sizeDp = 23,
+            )
+            Text(
+                text = formatCompactViewCount(post.commentsCount.toLong()),
+                style = MaterialTheme.typography.labelSmall.copy(shadow = whiteTextShadow),
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+            )
+        }
+
+        // 3. Nút Lưu
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier
+                .clickable(onClick = onToggleBookmark)
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+        ) {
+            ShadowedWhiteIcon(
+                imageVector = if (post.isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                contentDescription = if (post.isBookmarked) "Bỏ lưu bài viết" else "Lưu bài viết",
+                sizeDp = 24,
+            )
+            Text(
+                text = if (post.isBookmarked) "Đã lưu" else "Lưu",
+                style = MaterialTheme.typography.labelSmall.copy(shadow = whiteTextShadow),
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+            )
+        }
+
+        // 4. Chỉ số Lượt xem (chỉ icon + con số, không bấm mở danh sách)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+        ) {
+            ShadowedWhiteIcon(
+                imageVector = Icons.Rounded.Visibility,
+                contentDescription = "Lượt xem video",
+                sizeDp = 22,
+            )
+            Text(
+                text = formatCompactViewCount(post.viewsCount),
+                style = MaterialTheme.typography.labelSmall.copy(shadow = whiteTextShadow),
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+            )
+        }
+
+        // 5. Nút Loa (Bật/Tắt tiếng) - trực tiếp màu trắng, không khung bọc
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .clickable(onClick = onToggleMute)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+        ) {
+            ShadowedWhiteIcon(
+                imageVector = if (isMuted) {
+                    Icons.AutoMirrored.Filled.VolumeOff
+                } else {
+                    Icons.AutoMirrored.Filled.VolumeUp
+                },
+                contentDescription = if (isMuted) "Bật tiếng" else "Tắt tiếng",
+                sizeDp = 23,
+            )
         }
     }
 }

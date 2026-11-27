@@ -1585,6 +1585,17 @@ class SoulLinkStateViewModel(
                                 }
                             }
                             is CoreEvent.SessionExpired -> Unit
+                            is CoreEvent.SessionKickedNewDevice -> {
+                                viewModelScope.launch(Dispatchers.Main.immediate) {
+                                    resetOnLogout()
+                                }
+                                SoulLinkRealtimeHub.notifySessionKickedNewDevice(
+                                    context = appContext,
+                                    reason = event.reason,
+                                    newDeviceModel = event.newDeviceModel,
+                                    kickedAtIso = event.kickedAt,
+                                )
+                            }
                             is CoreEvent.AppVersionOutdated -> Unit
                             is CoreEvent.GateRequired -> Unit
                             is CoreEvent.DeviceBanned -> {
