@@ -119,6 +119,7 @@ fun SavedAndLikedScreen(
     var fullScreenVideoTarget by remember { mutableStateOf<FeedVideoViewerTarget?>(null) }
     var commentingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
     var isDeletingPost by remember { mutableStateOf(false) }
+    var reactingPostIds by remember { mutableStateOf(emptySet<String>()) }
 
     val savedPosts = stateViewModel.savedPosts
     val likedPosts = stateViewModel.likedPosts
@@ -140,12 +141,12 @@ fun SavedAndLikedScreen(
                 stateViewModel.likedPosts = cachedLiked
             }
         }
-        val (savedRes, likedRes) = withContext(Dispatchers.IO) {
+        val (savedRes, likedRes, baseUrl) = withContext(Dispatchers.IO) {
             val sDef = async { runCatching { engine.fetchMyBookmarkedPosts().map { it.toUiModel() }.toImmutableList() } }
             val lDef = async { runCatching { engine.fetchMyLikedPosts().map { it.toUiModel() }.toImmutableList() } }
-            sDef.await() to lDef.await()
+            val url = runCatching { engine.getCoreStatus().apiBaseUrl.trimEnd('/') }.getOrDefault("")
+            Triple(sDef.await(), lDef.await(), url)
         }
-        val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl.trimEnd('/') }.getOrDefault("")
         savedRes.onSuccess { stateViewModel.savedPosts = it }
             .onFailure { err ->
                 val diag = err.toDiagnosticError("Bookmarks", "$baseUrl/api/v1/users/me/bookmarks")
@@ -169,21 +170,53 @@ fun SavedAndLikedScreen(
     }
 
     fun toggleLikePost(post: FeedPostUiModel) {
+        if (post.id in reactingPostIds) return
+        reactingPostIds = reactingPostIds + post.id
+
         val prevLiked = post.isLiked
         val prevCount = post.likesCount
+        val prevUserReaction = post.userReaction
+        val prevReactionsCount = post.reactionsCount
+
         val nextLiked = !prevLiked
         val nextCount = if (prevLiked) (prevCount - 1).coerceAtLeast(0L) else prevCount + 1
+        val nextUserReaction = if (nextLiked) "heart" else null
         haptics.onHeartReaction(nextLiked)
-        stateViewModel.applyPostLikeState(post, nextLiked, nextCount)
+        stateViewModel.applyPostLikeState(
+            post = post,
+            nextLiked = nextLiked,
+            nextLikesCount = nextCount,
+            nextUserReaction = nextUserReaction,
+            nextReactionsCount = prevReactionsCount,
+        )
         scope.launch(Dispatchers.IO) {
-            runCatching { engine.togglePostLike(post.id, prevLiked) }
-                .onFailure { err ->
-                    withContext(Dispatchers.Main) {
-                        stateViewModel.applyPostLikeState(post, prevLiked, prevCount)
-                        val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl.trimEnd('/') }.getOrDefault("")
-                        diagnosticError = err.toDiagnosticError("Likes", "$baseUrl/api/v1/posts/${post.id}/react")
+            try {
+                runCatching { engine.togglePostLike(post.id, prevLiked) }
+                    .onSuccess {
+                        withContext(Dispatchers.Main) {
+                            if (diagnosticError?.featureName == "Likes") {
+                                diagnosticError = null
+                            }
+                        }
                     }
+                    .onFailure { err ->
+                        val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl.trimEnd('/') }.getOrDefault("")
+                        withContext(Dispatchers.Main) {
+                            stateViewModel.applyPostLikeState(
+                                post = post,
+                                nextLiked = prevLiked,
+                                nextLikesCount = prevCount,
+                                nextUserReaction = prevUserReaction,
+                                nextReactionsCount = prevReactionsCount,
+                            )
+                            diagnosticError = err.toDiagnosticError("Likes", "$baseUrl/api/v1/posts/${post.id}/react")
+                        }
+                    }
+            } finally {
+                withContext(Dispatchers.Main.immediate) {
+                    reactingPostIds = reactingPostIds - post.id
                 }
+            }
         }
     }
 
@@ -200,9 +233,9 @@ fun SavedAndLikedScreen(
                     }
                 }
                 .onFailure { err ->
+                    val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl.trimEnd('/') }.getOrDefault("")
                     withContext(Dispatchers.Main) {
                         stateViewModel.applyPostBookmarkState(post, prevBookmarked)
-                        val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl.trimEnd('/') }.getOrDefault("")
                         diagnosticError = err.toDiagnosticError("Bookmarks", "$baseUrl/api/v1/posts/${post.id}/bookmark")
                     }
                 }

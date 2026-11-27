@@ -262,8 +262,10 @@ fun MarketScreen(
             stateViewModel = stateViewModel,
             onBack = { stateViewModel.selectedMarketItem = null },
             onMessageSeller = {
-                stateViewModel.selectedMarketItem = null
-                onMessageSeller(selectedItem)
+                if (stateViewModel.selectedMarketItem?.id == selectedItem.id) {
+                    stateViewModel.selectedMarketItem = null
+                    onMessageSeller(selectedItem)
+                }
             },
         )
         return
@@ -292,12 +294,14 @@ fun MarketScreen(
         isLoading = false
     }
 
-    LaunchedEffect(selectedCategory, showMineOnly) {
-        loadItems()
-    }
-
-    LaunchedEffect(searchQuery) {
-        delay(320L)
+    var lastDebouncedSearch by remember { mutableStateOf(searchQuery) }
+    LaunchedEffect(selectedCategory, showMineOnly, searchQuery) {
+        if (searchQuery != lastDebouncedSearch) {
+            if (searchQuery.isNotEmpty()) {
+                delay(320L)
+            }
+            lastDebouncedSearch = searchQuery
+        }
         loadItems()
     }
 
@@ -728,6 +732,7 @@ fun MarketItemDetailScreen(
     val scope = rememberCoroutineScope()
     val imageLoader = LocalSoulLinkImageLoader.current
     var busyAction by remember { mutableStateOf(false) }
+    var isMessagingSeller by remember(item.id) { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var showReviewsSheet by rememberSaveable { mutableStateOf(false) }
     var showRateSellerDialog by rememberSaveable { mutableStateOf(false) }
@@ -875,10 +880,12 @@ fun MarketItemDetailScreen(
                             }
                             Button(
                                 onClick = {
+                                    if (isMessagingSeller || busyAction) return@Button
+                                    isMessagingSeller = true
                                     haptics.onSegmentTick()
                                     onMessageSeller()
                                 },
-                                enabled = item.status == "active",
+                                enabled = item.status == "active" && !isMessagingSeller && !busyAction,
                                 modifier = Modifier.weight(0.55f),
                             ) {
                                 Icon(

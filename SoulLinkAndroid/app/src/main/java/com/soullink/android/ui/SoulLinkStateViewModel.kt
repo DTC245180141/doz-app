@@ -300,6 +300,7 @@ class SoulLinkStateViewModel(
     val globalUploadState: StateFlow<GlobalVideoUploadState> = MediaTaskCoordinator.globalUploadState
 
     private val feedPublishMutex = Mutex()
+    private val inFlightProductInquiries = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var activeFeedPublishKey: String? = null
@@ -554,6 +555,7 @@ class SoulLinkStateViewModel(
     fun sendDirectTextMessage(partnerId: String, text: String, replyTo: MessageUiModel?) {
         if (partnerId.equals(profile.id, ignoreCase = true)) return
         val nowMs = System.currentTimeMillis()
+        val previousMeta = snapshotConversationMeta("DIRECT", partnerId)
         updateConversationMeta(
             conversationType = "DIRECT",
             targetId = partnerId,
@@ -576,10 +578,21 @@ class SoulLinkStateViewModel(
                     replyPreview = replyTo?.content,
                 )
             }
-            if (res.isSuccess) {
+            res.onSuccess {
                 withContext(Dispatchers.Main.immediate) {
                     clearNetworkError()
+                    if (chatDiagnosticError?.featureName?.startsWith("Chat_Send") == true) {
+                        chatDiagnosticError = null
+                    }
                 }
+            }.onFailure { err ->
+                reportDirectSendFailure(
+                    targetId = partnerId,
+                    previousMeta = previousMeta,
+                    expectedAtMs = nowMs,
+                    featureName = "Chat_Send_Direct",
+                    err = err,
+                )
             }
         }
     }
@@ -591,6 +604,17 @@ class SoulLinkStateViewModel(
         address: String,
     ) {
         if (partnerId.equals(profile.id, ignoreCase = true)) return
+        val nowMs = System.currentTimeMillis()
+        val previousMeta = snapshotConversationMeta("DIRECT", partnerId)
+        updateConversationMeta(
+            conversationType = "DIRECT",
+            targetId = partnerId,
+            preview = "📍 Đã chia sẻ vị trí",
+            atIso = Instant.ofEpochMilli(nowMs).toString(),
+            atMs = nowMs,
+            unreadDelta = 0,
+            resetUnread = true,
+        )
         val payload = JSONObject().apply {
             put("latitude", latitude)
             put("longitude", longitude)
@@ -609,10 +633,21 @@ class SoulLinkStateViewModel(
                     replyPreview = null,
                 )
             }
-            if (res.isSuccess) {
+            res.onSuccess {
                 withContext(Dispatchers.Main.immediate) {
                     clearNetworkError()
+                    if (chatDiagnosticError?.featureName?.startsWith("Chat_Send") == true) {
+                        chatDiagnosticError = null
+                    }
                 }
+            }.onFailure { err ->
+                reportDirectSendFailure(
+                    targetId = partnerId,
+                    previousMeta = previousMeta,
+                    expectedAtMs = nowMs,
+                    featureName = "Chat_Send_Location",
+                    err = err,
+                )
             }
         }
     }
@@ -623,6 +658,19 @@ class SoulLinkStateViewModel(
         note: String = "Chào bạn, mình quan tâm sản phẩm này trên DoffZuck.",
     ) {
         if (partnerId.equals(profile.id, ignoreCase = true)) return
+        val inquiryKey = "$partnerId:${item.id}"
+        if (!inFlightProductInquiries.add(inquiryKey)) return
+        val nowMs = System.currentTimeMillis()
+        val previousMeta = snapshotConversationMeta("DIRECT", partnerId)
+        updateConversationMeta(
+            conversationType = "DIRECT",
+            targetId = partnerId,
+            preview = "🛍️ Hỏi mua sản phẩm",
+            atIso = Instant.ofEpochMilli(nowMs).toString(),
+            atMs = nowMs,
+            unreadDelta = 0,
+            resetUnread = true,
+        )
         val payload = JSONObject().apply {
             put("item_id", item.id)
             put("title", item.title)
@@ -631,22 +679,37 @@ class SoulLinkStateViewModel(
             put("note", note)
         }.toString()
         viewModelScope.launch(Dispatchers.IO) {
-            val res = runCatching {
-                engine.sendDirectMessage(
-                    peerId = partnerId,
-                    messageType = "PRODUCT_INQUIRY",
-                    content = payload,
-                    imageUrls = emptyList(),
-                    videoUrl = null,
-                    videoThumbnailMediaId = null,
-                    replyToId = null,
-                    replyPreview = null,
-                )
-            }
-            if (res.isSuccess) {
-                withContext(Dispatchers.Main.immediate) {
-                    clearNetworkError()
+            try {
+                val res = runCatching {
+                    engine.sendDirectMessage(
+                        peerId = partnerId,
+                        messageType = "PRODUCT_INQUIRY",
+                        content = payload,
+                        imageUrls = emptyList(),
+                        videoUrl = null,
+                        videoThumbnailMediaId = null,
+                        replyToId = null,
+                        replyPreview = null,
+                    )
                 }
+                res.onSuccess {
+                    withContext(Dispatchers.Main.immediate) {
+                        clearNetworkError()
+                        if (chatDiagnosticError?.featureName?.startsWith("Chat_Send") == true) {
+                            chatDiagnosticError = null
+                        }
+                    }
+                }.onFailure { err ->
+                    reportDirectSendFailure(
+                        targetId = partnerId,
+                        previousMeta = previousMeta,
+                        expectedAtMs = nowMs,
+                        featureName = "Chat_Send_ProductInquiry",
+                        err = err,
+                    )
+                }
+            } finally {
+                inFlightProductInquiries.remove(inquiryKey)
             }
         }
     }
@@ -775,7 +838,58 @@ class SoulLinkStateViewModel(
         }
     }
 
-    private fun updateConversationMeta(
+    fun snapshotConversationMeta(
+        conversationType: String,
+        targetId: String,
+    ): ConversationPreviewMeta? {
+        if (targetId.isBlank()) return null
+        return _conversationMeta.value[conversationMetaKey(conversationType, targetId)]
+    }
+
+    fun restoreConversationMeta(
+        conversationType: String,
+        targetId: String,
+        previousMeta: ConversationPreviewMeta?,
+        expectedAtMs: Long,
+    ) {
+        if (targetId.isBlank()) return
+        val key = conversationMetaKey(conversationType, targetId)
+        _conversationMeta.update { currentMap ->
+            val current = currentMap[key]
+            if (current != null && current.lastMessageAtMs != expectedAtMs) {
+                currentMap
+            } else if (previousMeta == null) {
+                currentMap - key
+            } else {
+                currentMap + (key to previousMeta)
+            }
+        }
+    }
+
+    private suspend fun reportDirectSendFailure(
+        targetId: String,
+        previousMeta: ConversationPreviewMeta?,
+        expectedAtMs: Long,
+        featureName: String,
+        err: Throwable,
+    ) {
+        val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+        val diag = err.toDiagnosticError(
+            featureName = featureName,
+            endpointOrSource = "$baseUrl/api/v1/messages/direct",
+        )
+        withContext(Dispatchers.Main.immediate) {
+            restoreConversationMeta(
+                conversationType = "DIRECT",
+                targetId = targetId,
+                previousMeta = previousMeta,
+                expectedAtMs = expectedAtMs,
+            )
+            chatDiagnosticError = diag
+        }
+    }
+
+    fun updateConversationMeta(
         conversationType: String,
         targetId: String,
         preview: String,
@@ -1470,20 +1584,7 @@ class SoulLinkStateViewModel(
                                     current - event.scope
                                 }
                             }
-                            is CoreEvent.SessionExpired -> {
-                                viewModelScope.launch(Dispatchers.Main.immediate) {
-                                    _diagnosticErrors.value = emptyMap()
-                                    feedDiagnosticError = null
-                                    savedAndLikedDiagnosticError = null
-                                    chatDiagnosticError = null
-                                    archiveDiagnosticError = null
-                                    coupleDiagnosticError = null
-                                    friendsDiagnosticError = null
-                                    notificationsDiagnosticError = null
-                                    profileDiagnosticError = null
-                                }
-                                SoulLinkRealtimeHub.notifySessionExpired(appContext, event.reason)
-                            }
+                            is CoreEvent.SessionExpired -> Unit
                             is CoreEvent.AppVersionOutdated -> Unit
                             is CoreEvent.GateRequired -> Unit
                             is CoreEvent.DeviceBanned -> {
@@ -2726,12 +2827,15 @@ class SoulLinkStateViewModel(
                     onSyncLocation = onSyncLocationForNearby,
                 ),
             )
-            updateFeedDraft("")
-            clearFeedMediaDraft(deleteCachedTempFile = false)
-            feedPublishStatusMessage = null
-            feedDiagnosticError = null
             if (enqueued) {
+                updateFeedDraft("")
+                clearFeedMediaDraft(deleteCachedTempFile = false)
+                feedPublishStatusMessage = null
+                feedDiagnosticError = null
                 onCompletedHaptic()
+            } else {
+                onFailedHaptic()
+                feedPublishStatusMessage = "Không thể xếp hàng đăng video, bản nháp đã được giữ lại."
             }
             return
         }

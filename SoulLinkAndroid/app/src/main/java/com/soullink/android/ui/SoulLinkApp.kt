@@ -205,11 +205,13 @@ import com.soullink.android.ui.theme.glass.ProvideLiquidGlassBackdrop
 import com.soullink.android.ui.theme.glass.liquidGlassBackdropSource
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassBackdropState
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassMotionState
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -296,11 +298,6 @@ fun SoulLinkApp(
                     status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
                 }
                 is AuthState.Unauthenticated -> {
-                    withContext(Dispatchers.IO) {
-                        runCatching { engine.logout() }
-                    }
-                    SoulLinkSyncService.stop(context)
-                    SoulLinkRealtimeHub.stopOnLogout(context)
                     stateViewModel.resetOnLogout()
                     sessionExpiredNotice = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
                     status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
@@ -1443,6 +1440,9 @@ private fun AuthScreen(
                 onClick = {
                     haptics.onSegmentTick()
                     isRegister = !isRegister
+                    diagnosticError = null
+                    biometricNotice = null
+                    quickLoginNotice = null
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -1862,8 +1862,41 @@ private fun MainHomeScreen(
     var hasCheckedInitialColdLock by rememberSaveable { mutableStateOf(false) }
     var wasBackgrounded by rememberSaveable { mutableStateOf(false) }
     var couplePairingDialogOpen by rememberSaveable { mutableStateOf(false) }
-    var isUploadingChatVideo by remember { mutableStateOf(false) }
+    val activeChatUploadCountCounter = remember { AtomicInteger(0) }
+    val activeChatUploadCountFlow = remember { MutableStateFlow(0) }
+    val activeChatUploadCount by activeChatUploadCountFlow.collectAsState()
     var chatVideoStatus by remember { mutableStateOf<String?>(null) }
+
+    fun beginChatUploadTask(initialStatus: String) {
+        val count = activeChatUploadCountCounter.incrementAndGet()
+        activeChatUploadCountFlow.value = count
+        chatVideoStatus = if (count > 1) {
+            "Đang tải $count tệp lên..."
+        } else {
+            initialStatus
+        }
+    }
+
+    fun updateChatUploadStatus(singleTaskStatus: String) {
+        val count = activeChatUploadCountCounter.get()
+        chatVideoStatus = if (count > 1) {
+            "Đang tải $count tệp lên..."
+        } else {
+            singleTaskStatus
+        }
+    }
+
+    fun endChatUploadTask() {
+        val remaining = activeChatUploadCountCounter.updateAndGet { cur ->
+            if (cur > 0) cur - 1 else 0
+        }
+        activeChatUploadCountFlow.value = remaining
+        chatVideoStatus = if (remaining > 0) {
+            "Đang tải $remaining tệp lên..."
+        } else {
+            null
+        }
+    }
     var isLoadingActiveMessages by remember { mutableStateOf(false) }
     val wsState by stateViewModel.wsState.collectAsState()
     val wsConnected = wsState is WsConnectionState.Connected
@@ -2615,7 +2648,7 @@ private fun MainHomeScreen(
                     val uploadedRes = withContext(Dispatchers.IO) {
                         runCatching { engine.uploadPostImageBytes(webpBytes) }
                     }
-                    uploadedRes.onFailure { err ->
+                    val uploadedUrl = uploadedRes.getOrElse { err ->
                         val baseUrl = withContext(Dispatchers.IO) {
                             runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
                         }
@@ -2623,18 +2656,33 @@ private fun MainHomeScreen(
                             featureName = "Chat_Upload_Photo",
                             endpointOrSource = "$baseUrl/api/v1/posts/upload-image",
                         )
+                        throw err
                     }
-                    val uploadedUrl = uploadedRes.getOrNull()
-                    when (target) {
-                        is ActiveConversationTarget.Direct -> {
-                            val effectiveUrl = uploadedUrl ?: localMediaId
-                            withContext(Dispatchers.IO) {
-                                runCatching {
+                    val (convType, targetId) = when (target) {
+                        is ActiveConversationTarget.Direct -> "DIRECT" to target.partner.userId
+                        is ActiveConversationTarget.Group -> "GROUP" to target.group.id
+                    }
+                    val nowMs = System.currentTimeMillis()
+                    val previousMeta = stateViewModel.snapshotConversationMeta(convType, targetId)
+                    val previewText = if (caption.isNotBlank()) "📷 ${caption.take(70)}" else "📷 Đã gửi hình ảnh"
+                    stateViewModel.updateConversationMeta(
+                        conversationType = convType,
+                        targetId = targetId,
+                        preview = if (target is ActiveConversationTarget.Direct) "Bạn: $previewText" else previewText,
+                        atIso = java.time.Instant.ofEpochMilli(nowMs).toString(),
+                        atMs = nowMs,
+                        unreadDelta = 0,
+                        resetUnread = true,
+                    )
+                    try {
+                        when (target) {
+                            is ActiveConversationTarget.Direct -> {
+                                withContext(Dispatchers.IO) {
                                     engine.sendDirectMessage(
                                         peerId = target.partner.userId,
                                         messageType = "IMAGE_GROUP",
                                         content = caption,
-                                        imageUrls = listOf(effectiveUrl),
+                                        imageUrls = listOf(uploadedUrl),
                                         videoUrl = null,
                                         videoThumbnailMediaId = null,
                                         replyToId = replyTarget?.id,
@@ -2642,23 +2690,28 @@ private fun MainHomeScreen(
                                     )
                                 }
                             }
-                        }
-                        is ActiveConversationTarget.Group -> {
-                            val remoteUrl = uploadedUrl
-                                ?: throw (uploadedRes.exceptionOrNull()
-                                    ?: IllegalStateException("Không thể tải ảnh lên máy chủ cho nhóm chat"))
-                            withContext(Dispatchers.IO) {
-                                engine.sendGroupChatMessage(
-                                    groupId = target.group.id,
-                                    content = caption,
-                                    imageUrls = listOf(remoteUrl),
-                                    videoUrl = null,
-                                    videoThumbnailUrl = null,
-                                    replyToId = replyTarget?.id,
-                                    replyPreview = replyTarget?.content,
-                                )
+                            is ActiveConversationTarget.Group -> {
+                                withContext(Dispatchers.IO) {
+                                    engine.sendGroupChatMessage(
+                                        groupId = target.group.id,
+                                        content = caption,
+                                        imageUrls = listOf(uploadedUrl),
+                                        videoUrl = null,
+                                        videoThumbnailUrl = null,
+                                        replyToId = replyTarget?.id,
+                                        replyPreview = replyTarget?.content,
+                                    )
+                                }
                             }
                         }
+                    } catch (err: Exception) {
+                        stateViewModel.restoreConversationMeta(
+                            conversationType = convType,
+                            targetId = targetId,
+                            previousMeta = previousMeta,
+                            expectedAtMs = nowMs,
+                        )
+                        throw err
                     }
                 }
 
@@ -2668,10 +2721,26 @@ private fun MainHomeScreen(
                     uploaded: uniffi.soullink_core.UploadedVideoRecord,
                     caption: String,
                 ) {
-                    when (target) {
-                        is ActiveConversationTarget.Direct -> {
-                            withContext(Dispatchers.IO) {
-                                runCatching {
+                    val (convType, targetId) = when (target) {
+                        is ActiveConversationTarget.Direct -> "DIRECT" to target.partner.userId
+                        is ActiveConversationTarget.Group -> "GROUP" to target.group.id
+                    }
+                    val nowMs = System.currentTimeMillis()
+                    val previousMeta = stateViewModel.snapshotConversationMeta(convType, targetId)
+                    val previewText = if (caption.isNotBlank()) "🎬 ${caption.take(70)}" else "🎬 Đã gửi một video"
+                    stateViewModel.updateConversationMeta(
+                        conversationType = convType,
+                        targetId = targetId,
+                        preview = if (target is ActiveConversationTarget.Direct) "Bạn: $previewText" else previewText,
+                        atIso = java.time.Instant.ofEpochMilli(nowMs).toString(),
+                        atMs = nowMs,
+                        unreadDelta = 0,
+                        resetUnread = true,
+                    )
+                    try {
+                        when (target) {
+                            is ActiveConversationTarget.Direct -> {
+                                withContext(Dispatchers.IO) {
                                     engine.sendDirectMessage(
                                         peerId = target.partner.userId,
                                         messageType = "VIDEO",
@@ -2684,20 +2753,28 @@ private fun MainHomeScreen(
                                     )
                                 }
                             }
-                        }
-                        is ActiveConversationTarget.Group -> {
-                            withContext(Dispatchers.IO) {
-                                engine.sendGroupChatMessage(
-                                    groupId = target.group.id,
-                                    content = caption,
-                                    imageUrls = emptyList(),
-                                    videoUrl = uploaded.videoUrl,
-                                    videoThumbnailUrl = uploaded.thumbnailUrl,
-                                    replyToId = replyTarget?.id,
-                                    replyPreview = replyTarget?.content,
-                                )
+                            is ActiveConversationTarget.Group -> {
+                                withContext(Dispatchers.IO) {
+                                    engine.sendGroupChatMessage(
+                                        groupId = target.group.id,
+                                        content = caption,
+                                        imageUrls = emptyList(),
+                                        videoUrl = uploaded.videoUrl,
+                                        videoThumbnailUrl = uploaded.thumbnailUrl,
+                                        replyToId = replyTarget?.id,
+                                        replyPreview = replyTarget?.content,
+                                    )
+                                }
                             }
                         }
+                    } catch (err: Exception) {
+                        stateViewModel.restoreConversationMeta(
+                            conversationType = convType,
+                            targetId = targetId,
+                            previousMeta = previousMeta,
+                            expectedAtMs = nowMs,
+                        )
+                        throw err
                     }
                 }
 
@@ -2717,7 +2794,7 @@ private fun MainHomeScreen(
                     wsConnected = wsConnected,
                     typingSubtitle = typingSubtitle,
                     isLoadingMessages = isLoadingActiveMessages,
-                    isUploadingVideo = isUploadingChatVideo,
+                    isUploadingVideo = activeChatUploadCount > 0,
                     videoUploadStatus = chatVideoStatus,
                     diagnosticError = stateViewModel.resolveChatDiagnosticError(coreDiagnosticErrors),
                     onSelectPartner = { partner ->
@@ -2909,12 +2986,12 @@ private fun MainHomeScreen(
                         val replyTarget = stateViewModel.replyingTo
                         stateViewModel.replyingTo = null
                         scope.launch {
-                            isUploadingChatVideo = true
-                            chatVideoStatus = if (filter == SoulLinkFilterPreset.ORIGINAL) {
+                            val initialStatus = if (filter == SoulLinkFilterPreset.ORIGINAL) {
                                 "Đang nén ảnh WebP & tải lên..."
                             } else {
                                 "Đang áp bộ lọc \"${filter.label}\" & tải lên..."
                             }
+                            beginChatUploadTask(initialStatus)
                             try {
                                 val webpBytes = ImageFilterProcessor.renderFilteredWebpBytes(
                                     context = context,
@@ -2927,11 +3004,9 @@ private fun MainHomeScreen(
                                     "Bộ lọc màu: ${filter.label}"
                                 }
                                 dispatchChatPhotoBytes(target, replyTarget, webpBytes, caption)
-                                chatVideoStatus = null
                                 haptics.onPinUnlockSuccess()
                             } catch (e: Exception) {
                                 haptics.onPinUnlockError()
-                                chatVideoStatus = null
                                 val baseUrl = withContext(Dispatchers.IO) {
                                     runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
                                 }
@@ -2940,7 +3015,7 @@ private fun MainHomeScreen(
                                     endpointOrSource = "$baseUrl/api/v1/posts/upload-image",
                                 )
                             } finally {
-                                isUploadingChatVideo = false
+                                endChatUploadTask()
                             }
                         }
                     },
@@ -2949,21 +3024,20 @@ private fun MainHomeScreen(
                         val replyTarget = stateViewModel.replyingTo
                         stateViewModel.replyingTo = null
                         scope.launch {
-                            isUploadingChatVideo = true
-                            chatVideoStatus = "Đang xử lý video..."
+                            beginChatUploadTask("Đang xử lý video...")
                             try {
                                 val (uploaded, wasDownscaled) = VideoProcessor.compressAndUploadVideo(
                                     context = context,
                                     engine = engine,
                                     sourceUri = uri,
                                     videoFilter = filter,
-                                    onStageChange = { stage -> chatVideoStatus = stage },
+                                    onStageChange = { stage -> updateChatUploadStatus(stage) },
                                     onProgress = { progress ->
                                         val pct = (progress * 100f).toInt().coerceIn(0, 100)
-                                        chatVideoStatus = "Đang nén video ($pct%)..."
+                                        updateChatUploadStatus("Đang nén video ($pct%)...")
                                     },
                                     onUploadProgress = { pct ->
-                                        chatVideoStatus = "Đang tải lên ($pct%)..."
+                                        updateChatUploadStatus("Đang tải lên ($pct%)...")
                                     },
                                 )
                                 val caption = when {
@@ -2974,11 +3048,9 @@ private fun MainHomeScreen(
                                     else -> ""
                                 }
                                 dispatchChatVideoRecord(target, replyTarget, uploaded, caption)
-                                chatVideoStatus = null
                                 haptics.onPinUnlockSuccess()
                             } catch (e: Exception) {
                                 haptics.onPinUnlockError()
-                                chatVideoStatus = null
                                 val baseUrl = withContext(Dispatchers.IO) {
                                     runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
                                 }
@@ -2987,7 +3059,7 @@ private fun MainHomeScreen(
                                     endpointOrSource = "$baseUrl/api/v1/videos/upload",
                                 )
                             } finally {
-                                isUploadingChatVideo = false
+                                endChatUploadTask()
                             }
                         }
                     },
@@ -2996,8 +3068,7 @@ private fun MainHomeScreen(
                         val replyTarget = stateViewModel.replyingTo
                         stateViewModel.replyingTo = null
                         scope.launch {
-                            isUploadingChatVideo = true
-                            chatVideoStatus = "Đang mã hóa & tải ảnh lên..."
+                            beginChatUploadTask("Đang mã hóa & tải ảnh lên...")
                             try {
                                 val webpBytes = withContext(Dispatchers.IO) {
                                     if (result.exportedFile.exists() && result.exportedFile.length() > 0L) {
@@ -3016,11 +3087,9 @@ private fun MainHomeScreen(
                                     "Bộ lọc màu: ${result.editSpec.filter.label}"
                                 }
                                 dispatchChatPhotoBytes(target, replyTarget, webpBytes, caption)
-                                chatVideoStatus = null
                                 haptics.onPinUnlockSuccess()
                             } catch (e: Exception) {
                                 haptics.onPinUnlockError()
-                                chatVideoStatus = null
                                 val baseUrl = withContext(Dispatchers.IO) {
                                     runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
                                 }
@@ -3030,7 +3099,7 @@ private fun MainHomeScreen(
                                 )
                             } finally {
                                 VideoProcessor.cleanupTranscodeTempFile(result.exportedFile)
-                                isUploadingChatVideo = false
+                                endChatUploadTask()
                             }
                         }
                     },
@@ -3039,8 +3108,7 @@ private fun MainHomeScreen(
                         val replyTarget = stateViewModel.replyingTo
                         stateViewModel.replyingTo = null
                         scope.launch {
-                            isUploadingChatVideo = true
-                            chatVideoStatus = "Đang xử lý video..."
+                            beginChatUploadTask("Đang xử lý video...")
                             try {
                                 val preExportedPath = result.exportedFile?.absolutePath
                                 val (uploaded, wasDownscaled) = VideoProcessor.compressAndUploadVideo(
@@ -3058,13 +3126,13 @@ private fun MainHomeScreen(
                                     preExportedHeight = result.height,
                                     preExportedDurationMs = result.durationMs,
                                     durationHintMs = result.durationMs,
-                                    onStageChange = { stage -> chatVideoStatus = stage },
+                                    onStageChange = { stage -> updateChatUploadStatus(stage) },
                                     onProgress = { progress ->
                                         val pct = (progress * 100f).toInt().coerceIn(0, 100)
-                                        chatVideoStatus = "Đang nén video ($pct%)..."
+                                        updateChatUploadStatus("Đang nén video ($pct%)...")
                                     },
                                     onUploadProgress = { pct ->
-                                        chatVideoStatus = "Đang tải lên ($pct%)..."
+                                        updateChatUploadStatus("Đang tải lên ($pct%)...")
                                     },
                                 )
                                 val caption = when {
@@ -3075,11 +3143,9 @@ private fun MainHomeScreen(
                                     else -> ""
                                 }
                                 dispatchChatVideoRecord(target, replyTarget, uploaded, caption)
-                                chatVideoStatus = null
                                 haptics.onPinUnlockSuccess()
                             } catch (e: Exception) {
                                 haptics.onPinUnlockError()
-                                chatVideoStatus = null
                                 val baseUrl = withContext(Dispatchers.IO) {
                                     runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
                                 }
@@ -3088,7 +3154,7 @@ private fun MainHomeScreen(
                                     endpointOrSource = "$baseUrl/api/v1/videos/upload",
                                 )
                             } finally {
-                                isUploadingChatVideo = false
+                                endChatUploadTask()
                             }
                         }
                     },

@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import uniffi.soullink_core.CoreEvent
 import uniffi.soullink_core.CoreEventListener
@@ -327,20 +328,24 @@ object SoulLinkRealtimeHub {
         if (lastAuth > 0L && (android.os.SystemClock.elapsedRealtime() - lastAuth) < 5_000L) {
             return
         }
+        if (!unauthenticatedEmitted.compareAndSet(false, true)) {
+            return
+        }
         val appContext = context.applicationContext
         val engine = SoulLinkEngineProvider.get(appContext)
         pendingLogoutJob?.cancel()
         pendingLogoutJob = hubScope.launch {
             runCatching { engine.logout() }
+            runCatching { engine.disconnectRealtimeWs() }
             SoulLinkSyncService.stop(appContext)
             _wsState.value = WsConnectionState.Disconnected(
                 endpoint = "/api/v1/ws/chat",
                 reason = "Phiên đăng nhập đã hết hạn",
             )
-        }
-        if (unauthenticatedEmitted.compareAndSet(false, true)) {
-            _authStateEvents.resetReplayCache()
-            _authStateEvents.tryEmit(AuthState.Unauthenticated(reason = reason))
+            if (isActive) {
+                _authStateEvents.resetReplayCache()
+                _authStateEvents.tryEmit(AuthState.Unauthenticated(reason = reason))
+            }
         }
     }
 

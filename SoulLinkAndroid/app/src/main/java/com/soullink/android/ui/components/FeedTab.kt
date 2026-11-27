@@ -184,7 +184,6 @@ import coil3.compose.AsyncImage
 import com.soullink.android.hardware.LocalDeviceHardwareProfile
 import com.soullink.android.location.LocationPermissionDialog
 import com.soullink.android.location.LocationTracker
-import com.soullink.android.service.SoulLinkRealtimeHub
 import com.soullink.android.ui.SoulLinkStateViewModel
 import com.soullink.android.ui.diagnostic.AppDiagnosticError
 import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText
@@ -338,6 +337,7 @@ fun FeedTabContent(
     var isSearchSheetOpen by rememberSaveable { mutableStateOf(false) }
     var isComposerDialogOpen by rememberSaveable { mutableStateOf(false) }
     var viewingStoryBucketIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+    var reactingPostIds by remember { mutableStateOf(emptySet<String>()) }
 
     val feedListState = rememberLazyListState(
         initialFirstVisibleItemIndex = stateViewModel.feedScrollIndex,
@@ -610,17 +610,6 @@ fun FeedTabContent(
                         feedVideoRetryNonce += 1
                         return
                     }
-                    val isSessionExpired = error.isSessionExpiredError() ||
-                        (error.cause?.isSessionExpiredError() == true)
-                    if (isSessionExpired) {
-                        isFeedVideoBuffering = false
-                        feedVideoErrorMessage = null
-                        if (stateViewModel.feedDiagnosticError?.featureName == "Feed_Video_Player") {
-                            stateViewModel.feedDiagnosticError = null
-                        }
-                        SoulLinkRealtimeHub.notifySessionExpired(context, error.message)
-                        return
-                    }
                     if (VideoProcessor.isVideoNotFoundError(error)) {
                         Log.w(
                             "SoulLinkFeedVideo",
@@ -728,10 +717,6 @@ fun FeedTabContent(
                 stateViewModel.feedDiagnosticError = null
             }
         }.onFailure { err ->
-            if (err.isSessionExpiredError()) {
-                SoulLinkRealtimeHub.notifySessionExpired(context, err.message)
-                return
-            }
             val baseUrl = withContext(Dispatchers.IO) {
                 runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
             }
@@ -763,10 +748,6 @@ fun FeedTabContent(
             stateViewModel.unreadMessagesCount = mapped.third
             stateViewModel.notificationsDiagnosticError = null
         }.onFailure { err ->
-            if (err.isSessionExpiredError()) {
-                SoulLinkRealtimeHub.notifySessionExpired(context, err.message)
-                return
-            }
             val baseUrl = withContext(Dispatchers.IO) {
                 runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
             }
@@ -802,11 +783,6 @@ fun FeedTabContent(
                 stateViewModel.feedDiagnosticError = null
             }
         }.onFailure { err ->
-            if (err.isSessionExpiredError()) {
-                isLoadingFeed = false
-                SoulLinkRealtimeHub.notifySessionExpired(context, err.message)
-                return
-            }
             val baseUrl = withContext(Dispatchers.IO) {
                 runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
             }
@@ -960,6 +936,9 @@ fun FeedTabContent(
     }
 
     fun toggleFeedPostLike(post: FeedPostUiModel) {
+        if (post.id in reactingPostIds) return
+        reactingPostIds = reactingPostIds + post.id
+
         val prevLiked = post.isLiked
         val prevLikesCount = post.likesCount
         val prevUserReaction = post.userReaction
@@ -983,33 +962,40 @@ fun FeedTabContent(
             nextReactionsCount = nextReactionsCount,
         )
         scope.launch {
-            val reactionArg = if (prevLiked) null else "heart"
-            stateViewModel.reactToPost(post, reactionArg)
-                .onSuccess {
-                    if (stateViewModel.feedDiagnosticError?.featureName == "Feed_Like") {
-                        stateViewModel.feedDiagnosticError = null
+            try {
+                val reactionArg = if (prevLiked) null else "heart"
+                stateViewModel.reactToPost(post, reactionArg)
+                    .onSuccess {
+                        if (stateViewModel.feedDiagnosticError?.featureName == "Feed_Like") {
+                            stateViewModel.feedDiagnosticError = null
+                        }
                     }
-                }
-                .onFailure { err ->
-                    val baseUrl = withContext(Dispatchers.IO) {
-                        runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                    .onFailure { err ->
+                        val baseUrl = withContext(Dispatchers.IO) {
+                            runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                        }
+                        stateViewModel.applyPostLikeState(
+                            post = post,
+                            nextLiked = prevLiked,
+                            nextLikesCount = prevLikesCount,
+                            nextUserReaction = prevUserReaction,
+                            nextReactionsCount = prevReactionsCount,
+                        )
+                        stateViewModel.feedDiagnosticError = err.toDiagnosticError(
+                            featureName = "Feed_Like",
+                            endpointOrSource = "$baseUrl/api/v1/posts/${post.id}/react",
+                        )
                     }
-                    stateViewModel.applyPostLikeState(
-                        post = post,
-                        nextLiked = prevLiked,
-                        nextLikesCount = prevLikesCount,
-                        nextUserReaction = prevUserReaction,
-                        nextReactionsCount = prevReactionsCount,
-                    )
-                    stateViewModel.feedDiagnosticError = err.toDiagnosticError(
-                        featureName = "Feed_Like",
-                        endpointOrSource = "$baseUrl/api/v1/posts/${post.id}/react",
-                    )
-                }
+            } finally {
+                reactingPostIds = reactingPostIds - post.id
+            }
         }
     }
 
     fun selectFeedPostReaction(post: FeedPostUiModel, reaction: FeedReaction) {
+        if (post.id in reactingPostIds) return
+        reactingPostIds = reactingPostIds + post.id
+
         val prevLiked = post.isLiked
         val prevLikesCount = post.likesCount
         val prevUserReaction = post.userReaction
@@ -1038,28 +1024,32 @@ fun FeedTabContent(
             nextReactionsCount = nextReactionsCount,
         )
         scope.launch {
-            stateViewModel.reactToPost(post, reaction.key)
-                .onSuccess {
-                    if (stateViewModel.feedDiagnosticError?.featureName == "Feed_Like") {
-                        stateViewModel.feedDiagnosticError = null
+            try {
+                stateViewModel.reactToPost(post, nextUserReaction)
+                    .onSuccess {
+                        if (stateViewModel.feedDiagnosticError?.featureName == "Feed_Like") {
+                            stateViewModel.feedDiagnosticError = null
+                        }
                     }
-                }
-                .onFailure { err ->
-                    val baseUrl = withContext(Dispatchers.IO) {
-                        runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                    .onFailure { err ->
+                        val baseUrl = withContext(Dispatchers.IO) {
+                            runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                        }
+                        stateViewModel.applyPostLikeState(
+                            post = post,
+                            nextLiked = prevLiked,
+                            nextLikesCount = prevLikesCount,
+                            nextUserReaction = prevUserReaction,
+                            nextReactionsCount = prevReactionsCount,
+                        )
+                        stateViewModel.feedDiagnosticError = err.toDiagnosticError(
+                            featureName = "Feed_Like",
+                            endpointOrSource = "$baseUrl/api/v1/posts/${post.id}/react",
+                        )
                     }
-                    stateViewModel.applyPostLikeState(
-                        post = post,
-                        nextLiked = prevLiked,
-                        nextLikesCount = prevLikesCount,
-                        nextUserReaction = prevUserReaction,
-                        nextReactionsCount = prevReactionsCount,
-                    )
-                    stateViewModel.feedDiagnosticError = err.toDiagnosticError(
-                        featureName = "Feed_Like",
-                        endpointOrSource = "$baseUrl/api/v1/posts/${post.id}/react",
-                    )
-                }
+            } finally {
+                reactingPostIds = reactingPostIds - post.id
+            }
         }
     }
 
