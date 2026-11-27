@@ -860,6 +860,8 @@ impl ChatDomainService {
         }
 
         let first_decrypt_err = records.iter().find_map(|r| r.decrypt_error.clone());
+        let failed_count = records.iter().filter(|r| r.decrypt_error.is_some()).count();
+        let total_count = records.len();
 
         let visible = self
             .local_cache
@@ -886,13 +888,12 @@ impl ChatDomainService {
         }
 
         if let Some(derr) = first_decrypt_err {
-            let failed_count = records.iter().filter(|r| r.decrypt_error.is_some()).count();
             let my_pk_prefix: String = self.identity.public_key_b64().chars().take(10).collect();
             let peer_pk_prefix: String = peer_contact.public_key_x25519.chars().take(10).collect();
             tracing::warn!(
                 peer_id = %peer_str,
                 failed_count,
-                total_count = records.len(),
+                total_count,
                 from_cache,
                 my_pk_prefix = %my_pk_prefix,
                 peer_pk_prefix = %peer_pk_prefix,
