@@ -247,7 +247,7 @@ class MainActivity : FragmentActivity() {
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .navigationBarsPadding()
-                                .padding(end = 10.dp, bottom = 4.dp),
+                                .padding(end = 10.dp, bottom = 0.dp),
                         )
                     }
                 }

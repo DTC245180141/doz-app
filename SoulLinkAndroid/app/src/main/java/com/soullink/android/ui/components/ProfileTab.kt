@@ -1356,7 +1356,7 @@ fun ProfileTabContent(
                 }
             }
 
-            // Thẻ 0: Đăng ký Bán chuyên (Pro Shop) - Material 3 phẳng
+            // Thẻ 0: Đăng ký Bán chuyên - Material 3 phẳng gọn
             val proStatus = stateViewModel.proSellerStatus
             val sellerTier = proStatus?.sellerTier ?: "personal"
             val isPro = sellerTier.equals("pro", ignoreCase = true)
@@ -1373,7 +1373,7 @@ fun ProfileTabContent(
                             showProSellerSheet = true
                         }
                     },
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ),
@@ -1382,14 +1382,14 @@ fun ProfileTabContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
                             .background(
                                 if (isPro) Color(0xFFFFF3CD) else MaterialTheme.colorScheme.primaryContainer
@@ -1399,48 +1399,26 @@ fun ProfileTabContent(
                             imageVector = Icons.Rounded.Storefront,
                             contentDescription = null,
                             tint = if (isPro) Color(0xFFD97706) else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(21.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
-                    Column(
+                    Row(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = "Đăng ký Bán chuyên (Pro Shop)",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            if (isPro) {
-                                ProSellerBadge(compact = true)
-                            }
-                        }
-                        val statusText = when {
-                            !profile.isVerifiedRealUser ->
-                                "Cần xác thực CCCD (Người dùng thực) trước khi đăng ký Bán chuyên"
-                            isPro ->
-                                "Tài khoản Bán chuyên đã kích hoạt${proStatus?.shopName?.let { " · $it" }.orEmpty()}"
-                            isPendingPro ->
-                                "Đang chờ Admin xét duyệt hồ sơ Bán chuyên${proStatus?.shopName?.let { " ($it)" }.orEmpty()}"
-                            proStatus?.latestApplicationStatus == "rejected" && !proStatus.adminNote.isNullOrBlank() ->
-                                "Hồ sơ trước bị từ chối: ${proStatus.adminNote}. Bấm để đăng ký lại"
-                            else ->
-                                "Mở gian hàng chuyên nghiệp & gắn huy hiệu Cửa hàng uy tín"
-                        }
                         Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = when {
-                                !profile.isVerifiedRealUser -> MaterialTheme.colorScheme.error
-                                isPro -> Color(0xFF0F766E)
-                                isPendingPro -> Color(0xFFD97706)
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            text = when {
+                                isPro -> "Tài khoản Bán chuyên"
+                                isPendingPro -> "Đang duyệt Bán chuyên"
+                                else -> "Đăng ký Bán chuyên"
                             },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
                         )
+                        if (isPro) {
+                            ProSellerBadge(compact = true)
+                        }
                     }
                     if (!isPro && !isPendingPro) {
                         Icon(
@@ -1452,10 +1430,10 @@ fun ProfileTabContent(
                 }
             }
 
-            // Thẻ 1: Không gian Couple & Hẹn hò
+            // Thẻ 1: Couple & Hẹn hò
             LiquidGlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(16.dp),
                 onClick = {
                     haptics.onSegmentTick()
                     onOpenCoupleSubScreen()
@@ -1464,14 +1442,14 @@ fun ProfileTabContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
                             .background(palette.heartColor.copy(alpha = 0.14f)),
                     ) {
@@ -1479,24 +1457,15 @@ fun ProfileTabContent(
                             imageVector = Icons.Default.Favorite,
                             contentDescription = null,
                             tint = palette.heartColor,
-                            modifier = Modifier.size(21.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
-                    Column(
+                    Text(
+                        text = "Couple & Hẹn hò",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = "Không gian Couple & Hẹn hò",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "Quản lý ghép đôi, đếm ngày yêu và nhận mốc kỷ niệm",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    )
                     Icon(
                         imageVector = Icons.Rounded.ChevronRight,
                         contentDescription = null,
@@ -1505,10 +1474,10 @@ fun ProfileTabContent(
                 }
             }
 
-            // Thẻ 2: Lối vào Kho nội dung Đã lưu & Đã thích
+            // Thẻ 2: Nội dung đã lưu & đã thích
             LiquidGlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(16.dp),
                 onClick = {
                     haptics.onSegmentTick()
                     onOpenSavedAndLikedSubScreen()
@@ -1517,14 +1486,14 @@ fun ProfileTabContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
                             .background(palette.heartColor.copy(alpha = 0.14f)),
                     ) {
@@ -1532,24 +1501,15 @@ fun ProfileTabContent(
                             imageVector = Icons.Rounded.Bookmark,
                             contentDescription = null,
                             tint = palette.heartColor,
-                            modifier = Modifier.size(21.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
-                    Column(
+                    Text(
+                        text = "Nội dung đã lưu & đã thích",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = "Nội dung đã lưu & đã thích",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "Xem lại bài viết, ảnh & video bạn đã lưu riêng tư hoặc thả tim",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    )
                     Icon(
                         imageVector = Icons.Rounded.ChevronRight,
                         contentDescription = null,
@@ -1558,10 +1518,10 @@ fun ProfileTabContent(
                 }
             }
 
-            // Thẻ 3 (dưới cùng): Liên hệ nhà phát triển & Báo cáo sự cố
+            // Thẻ 3 (dưới cùng): Liên hệ & Báo cáo sự cố
             LiquidGlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(16.dp),
                 onClick = {
                     haptics.onSegmentTick()
                     showBugReportSheet = true
@@ -1570,14 +1530,14 @@ fun ProfileTabContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                     ) {
@@ -1585,24 +1545,15 @@ fun ProfileTabContent(
                             imageVector = Icons.Default.BugReport,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(21.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
-                    Column(
+                    Text(
+                        text = "Liên hệ & Báo cáo sự cố",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = "Liên hệ nhà phát triển & Báo cáo sự cố",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "Gửi ảnh lỗi, góp ý trực tiếp qua Email hoặc Telegram",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    )
                     Icon(
                         imageVector = Icons.Rounded.ChevronRight,
                         contentDescription = null,
@@ -2816,7 +2767,6 @@ private fun ProfileSettingsSubScreen(
     var showForgotOldPinSheet by rememberSaveable { mutableStateOf(false) }
     var pinResetInfoBanner by remember { mutableStateOf<String?>(null) }
     var showE2eeKeyDialog by rememberSaveable { mutableStateOf(false) }
-    var showServerUrlDialog by rememberSaveable { mutableStateOf(false) }
     var showDataQualityDialog by rememberSaveable { mutableStateOf(false) }
     var showActiveDevicesDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -3200,15 +3150,15 @@ private fun ProfileSettingsSubScreen(
                         )
                     }
 
-                    // Công tắc Trang cá nhân riêng tư
+                    // Công tắc Trang cá nhân riêng tư (1 dòng gọn)
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -3223,7 +3173,7 @@ private fun ProfileSettingsSubScreen(
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(38.dp)
+                                            .size(34.dp)
                                             .clip(CircleShape)
                                             .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
                                     ) {
@@ -3231,29 +3181,14 @@ private fun ProfileSettingsSubScreen(
                                             imageVector = Icons.Default.VisibilityOff,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(19.dp),
+                                            modifier = Modifier.size(18.dp),
                                         )
                                     }
-                                    Column {
-                                        Text(
-                                            text = "Trang cá nhân riêng tư",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Text(
-                                            text = if (profile.isPrivate) {
-                                                "Đang bật · Ẩn khỏi tìm kiếm công khai"
-                                            } else {
-                                                "Đang tắt · Mọi người có thể tìm thấy bạn"
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (profile.isPrivate) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                        )
-                                    }
+                                    Text(
+                                        text = "Trang cá nhân riêng tư",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
                                 }
                                 Switch(
                                     checked = profile.isPrivate,
@@ -3294,11 +3229,6 @@ private fun ProfileSettingsSubScreen(
                                     },
                                 )
                             }
-                            Text(
-                                text = "Khi bật, tài khoản của bạn sẽ ẩn khỏi kết quả tìm kiếm công khai và gợi ý quanh đây. Chỉ người có link cá nhân hoặc quét mã QR của bạn mới xem được hồ sơ và gửi lời mời kết bạn.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                             InlineErrorDiagnosticText(
                                 error = privacyDiagnosticError,
                                 modifier = Modifier.fillMaxWidth(),
@@ -3315,16 +3245,16 @@ private fun ProfileSettingsSubScreen(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
-                    // Đổi mật khẩu tài khoản
+                    // Đổi mật khẩu
                     SecurityActionRow(
                         icon = Icons.Default.Password,
-                        title = "Đổi mật khẩu tài khoản",
+                        title = "Đổi mật khẩu",
                         subtitle = if (isSensitiveLocked && sensitiveLockInstant != null) {
-                            "Đang đóng băng bảo vệ thiết bị mới (còn ${DeviceFingerprintProvider.formatRemainingDuration(sensitiveLockInstant)})"
+                            "Tạm khóa (${DeviceFingerprintProvider.formatRemainingDuration(sensitiveLockInstant)})"
                         } else {
-                            "Cập nhật mật khẩu đăng nhập (băm Argon2id bảo mật cao)"
+                            ""
                         },
-                        actionLabel = "Đổi mật khẩu",
+                        actionLabel = "Đổi",
                         enabled = !isSensitiveLocked,
                         onClick = {
                             haptics.onSegmentTick()
@@ -3334,17 +3264,13 @@ private fun ProfileSettingsSubScreen(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
-                    // Mã PIN khóa ứng dụng (SHA-256 · DataStore)
+                    // Mã PIN khóa ứng dụng
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         SecurityActionRow(
                             icon = Icons.Default.Lock,
-                            title = "Mã PIN khóa ứng dụng (SHA-256)",
-                            subtitle = if (hasCustomPin) {
-                                "Đã thiết lập mã PIN 4 số · Lưu an toàn trên thiết bị"
-                            } else {
-                                "Chưa thiết lập mã PIN · Tạo mã 4 số (hỗ trợ Khóa ngay, Sau 1 phút, Sau 5 phút)"
-                            },
-                            actionLabel = if (hasCustomPin) "Đổi mã PIN" else "Thiết lập PIN",
+                            title = "Mã PIN khóa ứng dụng",
+                            subtitle = "",
+                            actionLabel = if (hasCustomPin) "Đổi PIN" else "Tạo PIN",
                             onClick = {
                                 haptics.onSegmentTick()
                                 pinDialogMode = if (hasCustomPin) {
@@ -3361,29 +3287,12 @@ private fun ProfileSettingsSubScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Tự động khóa khi thoát app",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Text(
-                                        text = if (!isAutoLockEnabled) {
-                                            "Đang tắt · Chỉ khóa khi nhấn Khóa PIN ngay"
-                                        } else {
-                                            when (autoLockTimeout) {
-                                                PinAutoLockTimeout.IMMEDIATE ->
-                                                    "Khóa ngay bằng mã PIN mỗi khi thoát app hoặc tắt màn hình"
-                                                PinAutoLockTimeout.ONE_MINUTE ->
-                                                    "Tự động khóa bằng mã PIN sau 1 phút rời ứng dụng"
-                                                PinAutoLockTimeout.FIVE_MINUTES ->
-                                                    "Tự động khóa bằng mã PIN sau 5 phút rời ứng dụng"
-                                            }
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                                Text(
+                                    text = "Tự động khóa khi thoát app",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                )
                                 Switch(
                                     checked = isAutoLockEnabled,
                                     onCheckedChange = { enabled ->
@@ -3472,17 +3381,17 @@ private fun ProfileSettingsSubScreen(
                             }
                         }
 
-                        // Mở khóa bằng Khuôn mặt / Vân tay (hiển thị khi có cảm biến hợp lệ hoặc chưa đăng ký vân tay/khuôn mặt)
-                        if (biometricAvailability != BiometricAuthHelper.BiometricAvailability.UNAVAILABLE) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth(),
+                        // Gộp Mở khóa app & Đăng nhập nhanh bằng Khuôn mặt / Vân tay vào 1 ô, giữ 2 Switch riêng
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
+                                if (biometricAvailability != BiometricAuthHelper.BiometricAvailability.UNAVAILABLE) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -3496,7 +3405,7 @@ private fun ProfileSettingsSubScreen(
                                             Box(
                                                 contentAlignment = Alignment.Center,
                                                 modifier = Modifier
-                                                    .size(38.dp)
+                                                    .size(34.dp)
                                                     .clip(CircleShape)
                                                     .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
                                             ) {
@@ -3504,34 +3413,14 @@ private fun ProfileSettingsSubScreen(
                                                     imageVector = Icons.Default.Fingerprint,
                                                     contentDescription = null,
                                                     tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(20.dp),
+                                                    modifier = Modifier.size(18.dp),
                                                 )
                                             }
-                                            Column {
-                                                Text(
-                                                    text = "Mở khóa bằng Khuôn mặt / Vân tay",
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                                Text(
-                                                    text = when {
-                                                        !canUseBiometric ->
-                                                            "Chưa đăng ký vân tay/khuôn mặt trong Cài đặt Android"
-                                                        !hasCustomPin ->
-                                                            "Yêu cầu tạo mã PIN 4 số dự phòng trước khi bật"
-                                                        isBiometricUnlockEnabled ->
-                                                            "Đang bật · Tự động quét Khuôn mặt 3D / Vân tay khi mở app"
-                                                        else ->
-                                                            "Đang tắt · Mở khóa thủ công bằng mã PIN 4 số"
-                                                    },
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (canUseBiometric && hasCustomPin && isBiometricUnlockEnabled) {
-                                                        MaterialTheme.colorScheme.primary
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                                    },
-                                                )
-                                            }
+                                            Text(
+                                                text = "Mở khóa app bằng Khuôn mặt / Vân tay",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
                                         }
                                         Switch(
                                             checked = canUseBiometric && hasCustomPin && isBiometricUnlockEnabled,
@@ -3540,14 +3429,14 @@ private fun ProfileSettingsSubScreen(
                                                 biometricHintMessage = null
                                                 if (!canUseBiometric) {
                                                     biometricHintMessage =
-                                                        "Vui lòng thêm dấu vân tay hoặc khuôn mặt trong Cài đặt thiết bị trước."
+                                                        "Vui lòng thêm dấu vân tay hoặc khuôn mặt trong Cài đặt máy trước."
                                                     biometricHintIsError = true
                                                     return@Switch
                                                 }
                                                 if (wantEnable && !hasCustomPin) {
                                                     haptics.onPinUnlockError()
                                                     biometricHintMessage =
-                                                        "Vui lòng tạo mã PIN 4 số dự phòng trước khi bật mở khóa bằng Khuôn mặt / Vân tay."
+                                                        "Vui lòng tạo mã PIN 4 số dự phòng trước khi bật."
                                                     biometricHintIsError = true
                                                     pendingEnableBiometricAfterPin = true
                                                     pinDialogMode = PinManagementMode.CREATE
@@ -3563,7 +3452,7 @@ private fun ProfileSettingsSubScreen(
                                                     biometricHintMessage = if (saved) {
                                                         "Đã bật mở khóa bằng Khuôn mặt / Vân tay."
                                                     } else {
-                                                        "Đã tắt mở khóa sinh trắc học."
+                                                        "Đã tắt mở khóa bằng Khuôn mặt / Vân tay."
                                                     }
                                                     biometricHintIsError = false
                                                 }
@@ -3581,184 +3470,154 @@ private fun ProfileSettingsSubScreen(
                                             },
                                         )
                                     }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                                 }
-                            }
-                        }
-                    }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-
-                    // Khóa đăng nhập nhanh (Sinh trắc học - AndroidKeyStore ECDSA P-256)
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.weight(1f),
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Fingerprint,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                    Column {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primaryContainer),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Fingerprint,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
                                         Text(
-                                            text = "Khóa đăng nhập nhanh (Sinh trắc học)",
+                                            text = "Đăng nhập nhanh bằng Khuôn mặt / Vân tay",
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
                                         )
-                                        Text(
-                                            text = if (isBiometricLoginEnabled) "Đang bật" else "Chưa bật",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (isBiometricLoginEnabled) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                        )
                                     }
-                                }
-                                Switch(
-                                    checked = isBiometricLoginEnabled,
-                                    enabled = !isUpdatingBiometricLogin,
-                                    onCheckedChange = { wantEnable ->
-                                        if (isUpdatingBiometricLogin) return@Switch
-                                        biometricLoginMessage = null
-                                        if (wantEnable) {
-                                            val strongStatus = BiometricKeyManager.checkStrongAvailability(context)
-                                            if (strongStatus != StrongBiometricStatus.READY) {
-                                                haptics.onPinUnlockError()
-                                                biometricLoginMessage = BiometricKeyManager.availabilityErrorMessage(strongStatus)
-                                                biometricLoginIsError = true
-                                                return@Switch
-                                            }
-                                            haptics.onSegmentTick()
-                                            isUpdatingBiometricLogin = true
-                                            val generatedSpki = runCatching {
-                                                BiometricKeyManager.generateKeyPair(profile.username)
-                                            }.getOrElse { err ->
-                                                isUpdatingBiometricLogin = false
-                                                haptics.onPinUnlockError()
-                                                biometricLoginMessage = err.message ?: "Không thể tạo khóa phần cứng."
-                                                biometricLoginIsError = true
-                                                return@Switch
-                                            }
-                                            val localChallenge = BiometricKeyManager.createLocalVerificationChallengeB64()
-                                            BiometricKeyManager.authenticateAndSign(
-                                                context = context,
-                                                username = profile.username,
-                                                challengeB64 = localChallenge,
-                                                title = "Bật đăng nhập nhanh",
-                                                subtitle = "Xác thực vân tay hoặc khuôn mặt cho @${profile.username}",
-                                                onSuccess = { _ ->
-                                                    scope.launch {
-                                                        val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
-                                                        val res = withContext(Dispatchers.IO) {
-                                                            runCatching {
-                                                                engine.registerBiometricKey(deviceName, generatedSpki)
-                                                            }
-                                                        }
-                                                        res.onSuccess {
-                                                            BiometricKeyManager.saveAccount(
-                                                                context,
-                                                                BiometricAccountEntry(
-                                                                    username = profile.username,
-                                                                    displayName = profile.displayName,
-                                                                    avatarUrl = profile.avatarUrl,
-                                                                ),
-                                                            )
-                                                            isBiometricLoginEnabled = true
-                                                            biometricLoginMessage = "Đã bật Khóa đăng nhập nhanh cho @${profile.username}."
-                                                            biometricLoginIsError = false
-                                                            haptics.onPinUnlockSuccess()
-                                                        }.onFailure { err ->
-                                                            BiometricKeyManager.deleteKeyOnly(profile.username)
-                                                            isBiometricLoginEnabled = false
-                                                            biometricLoginMessage = err.message ?: "Không thể đăng ký khóa lên máy chủ."
-                                                            biometricLoginIsError = true
-                                                            haptics.onPinUnlockError()
-                                                        }
-                                                        isUpdatingBiometricLogin = false
-                                                    }
-                                                },
-                                                onCancelled = {
-                                                    BiometricKeyManager.deleteKeyOnly(profile.username)
-                                                    isUpdatingBiometricLogin = false
-                                                },
-                                                onError = { errMsg ->
-                                                    BiometricKeyManager.deleteKeyOnly(profile.username)
-                                                    isUpdatingBiometricLogin = false
-                                                    biometricLoginMessage = errMsg
-                                                    biometricLoginIsError = true
+                                    Switch(
+                                        checked = isBiometricLoginEnabled,
+                                        enabled = !isUpdatingBiometricLogin,
+                                        onCheckedChange = { wantEnable ->
+                                            if (isUpdatingBiometricLogin) return@Switch
+                                            biometricLoginMessage = null
+                                            if (wantEnable) {
+                                                val strongStatus = BiometricKeyManager.checkStrongAvailability(context)
+                                                if (strongStatus != StrongBiometricStatus.READY) {
                                                     haptics.onPinUnlockError()
-                                                },
-                                            )
-                                        } else {
-                                            haptics.onSegmentTick()
-                                            isUpdatingBiometricLogin = true
-                                            scope.launch {
-                                                withContext(Dispatchers.IO) {
-                                                    runCatching { engine.deleteBiometricKey() }
+                                                    biometricLoginMessage = BiometricKeyManager.availabilityErrorMessage(strongStatus)
+                                                    biometricLoginIsError = true
+                                                    return@Switch
                                                 }
-                                                BiometricKeyManager.deleteKeyAndAccount(context, profile.username)
-                                                isBiometricLoginEnabled = false
-                                                biometricLoginMessage = "Đã tắt Khóa đăng nhập nhanh trên thiết bị này."
-                                                biometricLoginIsError = false
-                                                isUpdatingBiometricLogin = false
-                                                haptics.onPinUnlockSuccess()
+                                                haptics.onSegmentTick()
+                                                isUpdatingBiometricLogin = true
+                                                val generatedSpki = runCatching {
+                                                    BiometricKeyManager.generateKeyPair(profile.username)
+                                                }.getOrElse { err ->
+                                                    isUpdatingBiometricLogin = false
+                                                    haptics.onPinUnlockError()
+                                                    biometricLoginMessage = err.message ?: "Không thể tạo khóa đăng nhập nhanh."
+                                                    biometricLoginIsError = true
+                                                    return@Switch
+                                                }
+                                                val localChallenge = BiometricKeyManager.createLocalVerificationChallengeB64()
+                                                BiometricKeyManager.authenticateAndSign(
+                                                    context = context,
+                                                    username = profile.username,
+                                                    challengeB64 = localChallenge,
+                                                    title = "Bật đăng nhập nhanh",
+                                                    subtitle = "Xác thực vân tay hoặc khuôn mặt cho @${profile.username}",
+                                                    onSuccess = { _ ->
+                                                        scope.launch {
+                                                            val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+                                                            val res = withContext(Dispatchers.IO) {
+                                                                runCatching {
+                                                                    engine.registerBiometricKey(deviceName, generatedSpki)
+                                                                }
+                                                            }
+                                                            res.onSuccess {
+                                                                BiometricKeyManager.saveAccount(
+                                                                    context,
+                                                                    BiometricAccountEntry(
+                                                                        username = profile.username,
+                                                                        displayName = profile.displayName,
+                                                                        avatarUrl = profile.avatarUrl,
+                                                                    ),
+                                                                )
+                                                                isBiometricLoginEnabled = true
+                                                                biometricLoginMessage = "Đã bật đăng nhập nhanh cho @${profile.username}."
+                                                                biometricLoginIsError = false
+                                                                haptics.onPinUnlockSuccess()
+                                                            }.onFailure { err ->
+                                                                BiometricKeyManager.deleteKeyOnly(profile.username)
+                                                                isBiometricLoginEnabled = false
+                                                                biometricLoginMessage = err.message ?: "Không thể đăng ký khóa lên máy chủ."
+                                                                biometricLoginIsError = true
+                                                                haptics.onPinUnlockError()
+                                                            }
+                                                            isUpdatingBiometricLogin = false
+                                                        }
+                                                    },
+                                                    onCancelled = {
+                                                        BiometricKeyManager.deleteKeyOnly(profile.username)
+                                                        isUpdatingBiometricLogin = false
+                                                    },
+                                                    onError = { errMsg ->
+                                                        BiometricKeyManager.deleteKeyOnly(profile.username)
+                                                        isUpdatingBiometricLogin = false
+                                                        biometricLoginMessage = errMsg
+                                                        biometricLoginIsError = true
+                                                        haptics.onPinUnlockError()
+                                                    },
+                                                )
+                                            } else {
+                                                haptics.onSegmentTick()
+                                                isUpdatingBiometricLogin = true
+                                                scope.launch {
+                                                    withContext(Dispatchers.IO) {
+                                                        runCatching { engine.deleteBiometricKey() }
+                                                    }
+                                                    BiometricKeyManager.deleteKeyAndAccount(context, profile.username)
+                                                    isBiometricLoginEnabled = false
+                                                    biometricLoginMessage = "Đã tắt đăng nhập nhanh trên máy này."
+                                                    biometricLoginIsError = false
+                                                    isUpdatingBiometricLogin = false
+                                                    haptics.onPinUnlockSuccess()
+                                                }
                                             }
-                                        }
-                                    },
-                                )
-                            }
-                            Text(
-                                text = "Đăng nhập 1 chạm, chuyển tài khoản nhanh và đặt lại mật khẩu bằng khóa ECDSA phần cứng trong AndroidKeyStore.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            if (!biometricLoginMessage.isNullOrBlank()) {
-                                Text(
-                                    text = biometricLoginMessage!!,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (biometricLoginIsError) {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
-                                    },
-                                )
+                                        },
+                                    )
+                                }
+                                if (!biometricLoginMessage.isNullOrBlank()) {
+                                    Text(
+                                        text = biometricLoginMessage!!,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (biometricLoginIsError) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
-                    // Quản lý & Sao lưu khóa E2EE
+                    // Khóa bảo mật tin nhắn
                     SecurityActionRow(
                         icon = Icons.Default.Key,
-                        title = "Quản lý & Sao lưu khóa E2EE",
-                        subtitle = "Xem Fingerprint SHA-256, sao lưu hoặc khôi phục khóa X25519 Base64",
-                        actionLabel = "Quản lý khóa",
+                        title = "Sao lưu & khôi phục khóa tin nhắn",
+                        actionLabel = "Quản lý",
                         onClick = {
                             haptics.onSegmentTick()
                             showE2eeKeyDialog = true
@@ -3767,11 +3626,10 @@ private fun ProfileSettingsSubScreen(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
-                    // Sao lưu Cloud & Dung lượng 1GB
+                    // Sao lưu tin nhắn lên Cloud
                     SecurityActionRow(
                         icon = Icons.Default.Cloud,
-                        title = "Sao lưu Cloud & Dung lượng 1GB",
-                        subtitle = "Quản lý đồng bộ tin nhắn mã hóa lên Cloud và Mã khóa đoạn chat",
+                        title = "Sao lưu tin nhắn lên Cloud",
                         actionLabel = "Cài đặt",
                         onClick = {
                             haptics.onSegmentTick()
@@ -3844,8 +3702,7 @@ private fun ProfileSettingsSubScreen(
 
                     SecurityActionRow(
                         icon = Icons.Default.Tune,
-                        title = "Chất lượng dữ liệu / Hiển thị",
-                        subtitle = liveNetworkStatus.shortMenuSummary(liveQualityPreference),
+                        title = "Chất lượng hiển thị",
                         actionLabel = "Tùy chỉnh",
                         onClick = {
                             haptics.onSegmentTick()
@@ -3856,22 +3713,8 @@ private fun ProfileSettingsSubScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
                     SecurityActionRow(
-                        icon = Icons.Default.Cloud,
-                        title = "Cấu hình Server URL",
-                        subtitle = "Đang kết nối: ${status.apiBaseUrl}",
-                        actionLabel = "Đổi URL",
-                        onClick = {
-                            haptics.onSegmentTick()
-                            showServerUrlDialog = true
-                        },
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-
-                    SecurityActionRow(
                         icon = Icons.Default.Phone,
                         title = "Thiết bị đang đăng nhập",
-                        subtitle = "Xem số lượng máy đang có phiên hoạt động và đăng xuất từ xa",
                         actionLabel = "Quản lý",
                         onClick = {
                             haptics.onSegmentTick()
@@ -3883,12 +3726,7 @@ private fun ProfileSettingsSubScreen(
 
                     SecurityActionRow(
                         icon = Icons.Default.BatteryChargingFull,
-                        title = "Chạy nền & Tối ưu hóa pin",
-                        subtitle = if (isIgnoringBatteryOpt) {
-                            "Đã cho phép chạy nền không giới hạn (Nhận thông báo tức thì)"
-                        } else {
-                            "Đang bị tối ưu hóa pin · Có thể trễ thông báo khi tắt màn hình"
-                        },
+                        title = "Chạy nền & Thông báo nhanh",
                         actionLabel = if (isIgnoringBatteryOpt) "Đã bật" else "Cho phép",
                         onClick = {
                             haptics.onSegmentTick()
@@ -3908,15 +3746,15 @@ private fun ProfileSettingsSubScreen(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
-                    // Bộ nhớ đệm 3 phân vùng (Trang chủ / Tin nhắn / Hệ thống) + Dọn cache
+                    // Bộ nhớ đệm + Dọn cache (1 dòng gọn)
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -3931,7 +3769,7 @@ private fun ProfileSettingsSubScreen(
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(38.dp)
+                                            .size(34.dp)
                                             .clip(CircleShape)
                                             .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
                                     ) {
@@ -3939,22 +3777,14 @@ private fun ProfileSettingsSubScreen(
                                             imageVector = Icons.Default.Storage,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(19.dp),
+                                            modifier = Modifier.size(18.dp),
                                         )
                                     }
-                                    Column {
-                                        Text(
-                                            text = "Bộ nhớ đệm (Cache 3 phân vùng)",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Text(
-                                            text = cacheSnapshot?.formatPartitionSummary()
-                                                ?: "Đang tính dung lượng...",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
+                                    Text(
+                                        text = "Bộ nhớ đệm",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
                                 }
 
                                 OutlinedButton(
@@ -4392,20 +4222,6 @@ private fun ProfileSettingsSubScreen(
             engine = engine,
             status = status,
             onDismiss = { showE2eeKeyDialog = false },
-        )
-    }
-
-    // Dialog 5: Cấu hình Server URL động
-    if (showServerUrlDialog) {
-        ServerUrlConfigDialog(
-            engine = engine,
-            currentUrl = status.apiBaseUrl,
-            onDismiss = { showServerUrlDialog = false },
-            onUrlSaved = { updatedUrl ->
-                showServerUrlDialog = false
-                onServerUrlUpdated(updatedUrl)
-                securityFeedback = "Đã cập nhật Server URL: $updatedUrl"
-            },
         )
     }
 
@@ -4936,7 +4752,7 @@ private fun saveQrPngToGallery(context: Context, pngBytes: ByteArray, handle: St
 private fun SecurityActionRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     title: String,
-    subtitle: String,
+    subtitle: String = "",
     actionLabel: String,
     enabled: Boolean = true,
     onClick: () -> Unit,
@@ -4945,14 +4761,14 @@ private fun SecurityActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 4.dp),
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(38.dp)
+                .size(34.dp)
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
         ) {
@@ -4960,7 +4776,7 @@ private fun SecurityActionRow(
                 imageVector = icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(19.dp),
+                modifier = Modifier.size(18.dp),
             )
         }
         Column(modifier = Modifier.weight(1f)) {
@@ -4969,19 +4785,21 @@ private fun SecurityActionRow(
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         OutlinedButton(
             onClick = onClick,
             enabled = enabled,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            modifier = Modifier.height(34.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            modifier = Modifier.height(32.dp),
         ) {
             Text(actionLabel, style = MaterialTheme.typography.labelMedium)
         }
@@ -5168,6 +4986,7 @@ private fun E2eeKeyManagementDialog(
 ) {
     val context = LocalContext.current
     val haptics = LocalSoulLinkHaptics.current
+    val scope = rememberCoroutineScope()
     val fingerprint = remember(engine) { engine.getE2eeKeyFingerprint() }
     var backupBase64 by remember { mutableStateOf("") }
     var importBase64 by remember { mutableStateOf("") }
@@ -5328,6 +5147,9 @@ private fun E2eeKeyManagementDialog(
                                     diagnosticError = null
                                     feedback = "Khôi phục khóa thành công! Public Key: ${pubKey.take(18)}..."
                                     importBase64 = ""
+                                    scope.launch(Dispatchers.IO) {
+                                        runCatching { engine.syncE2eePublicKey() }
+                                    }
                                 }
                                 .onFailure { err ->
                                     haptics.onPinUnlockError()

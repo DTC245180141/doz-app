@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -1569,12 +1571,14 @@ fun VerticalVideoFeedScreen(
                         ),
                 )
 
-                // Cụm thanh tua mỏng sát mép dưới khung video + thông tin tác giả (bên trái) + Cụm nút tương tác dọc (bên phải)
+                // Cụm thanh tua mỏng phía trên thẻ thông tin + thông tin tác giả (bên trái) + Cụm nút tương tác dọc (bên phải)
+                // Toàn bộ cụm được nâng lên sát trên vạch ranh giới phân tách dưới video (tôn trọng navigationBarsPadding)
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .navigationBarsPadding()
+                        .padding(bottom = 12.dp)
                         .zIndex(5f),
                 ) {
                     val displayPosMs = if (isScrubbing) scrubPositionMs else currentPositionMs
@@ -1622,7 +1626,7 @@ fun VerticalVideoFeedScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 14.dp, end = 12.dp, top = 6.dp, bottom = 10.dp),
+                            .padding(start = 14.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -1711,6 +1715,11 @@ fun VerticalVideoFeedScreen(
                             },
                         )
                     }
+
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = Color.White.copy(alpha = 0.16f),
+                    )
                 }
 
                 showDeleteConfirmForPost?.let { targetToDelete ->
@@ -1958,7 +1967,7 @@ private fun ReelsRightActionColumn(
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // 1. Nút 6 icon cảm xúc (Chạm nhanh thả tim, Nhấn giữ + kéo thả chọn 6 cảm xúc)
         Box(contentAlignment = Alignment.Center) {
@@ -2275,26 +2284,58 @@ private fun ReelsBottomThinSeekbar(
     onScrubFinished: () -> Unit,
 ) {
     val safeDurationMs = durationMs.coerceAtLeast(0L)
-    val progress = calculateScrubProgress(displayPositionMs, safeDurationMs)
-    Slider(
-        value = progress,
-        onValueChange = { fraction ->
-            if (safeDurationMs > 0L) {
-                onScrubbingChange(calculateSeekTargetMs(fraction, safeDurationMs))
-            }
-        },
-        onValueChangeFinished = onScrubFinished,
-        enabled = safeDurationMs > 0L,
-        colors = SliderDefaults.colors(
-            thumbColor = if (isScrubbing) Color.White else Color.White.copy(alpha = 0.85f),
-            activeTrackColor = Color.White,
-            inactiveTrackColor = Color.White.copy(alpha = 0.28f),
-        ),
+    val progress = calculateScrubProgress(displayPositionMs, safeDurationMs).coerceIn(0f, 1f)
+    var barWidthPx by remember { mutableIntStateOf(1) }
+
+    Box(
+        contentAlignment = Alignment.CenterStart,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp)
-            .height(if (isScrubbing) 18.dp else 10.dp),
-    )
+            .padding(horizontal = 14.dp)
+            .height(16.dp)
+            .onSizeChanged { barWidthPx = it.width.coerceAtLeast(1) }
+            .pointerInput(safeDurationMs) {
+                if (safeDurationMs <= 0L) return@pointerInput
+                detectTapGestures { offset ->
+                    val fraction = (offset.x / barWidthPx.toFloat()).coerceIn(0f, 1f)
+                    onScrubbingChange(calculateSeekTargetMs(fraction, safeDurationMs))
+                    onScrubFinished()
+                }
+            }
+            .pointerInput(safeDurationMs) {
+                if (safeDurationMs <= 0L) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        val fraction = (offset.x / barWidthPx.toFloat()).coerceIn(0f, 1f)
+                        onScrubbingChange(calculateSeekTargetMs(fraction, safeDurationMs))
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val fraction = (change.position.x / barWidthPx.toFloat()).coerceIn(0f, 1f)
+                        onScrubbingChange(calculateSeekTargetMs(fraction, safeDurationMs))
+                    },
+                    onDragEnd = { onScrubFinished() },
+                    onDragCancel = { onScrubFinished() },
+                )
+            },
+    ) {
+        val trackHeight = if (isScrubbing) 4.dp else 2.5.dp
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(trackHeight)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color.White.copy(alpha = 0.28f)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(progress)
+                    .height(trackHeight)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White),
+            )
+        }
+    }
 }
 
 @Composable

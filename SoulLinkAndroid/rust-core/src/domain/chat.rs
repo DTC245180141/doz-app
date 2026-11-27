@@ -248,6 +248,7 @@ pub struct ChatDomainService {
     event_bus: Arc<CoreEventBus>,
     threads: RwLock<HashMap<String, Vec<ChatMessageItem>>>,
     typing: RwLock<HashMap<String, Option<String>>>,
+    verified_peer_keys: RwLock<HashSet<String>>,
     unread_messages_count: AtomicI64,
 }
 
@@ -265,6 +266,7 @@ impl ChatDomainService {
             event_bus,
             threads: RwLock::new(HashMap::new()),
             typing: RwLock::new(HashMap::new()),
+            verified_peer_keys: RwLock::new(HashSet::new()),
             unread_messages_count: AtomicI64::new(0),
         }
     }
@@ -283,6 +285,9 @@ impl ChatDomainService {
             guard.clear();
         }
         if let Ok(mut guard) = self.typing.write() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = self.verified_peer_keys.write() {
             guard.clear();
         }
         self.unread_messages_count.store(0, Ordering::Relaxed);
@@ -331,6 +336,9 @@ impl ChatDomainService {
                 &contact.display_name,
                 &clean_pk,
             );
+            if let Ok(mut guard) = self.verified_peer_keys.write() {
+                guard.insert(contact.id.to_string().to_lowercase());
+            }
         }
         Ok(ResolvedPeerContact {
             display_name: contact.display_name,
@@ -363,6 +371,50 @@ impl ChatDomainService {
     ) -> Result<ResolvedPeerContact, AppError> {
         let (contact, _) = self.resolve_peer_contact_with_source(peer_id).await?;
         Ok(contact)
+    }
+
+    /// Resolves the peer's X25519 public key before encrypting a new outgoing message.
+    /// Ensures at least one fresh server check per session so key rotations/reinstalls on the
+    /// peer's side never keep encrypting with a stale SQLite cached key.
+    async fn resolve_peer_contact_for_send(
+        &self,
+        peer_id: &str,
+    ) -> Result<ResolvedPeerContact, AppError> {
+        let already_verified = self
+            .verified_peer_keys
+            .read()
+            .ok()
+            .is_some_and(|g| g.contains(&peer_id.trim().to_lowercase()));
+        if !already_verified {
+            match self.fetch_and_cache_peer_contact(peer_id).await {
+                Ok(fresh) if is_valid_x25519_public_key_b64(&fresh.public_key_x25519) => {
+                    return Ok(fresh);
+                }
+                Ok(fresh) => {
+                    tracing::warn!(
+                        peer_id = %peer_id,
+                        "Fetched peer contact has invalid/empty public_key_x25519; falling back to cache"
+                    );
+                    if let Some((display_name, pk)) = self.local_cache.get_friend_contact(peer_id)
+                        && is_valid_x25519_public_key_b64(&pk)
+                    {
+                        return Ok(ResolvedPeerContact {
+                            display_name,
+                            public_key_x25519: pk,
+                        });
+                    }
+                    return Ok(fresh);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        peer_id = %peer_id,
+                        error = %err,
+                        "Failed to refresh peer public key before send; falling back to local cache"
+                    );
+                }
+            }
+        }
+        self.resolve_peer_contact(peer_id).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -834,6 +886,19 @@ impl ChatDomainService {
         }
 
         if let Some(derr) = first_decrypt_err {
+            let failed_count = records.iter().filter(|r| r.decrypt_error.is_some()).count();
+            let my_pk_prefix: String = self.identity.public_key_b64().chars().take(10).collect();
+            let peer_pk_prefix: String = peer_contact.public_key_x25519.chars().take(10).collect();
+            tracing::warn!(
+                peer_id = %peer_str,
+                failed_count,
+                total_count = records.len(),
+                from_cache,
+                my_pk_prefix = %my_pk_prefix,
+                peer_pk_prefix = %peer_pk_prefix,
+                error = %derr,
+                "E2EE direct message history decryption failed"
+            );
             self.event_bus.raise_diagnostic(CoreDiagnosticError::new(
                 DiagnosticScope::ChatDirect,
                 None,
@@ -966,7 +1031,7 @@ impl ChatDomainService {
             });
         }
 
-        let peer_contact = self.resolve_peer_contact(&peer_str).await?;
+        let peer_contact = self.resolve_peer_contact_for_send(&peer_str).await?;
         let norm_msg_type = message_type.trim().to_uppercase();
         let wire_msg_type = match norm_msg_type.as_str() {
             "IMAGE" | "IMAGE_GROUP" => MessageType::Image,
@@ -1245,6 +1310,18 @@ impl ChatDomainService {
         }
 
         if let Some(ref derr) = msg_record.decrypt_error {
+            let my_pk_prefix: String = self.identity.public_key_b64().chars().take(10).collect();
+            let peer_pk_prefix: String = primary_pk.chars().take(10).collect();
+            tracing::warn!(
+                peer_id = %peer_str,
+                msg_id = %id,
+                is_mine,
+                from_cache,
+                my_pk_prefix = %my_pk_prefix,
+                peer_pk_prefix = %peer_pk_prefix,
+                error = %derr,
+                "E2EE incoming direct message decryption failed"
+            );
             self.event_bus.raise_diagnostic(CoreDiagnosticError::new(
                 DiagnosticScope::ChatDirect,
                 None,

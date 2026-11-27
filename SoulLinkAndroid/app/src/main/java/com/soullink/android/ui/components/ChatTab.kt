@@ -1377,11 +1377,15 @@ fun MessagesScreen(
                                 },
                             ) {
                                 if (directPartner != null) {
+                                    val isFriendOrCouple = directPartner.relationType.equals("friend", ignoreCase = true) ||
+                                        directPartner.relationType.equals("couple", ignoreCase = true)
                                     FeedAuthorAvatar(
                                         avatarUrl = directPartner.avatarUrl,
                                         displayName = directPartner.displayName,
                                         imageLoader = imageLoader,
                                         sizeDp = 30,
+                                        showOnlineRing = directPartner.isOnline && isFriendOrCouple,
+                                        onlineRingColor = palette.onlineBadgeColor,
                                     )
                                 }
                                 Text(
@@ -1423,44 +1427,37 @@ fun MessagesScreen(
                                 }
                             }
                         },
-                        subtitle = {
-                            val isDirectOnline = (validActiveTarget as? ActiveConversationTarget.Direct)
-                                ?.partner?.isOnline == true
-                            val subText = when (validActiveTarget) {
-                                is ActiveConversationTarget.Direct -> {
-                                    if (isDirectOnline) {
-                                        "● Đang hoạt động"
-                                    } else {
-                                        "@${validActiveTarget.partner.username} · E2EE · Vuốt để trả lời"
+                        subtitle = if (validActiveTarget != null) {
+                            {
+                                val isDirectOnline = (validActiveTarget as? ActiveConversationTarget.Direct)
+                                    ?.partner?.isOnline == true
+                                val subText = when (validActiveTarget) {
+                                    is ActiveConversationTarget.Direct -> {
+                                        if (isDirectOnline) {
+                                            "● Đang hoạt động"
+                                        } else {
+                                            "@${validActiveTarget.partner.username} · E2EE · Vuốt để trả lời"
+                                        }
+                                    }
+                                    is ActiveConversationTarget.Group -> {
+                                        "Nhóm Chat · ${if (wsConnected) "Trực tuyến" else "Đang kết nối..."}"
                                     }
                                 }
-                                is ActiveConversationTarget.Group -> {
-                                    "Nhóm Chat · ${if (wsConnected) "Trực tuyến" else "Đang kết nối..."}"
-                                }
-                                null -> {
-                                    val totalConv = visiblePartners.size + visibleGroups.size
-                                    if (totalConv > 0) {
-                                        "${visiblePartners.size} cá nhân · ${visibleGroups.size} nhóm chat" +
-                                            if (wsConnected) " · Trực tuyến" else ""
-                                    } else if (archivedConversations.isNotEmpty()) {
-                                        "${archivedConversations.size} cuộc trò chuyện trong Kho lưu trữ"
+                                Text(
+                                    text = subText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isDirectOnline) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (isDirectOnline) {
+                                        ONLINE_GREEN
                                     } else {
-                                        "Chat 1-1 E2EE & Nhóm Chat thời gian thực"
-                                    }
-                                }
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
-                            Text(
-                                text = subText,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (isDirectOnline) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (isDirectOnline) {
-                                    ONLINE_GREEN
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        } else {
+                            null
                         },
                         actions = {
                             if (validActiveTarget == null) {
@@ -2695,6 +2692,14 @@ private fun UnifiedConversationPickerList(
         )
     }
 
+    val onlineFriends = remember(partners) {
+        partners.filter { partner ->
+            partner.isOnline &&
+                (partner.relationType.equals("friend", ignoreCase = true) ||
+                    partner.relationType.equals("couple", ignoreCase = true))
+        }
+    }
+
     LazyColumn(
         state = listState,
         modifier = modifier,
@@ -2718,6 +2723,51 @@ private fun UnifiedConversationPickerList(
                         onClick = { onSelectFilter(filter) },
                         label = { Text("${filter.label} ($count)") },
                     )
+                }
+            }
+        }
+
+        if (onlineFriends.isNotEmpty()) {
+            item(key = "online_friends_strip", contentType = "online_friends_strip") {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp),
+                ) {
+                    items(
+                        items = onlineFriends,
+                        key = { "online-${it.userId}" },
+                    ) { partner ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .width(60.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    haptics.onSegmentTick()
+                                    onSelectPartner(partner)
+                                }
+                                .padding(vertical = 2.dp),
+                        ) {
+                            FeedAuthorAvatar(
+                                avatarUrl = partner.avatarUrl,
+                                displayName = partner.displayName,
+                                imageLoader = imageLoader,
+                                sizeDp = 50,
+                                showOnlineRing = true,
+                                onlineRingColor = palette.onlineBadgeColor,
+                            )
+                            Text(
+                                text = partner.displayName,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -2914,48 +2964,24 @@ private fun UnifiedConversationPickerList(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
+                                val isFriendOrCouple = partner.relationType.equals("friend", ignoreCase = true) ||
+                                    partner.relationType.equals("couple", ignoreCase = true)
                                 Box(
                                     modifier = Modifier
-                                        .size(50.dp)
+                                        .clip(CircleShape)
                                         .clickable {
                                             haptics.onSegmentTick()
                                             onOpenUserProfile(partner.userId)
                                         },
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primaryContainer),
-                                    ) {
-                                        if (!partner.avatarUrl.isNullOrBlank()) {
-                                            AsyncImage(
-                                                model = resolveFeedImageModel(partner.avatarUrl),
-                                                imageLoader = imageLoader,
-                                                contentDescription = partner.displayName,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize(),
-                                            )
-                                        } else {
-                                            Text(
-                                                text = partner.displayName.trim().take(1).uppercase().ifBlank { "?" },
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            )
-                                        }
-                                    }
-                                    if (partner.isOnline) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .size(14.dp)
-                                                .clip(CircleShape)
-                                                .background(ONLINE_GREEN)
-                                                .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
-                                        )
-                                    }
+                                    FeedAuthorAvatar(
+                                        avatarUrl = partner.avatarUrl,
+                                        displayName = partner.displayName,
+                                        imageLoader = imageLoader,
+                                        sizeDp = 50,
+                                        showOnlineRing = partner.isOnline && isFriendOrCouple,
+                                        onlineRingColor = palette.onlineBadgeColor,
+                                    )
                                 }
 
                                 Column(

@@ -750,10 +750,23 @@ private fun UserProfileHeaderCard(
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp),
         ) {
+            val showOnlineRing = profile.isOnline &&
+                (actionState == ProfileFriendActionState.FRIEND || actionState == ProfileFriendActionState.PARTNER)
             Box(
                 modifier = Modifier
                     .offset(y = (-42).dp)
-                    .size(84.dp),
+                    .size(84.dp)
+                    .then(
+                        if (showOnlineRing) {
+                            Modifier
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.background)
+                                .border(2.5.dp, onlineColor, CircleShape)
+                                .padding(4.dp)
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -761,7 +774,13 @@ private fun UserProfileHeaderCard(
                         .fillMaxSize()
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primaryContainer)
-                        .border(3.dp, MaterialTheme.colorScheme.background, CircleShape),
+                        .then(
+                            if (showOnlineRing) {
+                                Modifier
+                            } else {
+                                Modifier.border(3.dp, MaterialTheme.colorScheme.background, CircleShape)
+                            },
+                        ),
                 ) {
                     Text(
                         text = effectiveName.trim().take(1).uppercase().ifBlank { "?" },
@@ -783,16 +802,6 @@ private fun UserProfileHeaderCard(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
-                }
-                if (profile.isOnline) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(onlineColor)
-                            .border(2.dp, MaterialTheme.colorScheme.background, CircleShape),
-                    )
                 }
             }
 

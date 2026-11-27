@@ -307,7 +307,12 @@ fun LiquidFloatingNavBar(
             modifier = modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = dimens.navBarHorizontalPadding, vertical = 10.dp),
+                .padding(
+                    start = dimens.navBarHorizontalPadding,
+                    end = dimens.navBarHorizontalPadding,
+                    top = 4.dp,
+                    bottom = 0.dp,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Surface(

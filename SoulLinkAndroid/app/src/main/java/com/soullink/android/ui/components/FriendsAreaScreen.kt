@@ -1077,6 +1077,7 @@ private fun PendingFriendRequestsCard(
                                 displayName = req.displayName,
                                 avatarUrl = req.avatarUrl,
                                 isOnline = req.isOnline,
+                                isFriend = false,
                                 onlineColor = palette.onlineBadgeColor,
                                 imageLoader = imageLoader,
                                 sizeDp = 44,
@@ -1494,50 +1495,19 @@ private fun FriendAvatarBadge(
     displayName: String,
     avatarUrl: String?,
     isOnline: Boolean,
+    isFriend: Boolean = true,
     onlineColor: Color,
     imageLoader: ImageLoader,
     sizeDp: Int,
 ) {
-    Box(modifier = Modifier.size(sizeDp.dp)) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
-        ) {
-            if (!avatarUrl.isNullOrBlank()) {
-                val model = if (avatarUrl.startsWith("/")) {
-                    ProtectedRemoteImageModel(path = avatarUrl)
-                } else {
-                    avatarUrl
-                }
-                AsyncImage(
-                    model = model,
-                    imageLoader = imageLoader,
-                    contentDescription = displayName,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Text(
-                    text = displayName.trim().take(1).uppercase().ifBlank { "?" },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .size(13.dp)
-                .clip(CircleShape)
-                .background(if (isOnline) onlineColor else MaterialTheme.colorScheme.outline)
-                .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
-        )
-    }
+    FeedAuthorAvatar(
+        avatarUrl = avatarUrl,
+        displayName = displayName,
+        imageLoader = imageLoader,
+        sizeDp = sizeDp,
+        showOnlineRing = isFriend && isOnline,
+        onlineRingColor = onlineColor,
+    )
 }
 
 @Composable
@@ -2132,6 +2102,7 @@ private fun DirectUserProfileDialog(
                     displayName = user.displayName,
                     avatarUrl = user.avatarUrl,
                     isOnline = user.isOnline,
+                    isFriend = user.relationStatus.equals("accepted", ignoreCase = true),
                     onlineColor = palette.onlineBadgeColor,
                     imageLoader = imageLoader,
                     sizeDp = 72,

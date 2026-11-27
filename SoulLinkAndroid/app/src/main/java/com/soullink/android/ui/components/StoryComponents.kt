@@ -807,37 +807,17 @@ fun StoryHorizontalStrip(
 
     LiquidGlassCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(18.dp),
         tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
         motionState = motionState,
         pressScaleEnabled = false,
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(vertical = 8.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "Khoảnh khắc 24h",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = if (buckets.isEmpty()) "Chưa có Story" else "${buckets.sumOf { it.stories.size }} Story",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
 
                 item(key = "create_story_btn") {
@@ -850,10 +830,10 @@ fun StoryHorizontalStrip(
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
-                            .width(72.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .width(62.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 haptics.onSegmentTick()
                                 if (isUploadingStory) {
@@ -866,19 +846,19 @@ fun StoryHorizontalStrip(
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
-                            modifier = Modifier.size(64.dp),
+                            modifier = Modifier.size(54.dp),
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(56.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape),
                             ) {
                                 FeedAuthorAvatar(
                                     avatarUrl = myAvatarUrl,
                                     displayName = myDisplayName.ifBlank { "Bạn" },
                                     imageLoader = imageLoader,
-                                    sizeDp = 56,
+                                    sizeDp = 48,
                                 )
                             }
                             if (isUploadingStory) {
@@ -887,14 +867,14 @@ fun StoryHorizontalStrip(
                                     modifier = Modifier.fillMaxSize(),
                                     color = Color(0xFF1E88E5),
                                     trackColor = Color(0xFF1E88E5).copy(alpha = 0.22f),
-                                    strokeWidth = 3.dp,
+                                    strokeWidth = 2.5.dp,
                                 )
                             } else {
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .align(Alignment.BottomEnd)
-                                        .size(22.dp)
+                                        .size(20.dp)
                                         .clip(CircleShape)
                                         .background(MaterialTheme.colorScheme.primary)
                                         .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
@@ -903,7 +883,7 @@ fun StoryHorizontalStrip(
                                         imageVector = Icons.Default.Add,
                                         contentDescription = "Tạo Story",
                                         tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(14.dp),
+                                        modifier = Modifier.size(12.dp),
                                     )
                                 }
                             }
@@ -988,30 +968,30 @@ fun StoryHorizontalStrip(
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
-                            .width(72.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .width(62.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 haptics.onSegmentTick()
                                 if (bucketIndex >= 0) onOpenBucket(bucketIndex)
                             }
                             .padding(vertical = 2.dp),
                     ) {
-                        Box(modifier = Modifier.size(62.dp)) {
+                        Box(modifier = Modifier.size(54.dp)) {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .clip(CircleShape)
-                                    .border(width = 2.5.dp, brush = ringBrush, shape = CircleShape)
-                                    .padding(4.dp),
+                                    .border(width = 2.dp, brush = ringBrush, shape = CircleShape)
+                                    .padding(2.5.dp),
                             ) {
                                 FeedAuthorAvatar(
                                     avatarUrl = bucket.authorAvatarUrl,
                                     displayName = bucket.authorName,
                                     imageLoader = imageLoader,
-                                    sizeDp = 52,
+                                    sizeDp = 48,
                                 )
                             }
                             if (hasMusic) {

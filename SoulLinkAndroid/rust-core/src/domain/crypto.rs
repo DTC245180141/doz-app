@@ -262,8 +262,23 @@ impl IdentityKeyPair {
         let cipher = ChaCha20Poly1305::new((&shared_key).into());
         let plaintext = cipher
             .decrypt(Nonce::from_slice(&nonce_arr), ciphertext.as_ref())
-            .map_err(|_| AppError::Crypto {
-                reason: "ChaCha20-Poly1305 authentication failed".to_string(),
+            .map_err(|_| {
+                let my_pk = self.public_key_b64();
+                let my_pk_prefix: String = my_pk.chars().take(10).collect();
+                let peer_pk_prefix: String = peer_public_key_b64.trim().chars().take(10).collect();
+                tracing::warn!(
+                    my_pk_prefix = %my_pk_prefix,
+                    peer_pk_prefix = %peer_pk_prefix,
+                    ciphertext_len = ciphertext.len(),
+                    nonce_len = CHACHA_NONCE_LEN,
+                    "ChaCha20-Poly1305 authentication failed during E2EE decrypt"
+                );
+                AppError::Crypto {
+                    reason: format!(
+                        "ChaCha20-Poly1305 authentication failed (my_pk={my_pk_prefix}..., peer_pk={peer_pk_prefix}..., ct_len={})",
+                        ciphertext.len()
+                    ),
+                }
             })?;
 
         String::from_utf8(plaintext).map_err(|_| AppError::Crypto {

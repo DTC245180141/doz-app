@@ -40,7 +40,7 @@ impl LocalCacheDb {
                      friendship_id = excluded.friendship_id,
                      username = excluded.username,
                      display_name = excluded.display_name,
-                     public_key_x25519 = excluded.public_key_x25519,
+                     public_key_x25519 = CASE WHEN excluded.public_key_x25519 <> '' THEN excluded.public_key_x25519 ELSE cached_friends.public_key_x25519 END,
                      avatar_url = excluded.avatar_url,
                      bio = excluded.bio,
                      relation_type = excluded.relation_type,

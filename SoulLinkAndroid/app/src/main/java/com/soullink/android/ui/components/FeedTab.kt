@@ -20,6 +20,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.content.MediaType
 import androidx.compose.foundation.content.ReceiveContentListener
@@ -311,6 +312,23 @@ fun FeedTabContent(
     // Giữ danh sách bài viết & Story trong ViewModel để không tải lại khi chuyển tab hay thoát Home
     val posts = stateViewModel.feedPosts
     val storyBuckets = stateViewModel.storyBuckets
+    var filterFriendsOnly by rememberSaveable { mutableStateOf(false) }
+    val friendIds = remember(stateViewModel.cachedFriends, stateViewModel.friendsAreaList) {
+        (stateViewModel.cachedFriends.asSequence() + stateViewModel.friendsAreaList.asSequence())
+            .map { it.userId.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .toHashSet()
+    }
+    val displayedPosts = remember(posts, filterFriendsOnly, friendIds) {
+        if (!filterFriendsOnly) {
+            posts
+        } else {
+            posts.filter { post ->
+                post.authorId.trim().lowercase() in friendIds ||
+                    post.visibility.equals("FRIENDS", ignoreCase = true)
+            }
+        }
+    }
 
     var isLoadingFeed by rememberSaveable { mutableStateOf(false) }
     val draftContent = stateViewModel.feedDraftContent
@@ -1181,12 +1199,14 @@ fun FeedTabContent(
             .statusBarsPadding()
             .liquidGlassScrollMotion(feedScrollConnection),
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(dimens.sectionSpacing),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         item(key = "feed_header", contentType = "header") {
             val unreadMsgCount = stateViewModel.unreadMessagesCount
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -1278,7 +1298,9 @@ fun FeedTabContent(
 
         item(key = "feed_mode_selector", contentType = "mode_selector") {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
@@ -1315,6 +1337,32 @@ fun FeedTabContent(
                             ),
                         )
                     }
+
+                    FilterChip(
+                        selected = filterFriendsOnly,
+                        onClick = {
+                            haptics.onSegmentTick()
+                            filterFriendsOnly = !filterFriendsOnly
+                        },
+                        label = {
+                            Text(
+                                text = "Bạn bè",
+                                fontWeight = if (filterFriendsOnly) FontWeight.Bold else FontWeight.Medium,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Group,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.primary,
+                        ),
+                    )
 
                     Spacer(modifier = Modifier.weight(1f))
 
@@ -1385,32 +1433,34 @@ fun FeedTabContent(
         }
 
         item(key = "feed_stories", contentType = "stories") {
-            StoryHorizontalStrip(
-                buckets = storyBuckets,
-                myDisplayName = currentUserName,
-                myAvatarUrl = currentUserAvatarUrl,
-                imageLoader = imageLoader,
-                motionState = feedMotionState,
-                onCreateStoryClick = {
-                    if (stateViewModel.homeLocationCoords == null &&
-                        LocationTracker.hasAnyLocationPermission(context) &&
-                        stateViewModel.myLocationState.isSharingEnabled
-                    ) {
-                        scope.launch { runCatching { syncCoordinatesForNearby() } }
-                    }
-                    stateViewModel.updateFeedShowStoryCreator(true)
-                },
-                onOpenBucket = { idx -> viewingStoryBucketIndex = idx },
-                storyUploadProgress = storyUploadProgress,
-                storyUploadStatusLabel = storyUploadStatusLabel,
-                onCancelStoryUpload = {
-                    haptics.onSegmentTick()
-                    MediaTaskCoordinator.cancelOrDismissGlobalUpload(context)
-                },
-            )
+            Box(modifier = Modifier.padding(bottom = 6.dp)) {
+                StoryHorizontalStrip(
+                    buckets = storyBuckets,
+                    myDisplayName = currentUserName,
+                    myAvatarUrl = currentUserAvatarUrl,
+                    imageLoader = imageLoader,
+                    motionState = feedMotionState,
+                    onCreateStoryClick = {
+                        if (stateViewModel.homeLocationCoords == null &&
+                            LocationTracker.hasAnyLocationPermission(context) &&
+                            stateViewModel.myLocationState.isSharingEnabled
+                        ) {
+                            scope.launch { runCatching { syncCoordinatesForNearby() } }
+                        }
+                        stateViewModel.updateFeedShowStoryCreator(true)
+                    },
+                    onOpenBucket = { idx -> viewingStoryBucketIndex = idx },
+                    storyUploadProgress = storyUploadProgress,
+                    storyUploadStatusLabel = storyUploadStatusLabel,
+                    onCancelStoryUpload = {
+                        haptics.onSegmentTick()
+                        MediaTaskCoordinator.cancelOrDismissGlobalUpload(context)
+                    },
+                )
+            }
         }
 
-        if (posts.isEmpty()) {
+        if (displayedPosts.isEmpty()) {
             item(key = "feed_empty", contentType = "empty") {
                 LiquidGlassCard(
                     modifier = Modifier.fillMaxWidth(),
@@ -1455,7 +1505,7 @@ fun FeedTabContent(
             }
         } else {
             items(
-                items = posts,
+                items = displayedPosts,
                 key = { it.id },
                 contentType = { feedPostContentType(it) },
             ) { post ->
@@ -2392,18 +2442,15 @@ internal fun FeedPostCard(
     }
     val shouldRenderVideo = !resolvedVideoPath.isNullOrBlank()
 
-    Card(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = MaterialTheme.colorScheme.surface,
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2740,7 +2787,7 @@ internal fun FeedPostCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 ReactionButton(
                     reactionKey = post.userReaction,
@@ -2756,7 +2803,7 @@ internal fun FeedPostCard(
                             onToggleLike()
                         }
                     },
-                    compact = false,
+                    compact = true,
                     showSummaryCluster = true,
                 )
 
@@ -2765,18 +2812,18 @@ internal fun FeedPostCard(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .clickable(role = Role.Button, onClick = onOpenComments)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.Chat,
                         contentDescription = "Bình luận bài viết",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(16.dp),
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "${post.commentsCount}",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -2793,18 +2840,18 @@ internal fun FeedPostCard(
                                 showLocalShareSheet = true
                             }
                         }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Default.Share,
                         contentDescription = "Chia sẻ bài viết",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(16.dp),
                     )
-                    Spacer(modifier = Modifier.width(5.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "Chia sẻ",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -2813,7 +2860,7 @@ internal fun FeedPostCard(
 
                 IconButton(
                     onClick = onToggleBookmark,
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier.size(30.dp),
                 ) {
                     Icon(
                         imageVector = if (post.isBookmarked) {
@@ -2823,10 +2870,15 @@ internal fun FeedPostCard(
                         },
                         contentDescription = if (post.isBookmarked) "Bỏ lưu bài viết" else "Lưu bài viết",
                         tint = if (post.isBookmarked) heartColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(21.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
+            }
+            HorizontalDivider(
+                thickness = 0.75.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+            )
         }
     }
 
@@ -2992,35 +3044,53 @@ internal fun FeedAuthorAvatar(
     displayName: String,
     imageLoader: ImageLoader,
     sizeDp: Int,
+    showOnlineRing: Boolean = false,
+    onlineRingColor: Color = LocalCouplePalette.current.onlineBadgeColor,
 ) {
     val cleanUrl = avatarUrl?.trim().takeIf { !it.isNullOrBlank() }
     val avatarPx = with(LocalDensity.current) { sizeDp.dp.roundToPx() }.coerceAtLeast(32)
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
+    val ringWidth = if (sizeDp >= 44) 2.dp else 1.5.dp
+    val ringInset = if (sizeDp >= 44) 3.5.dp else 2.5.dp
+    val outerModifier = if (showOnlineRing) {
+        Modifier
             .size(sizeDp.dp)
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
+            .border(width = ringWidth, color = onlineRingColor, shape = CircleShape)
+            .padding(ringInset)
+    } else {
+        Modifier.size(sizeDp.dp)
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = outerModifier,
     ) {
-        Text(
-            text = displayName.trim().take(1).uppercase().ifBlank { "?" },
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-        )
-        if (cleanUrl != null) {
-            val request = rememberSizedImageRequest(
-                model = resolveFeedImageModel(cleanUrl),
-                widthPx = avatarPx,
-                heightPx = avatarPx,
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primaryContainer),
+        ) {
+            Text(
+                text = displayName.trim().take(1).uppercase().ifBlank { "?" },
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
-            AsyncImage(
-                model = request,
-                imageLoader = imageLoader,
-                contentDescription = displayName,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (cleanUrl != null) {
+                val request = rememberSizedImageRequest(
+                    model = resolveFeedImageModel(cleanUrl),
+                    widthPx = avatarPx,
+                    heightPx = avatarPx,
+                )
+                AsyncImage(
+                    model = request,
+                    imageLoader = imageLoader,
+                    contentDescription = displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }
