@@ -12,6 +12,7 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use shared_types::{
     ApiResponse, AuthResponse, DeviceAccountDto, LoginRequest, LogoutRequest, LogoutResponse,
@@ -552,15 +553,16 @@ pub(crate) async fn check_active_device_or_kicked(
             .arg(&active_key)
             .query_async::<Option<String>>(&mut conn)
             .await
-            && let Ok(cached) = serde_json::from_str::<ActiveDeviceCache>(&raw)
         {
-            if cached.device_id != device_id {
-                return Err(AppError::SessionKickedNewDevice(format_kicked_reason(
-                    Some(&cached.device_model),
-                    Some(&cached.login_at),
-                )));
+            if let Ok(cached) = serde_json::from_str::<ActiveDeviceCache>(&raw) {
+                if cached.device_id != device_id {
+                    return Err(AppError::SessionKickedNewDevice(format_kicked_reason(
+                        Some(&cached.device_model),
+                        Some(&cached.login_at),
+                    )));
+                }
+                return Ok(());
             }
-            return Ok(());
         }
     }
 
@@ -573,22 +575,15 @@ pub(crate) async fn check_active_device_or_kicked(
     .ok()
     .flatten();
 
-    if let Some(active_dev) = db_active.filter(|s| !s.trim().is_empty())
-        && active_dev != device_id
-    {
-        return Err(AppError::SessionKickedNewDevice(format_kicked_reason(
-            None, None,
-        )));
+    if let Some(active_dev) = db_active.filter(|s| !s.trim().is_empty()) {
+        if active_dev != device_id {
+            return Err(AppError::SessionKickedNewDevice(format_kicked_reason(
+                None, None,
+            )));
+        }
     }
 
     Ok(())
-}
-            .arg(Utc::now().timestamp())
-            .arg("EX")
-            .arg(REFRESH_TOKEN_TTL_SECS)
-            .query_async(&mut conn)
-            .await;
-    }
 }
 
 pub(crate) fn check_temp_lock_response(
@@ -757,6 +752,9 @@ pub async fn register(
         gate_claims.sub,
         &verified_device.device_id,
     )?;
+
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    let platform = detect_client_platform(&headers).as_str();
 
     let device_model = resolve_device_model(
         &state.db.pg_pool,
@@ -1058,6 +1056,7 @@ pub async fn login(
 
     let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
     let platform = detect_client_platform(&headers).as_str();
+
     let device_model = resolve_device_model(
         &state.db.pg_pool,
         &verified_device.device_id,
@@ -1250,6 +1249,9 @@ pub async fn refresh(
         claims.access_key_id,
         &verified_device.device_id,
     )?;
+
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    let platform = detect_client_platform(&headers).as_str();
 
     let device_model = resolve_device_model(
         &state.db.pg_pool,
