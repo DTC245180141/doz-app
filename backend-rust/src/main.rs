@@ -828,6 +828,10 @@ async fn run() -> AppResult<()> {
             "/api/admin/users/{user_id}/revoke-sessions",
             post(admin::revoke_user_sessions),
         )
+        .route(
+            "/api/admin/users/{user_id}/reset-password",
+            post(admin::reset_user_password),
+        )
         .route("/api/admin/ips/ban", post(admin::ban_cloudflare_ip))
         .route("/api/admin/ips/ban/{ip}", delete(admin::unban_cloudflare_ip))
         // Tab 3: Kiểm duyệt Nội dung & Media

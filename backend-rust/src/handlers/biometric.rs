@@ -27,10 +27,15 @@ use crate::{
             hash_password_argon2id, row_to_user_profile, store_refresh_token_hash,
             validate_password, validate_public_key_x25519, verify_gate_for_device,
         },
-        telemetry::{extract_client_ip, record_audit_log},
+        telemetry::{
+            extract_client_ip, record_audit_log, resolve_device_model, upsert_device_activity,
+            upsert_user_session,
+        },
     },
     jwt::issue_auth_tokens,
-    middleware::{jwt_auth::AuthenticatedUser, zero_trust::VerifiedDevice},
+    middleware::{
+        app_version::detect_client_platform, jwt_auth::AuthenticatedUser, zero_trust::VerifiedDevice,
+    },
     state::AppState,
 };
 
@@ -358,18 +363,37 @@ pub async fn biometric_login(
     store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
 
     let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
-    let _ = sqlx::query(
-        "INSERT INTO user_sessions (user_id, jti, device_id, device_model, ip_address, is_current, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, TRUE, $6) \
-         ON CONFLICT (jti) DO NOTHING",
+    let platform = detect_client_platform(&headers).as_str();
+    let device_model = resolve_device_model(
+        &state.db.pg_pool,
+        &verified_device.device_id,
+        &headers,
+        payload.device_model.as_deref(),
+        platform,
     )
-    .bind(user.id)
-    .bind(tokens.refresh_jti)
-    .bind(&verified_device.device_id)
-    .bind("Client Device")
-    .bind(&client_ip)
-    .bind(tokens.refresh_expires_at)
-    .execute(&state.db.pg_pool)
+    .await;
+
+    upsert_device_activity(
+        &state.db.pg_pool,
+        &verified_device.device_id,
+        Some(user.id),
+        &device_model,
+        platform,
+        &client_ip,
+    )
+    .await;
+
+    upsert_user_session(
+        &state.db.pg_pool,
+        user.id,
+        tokens.refresh_jti,
+        None,
+        &verified_device.device_id,
+        &device_model,
+        platform,
+        &client_ip,
+        tokens.refresh_expires_at,
+    )
     .await;
 
     record_audit_log(

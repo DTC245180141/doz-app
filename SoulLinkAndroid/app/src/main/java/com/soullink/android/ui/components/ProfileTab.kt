@@ -2817,6 +2817,7 @@ private fun ProfileSettingsSubScreen(
     var showE2eeKeyDialog by rememberSaveable { mutableStateOf(false) }
     var showServerUrlDialog by rememberSaveable { mutableStateOf(false) }
     var showDataQualityDialog by rememberSaveable { mutableStateOf(false) }
+    var showActiveDevicesDialog by rememberSaveable { mutableStateOf(false) }
 
     val liveNetworkStatus by NetworkStateMonitor.networkStatus.collectAsState()
     val liveQualityPreference by NetworkStateMonitor.qualityPreference.collectAsState()
@@ -3867,6 +3868,19 @@ private fun ProfileSettingsSubScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
                     SecurityActionRow(
+                        icon = Icons.Default.Smartphone,
+                        title = "Thiết bị đang đăng nhập",
+                        subtitle = "Xem số lượng máy đang có phiên hoạt động và đăng xuất từ xa",
+                        actionLabel = "Quản lý",
+                        onClick = {
+                            haptics.onSegmentTick()
+                            showActiveDevicesDialog = true
+                        },
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+                    SecurityActionRow(
                         icon = Icons.Default.BatteryChargingFull,
                         title = "Chạy nền & Tối ưu hóa pin",
                         subtitle = if (isIgnoringBatteryOpt) {
@@ -4410,6 +4424,181 @@ private fun ProfileSettingsSubScreen(
             onDismiss = { showDataQualityDialog = false },
         )
     }
+
+    // Dialog 7: Danh sách thiết bị đang đăng nhập
+    if (showActiveDevicesDialog) {
+        ActiveDevicesDialog(
+            engine = engine,
+            onDismiss = { showActiveDevicesDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun ActiveDevicesDialog(
+    engine: SoulLinkEngine,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(true) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var sessions by remember { mutableStateOf<List<uniffi.soullink_core.ActiveSessionItemDto>>(emptyList()) }
+    var revokingId by remember { mutableStateOf<String?>(null) }
+
+    fun loadSessions() {
+        scope.launch {
+            loading = true
+            errorMessage = null
+            runCatching {
+                withContext(Dispatchers.IO) { engine.listSessions() }
+            }.onSuccess { list ->
+                sessions = list
+            }.onFailure { err ->
+                errorMessage = err.message?.takeIf { it.isNotBlank() }
+                    ?: "Không thể tải danh sách thiết bị đang đăng nhập."
+            }
+            loading = false
+        }
+    }
+
+    LaunchedEffect(engine) {
+        loadSessions()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Thiết bị đang đăng nhập (${sessions.size})",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                when {
+                    loading -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                        }
+                    }
+                    errorMessage != null -> {
+                        Text(
+                            text = errorMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    sessions.isEmpty() -> {
+                        Text(
+                            text = "Chưa ghi nhận thiết bị nào đang hoạt động.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    else -> {
+                        sessions.forEach { item ->
+                            val lastActiveLabel = remember(item.lastActiveAt) {
+                                runCatching {
+                                    val instant = java.time.Instant.parse(item.lastActiveAt)
+                                    java.time.format.DateTimeFormatter.ofPattern("HH:mm · dd/MM/yyyy")
+                                        .withZone(java.time.ZoneId.systemDefault())
+                                        .format(instant)
+                                }.getOrDefault(item.lastActiveAt)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = item.deviceModel.ifBlank { "Thiết bị không rõ" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (item.isCurrent) {
+                                            Text(
+                                                text = "Máy này",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "${item.platform.uppercase()} · IP: ${item.ipAddress.ifBlank { "Không rõ" }}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = "Hoạt động: $lastActiveLabel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    if (!item.isCurrent) {
+                                        TextButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    revokingId = item.id
+                                                    runCatching {
+                                                        withContext(Dispatchers.IO) {
+                                                            engine.revokeSession(item.id)
+                                                        }
+                                                    }.onSuccess {
+                                                        loadSessions()
+                                                    }.onFailure { err ->
+                                                        errorMessage = err.message ?: "Không thể đăng xuất thiết bị."
+                                                    }
+                                                    revokingId = null
+                                                }
+                                            },
+                                            enabled = revokingId != item.id,
+                                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = if (revokingId == item.id) "Đang đăng xuất..." else "Đăng xuất thiết bị này",
+                                                color = MaterialTheme.colorScheme.error,
+                                                style = MaterialTheme.typography.labelMedium,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Đóng")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { loadSessions() }, enabled = !loading) {
+                Text("Làm mới")
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

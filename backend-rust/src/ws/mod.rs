@@ -1,10 +1,11 @@
 use std::collections::{HashSet, VecDeque};
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Extension, Query, State,
+        ConnectInfo, Extension, Query, State,
     },
     http::HeaderMap,
     response::IntoResponse,
@@ -22,12 +23,18 @@ use uuid::Uuid;
 
 use crate::{
     error::{AppError, AppResult},
-    handlers::groups::{
-        persist_and_broadcast_group_entry, publish_event_to_group_members,
-        require_group_membership,
+    handlers::{
+        groups::{
+            persist_and_broadcast_group_entry, publish_event_to_group_members,
+            require_group_membership,
+        },
+        telemetry::{
+            extract_client_ip, resolve_device_model, touch_ws_device_activity,
+            upsert_device_activity,
+        },
     },
     jwt::verify_gate_token,
-    middleware::jwt_auth::AuthenticatedUser,
+    middleware::{app_version::detect_client_platform, jwt_auth::AuthenticatedUser},
     state::AppState,
 };
 
@@ -83,10 +90,25 @@ pub async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedUser>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
 ) -> AppResult<impl IntoResponse> {
     let user_id = auth.user_id;
     let device_id = auth.device_id.clone();
-    tracing::info!(%user_id, device_id = %device_id, "Upgrading WebSocket connection on /api/v1/ws");
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    let platform = detect_client_platform(&headers).as_str().to_string();
+    let device_model = resolve_device_model(&state.db.pg_pool, &device_id, &headers, None, &platform).await;
+    upsert_device_activity(
+        &state.db.pg_pool,
+        &device_id,
+        Some(user_id),
+        &device_model,
+        &platform,
+        &client_ip,
+    )
+    .await;
+    touch_ws_device_activity(&state.db.pg_pool, &device_id, user_id, Some(&client_ip)).await;
+    tracing::info!(%user_id, device_id = %device_id, %platform, "Upgrading WebSocket connection on /api/v1/ws");
     Ok(ws.on_upgrade(move |socket| handle_socket(socket, state, user_id, device_id, None)))
 }
 
@@ -94,6 +116,7 @@ pub async fn ws_chat_handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedUser>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Query(query): Query<WsChatQuery>,
 ) -> AppResult<impl IntoResponse> {
@@ -159,9 +182,23 @@ pub async fn ws_chat_handler(
 
     let user_id = auth.user_id;
     let device_id = auth.device_id.clone();
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    let platform = detect_client_platform(&headers).as_str().to_string();
+    let device_model = resolve_device_model(&state.db.pg_pool, &device_id, &headers, None, &platform).await;
+    upsert_device_activity(
+        &state.db.pg_pool,
+        &device_id,
+        Some(user_id),
+        &device_model,
+        &platform,
+        &client_ip,
+    )
+    .await;
+    touch_ws_device_activity(&state.db.pg_pool, &device_id, user_id, Some(&client_ip)).await;
     tracing::info!(
         %user_id,
         device_id = %device_id,
+        %platform,
         conversation_id = ?authorized_conv,
         "Upgrading WebSocket connection on /api/v1/ws/chat"
     );
@@ -360,6 +397,7 @@ async fn handle_socket(
     // Dedicated writer task: subscribes to Redis Pub/Sub channels (user + conversation_id)
     // and pushes deduplicated JSON frames + Pong replies to the WS client.
     let writer_state = state.clone();
+    let writer_device_id = device_id.clone();
     let mut writer_task = tokio::spawn(async move {
         let mut pubsub = match writer_state.db.redis_client.get_async_pubsub().await {
             Ok(ps) => ps,
@@ -382,7 +420,7 @@ async fn handle_socket(
             tracing::warn!(%user_id, error = %err, "Failed to subscribe to feed Redis channel");
         }
 
-        let device_ban_ch = format!("device_ban:{device_id}");
+        let device_ban_ch = format!("device_ban:{writer_device_id}");
         if let Err(err) = pubsub.subscribe(&device_ban_ch).await {
             tracing::warn!(%user_id, error = %err, "Failed to subscribe to device ban Redis channel");
         }
@@ -431,7 +469,7 @@ async fn handle_socket(
                             match maybe_msg {
                                 Some(msg) => {
                                     if msg.get_channel_name() == device_ban_ch {
-                                        tracing::warn!(%user_id, %device_id, "Closing WebSocket immediately due to permanent device ban");
+                                        tracing::warn!(%user_id, device_id = %writer_device_id, "Closing WebSocket immediately due to permanent device ban");
                                         let _ = ws_sender.send(Message::Close(None)).await;
                                         return;
                                     }
@@ -475,6 +513,7 @@ async fn handle_socket(
 
     // Dedicated reader task: receives encrypted packets from WS client, persists & relays via Redis
     let reader_state = state.clone();
+    let reader_device_id = device_id.clone();
     let reader_ctrl_tx = ctrl_tx.clone();
     let mut reader_task = tokio::spawn(async move {
         while let Some(frame_res) = ws_receiver.next().await {
@@ -493,6 +532,7 @@ async fn handle_socket(
                 }
                 Message::Ping(payload) => {
                     refresh_presence_ttl(&reader_state, user_id).await;
+                    touch_ws_device_activity(&reader_state.db.pg_pool, &reader_device_id, user_id, None).await;
                     if reader_ctrl_tx
                         .send(WriterCommand::Frame(Message::Pong(payload)))
                         .await
@@ -503,6 +543,7 @@ async fn handle_socket(
                 }
                 Message::Pong(_) => {
                     refresh_presence_ttl(&reader_state, user_id).await;
+                    touch_ws_device_activity(&reader_state.db.pg_pool, &reader_device_id, user_id, None).await;
                 }
                 Message::Close(_) => break,
                 Message::Binary(_) => {}

@@ -1,6 +1,7 @@
 package com.soullink.android.service
 
 import android.content.Context
+import android.os.Build
 import com.soullink.android.BuildConfig
 import com.soullink.android.security.DeviceFingerprintProvider
 import com.soullink.android.ui.preferences.SoulLinkPreferences
@@ -27,6 +28,16 @@ object SoulLinkEngineProvider {
                     engine.setDeviceFingerprint(
                         DeviceFingerprintProvider.getFingerprint(context.applicationContext),
                     )
+                }
+                runCatching {
+                    val model = listOf(Build.MANUFACTURER, Build.MODEL)
+                        .map { it.orEmpty().trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                        .joinToString(" ")
+                    if (model.isNotEmpty()) {
+                        engine.setDeviceModel(model)
+                    }
                 }
                 runCatching {
                     engine.setAppVersion(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)

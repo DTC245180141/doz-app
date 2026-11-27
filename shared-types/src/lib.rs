@@ -262,6 +262,10 @@ pub struct RegisterRequest {
     pub public_key_x25519: String,
     #[serde(default)]
     pub accepted_terms_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    #[serde(default, alias = "device_name", skip_serializing_if = "Option::is_none")]
+    pub device_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -272,6 +276,10 @@ pub struct LoginRequest {
     pub public_key_x25519: String,
     #[serde(default)]
     pub accepted_terms_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    #[serde(default, alias = "device_name", skip_serializing_if = "Option::is_none")]
+    pub device_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -462,8 +470,14 @@ pub struct UserSessionDto {
     pub jti: Uuid,
     pub device_id: String,
     pub device_model: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub ip_address: String,
     pub is_current: bool,
     pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_active_at: Option<DateTime<Utc>>,
     pub expires_at: DateTime<Utc>,
 }
 
@@ -540,6 +554,10 @@ pub struct AuthResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RefreshTokenRequest {
     pub refresh_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    #[serde(default, alias = "device_name", skip_serializing_if = "Option::is_none")]
+    pub device_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2654,6 +2672,8 @@ pub struct BiometricLoginRequest {
     pub signature: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_key_x25519: Option<String>,
+    #[serde(default, alias = "device_name", skip_serializing_if = "Option::is_none")]
+    pub device_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

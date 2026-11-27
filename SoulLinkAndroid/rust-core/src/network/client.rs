@@ -99,6 +99,7 @@ pub struct CoreHttpContext {
     pub event_bus: Arc<CoreEventBus>,
     pub device_id: String,
     pub device_fingerprint: Arc<RwLock<Option<String>>>,
+    pub device_model: Arc<RwLock<String>>,
     pub api_base_url: Arc<RwLock<String>>,
     pub(crate) session: Arc<RwLock<PersistedSession>>,
     pub server_time_offset_secs: Arc<AtomicI64>,
@@ -117,6 +118,14 @@ impl CoreHttpContext {
             return fp.to_string();
         }
         self.device_id.clone()
+    }
+
+    pub fn effective_device_model(&self) -> Option<String> {
+        self.device_model
+            .read()
+            .ok()
+            .map(|s| s.trim().chars().take(128).collect::<String>())
+            .filter(|s| !s.is_empty())
     }
 
     pub fn full_endpoint_url(&self, path: &str) -> String {
@@ -375,6 +384,18 @@ impl CoreHttpContext {
             HeaderName::from_static("x-platform"),
             HeaderValue::from_static(client_platform_header_value()),
         );
+        if let Some(model) = self.effective_device_model() {
+            let ascii_model: String = model
+                .chars()
+                .filter(|c| c.is_ascii() && !c.is_control())
+                .take(120)
+                .collect();
+            if !ascii_model.is_empty()
+                && let Ok(hv) = HeaderValue::from_str(&ascii_model)
+            {
+                headers.insert(HeaderName::from_static("x-device-model"), hv);
+            }
+        }
         Ok(headers)
     }
 
@@ -747,7 +768,11 @@ impl CoreHttpContext {
             .send_signed::<RefreshTokenRequest, AuthResponse>(
                 reqwest::Method::POST,
                 &path,
-                Some(&RefreshTokenRequest { refresh_token }),
+                Some(&RefreshTokenRequest {
+                    refresh_token,
+                    device_id: Some(self.effective_device_id()),
+                    device_model: self.effective_device_model(),
+                }),
                 None,
             )
             .await

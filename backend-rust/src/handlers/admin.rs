@@ -161,6 +161,7 @@ pub struct AdminOverviewDto {
     pub total_users: i64,
     pub total_devices: i64,
     pub active_devices_24h: i64,
+    pub active_logged_in_devices: i64,
     pub emulator_devices: i64,
     pub banned_devices: i64,
     pub total_posts_and_stories: i64,
@@ -177,6 +178,7 @@ pub struct AdminUserDeviceDto {
     pub user_id: Option<Uuid>,
     pub username: Option<String>,
     pub display_name: Option<String>,
+    pub platform: String,
     pub manufacturer: String,
     pub model: String,
     pub device_code: String,
@@ -194,7 +196,9 @@ pub struct AdminUserDeviceDto {
     pub emulator_score: i32,
     pub last_ip: String,
     pub is_banned: bool,
+    pub has_active_session: bool,
     pub last_seen_at: DateTime<Utc>,
+    pub last_active_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -288,6 +292,20 @@ pub struct RevokeSessionsResponse {
     pub user_id: Uuid,
     pub deleted_redis_keys: usize,
     pub deleted_db_sessions: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResetUserPasswordRequest {
+    pub new_password: String,
+    #[serde(default)]
+    pub revoke_sessions: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ResetUserPasswordResponse {
+    pub user_id: Uuid,
+    pub username: String,
+    pub revoked_sessions: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -430,7 +448,13 @@ pub async fn get_admin_overview(
 
     let active_devices_24h: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM user_devices \
-         WHERE last_seen_at >= NOW() - INTERVAL '24 hours'",
+         WHERE COALESCE(last_active_at, last_seen_at) >= NOW() - INTERVAL '24 hours'",
+    )
+    .fetch_one(&state.db.pg_pool)
+    .await?;
+
+    let active_logged_in_devices: i64 = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT device_id)::BIGINT FROM user_sessions WHERE expires_at > NOW()",
     )
     .fetch_one(&state.db.pg_pool)
     .await?;
@@ -474,6 +498,7 @@ pub async fn get_admin_overview(
             total_users,
             total_devices,
             active_devices_24h,
+            active_logged_in_devices,
             emulator_devices,
             banned_devices,
             total_posts_and_stories,
@@ -495,11 +520,12 @@ pub async fn list_admin_devices(
         "SELECT
              ud.device_id,
              ud.alias,
-             ud.user_id,
+             COALESCE(ud.user_id, latest_sess.user_id) AS user_id,
              u.username,
              u.display_name,
+             COALESCE(NULLIF(TRIM(ud.platform), ''), latest_sess.platform, 'android') AS platform,
              ud.manufacturer,
-             ud.model,
+             COALESCE(NULLIF(TRIM(ud.model), ''), latest_sess.device_model, '') AS model,
              ud.device_code,
              ud.brand,
              ud.board,
@@ -513,13 +539,22 @@ pub async fn list_admin_devices(
              ud.screen_info,
              ud.is_emulator,
              ud.emulator_score,
-             ud.last_ip,
+             COALESCE(NULLIF(TRIM(ud.last_ip), ''), latest_sess.ip_address, '') AS last_ip,
              ud.is_banned,
+             (latest_sess.device_id IS NOT NULL) AS has_active_session,
              ud.last_seen_at,
+             COALESCE(ud.last_active_at, ud.last_seen_at) AS last_active_at,
              ud.created_at
          FROM user_devices ud
-         LEFT JOIN users u ON u.id = ud.user_id
-         ORDER BY ud.last_seen_at DESC",
+         LEFT JOIN LATERAL (
+             SELECT us.user_id, us.device_id, us.device_model, us.platform, us.ip_address
+             FROM user_sessions us
+             WHERE us.device_id = ud.device_id AND us.expires_at > NOW()
+             ORDER BY COALESCE(us.last_active_at, us.created_at) DESC
+             LIMIT 1
+         ) latest_sess ON TRUE
+         LEFT JOIN users u ON u.id = COALESCE(ud.user_id, latest_sess.user_id)
+         ORDER BY COALESCE(ud.last_active_at, ud.last_seen_at) DESC",
     )
     .fetch_all(&state.db.pg_pool)
     .await?;
@@ -532,6 +567,7 @@ pub async fn list_admin_devices(
             user_id: row.try_get("user_id")?,
             username: row.try_get("username")?,
             display_name: row.try_get("display_name")?,
+            platform: row.try_get("platform")?,
             manufacturer: row.try_get("manufacturer")?,
             model: row.try_get("model")?,
             device_code: row.try_get("device_code")?,
@@ -549,7 +585,9 @@ pub async fn list_admin_devices(
             emulator_score: row.try_get("emulator_score")?,
             last_ip: row.try_get("last_ip")?,
             is_banned: row.try_get("is_banned")?,
+            has_active_session: row.try_get("has_active_session")?,
             last_seen_at: row.try_get("last_seen_at")?,
+            last_active_at: row.try_get("last_active_at")?,
             created_at: row.try_get("created_at")?,
         });
     }
@@ -769,7 +807,7 @@ pub async fn list_admin_users(
              u.is_banned,
              (SELECT COUNT(*)::BIGINT FROM user_devices ud WHERE ud.user_id = u.id) AS device_count,
              (SELECT ud.last_ip FROM user_devices ud WHERE ud.user_id = u.id ORDER BY ud.last_seen_at DESC LIMIT 1) AS last_ip,
-             (SELECT COUNT(*)::BIGINT FROM user_sessions us WHERE us.user_id = u.id AND us.expires_at > NOW()) AS active_sessions,
+             (SELECT COUNT(DISTINCT us.device_id)::BIGINT FROM user_sessions us WHERE us.user_id = u.id AND us.expires_at > NOW()) AS active_sessions,
              u.last_seen_at,
              u.created_at
          FROM users u
@@ -880,23 +918,7 @@ pub async fn toggle_ban_user(
     ))
 }
 
-/// `POST /api/admin/users/{user_id}/revoke-sessions`:
-/// Thu hồi toàn bộ phiên đăng nhập của user trên Redis (`refresh:{user_id}:*` + `revoked_after:{user_id}`)
-/// và xóa bảng `user_sessions`.
-pub async fn revoke_user_sessions(
-    State(state): State<AppState>,
-    Path(user_id): Path<Uuid>,
-    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
-    headers: HeaderMap,
-) -> AppResult<(StatusCode, Json<ApiResponse<RevokeSessionsResponse>>)> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)")
-        .bind(user_id)
-        .fetch_one(&state.db.pg_pool)
-        .await?;
-    if !exists {
-        return Err(AppError::NotFound("Không tìm thấy người dùng".to_string()));
-    }
-
+async fn revoke_all_sessions_internal(state: &AppState, user_id: Uuid) -> AppResult<(usize, i64)> {
     let mut conn = state
         .db
         .redis_client
@@ -948,6 +970,29 @@ pub async fn revoke_user_sessions(
         .await?;
     let deleted_db_sessions = i64::try_from(db_res.rows_affected()).unwrap_or(0);
 
+    Ok((deleted_redis_keys, deleted_db_sessions))
+}
+
+/// `POST /api/admin/users/{user_id}/revoke-sessions`:
+/// Thu hồi toàn bộ phiên đăng nhập của user trên Redis (`refresh:{user_id}:*` + `revoked_after:{user_id}`)
+/// và xóa bảng `user_sessions`.
+pub async fn revoke_user_sessions(
+    State(state): State<AppState>,
+    Path(user_id): Path<Uuid>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+) -> AppResult<(StatusCode, Json<ApiResponse<RevokeSessionsResponse>>)> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)")
+        .bind(user_id)
+        .fetch_one(&state.db.pg_pool)
+        .await?;
+    if !exists {
+        return Err(AppError::NotFound("Không tìm thấy người dùng".to_string()));
+    }
+
+    let (deleted_redis_keys, deleted_db_sessions) =
+        revoke_all_sessions_internal(&state, user_id).await?;
+
     let admin_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
     record_audit_log(
         &state,
@@ -969,6 +1014,61 @@ pub async fn revoke_user_sessions(
             user_id,
             deleted_redis_keys,
             deleted_db_sessions,
+        })),
+    ))
+}
+
+/// `POST /api/admin/users/{user_id}/reset-password`:
+/// Đặt lại mật khẩu cho người dùng (băm Argon2id), tùy chọn thu hồi toàn bộ phiên hiện tại.
+pub async fn reset_user_password(
+    State(state): State<AppState>,
+    Path(user_id): Path<Uuid>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Json(payload): Json<ResetUserPasswordRequest>,
+) -> AppResult<(StatusCode, Json<ApiResponse<ResetUserPasswordResponse>>)> {
+    crate::handlers::auth::validate_password(&payload.new_password)?;
+    let new_hash = crate::handlers::auth::hash_password_argon2id(payload.new_password).await?;
+
+    let row = sqlx::query(
+        "UPDATE users SET password_hash = $2 WHERE id = $1 RETURNING username",
+    )
+    .bind(user_id)
+    .bind(&new_hash)
+    .fetch_optional(&state.db.pg_pool)
+    .await?;
+
+    let Some(row) = row else {
+        return Err(AppError::NotFound("Không tìm thấy người dùng".to_string()));
+    };
+    let username: String = row.try_get("username")?;
+
+    let revoke_sessions = payload.revoke_sessions.unwrap_or(true);
+    if revoke_sessions {
+        let _ = revoke_all_sessions_internal(&state, user_id).await?;
+    }
+
+    let admin_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    record_audit_log(
+        &state,
+        Some(user_id),
+        None,
+        "ADMIN_RESET_PASSWORD",
+        serde_json::json!({
+            "target_user_id": user_id,
+            "username": username,
+            "revoked_sessions": revoke_sessions,
+        }),
+        &admin_ip,
+    )
+    .await;
+
+    Ok((
+        StatusCode::OK,
+        Json(ApiResponse::ok(ResetUserPasswordResponse {
+            user_id,
+            username,
+            revoked_sessions: revoke_sessions,
         })),
     ))
 }

@@ -1061,17 +1061,31 @@ pub async fn change_password(
     Ok((StatusCode::OK, Json(ApiResponse::ok(true))).into_response())
 }
 
-/// GET /api/v1/users/sessions -> List active sessions
+/// GET /api/v1/users/sessions -> List active sessions (1 latest active session per device_id)
 pub async fn list_sessions(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedUser>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<Vec<UserSessionDto>>>)> {
     let rows = sqlx::query(
-        "SELECT id, jti, device_id, device_model, is_current, created_at, expires_at \
-         FROM user_sessions \
-         WHERE user_id = $1 AND expires_at > NOW() \
-         ORDER BY created_at DESC \
-         LIMIT 20",
+        "SELECT DISTINCT ON (us.device_id)
+             us.id,
+             us.jti,
+             us.device_id,
+             COALESCE(
+                 NULLIF(NULLIF(TRIM(us.device_model), ''), 'Client Device'),
+                 NULLIF(TRIM(CONCAT(ud.manufacturer, ' ', ud.model)), ''),
+                 NULLIF(TRIM(ud.model), ''),
+                 us.device_model
+             ) AS resolved_device_model,
+             COALESCE(NULLIF(TRIM(us.platform), ''), NULLIF(TRIM(ud.platform), ''), 'android') AS platform,
+             COALESCE(NULLIF(TRIM(us.ip_address), ''), NULLIF(TRIM(ud.last_ip), ''), '') AS ip_address,
+             us.created_at,
+             COALESCE(us.last_active_at, us.created_at) AS last_active_at,
+             us.expires_at
+         FROM user_sessions us
+         LEFT JOIN user_devices ud ON ud.device_id = us.device_id
+         WHERE us.user_id = $1 AND us.expires_at > NOW()
+         ORDER BY us.device_id, COALESCE(us.last_active_at, us.created_at) DESC, us.created_at DESC",
     )
     .bind(auth.user_id)
     .fetch_all(&state.db.pg_pool)
@@ -1085,12 +1099,21 @@ pub async fn list_sessions(
             id: row.try_get("id")?,
             jti: row.try_get("jti")?,
             device_id: dev_id,
-            device_model: row.try_get("device_model")?,
+            device_model: row.try_get("resolved_device_model")?,
+            platform: row.try_get("platform")?,
+            ip_address: row.try_get("ip_address")?,
             is_current,
             created_at: row.try_get("created_at")?,
+            last_active_at: row.try_get("last_active_at").ok(),
             expires_at: row.try_get("expires_at")?,
         });
     }
+
+    sessions.sort_by(|a, b| {
+        b.is_current
+            .cmp(&a.is_current)
+            .then_with(|| b.last_active_at.cmp(&a.last_active_at))
+    });
 
     Ok((StatusCode::OK, Json(ApiResponse::ok(sessions))))
 }

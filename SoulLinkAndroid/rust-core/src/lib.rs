@@ -59,15 +59,16 @@ use shared_types::{
     JoinGroupByInviteRequest, LoginRequest, MarkNotificationsReadRequest,
     MarkNotificationsReadResponse, MarryCoupleRequest, MessageHistoryResponse, MessageReactionDto,
     NotificationItemDto, PostCommentDto, PostVisibility, PublicUserProfileDto, ReactMessageRequest,
-    ReactMessageResponse, ReactivateAccountResponse, RegisterRequest, RespondFriendRequestInput,
-    RespondFriendRequestResult, RevokeCccdRequest, SendFriendRequestInput, StoryAuthorBucketDto,
-    StoryDto, StoryReplyMetadata, UpdateCloudSettingsRequest, UpdateLocationRequest,
-    UpdateMoodRequest, UpdatePrivacyRequest, UpdatePrivacyResponse, UpdateProfileRequest,
-    UploadedChatFileResponse, UploadedMediaResponse, UploadedReportEvidenceResponse,
-    UserLocationDto, UserMoodDto, UserProfile, UserSearchResultDto, VerifyCccdRequest,
-    VerifyCccdResponse, VerifyKeyRequest, VerifyKeyResponse, VerifyOwnerRequest,
-    VerifyOwnerResponse, VideoUploadInitRequest, VideoUploadInitResponse, VideoUploadStatusRequest,
-    VideoUploadStatusResponse, WsClientMessage, direct_conversation_id, group_conversation_id,
+    ReactMessageResponse, ReactivateAccountResponse, RefreshTokenRequest, RegisterRequest,
+    RespondFriendRequestInput, RespondFriendRequestResult, RevokeCccdRequest,
+    SendFriendRequestInput, StoryAuthorBucketDto, StoryDto, StoryReplyMetadata,
+    UpdateCloudSettingsRequest, UpdateLocationRequest, UpdateMoodRequest, UpdatePrivacyRequest,
+    UpdatePrivacyResponse, UpdateProfileRequest, UploadedChatFileResponse, UploadedMediaResponse,
+    UploadedReportEvidenceResponse, UserLocationDto, UserMoodDto, UserProfile, UserSearchResultDto,
+    UserSessionDto, VerifyCccdRequest, VerifyCccdResponse, VerifyKeyRequest, VerifyKeyResponse,
+    VerifyOwnerRequest, VerifyOwnerResponse, VideoUploadInitRequest, VideoUploadInitResponse,
+    VideoUploadStatusRequest, VideoUploadStatusResponse, WsClientMessage, direct_conversation_id,
+    group_conversation_id,
 };
 use uuid::Uuid;
 
@@ -132,6 +133,19 @@ pub struct AuthSessionDto {
     pub is_locked_grace_period: bool,
     pub grace_expires_at: Option<String>,
     pub sensitive_change_locked_until: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ActiveSessionItemDto {
+    pub id: String,
+    pub device_id: String,
+    pub device_model: String,
+    pub platform: String,
+    pub ip_address: String,
+    pub is_current: bool,
+    pub created_at: String,
+    pub last_active_at: String,
+    pub expires_at: String,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -830,6 +844,7 @@ impl SoulLinkEngine {
             event_bus: event_bus.clone(),
             device_id: identity.device_id.clone(),
             device_fingerprint,
+            device_model: Arc::new(RwLock::new(String::new())),
             api_base_url: api_base_url_arc.clone(),
             session: session_arc.clone(),
             server_time_offset_secs: server_time_offset_secs.clone(),
@@ -899,6 +914,16 @@ impl SoulLinkEngine {
             *guard = Some(effective);
         }
         self.http_ctx.reconcile_session_device_mismatch();
+    }
+
+    pub fn set_device_model(&self, device_model: String) {
+        let clean = device_model.trim().chars().take(128).collect::<String>();
+        if clean.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.http_ctx.device_model.write() {
+            *guard = clean;
+        }
     }
 
     pub async fn check_device_ban_status(&self) -> Result<Option<String>, AppError> {
@@ -1520,6 +1545,8 @@ impl SoulLinkEngine {
             accepted_terms_version: accepted_terms_version
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty()),
+            device_id: Some(self.http_ctx.effective_device_id()),
+            device_model: self.http_ctx.effective_device_model(),
         };
 
         let path = obfstr!("/api/v1/auth/login").to_string();
@@ -1528,10 +1555,14 @@ impl SoulLinkEngine {
         let auth = match extract_api_data(outcome, "ERR_LOGIN", "Đăng nhập thất bại") {
             Ok(data) => data,
             Err(err) if Self::is_gate_expired_api_error(&err) => {
+                let model = self
+                    .http_ctx
+                    .effective_device_model()
+                    .unwrap_or_else(|| "Android Device".to_string());
                 let fresh_gate = self
                     .try_refresh_gate_token_silent(
+                        model,
                         "Android".to_string(),
-                        "SoulLink".to_string(),
                         33,
                         6144,
                     )
@@ -1590,6 +1621,8 @@ impl SoulLinkEngine {
             accepted_terms_version: accepted_terms_version
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty()),
+            device_id: Some(self.http_ctx.effective_device_id()),
+            device_model: self.http_ctx.effective_device_model(),
         };
 
         let path = obfstr!("/api/v1/auth/register").to_string();
@@ -1598,10 +1631,14 @@ impl SoulLinkEngine {
         let auth = match extract_api_data(outcome, "ERR_REGISTER", "Đăng ký thất bại") {
             Ok(data) => data,
             Err(err) if Self::is_gate_expired_api_error(&err) => {
+                let model = self
+                    .http_ctx
+                    .effective_device_model()
+                    .unwrap_or_else(|| "Android Device".to_string());
                 let fresh_gate = self
                     .try_refresh_gate_token_silent(
+                        model,
                         "Android".to_string(),
-                        "SoulLink".to_string(),
                         33,
                         6144,
                     )
@@ -1665,19 +1702,25 @@ impl SoulLinkEngine {
                 reason: "Cần xác thực Developer Gate trước khi đăng nhập".to_string(),
             })?;
 
-        let payload = serde_json::json!({
-            "refresh_token": clean_refresh,
-        });
+        let payload = RefreshTokenRequest {
+            refresh_token: clean_refresh,
+            device_id: Some(self.http_ctx.effective_device_id()),
+            device_model: self.http_ctx.effective_device_model(),
+        };
         let path = obfstr!("/api/v1/auth/refresh").to_string();
         let outcome: SignedApiOutcome<AuthResponse> =
             self.post_signed(&path, &payload, Some(&gate_token)).await?;
         let auth = match extract_api_data(outcome, "ERR_SESSION_EXPIRED", "Phiên đăng nhập đã hết hạn") {
             Ok(data) => data,
             Err(err) if Self::is_gate_expired_api_error(&err) => {
+                let model = self
+                    .http_ctx
+                    .effective_device_model()
+                    .unwrap_or_else(|| "Android Device".to_string());
                 let fresh_gate = self
                     .try_refresh_gate_token_silent(
+                        model,
                         "Android".to_string(),
-                        "SoulLink".to_string(),
                         33,
                         6144,
                     )
@@ -1755,6 +1798,46 @@ impl SoulLinkEngine {
         Ok(resp.deleted)
     }
 
+    pub async fn list_sessions(&self) -> Result<Vec<ActiveSessionItemDto>, AppError> {
+        let path = obfstr!("/api/v1/users/sessions").to_string();
+        let items: Vec<UserSessionDto> = self
+            .authenticated_request::<(), Vec<UserSessionDto>>(reqwest::Method::GET, &path, None)
+            .await?;
+        Ok(items
+            .into_iter()
+            .map(|s| ActiveSessionItemDto {
+                id: s.id.to_string(),
+                device_id: s.device_id,
+                device_model: s.device_model,
+                platform: if s.platform.trim().is_empty() {
+                    "android".to_string()
+                } else {
+                    s.platform
+                },
+                ip_address: s.ip_address,
+                is_current: s.is_current,
+                created_at: s.created_at.to_rfc3339(),
+                last_active_at: s
+                    .last_active_at
+                    .unwrap_or(s.created_at)
+                    .to_rfc3339(),
+                expires_at: s.expires_at.to_rfc3339(),
+            })
+            .collect())
+    }
+
+    pub async fn revoke_session(&self, session_id: String) -> Result<bool, AppError> {
+        let clean_id = session_id.trim();
+        if clean_id.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "session_id không được để trống".to_string(),
+            });
+        }
+        let path = format!("/api/v1/users/sessions/{clean_id}");
+        self.authenticated_request::<(), bool>(reqwest::Method::DELETE, &path, None)
+            .await
+    }
+
     pub async fn request_biometric_challenge(&self) -> Result<BiometricChallengeDto, AppError> {
         let path = obfstr!("/api/v1/auth/biometric/challenge").to_string();
         let empty = serde_json::json!({});
@@ -1797,6 +1880,7 @@ impl SoulLinkEngine {
             challenge_id: parsed_challenge_id,
             signature: signature_b64.trim().to_string(),
             public_key_x25519: Some(self.identity.public_key_b64.clone()),
+            device_model: self.http_ctx.effective_device_model(),
         };
 
         let path = obfstr!("/api/v1/auth/biometric/login").to_string();
@@ -1809,10 +1893,14 @@ impl SoulLinkEngine {
         ) {
             Ok(data) => data,
             Err(err) if Self::is_gate_expired_api_error(&err) => {
+                let model = self
+                    .http_ctx
+                    .effective_device_model()
+                    .unwrap_or_else(|| "Android Device".to_string());
                 let fresh_gate = self
                     .try_refresh_gate_token_silent(
+                        model,
                         "Android".to_string(),
-                        "SoulLink".to_string(),
                         33,
                         6144,
                     )

@@ -171,6 +171,7 @@ pub async fn upsert_device_telemetry(
     let is_emulator = payload.is_emulator || emulator_score >= 50;
 
     let now = Utc::now();
+    let platform = crate::middleware::app_version::detect_client_platform(&headers).as_str();
 
     // 5. Upsert thông tin thiết bị vào bảng `user_devices`:
     //    - Giữ nguyên cột `is_banned` hiện tại trên DB để không tự mở khóa thiết bị đã bị cấm.
@@ -180,12 +181,12 @@ pub async fn upsert_device_telemetry(
              device_id, user_id, manufacturer, model, device_code,
              brand, board, hardware, os_version, sdk_int, security_patch,
              total_ram_mb, cpu_cores, cpu_abi, screen_info,
-             is_emulator, emulator_score, last_ip, last_seen_at
+             is_emulator, emulator_score, last_ip, platform, last_seen_at, last_active_at
          ) VALUES (
              $1, $2, $3, $4, $5,
              $6, $7, $8, $9, $10, $11,
              $12, $13, $14, $15,
-             $16, $17, $18, $19
+             $16, $17, $18, $19, $20, $20
          )
          ON CONFLICT (device_id) DO UPDATE SET
              user_id        = COALESCE(EXCLUDED.user_id, user_devices.user_id),
@@ -205,7 +206,9 @@ pub async fn upsert_device_telemetry(
              is_emulator    = EXCLUDED.is_emulator,
              emulator_score = EXCLUDED.emulator_score,
              last_ip        = EXCLUDED.last_ip,
-             last_seen_at   = EXCLUDED.last_seen_at",
+             platform       = EXCLUDED.platform,
+             last_seen_at   = EXCLUDED.last_seen_at,
+             last_active_at = EXCLUDED.last_active_at",
     )
     .bind(&device_id)
     .bind(resolved_user_id)
@@ -225,6 +228,7 @@ pub async fn upsert_device_telemetry(
     .bind(is_emulator)
     .bind(emulator_score)
     .bind(&client_ip)
+    .bind(platform)
     .bind(now)
     .execute(&state.db.pg_pool)
     .await?;
@@ -266,6 +270,236 @@ pub async fn upsert_device_telemetry(
             last_seen_at: now,
         })),
     ))
+}
+
+fn is_generic_device_label(raw: &str) -> bool {
+    let clean = raw.trim();
+    clean.is_empty()
+        || clean.eq_ignore_ascii_case("Client Device")
+        || clean.eq_ignore_ascii_case("Unknown Device")
+}
+
+/// Xác định tên thiết bị (device_model) từ payload, header `X-Device-Model` / `X-Device-Name`,
+/// dữ liệu phần cứng đã lưu trong `user_devices`, hoặc fallback theo nền tảng.
+pub async fn resolve_device_model(
+    pool: &sqlx::PgPool,
+    device_id: &str,
+    headers: &HeaderMap,
+    explicit_model: Option<&str>,
+    platform: &str,
+) -> String {
+    if let Some(candidate) = explicit_model.map(str::trim).filter(|s| !is_generic_device_label(s)) {
+        return truncate_trimmed(candidate, 128);
+    }
+
+    for header_name in ["x-device-model", "x-device-name"] {
+        if let Some(hv) = headers
+            .get(header_name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !is_generic_device_label(s))
+        {
+            return truncate_trimmed(hv, 128);
+        }
+    }
+
+    if let Ok(Some(existing)) = sqlx::query_scalar::<_, String>(
+        "SELECT COALESCE(NULLIF(TRIM(CONCAT(manufacturer, ' ', model)), ''), model) \
+         FROM user_devices \
+         WHERE device_id = $1 \
+         LIMIT 1",
+    )
+    .bind(device_id)
+    .fetch_optional(pool)
+    .await
+    {
+        let clean = existing.trim();
+        if !is_generic_device_label(clean) {
+            return truncate_trimmed(clean, 128);
+        }
+    }
+
+    if platform.eq_ignore_ascii_case("ios") {
+        "iPhone / iPad".to_string()
+    } else if platform.eq_ignore_ascii_case("android") {
+        "Android Device".to_string()
+    } else {
+        "Unknown Device".to_string()
+    }
+}
+
+/// Ghi nhận hoặc cập nhật bản ghi thiết bị trong `user_devices` tại các điểm login/register/refresh/WS.
+pub async fn upsert_device_activity(
+    pool: &sqlx::PgPool,
+    device_id: &str,
+    user_id: Option<Uuid>,
+    device_model: &str,
+    platform: &str,
+    client_ip: &str,
+) {
+    let clean_device_id = truncate_trimmed(device_id, 128);
+    if clean_device_id.is_empty() {
+        return;
+    }
+    let clean_model = if is_generic_device_label(device_model) {
+        String::new()
+    } else {
+        truncate_trimmed(device_model, 128)
+    };
+    let clean_platform = if platform.trim().is_empty() {
+        "android".to_string()
+    } else {
+        truncate_trimmed(platform, 32).to_ascii_lowercase()
+    };
+    let clean_ip = if client_ip.trim().eq_ignore_ascii_case("unknown") {
+        String::new()
+    } else {
+        truncate_trimmed(client_ip, 64)
+    };
+
+    if let Err(err) = sqlx::query(
+        "INSERT INTO user_devices (
+             device_id, user_id, model, platform, last_ip, last_seen_at, last_active_at
+         ) VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
+         ON CONFLICT (device_id) DO UPDATE SET
+             user_id = COALESCE(EXCLUDED.user_id, user_devices.user_id),
+             model = CASE
+                 WHEN TRIM(EXCLUDED.model) <> '' THEN EXCLUDED.model
+                 ELSE user_devices.model
+             END,
+             platform = CASE
+                 WHEN TRIM(EXCLUDED.platform) <> '' THEN EXCLUDED.platform
+                 ELSE user_devices.platform
+             END,
+             last_ip = CASE
+                 WHEN TRIM(EXCLUDED.last_ip) <> '' THEN EXCLUDED.last_ip
+                 ELSE user_devices.last_ip
+             END,
+             last_seen_at = NOW(),
+             last_active_at = NOW()",
+    )
+    .bind(&clean_device_id)
+    .bind(user_id)
+    .bind(&clean_model)
+    .bind(&clean_platform)
+    .bind(&clean_ip)
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(device_id = %clean_device_id, error = %err, "Failed to upsert user_devices activity");
+    }
+}
+
+/// Lưu/cập nhật phiên hoạt động trong `user_sessions` theo từng cặp `(user_id, device_id)`
+/// để mỗi thiết bị giữ 1 bản ghi phiên sạch mà không ghi đè mất thiết bị khác.
+#[allow(clippy::too_many_arguments)]
+pub async fn upsert_user_session(
+    pool: &sqlx::PgPool,
+    user_id: Uuid,
+    jti: Uuid,
+    old_jti: Option<Uuid>,
+    device_id: &str,
+    device_model: &str,
+    platform: &str,
+    client_ip: &str,
+    expires_at: chrono::DateTime<Utc>,
+) {
+    let clean_device_id = truncate_trimmed(device_id, 128);
+    if clean_device_id.is_empty() {
+        return;
+    }
+    let clean_model = truncate_trimmed(device_model, 128);
+    let clean_platform = if platform.trim().is_empty() {
+        "android".to_string()
+    } else {
+        truncate_trimmed(platform, 32).to_ascii_lowercase()
+    };
+    let clean_ip = truncate_trimmed(client_ip, 64);
+
+    if let Some(prev_jti) = old_jti {
+        let _ = sqlx::query(
+            "DELETE FROM user_sessions WHERE user_id = $1 AND (jti = $2 OR device_id = $3)",
+        )
+        .bind(user_id)
+        .bind(prev_jti)
+        .bind(&clean_device_id)
+        .execute(pool)
+        .await;
+    } else {
+        let _ = sqlx::query("DELETE FROM user_sessions WHERE user_id = $1 AND device_id = $2")
+            .bind(user_id)
+            .bind(&clean_device_id)
+            .execute(pool)
+            .await;
+    }
+
+    if let Err(err) = sqlx::query(
+        "INSERT INTO user_sessions (
+             user_id, jti, device_id, device_model, platform, ip_address, is_current, last_active_at, expires_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, TRUE, NOW(), $7)
+         ON CONFLICT (jti) DO UPDATE SET
+             device_model = EXCLUDED.device_model,
+             platform = EXCLUDED.platform,
+             ip_address = EXCLUDED.ip_address,
+             last_active_at = NOW(),
+             expires_at = EXCLUDED.expires_at",
+    )
+    .bind(user_id)
+    .bind(jti)
+    .bind(&clean_device_id)
+    .bind(&clean_model)
+    .bind(&clean_platform)
+    .bind(&clean_ip)
+    .bind(expires_at)
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(%user_id, device_id = %clean_device_id, error = %err, "Failed to upsert user_sessions");
+    }
+}
+
+/// Cập nhật `last_active_at` cho thiết bị và phiên khi kết nối hoặc ping WebSocket.
+pub async fn touch_ws_device_activity(
+    pool: &sqlx::PgPool,
+    device_id: &str,
+    user_id: Uuid,
+    ip_address: Option<&str>,
+) {
+    let clean_device_id = truncate_trimmed(device_id, 128);
+    if clean_device_id.is_empty() {
+        return;
+    }
+    let clean_ip = ip_address
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
+        .map(|s| truncate_trimmed(s, 64))
+        .unwrap_or_default();
+
+    let _ = sqlx::query(
+        "UPDATE user_devices
+         SET user_id = COALESCE(user_id, $2),
+             last_ip = CASE WHEN $3 <> '' THEN $3 ELSE last_ip END,
+             last_seen_at = NOW(),
+             last_active_at = NOW()
+         WHERE device_id = $1",
+    )
+    .bind(&clean_device_id)
+    .bind(user_id)
+    .bind(&clean_ip)
+    .execute(pool)
+    .await;
+
+    let _ = sqlx::query(
+        "UPDATE user_sessions
+         SET last_active_at = NOW(),
+             ip_address = CASE WHEN $3 <> '' THEN $3 ELSE ip_address END
+         WHERE user_id = $1 AND device_id = $2 AND expires_at > NOW()",
+    )
+    .bind(user_id)
+    .bind(&clean_device_id)
+    .bind(&clean_ip)
+    .execute(pool)
+    .await;
 }
 
 #[cfg(test)]

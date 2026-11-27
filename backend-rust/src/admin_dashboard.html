@@ -335,9 +335,9 @@
           <div class="text-2xl font-bold text-white mt-1" x-text="overview.total_users ?? 0"></div>
         </div>
         <div class="bg-panel border border-borderdark rounded-2xl p-4">
-          <div class="text-xs font-semibold text-slate-400">Thiết bị 24h</div>
-          <div class="text-2xl font-bold text-emerald-400 mt-1" x-text="overview.active_devices_24h ?? 0"></div>
-          <div class="text-[11px] text-slate-500" x-text="'Tổng: ' + (overview.total_devices ?? 0)"></div>
+          <div class="text-xs font-semibold text-slate-400">Đang đăng nhập</div>
+          <div class="text-2xl font-bold text-emerald-400 mt-1" x-text="overview.active_logged_in_devices ?? 0"></div>
+          <div class="text-[11px] text-slate-500" x-text="'24h: ' + (overview.active_devices_24h ?? 0) + ' · Tổng: ' + (overview.total_devices ?? 0)"></div>
         </div>
         <div class="bg-panel border border-borderdark rounded-2xl p-4">
           <div class="text-xs font-semibold text-slate-400">Nghi giả lập</div>
@@ -369,6 +369,7 @@
                    class="rounded-xl bg-panel2 border border-borderdark px-3 py-1.5 text-xs text-white w-56" />
             <select x-model="deviceFilter" class="rounded-xl bg-panel2 border border-borderdark px-3 py-1.5 text-xs text-white">
               <option value="ALL">Tất cả thiết bị</option>
+              <option value="ACTIVE_SESSION">Đang đăng nhập</option>
               <option value="EMULATOR">Chỉ giả lập</option>
               <option value="REAL">Chỉ máy thật</option>
               <option value="BANNED">Đang bị khóa</option>
@@ -391,9 +392,14 @@
               <template x-for="dev in filteredDevices()" :key="dev.device_id">
                 <tr class="hover:bg-white/[0.02]">
                   <td class="px-4 py-3">
-                    <span x-show="dev.alias" class="inline-flex rounded-full bg-sky-500/15 border border-sky-500/35 px-2 py-0.5 text-[11px] font-bold text-sky-300 mb-1" x-text="dev.alias"></span>
+                    <div class="flex flex-wrap items-center gap-1.5 mb-1">
+                      <span x-show="dev.alias" class="inline-flex rounded-full bg-sky-500/15 border border-sky-500/35 px-2 py-0.5 text-[11px] font-bold text-sky-300" x-text="dev.alias"></span>
+                      <span x-show="dev.has_active_session" class="inline-flex rounded-full bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 text-[10px] font-bold text-emerald-300">Đang đăng nhập</span>
+                      <span class="inline-flex rounded-full bg-slate-700/60 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-300" x-text="dev.platform || 'android'"></span>
+                    </div>
                     <div class="text-xs font-semibold text-white" x-text="dev.username ? '@' + dev.username : 'Chưa đăng nhập'"></div>
                     <div class="text-[11px] font-mono text-slate-500" x-text="dev.device_id"></div>
+                    <div class="text-[11px] text-slate-400" x-text="'Hoạt động: ' + fmtDate(dev.last_active_at || dev.last_seen_at)"></div>
                   </td>
                   <td class="px-4 py-3">
                     <div class="text-xs font-semibold text-slate-200" x-text="(dev.manufacturer || '') + ' ' + (dev.model || '')"></div>
@@ -438,6 +444,7 @@
             <option value="ADMIN_BAN_DEVICE">ADMIN_BAN_DEVICE</option>
             <option value="ADMIN_BAN_USER">ADMIN_BAN_USER</option>
             <option value="ADMIN_REVOKE_USER_SESSIONS">ADMIN_REVOKE_USER_SESSIONS</option>
+            <option value="ADMIN_RESET_PASSWORD">ADMIN_RESET_PASSWORD</option>
           </select>
         </div>
         <div class="overflow-x-auto">
@@ -518,6 +525,7 @@
                               class="rounded-lg border px-2.5 py-1 text-xs font-semibold"
                               x-text="u.is_banned ? 'Mở khóa TK' : 'Khóa TK'"></button>
                       <button @click="revokeUserSessions(u)" class="rounded-lg bg-panel2 border border-borderdark px-2.5 py-1 text-xs text-slate-200 hover:border-indigo-500">Thu hồi Redis</button>
+                      <button @click="resetUserPassword(u)" class="rounded-lg bg-sky-500/15 border border-sky-500/35 px-2.5 py-1 text-xs font-semibold text-sky-300 hover:bg-sky-500/25">Đặt lại MK</button>
                       <button x-show="u.last_ip && u.last_ip !== 'unknown'" @click="banIp(u.last_ip, 'Chặn IP từ danh sách user')" class="rounded-lg bg-amber-500/15 border border-amber-500/35 px-2.5 py-1 text-xs text-amber-300">Chặn IP</button>
                     </div>
                   </td>
@@ -1013,11 +1021,12 @@
         filteredDevices() {
           const q = this.deviceSearch.trim().toLowerCase();
           return this.devices.filter(d => {
+            if (this.deviceFilter === "ACTIVE_SESSION" && !d.has_active_session) return false;
             if (this.deviceFilter === "EMULATOR" && !d.is_emulator) return false;
             if (this.deviceFilter === "REAL" && d.is_emulator) return false;
             if (this.deviceFilter === "BANNED" && !d.is_banned) return false;
             if (!q) return true;
-            return [d.alias, d.device_id, d.username, d.display_name, d.manufacturer, d.model, d.last_ip].filter(Boolean).join(" ").toLowerCase().includes(q);
+            return [d.alias, d.device_id, d.username, d.display_name, d.manufacturer, d.model, d.platform, d.last_ip].filter(Boolean).join(" ").toLowerCase().includes(q);
           });
         },
         filteredAudits() {
@@ -1069,6 +1078,25 @@
           await this.adminFetch(`/api/admin/users/${encodeURIComponent(u.id)}/revoke-sessions`, { method: "POST" });
           this.notifySuccess(`Đã thu hồi phiên của @${u.username}.`);
           await this.refreshAll();
+        },
+        async resetUserPassword(u) {
+          const newPassword = prompt(`Nhập mật khẩu mới cho @${u.username} (tối thiểu 8 ký tự, khác các mật khẩu yếu):`);
+          if (newPassword === null) return;
+          if (!newPassword.trim()) {
+            this.dashboardError = "Mật khẩu mới không được để trống.";
+            return;
+          }
+          try {
+            await this.adminFetch(`/api/admin/users/${encodeURIComponent(u.id)}/reset-password`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ new_password: newPassword, revoke_sessions: true }),
+            });
+            this.notifySuccess(`Đã đặt lại mật khẩu và thu hồi phiên cũ của @${u.username}.`);
+            await this.refreshAll();
+          } catch (err) {
+            this.dashboardError = "Lỗi đặt lại mật khẩu: " + err.message;
+          }
         },
         async banIp(ip, reason) {
           if (!ip) return;

@@ -23,12 +23,17 @@ use uuid::Uuid;
 
 use crate::{
     error::{AppError, AppResult},
-    handlers::telemetry::{extract_client_ip, record_audit_log},
+    handlers::telemetry::{
+        extract_client_ip, record_audit_log, resolve_device_model, upsert_device_activity,
+        upsert_user_session,
+    },
     jwt::{
         extract_bearer_token, issue_auth_tokens, verify_gate_token, verify_refresh_token,
         GateClaims, REFRESH_TOKEN_TTL_SECS,
     },
-    middleware::{jwt_auth::AuthenticatedUser, zero_trust::VerifiedDevice},
+    middleware::{
+        app_version::detect_client_platform, jwt_auth::AuthenticatedUser, zero_trust::VerifiedDevice,
+    },
     state::AppState,
 };
 
@@ -415,6 +420,7 @@ fn should_update_terms_version(existing: Option<&str>, incoming: &str) -> bool {
 pub async fn register(
     State(state): State<AppState>,
     Extension(verified_device): Extension<VerifiedDevice>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Json(payload): Json<RegisterRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<AuthResponse>>)> {
@@ -507,18 +513,38 @@ pub async fn register(
 
     store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
 
-    // Record session metadata
-    let _ = sqlx::query(
-        "INSERT INTO user_sessions (user_id, jti, device_id, device_model, is_current, expires_at) \
-         VALUES ($1, $2, $3, $4, TRUE, $5) \
-         ON CONFLICT (jti) DO NOTHING",
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    let platform = detect_client_platform(&headers).as_str();
+    let device_model = resolve_device_model(
+        &state.db.pg_pool,
+        &verified_device.device_id,
+        &headers,
+        payload.device_model.as_deref(),
+        platform,
     )
-    .bind(user.id)
-    .bind(tokens.refresh_jti)
-    .bind(&verified_device.device_id)
-    .bind("Client Device")
-    .bind(tokens.refresh_expires_at)
-    .execute(&state.db.pg_pool)
+    .await;
+
+    upsert_device_activity(
+        &state.db.pg_pool,
+        &verified_device.device_id,
+        Some(user.id),
+        &device_model,
+        platform,
+        &client_ip,
+    )
+    .await;
+
+    upsert_user_session(
+        &state.db.pg_pool,
+        user.id,
+        tokens.refresh_jti,
+        None,
+        &verified_device.device_id,
+        &device_model,
+        platform,
+        &client_ip,
+        tokens.refresh_expires_at,
+    )
     .await;
 
     Ok((
@@ -791,20 +817,39 @@ pub async fn login(
 
     store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
 
-    // Record session metadata & IP
+    // Record device & session metadata
     let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
-    let _ = sqlx::query(
-        "INSERT INTO user_sessions (user_id, jti, device_id, device_model, ip_address, is_current, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, TRUE, $6) \
-         ON CONFLICT (jti) DO NOTHING",
+    let platform = detect_client_platform(&headers).as_str();
+    let device_model = resolve_device_model(
+        &state.db.pg_pool,
+        &verified_device.device_id,
+        &headers,
+        payload.device_model.as_deref(),
+        platform,
     )
-    .bind(user.id)
-    .bind(tokens.refresh_jti)
-    .bind(&verified_device.device_id)
-    .bind("Client Device")
-    .bind(&client_ip)
-    .bind(tokens.refresh_expires_at)
-    .execute(&state.db.pg_pool)
+    .await;
+
+    upsert_device_activity(
+        &state.db.pg_pool,
+        &verified_device.device_id,
+        Some(user.id),
+        &device_model,
+        platform,
+        &client_ip,
+    )
+    .await;
+
+    upsert_user_session(
+        &state.db.pg_pool,
+        user.id,
+        tokens.refresh_jti,
+        None,
+        &verified_device.device_id,
+        &device_model,
+        platform,
+        &client_ip,
+        tokens.refresh_expires_at,
+    )
     .await;
 
     // Ghi nhật ký kiểm toán sự kiện LOGIN vào bảng audit_logs
@@ -848,6 +893,8 @@ fn constant_time_hex_eq(a: &str, b: &str) -> bool {
 pub async fn refresh(
     State(state): State<AppState>,
     Extension(verified_device): Extension<VerifiedDevice>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(payload): Json<RefreshTokenRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<AuthResponse>>)> {
     let raw_refresh = payload.refresh_token.trim();
@@ -932,18 +979,38 @@ pub async fn refresh(
 
     store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
 
-    // Record session metadata
-    let _ = sqlx::query(
-        "INSERT INTO user_sessions (user_id, jti, device_id, device_model, is_current, expires_at) \
-         VALUES ($1, $2, $3, $4, TRUE, $5) \
-         ON CONFLICT (jti) DO NOTHING",
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    let platform = detect_client_platform(&headers).as_str();
+    let device_model = resolve_device_model(
+        &state.db.pg_pool,
+        &verified_device.device_id,
+        &headers,
+        payload.device_model.as_deref(),
+        platform,
     )
-    .bind(user.id)
-    .bind(tokens.refresh_jti)
-    .bind(&verified_device.device_id)
-    .bind("Client Device")
-    .bind(tokens.refresh_expires_at)
-    .execute(&state.db.pg_pool)
+    .await;
+
+    upsert_device_activity(
+        &state.db.pg_pool,
+        &verified_device.device_id,
+        Some(user.id),
+        &device_model,
+        platform,
+        &client_ip,
+    )
+    .await;
+
+    upsert_user_session(
+        &state.db.pg_pool,
+        user.id,
+        tokens.refresh_jti,
+        Some(claims.jti),
+        &verified_device.device_id,
+        &device_model,
+        platform,
+        &client_ip,
+        tokens.refresh_expires_at,
+    )
     .await;
 
     Ok((
