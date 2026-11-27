@@ -3547,7 +3547,11 @@ private fun MainHomeScreen(
             }
         }
 
-        val shouldShowBottomNav = !(selectedTab == 4 && showProfileSettings)
+        val shouldShowBottomNav = !isAppLocked &&
+            activeCommunityGroup == null &&
+            !showMessagesScreen &&
+            !(selectedTab == 2 && stateViewModel.selectedMarketItem != null) &&
+            !(selectedTab == 4 && (showProfileSettings || showStoryArchive || showSavedAndLiked || showCoupleSubScreen))
 
         val liveNetworkStatus by NetworkStateMonitor.networkStatus.collectAsState()
         val liveWsState by stateViewModel.wsState.collectAsState()

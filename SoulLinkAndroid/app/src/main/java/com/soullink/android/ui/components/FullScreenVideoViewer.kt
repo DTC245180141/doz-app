@@ -1578,7 +1578,7 @@ fun VerticalVideoFeedScreen(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(bottom = 12.dp)
+                        .padding(bottom = 26.dp)
                         .zIndex(5f),
                 ) {
                     val displayPosMs = if (isScrubbing) scrubPositionMs else currentPositionMs
@@ -1606,96 +1606,102 @@ fun VerticalVideoFeedScreen(
                         }
                     }
 
-                    ReelsBottomThinSeekbar(
-                        displayPositionMs = displayPosMs,
-                        durationMs = safeDurationMs,
-                        isScrubbing = isScrubbing,
-                        onScrubbingChange = { nextPos ->
-                            isScrubbing = true
-                            scrubPositionMs = nextPos
-                        },
-                        onScrubFinished = {
-                            if (safeDurationMs > 0L) {
-                                player.seekTo(scrubPositionMs)
-                                currentPositionMs = scrubPositionMs
-                            }
-                            isScrubbing = false
-                        },
-                    )
-
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 14.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
+                            .padding(start = 14.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        // Thông tin tác giả + Huy hiệu "Người dùng thực" + Mô tả bài đăng (Liquid Glass Card)
-                        LiquidGlassContainer(
-                            shape = RoundedCornerShape(20.dp),
-                            surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
-                            enableMirrorSwipe = false,
-                            motionState = viewerMotionState,
-                            useBackdropBlur = true,
-                            contentColor = Color.White,
+                        // Thanh tua mỏng nằm sát trên cụm thông tin tác giả (bên trái)
+                        Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(end = 12.dp),
+                                .padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ReelsBottomThinSeekbar(
+                                displayPositionMs = displayPosMs,
+                                durationMs = safeDurationMs,
+                                isScrubbing = isScrubbing,
+                                onScrubbingChange = { nextPos ->
+                                    isScrubbing = true
+                                    scrubPositionMs = nextPos
+                                },
+                                onScrubFinished = {
+                                    if (safeDurationMs > 0L) {
+                                        player.seekTo(scrubPositionMs)
+                                        currentPositionMs = scrubPositionMs
+                                    }
+                                    isScrubbing = false
+                                },
+                            )
+
+                            // Thông tin tác giả + Huy hiệu "Người dùng thực" + Mô tả bài đăng (Liquid Glass Card)
+                            LiquidGlassContainer(
+                                shape = RoundedCornerShape(20.dp),
+                                surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
+                                enableMirrorSwipe = false,
+                                motionState = viewerMotionState,
+                                useBackdropBlur = true,
+                                contentColor = Color.White,
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.clickable(enabled = activePost.authorId.isNotBlank()) {
-                                        haptics.onSegmentTick()
-                                        onAuthorClick(activePost.authorId)
-                                    },
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    FeedAuthorAvatar(
-                                        avatarUrl = activePost.authorAvatarUrl,
-                                        displayName = activePost.authorDisplayName.ifBlank { activePost.authorUsername },
-                                        imageLoader = imageLoader,
-                                        sizeDp = 38,
-                                    )
-                                    Column(modifier = Modifier.weight(1f, fill = false)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Text(
-                                                text = activePost.authorDisplayName.ifBlank { activePost.authorUsername },
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                            if (activePost.authorIsVerifiedRealUser) {
-                                                VerifiedRealUserBadge(compact = true)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.clickable(enabled = activePost.authorId.isNotBlank()) {
+                                            haptics.onSegmentTick()
+                                            onAuthorClick(activePost.authorId)
+                                        },
+                                    ) {
+                                        FeedAuthorAvatar(
+                                            avatarUrl = activePost.authorAvatarUrl,
+                                            displayName = activePost.authorDisplayName.ifBlank { activePost.authorUsername },
+                                            imageLoader = imageLoader,
+                                            sizeDp = 36,
+                                        )
+                                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = activePost.authorDisplayName.ifBlank { activePost.authorUsername },
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (activePost.authorIsVerifiedRealUser) {
+                                                    VerifiedRealUserBadge(compact = true)
+                                                }
                                             }
+                                            PostAuthorTimestampRow(
+                                                authorUsername = activePost.authorUsername,
+                                                createdAtIso = activePost.createdAt,
+                                                visibility = activePost.visibility,
+                                                locationLabel = formatPostLocationBadge(activePost.distanceKm, activePost.province),
+                                                textColor = Color.White.copy(alpha = 0.78f),
+                                            )
                                         }
-                                        PostAuthorTimestampRow(
-                                            authorUsername = activePost.authorUsername,
-                                            createdAtIso = activePost.createdAt,
-                                            visibility = activePost.visibility,
-                                            locationLabel = formatPostLocationBadge(activePost.distanceKm, activePost.province),
-                                            textColor = Color.White.copy(alpha = 0.78f),
+                                    }
+
+                                    if (activePost.content.isNotBlank()) {
+                                        Text(
+                                            text = activePost.content,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Color.White.copy(alpha = 0.94f),
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                }
-
-                                if (activePost.content.isNotBlank()) {
-                                    Text(
-                                        text = activePost.content,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = Color.White.copy(alpha = 0.94f),
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
                                 }
                             }
                         }
@@ -1715,11 +1721,6 @@ fun VerticalVideoFeedScreen(
                             },
                         )
                     }
-
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        color = Color.White.copy(alpha = 0.16f),
-                    )
                 }
 
                 showDeleteConfirmForPost?.let { targetToDelete ->
@@ -1967,7 +1968,17 @@ private fun ReelsRightActionColumn(
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .background(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.Black.copy(alpha = 0.28f),
+                        Color.Transparent,
+                    ),
+                ),
+            )
+            .padding(horizontal = 2.dp, vertical = 2.dp),
     ) {
         // 1. Nút 6 icon cảm xúc (Chạm nhanh thả tim, Nhấn giữ + kéo thả chọn 6 cảm xúc)
         Box(contentAlignment = Alignment.Center) {
@@ -2074,32 +2085,22 @@ private fun ReelsRightActionColumn(
                         }
                     },
             ) {
-                LiquidGlassContainer(
-                    shape = CircleShape,
-                    surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
-                    enableMirrorSwipe = false,
-                    motionState = motionState,
-                    useBackdropBlur = true,
-                    contentColor = Color.White,
-                    modifier = Modifier.size(48.dp),
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(36.dp),
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        if (activeReaction != null) {
-                            Text(
-                                text = activeReaction.emoji,
-                                fontSize = 22.sp,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.FavoriteBorder,
-                                contentDescription = "Thả cảm xúc",
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
+                    if (activeReaction != null) {
+                        Text(
+                            text = activeReaction.emoji,
+                            fontSize = 20.sp,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.FavoriteBorder,
+                            contentDescription = "Thả cảm xúc",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
                 }
                 Text(
@@ -2133,31 +2134,21 @@ private fun ReelsRightActionColumn(
         // 2. Nút mở Sheet Bình luận nhánh
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            LiquidGlassContainer(
-                shape = CircleShape,
-                surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
-                enableMirrorSwipe = false,
-                motionState = motionState,
-                useBackdropBlur = true,
-                contentColor = Color.White,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(36.dp)
                     .clip(CircleShape)
                     .clickable(onClick = onOpenComments),
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Chat,
-                        contentDescription = "Bình luận nhánh",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Chat,
+                    contentDescription = "Bình luận nhánh",
+                    tint = Color.White,
+                    modifier = Modifier.size(21.dp),
+                )
             }
             Text(
                 text = "${post.commentsCount}",
@@ -2170,35 +2161,25 @@ private fun ReelsRightActionColumn(
         // 3. Nút Lưu bài viết (Bookmark)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            LiquidGlassContainer(
-                shape = CircleShape,
-                surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
-                enableMirrorSwipe = false,
-                motionState = motionState,
-                useBackdropBlur = true,
-                contentColor = Color.White,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(36.dp)
                     .clip(CircleShape)
                     .clickable(onClick = onToggleBookmark),
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    Icon(
-                        imageVector = if (post.isBookmarked) {
-                            Icons.Rounded.Bookmark
-                        } else {
-                            Icons.Rounded.BookmarkBorder
-                        },
-                        contentDescription = if (post.isBookmarked) "Bỏ lưu bài viết" else "Lưu bài viết",
-                        tint = if (post.isBookmarked) Color(0xFFF43F5E) else Color.White,
-                        modifier = Modifier.size(23.dp),
-                    )
-                }
+                Icon(
+                    imageVector = if (post.isBookmarked) {
+                        Icons.Rounded.Bookmark
+                    } else {
+                        Icons.Rounded.BookmarkBorder
+                    },
+                    contentDescription = if (post.isBookmarked) "Bỏ lưu bài viết" else "Lưu bài viết",
+                    tint = if (post.isBookmarked) Color(0xFFF43F5E) else Color.White,
+                    modifier = Modifier.size(22.dp),
+                )
             }
             Text(
                 text = if (post.isBookmarked) "Đã lưu" else "Lưu",
@@ -2211,13 +2192,13 @@ private fun ReelsRightActionColumn(
         // 3.5. Hiển thị tổng lượt xem video (chỉ hiện số, không hiện danh sách người xem)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Visibility,
                 contentDescription = "Lượt xem video",
-                tint = Color.White.copy(alpha = 0.92f),
-                modifier = Modifier.size(22.dp),
+                tint = Color.White.copy(alpha = 0.94f),
+                modifier = Modifier.size(20.dp),
             )
             Text(
                 text = formatCompactViewCount(post.viewsCount),
@@ -2228,33 +2209,23 @@ private fun ReelsRightActionColumn(
         }
 
         // 4. Nút Tắt/Bật tiếng
-        LiquidGlassContainer(
-            shape = CircleShape,
-            surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
-            enableMirrorSwipe = false,
-            motionState = motionState,
-            useBackdropBlur = true,
-            contentColor = Color.White,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(48.dp)
+                .size(36.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onToggleMute),
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                Icon(
-                    imageVector = if (isMuted) {
-                        Icons.AutoMirrored.Filled.VolumeOff
-                    } else {
-                        Icons.AutoMirrored.Filled.VolumeUp
-                    },
-                    contentDescription = if (isMuted) "Bật tiếng" else "Tắt tiếng",
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
+            Icon(
+                imageVector = if (isMuted) {
+                    Icons.AutoMirrored.Filled.VolumeOff
+                } else {
+                    Icons.AutoMirrored.Filled.VolumeUp
+                },
+                contentDescription = if (isMuted) "Bật tiếng" else "Tắt tiếng",
+                tint = Color.White,
+                modifier = Modifier.size(21.dp),
+            )
         }
     }
 }
@@ -2291,8 +2262,7 @@ private fun ReelsBottomThinSeekbar(
         contentAlignment = Alignment.CenterStart,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp)
-            .height(16.dp)
+            .height(12.dp)
             .onSizeChanged { barWidthPx = it.width.coerceAtLeast(1) }
             .pointerInput(safeDurationMs) {
                 if (safeDurationMs <= 0L) return@pointerInput
@@ -2319,7 +2289,7 @@ private fun ReelsBottomThinSeekbar(
                 )
             },
     ) {
-        val trackHeight = if (isScrubbing) 4.dp else 2.5.dp
+        val trackHeight = if (isScrubbing) 3.dp else 2.dp
         Box(
             modifier = Modifier
                 .fillMaxWidth()
