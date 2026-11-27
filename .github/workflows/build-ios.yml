@@ -5,6 +5,7 @@ on:
 
 jobs:
   build-ios:
+    if: false # Disabled: focusing all resources on Android
     runs-on: macos-latest
 
     steps:

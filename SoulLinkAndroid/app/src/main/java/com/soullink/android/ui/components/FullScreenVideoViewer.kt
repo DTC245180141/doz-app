@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
@@ -1568,7 +1569,7 @@ fun VerticalVideoFeedScreen(
                         ),
                 )
 
-                // Cụm thông tin tác giả (bên trái) + Cụm nút tương tác dọc (bên phải) + Thanh tua mỏng sát đáy
+                // Cụm thanh tua mỏng sát mép dưới khung video + thông tin tác giả (bên trái) + Cụm nút tương tác dọc (bên phải)
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -1576,10 +1577,52 @@ fun VerticalVideoFeedScreen(
                         .navigationBarsPadding()
                         .zIndex(5f),
                 ) {
+                    val displayPosMs = if (isScrubbing) scrubPositionMs else currentPositionMs
+                    val safeDurationMs = durationMs.coerceAtLeast(0L)
+
+                    if (isScrubbing && safeDurationMs > 0L) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Text(
+                                    text = formatProgressFractionText(displayPosMs, safeDurationMs),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    ReelsBottomThinSeekbar(
+                        displayPositionMs = displayPosMs,
+                        durationMs = safeDurationMs,
+                        isScrubbing = isScrubbing,
+                        onScrubbingChange = { nextPos ->
+                            isScrubbing = true
+                            scrubPositionMs = nextPos
+                        },
+                        onScrubFinished = {
+                            if (safeDurationMs > 0L) {
+                                player.seekTo(scrubPositionMs)
+                                currentPositionMs = scrubPositionMs
+                            }
+                            isScrubbing = false
+                        },
+                    )
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 14.dp, end = 12.dp, bottom = 10.dp),
+                            .padding(start = 14.dp, end = 12.dp, top = 6.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -1668,49 +1711,6 @@ fun VerticalVideoFeedScreen(
                             },
                         )
                     }
-
-                    // Thanh tua tiến trình (Seekbar) mỏng sát đáy màn hình
-                    val displayPosMs = if (isScrubbing) scrubPositionMs else currentPositionMs
-                    val safeDurationMs = durationMs.coerceAtLeast(0L)
-
-                    if (isScrubbing && safeDurationMs > 0L) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 4.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.72f),
-                                shape = RoundedCornerShape(999.dp),
-                            ) {
-                                Text(
-                                    text = formatProgressFractionText(displayPosMs, safeDurationMs),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    ReelsBottomThinSeekbar(
-                        displayPositionMs = displayPosMs,
-                        durationMs = safeDurationMs,
-                        isScrubbing = isScrubbing,
-                        onScrubbingChange = { nextPos ->
-                            isScrubbing = true
-                            scrubPositionMs = nextPos
-                        },
-                        onScrubFinished = {
-                            if (safeDurationMs > 0L) {
-                                player.seekTo(scrubPositionMs)
-                                currentPositionMs = scrubPositionMs
-                            }
-                            isScrubbing = false
-                        },
-                    )
                 }
 
                 showDeleteConfirmForPost?.let { targetToDelete ->
@@ -2199,6 +2199,25 @@ private fun ReelsRightActionColumn(
             )
         }
 
+        // 3.5. Hiển thị tổng lượt xem video (chỉ hiện số, không hiện danh sách người xem)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Visibility,
+                contentDescription = "Lượt xem video",
+                tint = Color.White.copy(alpha = 0.92f),
+                modifier = Modifier.size(22.dp),
+            )
+            Text(
+                text = formatCompactViewCount(post.viewsCount),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+            )
+        }
+
         // 4. Nút Tắt/Bật tiếng
         LiquidGlassContainer(
             shape = CircleShape,
@@ -2232,6 +2251,22 @@ private fun ReelsRightActionColumn(
 }
 
 @Composable
+private fun formatCompactViewCount(count: Long): String {
+    val safe = count.coerceAtLeast(0L)
+    return when {
+        safe >= 1_000_000L -> {
+            val m = safe / 1_000_000.0
+            if (m >= 10.0 || safe % 1_000_000L == 0L) "${m.toLong()}M" else String.format(java.util.Locale.US, "%.1fM", m)
+        }
+        safe >= 1_000L -> {
+            val k = safe / 1_000.0
+            if (k >= 10.0 || safe % 1_000L == 0L) "${k.toLong()}K" else String.format(java.util.Locale.US, "%.1fK", k)
+        }
+        else -> safe.toString()
+    }
+}
+
+@Composable
 private fun ReelsBottomThinSeekbar(
     displayPositionMs: Long,
     durationMs: Long,
@@ -2257,8 +2292,8 @@ private fun ReelsBottomThinSeekbar(
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp)
-            .height(if (isScrubbing) 24.dp else 16.dp),
+            .padding(horizontal = 4.dp)
+            .height(if (isScrubbing) 18.dp else 10.dp),
     )
 }
 

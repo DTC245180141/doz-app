@@ -1580,6 +1580,8 @@ fun FeedTabContent(
             initialPhotoSpec = stateViewModel.feedLastPhotoSpec,
             initialVideoSpec = stateViewModel.feedLastVideoSpec,
             initialMusicTrackId = stateViewModel.feedSelectedMusicTrackId,
+            initialCaption = draftContent,
+            onCaptionChange = { stateViewModel.updateFeedDraft(it) },
             confirmLabel = "Xong",
             onDismiss = { stateViewModel.openFeedMediaEditor(null) },
             onConfirm = { result ->

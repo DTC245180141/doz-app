@@ -339,6 +339,8 @@ fun MediaEditorOverlay(
     initialVideoSpec: VideoEditSpec? = null,
     initialMusicTrackId: String? = null,
     initialAllowDownload: Boolean = true,
+    initialCaption: String = "",
+    onCaptionChange: (String) -> Unit = {},
     confirmLabel: String = when (editorContext) {
         MediaEditorContext.STORY -> "Đăng Story"
         MediaEditorContext.CHAT -> "Gửi"
@@ -447,6 +449,7 @@ fun MediaEditorOverlay(
     }
     var showPhotoMusicSheet by rememberSaveable(draft.uri) { mutableStateOf(false) }
     var showVideoMusicSheet by rememberSaveable(draft.uri) { mutableStateOf(false) }
+    var videoCaption by rememberSaveable(draft.uri) { mutableStateOf(initialCaption) }
     val editorScope = rememberCoroutineScope()
 
     LaunchedEffect(exportState.completedResult, exportState.resultConsumed) {
@@ -2936,6 +2939,35 @@ private fun VideoEditorControlsPanel(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (draft.isVideo && editorContext == MediaEditorContext.POST) {
+            OutlinedTextField(
+                value = videoCaption,
+                onValueChange = { next ->
+                    videoCaption = next
+                    onCaptionChange(next)
+                },
+                placeholder = {
+                    Text(
+                        text = "Nhập nội dung / caption cho video...",
+                        color = Color.White.copy(alpha = 0.6f),
+                    )
+                },
+                maxLines = 3,
+                singleLine = false,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.28f),
+                    cursorColor = MaterialTheme.colorScheme.primary,
+                    focusedContainerColor = Color.White.copy(alpha = 0.08f),
+                    unfocusedContainerColor = Color.White.copy(alpha = 0.06f),
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
         // 1. Video Trim RangeSlider (max 30s for Story)
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(

@@ -289,6 +289,7 @@ data class FeedPostUiModel(
     val visibility: String = "PUBLIC",
     val likesCount: Long,
     val commentsCount: Long,
+    val viewsCount: Long = 0L,
     val isLiked: Boolean,
     val isBookmarked: Boolean = false,
     val isMine: Boolean = false,
