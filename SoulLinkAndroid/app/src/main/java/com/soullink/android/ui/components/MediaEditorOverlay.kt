@@ -1251,6 +1251,11 @@ fun MediaEditorOverlay(
                                 VideoEditorControlsPanel(
                                     engine = engine,
                                     editorContext = editorContext,
+                                    videoCaption = videoCaption,
+                                    onVideoCaptionChange = { next ->
+                                        videoCaption = next
+                                        onCaptionChange(next)
+                                    },
                                     durationMs = videoDurationMs,
                                     fileSizeBytes = videoFileSizeBytes,
                                     isInspecting = isInspectingVideo,
@@ -2906,6 +2911,8 @@ private fun VideoEditorControlsPanel(
     showAllowDownloadSwitch: Boolean = false,
     allowDownload: Boolean = true,
     onToggleAllowDownload: (Boolean) -> Unit = {},
+    videoCaption: String = "",
+    onVideoCaptionChange: (String) -> Unit = {},
     enabled: Boolean,
 ) {
     val context = LocalContext.current
@@ -2939,13 +2946,11 @@ private fun VideoEditorControlsPanel(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (draft.isVideo && editorContext == MediaEditorContext.POST) {
+        if (editorContext == MediaEditorContext.POST) {
             OutlinedTextField(
                 value = videoCaption,
-                onValueChange = { next ->
-                    videoCaption = next
-                    onCaptionChange(next)
-                },
+                onValueChange = onVideoCaptionChange,
+                enabled = enabled,
                 placeholder = {
                     Text(
                         text = "Nhập nội dung / caption cho video...",
