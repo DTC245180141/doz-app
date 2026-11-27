@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -3868,7 +3869,7 @@ private fun ProfileSettingsSubScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
                     SecurityActionRow(
-                        icon = Icons.Default.Smartphone,
+                        icon = Icons.Default.Phone,
                         title = "Thiết bị đang đăng nhập",
                         subtitle = "Xem số lượng máy đang có phiên hoạt động và đăng xuất từ xa",
                         actionLabel = "Quản lý",
