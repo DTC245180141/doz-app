@@ -109,7 +109,6 @@ import kotlinx.coroutines.withContext
 import com.soullink.android.ui.theme.CouplePalette
 import com.soullink.android.ui.theme.CoupleThemeAccent
 import com.soullink.android.ui.theme.LocalCouplePalette
-import com.soullink.android.ui.theme.ThemeModePreference
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
 import com.soullink.android.ui.theme.glass.liquidGlassScrollMotion
@@ -130,9 +129,6 @@ import kotlin.math.roundToInt
 private val AccentOptions: ImmutableList<CoupleThemeAccent> =
     CoupleThemeAccent.entries.toImmutableList()
 
-private val ThemeModes: ImmutableList<ThemeModePreference> =
-    ThemeModePreference.entries.toImmutableList()
-
 /**
  * 120 FPS Couple Mode dashboard:
  * - Zero Modifier.blur() anywhere in scrollable containers.
@@ -146,11 +142,9 @@ fun CoupleTabContent(
     dashboard: CoupleDashboardUiState,
     contentPadding: PaddingValues,
     coupleAccent: CoupleThemeAccent,
-    themeMode: ThemeModePreference,
     dynamicColorEnabled: Boolean,
     onSelectMood: (MoodPresetUiModel) -> Unit,
     onSelectAccent: (CoupleThemeAccent) -> Unit,
-    onSelectThemeMode: (ThemeModePreference) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
     onOpenPairByCodeDialog: () -> Unit = {},
     onFindInFriendsTab: () -> Unit = {},
@@ -574,26 +568,6 @@ fun CoupleTabContent(
                                 onToggleDynamicColor(it)
                             },
                         )
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Chế độ hiển thị",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (mode in ThemeModes) {
-                            FilterChip(
-                                selected = themeMode == mode,
-                                onClick = {
-                                    haptics.onSegmentTick()
-                                    onSelectThemeMode(mode)
-                                },
-                                label = { Text(mode.label) },
-                            )
-                        }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))

@@ -203,7 +203,6 @@ import com.soullink.android.ui.preferences.SoulLinkPreferences
 import uniffi.soullink_core.PinAutoLockTimeout
 import com.soullink.android.ui.theme.CoupleThemeAccent
 import com.soullink.android.ui.theme.IosDivider
-import com.soullink.android.ui.theme.ThemeModePreference
 import com.soullink.android.ui.theme.glass.LiquidFloatingNavBar
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassGyroTracker
@@ -262,8 +261,6 @@ private val MainNavTabs: ImmutableList<LiquidNavTabItem> = persistentListOf(
 fun SoulLinkApp(
     stateViewModel: SoulLinkStateViewModel,
     engine: SoulLinkEngine,
-    themeMode: ThemeModePreference,
-    onThemeModeChange: (ThemeModePreference) -> Unit,
     dynamicColorEnabled: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
     coupleAccent: CoupleThemeAccent,
@@ -467,8 +464,6 @@ fun SoulLinkApp(
                     stateViewModel = stateViewModel,
                     engine = engine,
                     status = currentStatus,
-                    themeMode = themeMode,
-                    onThemeModeChange = onThemeModeChange,
                     dynamicColorEnabled = dynamicColorEnabled,
                     onDynamicColorChange = onDynamicColorChange,
                     coupleAccent = coupleAccent,
@@ -1893,8 +1888,6 @@ private fun MainHomeScreen(
     stateViewModel: SoulLinkStateViewModel,
     engine: SoulLinkEngine,
     status: CoreStatusDto,
-    themeMode: ThemeModePreference,
-    onThemeModeChange: (ThemeModePreference) -> Unit,
     dynamicColorEnabled: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
     coupleAccent: CoupleThemeAccent,
@@ -3448,7 +3441,6 @@ private fun MainHomeScreen(
                             status = status,
                             profile = profile,
                             scaffoldInnerPadding = innerPadding,
-                            themeMode = themeMode,
                             showSettingsSubScreen = showProfileSettings,
                             onOpenSettingsSubScreen = {
                                 stateViewModel.updateShowProfileSettings(true)
@@ -3517,7 +3509,6 @@ private fun MainHomeScreen(
                                         memories = albumMemories,
                                         contentPadding = couplePadding,
                                         coupleAccent = coupleAccent,
-                                        themeMode = themeMode,
                                         dynamicColorEnabled = dynamicColorEnabled,
                                         onSelectMood = { preset ->
                                             val current = stateViewModel.coupleState.currentMood
@@ -3559,7 +3550,6 @@ private fun MainHomeScreen(
                                             stateViewModel.profile =
                                                 stateViewModel.profile.copy(profileTheme = accent.id)
                                         },
-                                        onSelectThemeMode = onThemeModeChange,
                                         onToggleDynamicColor = onDynamicColorChange,
                                         onOpenPairByCodeDialog = {
                                             couplePairingDialogOpen = true
@@ -3638,7 +3628,6 @@ private fun MainHomeScreen(
                                     )
                                 }
                             },
-                            onSelectThemeMode = onThemeModeChange,
                             onProfileUpdated = { updated -> stateViewModel.profile = updated },
                             onServerUrlUpdated = {
                                 onRefreshStatus()

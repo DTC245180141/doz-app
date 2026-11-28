@@ -11,7 +11,6 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import com.soullink.android.ui.legal.TermsContent
 import com.soullink.android.ui.media.DataQualityPreference
 import com.soullink.android.ui.theme.CoupleThemeAccent
-import com.soullink.android.ui.theme.ThemeModePreference
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -26,14 +25,13 @@ import uniffi.soullink_core.UserContactMetadataRecord
 
 /**
  * Persistent lightweight UI preferences & one-time legacy PIN migrator for SoulLink:
- * - Theme mode (`SYSTEM`, `DARK`, `LIGHT`), `DynamicColor`, and `CoupleThemeAccent`.
+ * - `DynamicColor` and `CoupleThemeAccent` (OLED Pure Black Dark Mode enforced).
  * - Dynamic Backend Server URL override.
  * - One-time migration of legacy AndroidKeyStore/DataStore PIN metadata into Rust Core SQLite.
  * - User contact metadata (Phone number & RFC-valid Email per user).
  */
 object SoulLinkPreferences {
     private const val PREFS_NAME = "soullink_preferences"
-    private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
     private const val KEY_COUPLE_ACCENT = "couple_accent_id"
     private const val KEY_CUSTOM_SERVER_URL = "custom_server_url"
@@ -81,16 +79,6 @@ object SoulLinkPreferences {
                 },
             ).also { pinDataStoreInstance = it }
         }
-    }
-
-    fun getThemeMode(context: Context): ThemeModePreference {
-        val raw = prefs(context).getString(KEY_THEME_MODE, ThemeModePreference.SYSTEM.name)
-        return ThemeModePreference.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
-            ?: ThemeModePreference.SYSTEM
-    }
-
-    fun setThemeMode(context: Context, mode: ThemeModePreference) {
-        prefs(context).edit().putString(KEY_THEME_MODE, mode.name).apply()
     }
 
     fun isDynamicColorEnabled(context: Context): Boolean =

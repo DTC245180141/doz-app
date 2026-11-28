@@ -1,6 +1,5 @@
 package com.soullink.android.ui.theme.glass
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
@@ -15,9 +14,6 @@ import androidx.compose.ui.graphics.compositeOver
 import com.soullink.android.ui.theme.IosDarkDivider
 import com.soullink.android.ui.theme.IosDarkSurface
 import com.soullink.android.ui.theme.IosDarkTextPrimary
-import com.soullink.android.ui.theme.IosLightDivider
-import com.soullink.android.ui.theme.IosLightSurface
-import com.soullink.android.ui.theme.IosLightTextPrimary
 import com.soullink.android.ui.theme.IosTextSecondary
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -88,40 +84,22 @@ data class LiquidGlassTokens(
     }
 }
 
-fun liquidGlassTokens(isDark: Boolean): LiquidGlassTokens {
-    return if (isDark) {
-        LiquidGlassTokens(
-            isDark = true,
-            fillTint = IosDarkSurface,
-            fillTintElevated = IosDarkSurface,
-            standardBlurDp = 0.dp,
-            elevatedBlurDp = 0.dp,
-            borderWidth = 0.5.dp,
-            borderTopLeftColor = IosDarkDivider,
-            borderMidColor = IosDarkDivider,
-            borderBottomRightColor = IosDarkDivider,
-            ambientShadowElevation = 0.dp,
-            ambientShadowAlpha = 0f,
-            contentColor = IosDarkTextPrimary,
-            secondaryContentColor = IosTextSecondary,
-        )
-    } else {
-        LiquidGlassTokens(
-            isDark = false,
-            fillTint = IosLightSurface,
-            fillTintElevated = IosLightSurface,
-            standardBlurDp = 0.dp,
-            elevatedBlurDp = 0.dp,
-            borderWidth = 0.5.dp,
-            borderTopLeftColor = IosLightDivider,
-            borderMidColor = IosLightDivider,
-            borderBottomRightColor = IosLightDivider,
-            ambientShadowElevation = 1.dp,
-            ambientShadowAlpha = 0.04f,
-            contentColor = IosLightTextPrimary,
-            secondaryContentColor = IosTextSecondary,
-        )
-    }
+fun liquidGlassTokens(@Suppress("UNUSED_PARAMETER") isDark: Boolean = true): LiquidGlassTokens {
+    return LiquidGlassTokens(
+        isDark = true,
+        fillTint = IosDarkSurface,
+        fillTintElevated = IosDarkSurface,
+        standardBlurDp = 0.dp,
+        elevatedBlurDp = 0.dp,
+        borderWidth = 0.5.dp,
+        borderTopLeftColor = IosDarkDivider,
+        borderMidColor = IosDarkDivider,
+        borderBottomRightColor = IosDarkDivider,
+        ambientShadowElevation = 0.dp,
+        ambientShadowAlpha = 0f,
+        contentColor = IosDarkTextPrimary,
+        secondaryContentColor = IosTextSecondary,
+    )
 }
 
 val LocalLiquidGlassTokens = staticCompositionLocalOf<LiquidGlassTokens?> { null }
@@ -130,8 +108,7 @@ object LiquidGlassTheme {
     val tokens: LiquidGlassTokens
         @Composable
         @ReadOnlyComposable
-        get() = LocalLiquidGlassTokens.current
-            ?: liquidGlassTokens(isDark = LocalLiquidGlassDarkTheme.current || isSystemInDarkTheme())
+        get() = LocalLiquidGlassTokens.current ?: liquidGlassTokens(isDark = true)
 }
 
 /**

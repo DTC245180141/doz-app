@@ -21,6 +21,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -202,7 +203,6 @@ import com.soullink.android.ui.theme.IosDivider
 import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.LocalAppDimens
 import com.soullink.android.ui.theme.LocalCouplePalette
-import com.soullink.android.ui.theme.ThemeModePreference
 import com.soullink.android.ui.theme.iosPress
 import com.soullink.android.ui.theme.iosPressEffect
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
@@ -415,7 +415,6 @@ fun ProfileTabContent(
     status: CoreStatusDto,
     profile: UserProfileUiModel,
     scaffoldInnerPadding: PaddingValues,
-    themeMode: ThemeModePreference = ThemeModePreference.SYSTEM,
     showSettingsSubScreen: Boolean = false,
     onOpenSettingsSubScreen: () -> Unit = {},
     onCloseSettingsSubScreen: () -> Unit = {},
@@ -429,7 +428,6 @@ fun ProfileTabContent(
     onOpenCoupleSubScreen: () -> Unit = {},
     onCloseCoupleSubScreen: () -> Unit = {},
     coupleSubScreenContent: @Composable (PaddingValues) -> Unit = {},
-    onSelectThemeMode: (ThemeModePreference) -> Unit = {},
     onProfileUpdated: (UserProfileUiModel) -> Unit = {},
     onServerUrlUpdated: (String) -> Unit = {},
     onLockAppNow: () -> Unit,
@@ -599,8 +597,6 @@ fun ProfileTabContent(
             onPhoneInputChange = { phoneInput = it },
             emailInput = emailInput,
             onEmailInputChange = { emailInput = it },
-            themeMode = themeMode,
-            onSelectThemeMode = onSelectThemeMode,
             onProfileUpdated = onProfileUpdated,
             onServerUrlUpdated = onServerUrlUpdated,
             onLockAppNow = onLockAppNow,
@@ -2710,7 +2706,7 @@ private fun CoverPhotoCropDialog(
  * - Sắp xếp gọn gàng thành 3 nhóm thẻ tách biệt hoàn toàn với thông tin hiển thị công khai:
  *   1. **Nhóm 1: Thông tin liên hệ & Xác thực** (SĐT, Email, Xác thực QR CCCD)
  *   2. **Nhóm 2: Quyền riêng tư & Khóa ứng dụng** (Trang cá nhân riêng tư, Đổi mật khẩu, Mã PIN, Sinh trắc học, Khóa E2EE)
- *   3. **Nhóm 3: Hệ thống & Phiên đăng nhập** (Chế độ giao diện Sáng/Tối/Hệ thống, Server URL, Khóa PIN ngay, Đăng xuất)
+ *   3. **Nhóm 3: Tùy chỉnh & Phiên đăng nhập** (Chất lượng hiển thị, Thiết bị, Chạy nền, Bộ nhớ đệm, Khóa PIN ngay, Đăng xuất)
  */
 @Composable
 private fun ProfileSettingsSubScreen(
@@ -2722,8 +2718,6 @@ private fun ProfileSettingsSubScreen(
     onPhoneInputChange: (String) -> Unit,
     emailInput: String,
     onEmailInputChange: (String) -> Unit,
-    themeMode: ThemeModePreference,
-    onSelectThemeMode: (ThemeModePreference) -> Unit,
     onProfileUpdated: (UserProfileUiModel) -> Unit,
     onServerUrlUpdated: (String) -> Unit,
     onLockAppNow: () -> Unit,
@@ -3416,7 +3410,9 @@ private fun ProfileSettingsSubScreen(
                                                 Icon(
                                                     imageVector = Icons.Default.Fingerprint,
                                                     contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    tint = MaterialTheme.colorScheme.primary.copy(
+                                                        alpha = if (hasCustomPin) 1f else 0.38f,
+                                                    ),
                                                     modifier = Modifier.size(18.dp),
                                                 )
                                             }
@@ -3424,6 +3420,9 @@ private fun ProfileSettingsSubScreen(
                                                 text = "Mở khóa app bằng Khuôn mặt / Vân tay",
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface.copy(
+                                                    alpha = if (hasCustomPin) 1f else 0.38f,
+                                                ),
                                             )
                                         }
                                         Switch(
@@ -3497,7 +3496,9 @@ private fun ProfileSettingsSubScreen(
                                             Icon(
                                                 imageVector = Icons.Default.Fingerprint,
                                                 contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
+                                                tint = MaterialTheme.colorScheme.primary.copy(
+                                                    alpha = if (hasCustomPin) 1f else 0.38f,
+                                                ),
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
@@ -3505,6 +3506,9 @@ private fun ProfileSettingsSubScreen(
                                             text = "Đăng nhập nhanh bằng Khuôn mặt / Vân tay",
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(
+                                                alpha = if (hasCustomPin) 1f else 0.38f,
+                                            ),
                                         )
                                     }
                                     Switch(
@@ -3652,7 +3656,7 @@ private fun ProfileSettingsSubScreen(
             }
 
             // =====================================================================
-            // NHÓM 3: HỆ THỐNG & PHIÊN ĐĂNG NHẬP
+            // NHÓM 3: TÙY CHỈNH & PHIÊN ĐĂNG NHẬP
             // =====================================================================
             LiquidGlassCard(
                 modifier = Modifier.fillMaxWidth(),
@@ -3664,46 +3668,6 @@ private fun ProfileSettingsSubScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = "Hệ thống & Phiên đăng nhập",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Chế độ giao diện (Sáng / Tối / Hệ thống)",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ThemeModePreference.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = themeMode == mode,
-                                    onClick = {
-                                        haptics.onSegmentTick()
-                                        onSelectThemeMode(mode)
-                                    },
-                                    label = { Text(mode.label) },
-                                )
-                            }
-                        }
-                    }
-
-                    IosDivider()
-
                     SecurityActionRow(
                         icon = Icons.Default.Tune,
                         title = "Chất lượng hiển thị",
@@ -3812,6 +3776,13 @@ private fun ProfileSettingsSubScreen(
                                             }
                                         }
                                     },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = Color(0xFF242426),
+                                        contentColor = Color(0xFFFFFFFF),
+                                        disabledContainerColor = Color(0xFF161618),
+                                        disabledContentColor = Color(0xFFFFFFFF).copy(alpha = 0.38f),
+                                    ),
+                                    border = BorderStroke(1.dp, Color(0xFF38383A)),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier.height(34.dp),
                                 ) {
@@ -3819,15 +3790,21 @@ private fun ProfileSettingsSubScreen(
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(14.dp),
                                             strokeWidth = 2.dp,
+                                            color = Color(0xFFFFFFFF),
                                         )
                                     } else {
                                         Icon(
                                             imageVector = Icons.Rounded.DeleteOutline,
                                             contentDescription = null,
+                                            tint = Color(0xFFFFFFFF),
                                             modifier = Modifier.size(15.dp),
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Dọn cache", style = MaterialTheme.typography.labelMedium)
+                                        Text(
+                                            text = "Dọn cache",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color(0xFFFFFFFF),
+                                        )
                                     }
                                 }
                             }
@@ -3857,15 +3834,24 @@ private fun ProfileSettingsSubScreen(
                                     pinDialogMode = PinManagementMode.CREATE
                                 }
                             },
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = Color(0xFF242426),
+                                contentColor = Color(0xFFFFFFFF),
+                            ),
+                            border = BorderStroke(1.dp, Color(0xFF38383A)),
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Lock,
                                 contentDescription = null,
+                                tint = Color(0xFFFFFFFF),
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Khóa PIN ngay")
+                            Text(
+                                text = "Khóa PIN ngay",
+                                color = Color(0xFFFFFFFF),
+                            )
                         }
 
                         var showLogoutConfirmDialog by remember { mutableStateOf(false) }
@@ -3875,15 +3861,24 @@ private fun ProfileSettingsSubScreen(
                                 haptics.onSegmentTick()
                                 showLogoutConfirmDialog = true
                             },
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = Color(0xFF242426),
+                                contentColor = Color(0xFFFF453A),
+                            ),
+                            border = BorderStroke(1.dp, Color(0xFF38383A)),
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Logout,
                                 contentDescription = null,
+                                tint = Color(0xFFFF453A),
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Đăng xuất")
+                            Text(
+                                text = "Đăng xuất",
+                                color = Color(0xFFFF453A),
+                            )
                         }
 
                         if (showLogoutConfirmDialog) {
@@ -4803,13 +4798,27 @@ private fun SecurityActionRow(
                 )
             }
         }
+        val buttonBg = if (enabled) Color(0xFF242426) else Color(0xFF161618)
+        val buttonBorder = if (enabled) Color(0xFF38383A) else Color(0xFF262629)
+        val buttonContent = if (enabled) Color(0xFFFFFFFF) else Color(0xFFFFFFFF).copy(alpha = 0.38f)
         OutlinedButton(
             onClick = onClick,
             enabled = enabled,
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = buttonBg,
+                contentColor = buttonContent,
+                disabledContainerColor = buttonBg,
+                disabledContentColor = buttonContent,
+            ),
+            border = BorderStroke(1.dp, buttonBorder),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             modifier = Modifier.height(32.dp),
         ) {
-            Text(actionLabel, style = MaterialTheme.typography.labelMedium)
+            Text(
+                text = actionLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = buttonContent,
+            )
         }
     }
 }

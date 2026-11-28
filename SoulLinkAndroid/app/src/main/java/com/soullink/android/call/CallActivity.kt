@@ -250,7 +250,6 @@ class CallActivity : ComponentActivity() {
             }
 
             SoulLinkTheme(
-                darkTheme = true,
                 dynamicColor = false,
                 coupleAccent = coupleAccent,
             ) {

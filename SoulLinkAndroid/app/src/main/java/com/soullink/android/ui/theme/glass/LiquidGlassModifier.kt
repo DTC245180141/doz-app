@@ -15,7 +15,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-val LocalLiquidGlassDarkTheme = staticCompositionLocalOf { false }
+val LocalLiquidGlassDarkTheme = staticCompositionLocalOf { true }
 
 val LocalLiquidGlassBackdrop = staticCompositionLocalOf<LiquidGlassBackdropState?> { null }
 

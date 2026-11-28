@@ -8,7 +8,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
@@ -53,7 +53,6 @@ import com.soullink.android.ui.media.createFeedImageLoader
 import com.soullink.android.ui.media.createSoulLinkImageLoader
 import com.soullink.android.ui.preferences.SoulLinkPreferences
 import com.soullink.android.ui.theme.SoulLinkTheme
-import com.soullink.android.ui.theme.ThemeModePreference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -98,7 +97,7 @@ class MainActivity : FragmentActivity() {
             activityManager?.isLowRamDevice == true
         if (isLowRamDevice) {
             setContent {
-                SoulLinkTheme(darkTheme = true, dynamicColor = false) {
+                SoulLinkTheme(dynamicColor = false) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -151,9 +150,6 @@ class MainActivity : FragmentActivity() {
         }
 
         setContent {
-            var themeMode by remember {
-                mutableStateOf(SoulLinkPreferences.getThemeMode(applicationContext))
-            }
             var dynamicColorEnabled by remember {
                 mutableStateOf(SoulLinkPreferences.isDynamicColorEnabled(applicationContext))
             }
@@ -161,27 +157,21 @@ class MainActivity : FragmentActivity() {
                 mutableStateOf(SoulLinkPreferences.getCoupleAccent(applicationContext))
             }
 
-            val systemInDark = isSystemInDarkTheme()
-            val isDarkTheme = when (themeMode) {
-                ThemeModePreference.SYSTEM -> systemInDark
-                ThemeModePreference.DARK -> true
-                ThemeModePreference.LIGHT -> false
-            }
-
-            // Keep transparent status & navigation bars synced when user switches theme mode
-            DisposableEffect(isDarkTheme) {
+            // Enforce OLED Pure Black Status Bar & Navigation Bar with light icons
+            DisposableEffect(Unit) {
                 enableEdgeToEdge(
-                    statusBarStyle = SystemBarStyle.auto(
-                        lightScrim = AndroidColor.TRANSPARENT,
-                        darkScrim = AndroidColor.TRANSPARENT,
-                    ) { isDarkTheme },
-                    navigationBarStyle = SystemBarStyle.auto(
-                        lightScrim = AndroidColor.TRANSPARENT,
-                        darkScrim = AndroidColor.TRANSPARENT,
-                    ) { isDarkTheme },
+                    statusBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
+                    navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
                 )
+                @Suppress("DEPRECATION")
+                window.statusBarColor = AndroidColor.BLACK
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = AndroidColor.BLACK
                 window.isNavigationBarContrastEnforced = false
-        lockMaxRefreshRate()
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = false
+                controller.isAppearanceLightNavigationBars = false
+                lockMaxRefreshRate()
                 onDispose {}
             }
 
@@ -197,7 +187,6 @@ class MainActivity : FragmentActivity() {
             }
 
             SoulLinkTheme(
-                darkTheme = isDarkTheme,
                 dynamicColor = dynamicColorEnabled,
                 coupleAccent = coupleAccent,
             ) {
@@ -211,11 +200,6 @@ class MainActivity : FragmentActivity() {
                         SoulLinkApp(
                             stateViewModel = stateViewModel,
                             engine = engine,
-                            themeMode = themeMode,
-                            onThemeModeChange = { nextMode ->
-                                themeMode = nextMode
-                                SoulLinkPreferences.setThemeMode(applicationContext, nextMode)
-                            },
                             dynamicColorEnabled = dynamicColorEnabled,
                             onDynamicColorChange = { enabled ->
                                 dynamicColorEnabled = enabled
