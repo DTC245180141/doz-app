@@ -53,7 +53,6 @@ pub fn sign_zero_trust_bytes(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn build_signed_headers(
     device_id: &str,
     hmac_secret: &str,
@@ -63,7 +62,6 @@ pub fn build_signed_headers(
     body_bytes: &[u8],
     content_type: Option<&str>,
     bearer: Option<&str>,
-    access_key: Option<&str>,
 ) -> Result<HeaderMap, SoulLinkError> {
     let signed = sign_zero_trust_bytes(
         device_id,
@@ -114,15 +112,6 @@ pub fn build_signed_headers(
                 SoulLinkError::InvalidInput {
                     reason: err.to_string(),
                 }
-            })?,
-        );
-    }
-
-    if let Some(key) = access_key.map(str::trim).filter(|k| !k.is_empty()) {
-        headers.insert(
-            HeaderName::from_static("x-access-key"),
-            HeaderValue::from_str(key).map_err(|err| SoulLinkError::InvalidInput {
-                reason: err.to_string(),
             })?,
         );
     }

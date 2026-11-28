@@ -45,7 +45,7 @@ use chrono::Utc;
 use obfstr::obfstr;
 use serde::{Deserialize, Serialize};
 use shared_types::{
-    AcceptFriendRequestInput, AckDeliveredRequest, AckDeliveredResponse, ApiResponse,
+    AcceptFriendRequestInput, ApiResponse,
     AppVersionPolicyResponse, AuthResponse, BiometricChallengeResponse, BiometricDeleteResponse,
     BiometricLoginRequest, BiometricRegisterRequest, BiometricRegisterResponse,
     BiometricResetPasswordRequest, BiometricResetPasswordResponse, BreakupTerminateRequest,
@@ -66,8 +66,7 @@ use shared_types::{
     UpdatePrivacyResponse, UpdateProfileRequest, UploadedChatFileResponse, UploadedMediaResponse,
     UploadedReportEvidenceResponse, UserLocationDto, UserMoodDto, UserProfile, UserSearchResultDto,
     UserSessionDto, VerifyCccdRequest, VerifyCccdResponse,
-    VerifyOwnerRequest, VerifyOwnerResponse, VideoUploadInitRequest, VideoUploadInitResponse,
-    VideoUploadStatusRequest, VideoUploadStatusResponse, WsClientMessage, direct_conversation_id,
+    VerifyOwnerRequest, VerifyOwnerResponse, WsClientMessage, direct_conversation_id,
     group_conversation_id,
 };
 use uuid::Uuid;
@@ -192,12 +191,6 @@ pub struct ChatBackupExportRecord {
     pub items: Vec<ChatBackupExportItemRecord>,
     pub next_before: Option<String>,
     pub has_more: bool,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct AckDeliveredRecord {
-    pub acknowledged_count: u64,
-    pub deleted_from_server_count: u64,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -401,22 +394,6 @@ pub struct UploadedVideoRecord {
     pub height: u32,
     pub duration_ms: u64,
     pub size_bytes: u64,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct VideoUploadSessionInfo {
-    pub upload_id: String,
-    pub chunk_size: u64,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct VideoUploadStatusInfo {
-    pub upload_id: String,
-    pub total_size: u64,
-    pub total_chunks: u32,
-    pub chunk_size: u64,
-    pub uploaded_chunks: Vec<u32>,
-    pub next_chunk_index: u32,
 }
 
 #[uniffi::export(callback_interface)]
@@ -717,14 +694,11 @@ pub struct StoryAuthorBucketRecord {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub(crate) struct PersistedSession {
-    pub(crate) gate_token: Option<String>,
     pub(crate) access_token: Option<String>,
     pub(crate) refresh_token: Option<String>,
     pub(crate) user_id: Option<String>,
     pub(crate) username: Option<String>,
     pub(crate) display_name: Option<String>,
-    #[serde(default)]
-    pub(crate) access_key: Option<String>,
     #[serde(default)]
     pub(crate) sensitive_change_locked_until: Option<String>,
 }
@@ -770,7 +744,7 @@ impl SoulLinkEngine {
         };
 
         let session_path = dir.join("session.json");
-        let mut session = if session_path.exists() {
+        let session = if session_path.exists() {
             fs::read_to_string(&session_path)
                 .ok()
                 .and_then(|raw| serde_json::from_str::<PersistedSession>(&raw).ok())
@@ -778,28 +752,6 @@ impl SoulLinkEngine {
         } else {
             PersistedSession::default()
         };
-        if let Some(stored_key) = local_cache
-            .get_app_setting(network::client::SETTING_KEY_ACCESS_KEY)
-            .ok()
-            .flatten()
-            .filter(|k| !k.trim().is_empty())
-        {
-            if session
-                .access_key
-                .as_deref()
-                .unwrap_or("")
-                .trim()
-                .is_empty()
-            {
-                session.access_key = Some(stored_key);
-            }
-        } else if let Some(sess_key) = session
-            .access_key
-            .as_deref()
-            .filter(|k| !k.trim().is_empty())
-        {
-            let _ = local_cache.set_app_setting(network::client::SETTING_KEY_ACCESS_KEY, sess_key);
-        }
 
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
@@ -1005,26 +957,6 @@ impl SoulLinkEngine {
 
     pub fn clear_diagnostic_error(&self, scope: DiagnosticScope) {
         self.event_bus.clear_diagnostic(scope);
-    }
-
-    pub fn report_diagnostic_error(
-        &self,
-        scope: DiagnosticScope,
-        http_status: Option<u16>,
-        error_code: String,
-        endpoint_url: String,
-        message: String,
-        raw_detail: String,
-    ) {
-        let diag = CoreDiagnosticError::new(
-            scope,
-            http_status,
-            error_code,
-            endpoint_url,
-            message,
-            raw_detail,
-        );
-        self.event_bus.raise_diagnostic(diag);
     }
 
     pub fn get_app_setting(&self, key: String) -> Option<String> {
@@ -1318,18 +1250,6 @@ impl SoulLinkEngine {
         self.http_ctx
             .fetch_external_or_protected_to_file(&url_or_path, std::path::Path::new(dest_path.trim()))
             .await
-    }
-
-    pub fn set_chat_media_cache_dir(&self, cache_dir: String) -> Result<(), AppError> {
-        let trimmed = cache_dir.trim();
-        if trimmed.is_empty() {
-            return Err(AppError::InvalidInput {
-                reason: "cache_dir không được để trống".to_string(),
-            });
-        }
-        self.chat_service
-            .set_chat_media_dir(PathBuf::from(trimmed).join("chat_media"));
-        Ok(())
     }
 
     pub fn get_core_status(&self) -> CoreStatusDto {
@@ -2458,26 +2378,6 @@ impl SoulLinkEngine {
         self.local_cache.get_current_mood().ok().flatten()
     }
 
-    pub async fn fetch_current_mood(&self) -> Result<Option<MoodRecord>, AppError> {
-        let path = obfstr!("/api/v1/users/mood").to_string();
-        let mood_opt: Option<UserMoodDto> = self
-            .authenticated_request::<(), Option<UserMoodDto>>(reqwest::Method::GET, &path, None)
-            .await?;
-
-        let mapped = mood_opt.map(|m| MoodRecord {
-            user_id: m.user_id.to_string(),
-            emoji: m.emoji,
-            status_text: m.status_text,
-            updated_at: m.updated_at.to_rfc3339(),
-        });
-        if let Some(ref rec) = mapped {
-            let _ = self.local_cache.upsert_current_mood(rec);
-        } else {
-            let _ = self.local_cache.clear_current_mood();
-        }
-        Ok(mapped)
-    }
-
     pub async fn update_my_mood(
         &self,
         emoji: String,
@@ -2562,19 +2462,6 @@ impl SoulLinkEngine {
         self.local_cache
             .get_cached_journal_memories()
             .unwrap_or_default()
-    }
-
-    pub fn get_cached_couple_widget(&self) -> Option<CachedCoupleWidgetRecord> {
-        self.local_cache
-            .get_couple_widget_recomputed()
-            .ok()
-            .flatten()
-    }
-
-    pub async fn fetch_couple_dashboard(&self) -> Result<CoupleDashboardRecord, AppError> {
-        self.fetch_couple_dashboard_state()
-            .await
-            .map(|state| state.dashboard)
     }
 
     pub async fn marry_couple(
@@ -2725,29 +2612,6 @@ impl SoulLinkEngine {
         ))
     }
 
-    pub async fn store_video_thumbnail(
-        &self,
-        media_id: String,
-        raw_image_bytes: Vec<u8>,
-    ) -> Result<(), AppError> {
-        let cache_dir = self.media_cache_dir.clone();
-        let key_lock = Arc::clone(&self.disk_cache_key);
-        tokio::task::spawn_blocking(move || {
-            let key = key_lock.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-            media_cache::cache_video_thumbnail_from_bytes(
-                &cache_dir,
-                &key,
-                &media_id,
-                &raw_image_bytes,
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(|err| AppError::Storage {
-            reason: format!("Video thumbnail cache worker panicked: {err}"),
-        })?
-    }
-
     pub fn has_cached_media(&self, media_id: String) -> bool {
         media_cache::cache_blob_path(&self.media_cache_dir, &media_id)
             .map(|p| p.exists())
@@ -2871,15 +2735,6 @@ impl SoulLinkEngine {
         })
     }
 
-    pub async fn upload_video_file(
-        &self,
-        file_path: String,
-        thumbnail_bytes: Vec<u8>,
-    ) -> Result<UploadedVideoRecord, AppError> {
-        self.upload_video_file_internal(file_path, thumbnail_bytes, 0, 0, 0, None)
-            .await
-    }
-
     pub async fn upload_video_file_with_progress(
         &self,
         file_path: String,
@@ -2898,86 +2753,6 @@ impl SoulLinkEngine {
             Some(progress_listener.as_ref()),
         )
         .await
-    }
-
-    pub async fn init_video_upload_session(
-        &self,
-        file_name: String,
-        total_size: u64,
-        total_chunks: u32,
-        width: u32,
-        height: u32,
-        duration_ms: u64,
-    ) -> Result<VideoUploadSessionInfo, AppError> {
-        const MAX_VIDEO_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-        if total_size == 0 || total_size > MAX_VIDEO_BYTES {
-            return Err(AppError::InvalidInput {
-                reason: "Dung lượng video phải lớn hơn 0 và tối đa 4 GB".to_string(),
-            });
-        }
-        let init_path = obfstr!("/api/v1/media/video/init").to_string();
-        let init_req = VideoUploadInitRequest {
-            file_name: if file_name.trim().is_empty() {
-                "video.mp4".to_string()
-            } else {
-                file_name.trim().to_string()
-            },
-            total_size,
-            total_chunks,
-            mime_type: "video/mp4".to_string(),
-            width: (width > 0).then_some(width),
-            height: (height > 0).then_some(height),
-            duration_ms: (duration_ms > 0).then_some(duration_ms),
-        };
-        let init_res: VideoUploadInitResponse = self
-            .authenticated_request(reqwest::Method::POST, &init_path, Some(&init_req))
-            .await?;
-        Ok(VideoUploadSessionInfo {
-            upload_id: init_res.upload_id,
-            chunk_size: init_res.chunk_size,
-        })
-    }
-
-    pub async fn check_video_upload_status(
-        &self,
-        upload_id: String,
-    ) -> Result<VideoUploadStatusInfo, AppError> {
-        let status_path = obfstr!("/api/v1/media/video/status").to_string();
-        let req = VideoUploadStatusRequest { upload_id };
-        let res: VideoUploadStatusResponse = self
-            .authenticated_request(reqwest::Method::POST, &status_path, Some(&req))
-            .await?;
-        Ok(VideoUploadStatusInfo {
-            upload_id: res.upload_id,
-            total_size: res.total_size,
-            total_chunks: res.total_chunks,
-            chunk_size: res.chunk_size,
-            uploaded_chunks: res.uploaded_chunks,
-            next_chunk_index: res.next_chunk_index,
-        })
-    }
-
-    pub async fn upload_video_chunk_bytes(
-        &self,
-        upload_id: String,
-        chunk_index: u32,
-        total_chunks: u32,
-        chunk_bytes: Vec<u8>,
-    ) -> Result<u64, AppError> {
-        self.send_signed_video_chunk(&upload_id, chunk_index, total_chunks, &chunk_bytes)
-            .await
-    }
-
-    pub async fn complete_video_upload_session(
-        &self,
-        upload_id: String,
-        thumbnail_bytes: Vec<u8>,
-        width: u32,
-        height: u32,
-        duration_ms: u64,
-    ) -> Result<UploadedVideoRecord, AppError> {
-        self.complete_video_upload_internal(&upload_id, thumbnail_bytes, width, height, duration_ms)
-            .await
     }
 
     pub async fn upload_post_image_bytes(&self, image_bytes: Vec<u8>) -> Result<String, AppError> {
@@ -3212,16 +2987,6 @@ impl SoulLinkEngine {
     ) -> Result<Vec<u8>, AppError> {
         self.http_ctx
             .fetch_external_or_protected_bytes(&path_or_url)
-            .await
-    }
-
-    pub async fn fetch_protected_media_to_file(
-        &self,
-        path_or_url: String,
-        dest_path: String,
-    ) -> Result<u64, AppError> {
-        self.http_ctx
-            .fetch_external_or_protected_to_file(&path_or_url, std::path::Path::new(dest_path.trim()))
             .await
     }
 
@@ -3779,7 +3544,7 @@ impl SoulLinkEngine {
                 .sync_nearby_friends(None, None, None, area_filter.clone())
                 .await
             {
-                log::warn!(
+                tracing::warn!(
                     "Offline or sync error in get_friends_by_area, using SQLite cache: {err}"
                 );
             }
@@ -4959,45 +4724,11 @@ impl SoulLinkEngine {
             .await
     }
 
-    async fn send_signed_video_chunk(
-        &self,
-        upload_id: &str,
-        chunk_index: u32,
-        total_chunks: u32,
-        chunk_bytes: &[u8],
-    ) -> Result<u64, AppError> {
-        self.http_ctx
-            .send_signed_video_chunk(upload_id, chunk_index, total_chunks, chunk_bytes)
-            .await
-    }
-
     fn current_disk_cache_key(&self) -> [u8; 32] {
         *self
             .disk_cache_key
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    async fn complete_video_upload_internal(
-        &self,
-        upload_id: &str,
-        thumbnail_bytes: Vec<u8>,
-        width: u32,
-        height: u32,
-        duration_ms: u64,
-    ) -> Result<UploadedVideoRecord, AppError> {
-        domain::video_chunker::complete_video_upload(
-            &self.http_ctx,
-            &self.media_cache_dir,
-            &self.current_disk_cache_key(),
-            "",
-            upload_id,
-            thumbnail_bytes,
-            width,
-            height,
-            duration_ms,
-        )
-        .await
     }
 
     async fn upload_video_file_internal(
@@ -5218,30 +4949,6 @@ impl SoulLinkEngine {
                 .collect(),
             next_before: resp.next_before.map(|ts| ts.to_rfc3339()),
             has_more: resp.has_more,
-        })
-    }
-
-    pub async fn ack_messages_delivered(
-        &self,
-        message_ids: Vec<String>,
-    ) -> Result<AckDeliveredRecord, AppError> {
-        let parsed: Vec<Uuid> = message_ids
-            .into_iter()
-            .filter_map(|s| Uuid::parse_str(s.trim()).ok())
-            .collect();
-        let payload = AckDeliveredRequest {
-            message_ids: parsed,
-        };
-        let resp: AckDeliveredResponse = self
-            .authenticated_request(
-                reqwest::Method::POST,
-                "/api/v1/chat/ack-delivered",
-                Some(&payload),
-            )
-            .await?;
-        Ok(AckDeliveredRecord {
-            acknowledged_count: resp.acknowledged_count,
-            deleted_from_server_count: resp.deleted_from_server_count,
         })
     }
 

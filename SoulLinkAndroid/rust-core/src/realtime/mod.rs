@@ -15,9 +15,9 @@ use crate::{
         call_machine::CallStateMachine,
         event_pipeline::{EventPipelineDeps, process_ws_event, serialize_ws_client_message},
         ws_client::{
-        EventDispatchFn, InvalidateSessionFn, RefreshAuthFn, RefreshGateFn, SignHeadersFn,
-        SnapshotAuthFn, SyncClockFn, WsClient, WsRecoveryHooks,
-    },
+            EventDispatchFn, InvalidateSessionFn, RefreshAuthFn, SignHeadersFn, SnapshotAuthFn,
+            SyncClockFn, WsClient, WsRecoveryHooks,
+        },
     },
     storage::LocalCacheDb,
 };
@@ -78,12 +78,6 @@ impl RealtimeCoordinator {
             Box::pin(async move { ctx.try_refresh_access_token(stale_token.as_deref()).await })
         });
 
-        let http_ctx_gate = Arc::clone(&self.pipeline_deps.http_ctx);
-        let refresh_gate: RefreshGateFn = Arc::new(move || {
-            let ctx = Arc::clone(&http_ctx_gate);
-            Box::pin(async move { ctx.try_refresh_gate_token().await })
-        });
-
         let http_ctx_clock = Arc::clone(&self.pipeline_deps.http_ctx);
         let sync_clock: SyncClockFn = Arc::new(move |force| {
             let ctx = Arc::clone(&http_ctx_clock);
@@ -122,7 +116,6 @@ impl RealtimeCoordinator {
             sign_fn,
             WsRecoveryHooks {
                 refresh_auth: Some(refresh_auth),
-                refresh_gate: Some(refresh_gate),
                 sync_clock: Some(sync_clock),
                 invalidate_session: Some(invalidate_session),
                 invalidate_kicked_session: Some(invalidate_kicked_session),

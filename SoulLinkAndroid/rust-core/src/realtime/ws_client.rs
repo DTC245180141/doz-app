@@ -46,8 +46,6 @@ pub type RefreshAuthFn = Arc<
         + Send
         + Sync,
 >;
-pub type RefreshGateFn =
-    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<String, AppError>> + Send>> + Send + Sync>;
 pub type SyncClockFn =
     Arc<dyn Fn(bool) -> Pin<Box<dyn Future<Output = Result<i64, AppError>> + Send>> + Send + Sync>;
 pub type InvalidateSessionFn = Arc<dyn Fn(&str) + Send + Sync>;
@@ -56,7 +54,6 @@ pub type EventDispatchFn = Arc<dyn Fn(WsEvent) + Send + Sync>;
 #[derive(Default, Clone)]
 pub struct WsRecoveryHooks {
     pub refresh_auth: Option<RefreshAuthFn>,
-    pub refresh_gate: Option<RefreshGateFn>,
     pub sync_clock: Option<SyncClockFn>,
     pub invalidate_session: Option<InvalidateSessionFn>,
     pub invalidate_kicked_session: Option<InvalidateSessionFn>,
@@ -344,7 +341,6 @@ impl WsClient {
         let force_reconnect_epoch = Arc::clone(&self.force_reconnect_epoch);
         let event_bus = Arc::clone(&self.event_bus);
         let refresh_auth = hooks.refresh_auth;
-        let refresh_gate = hooks.refresh_gate;
         let sync_clock = hooks.sync_clock;
         let invalidate_session = hooks.invalidate_session;
         let app_version_code = hooks.app_version_code;
@@ -353,7 +349,6 @@ impl WsClient {
             let mut attempt: u32 = 0;
             let mut use_legacy_ws_path = false;
             let mut retried_clock_sync = false;
-            let mut retried_gate_refresh = false;
             let mut retried_auth_refresh = false;
 
             loop {
@@ -362,7 +357,7 @@ impl WsClient {
                 } else {
                     obfstr!("/api/v1/ws/chat").to_string()
                 };
-                let (base_url, token_opt, access_key_opt, gate_token_opt) = snapshot_auth();
+                let (base_url, token_opt, _access_key_opt, _gate_token_opt) = snapshot_auth();
                 let endpoint_guess = format_ws_endpoint_with_path(&base_url, &active_path);
                 if let Ok(mut ep_guard) = last_endpoint_ref.lock() {
                     *ep_guard = Some(endpoint_guess.clone());
@@ -371,7 +366,6 @@ impl WsClient {
                 let Some(access_token) = token_opt.filter(|t| !t.trim().is_empty()) else {
                     attempt = 0;
                     retried_clock_sync = false;
-                    retried_gate_refresh = false;
                     retried_auth_refresh = false;
                     Self::transition_state(
                         &connected_flag,
@@ -414,8 +408,6 @@ impl WsClient {
                     &base_url,
                     &active_path,
                     &access_token,
-                    access_key_opt.as_deref(),
-                    gate_token_opt.as_deref(),
                     &*sign_fn,
                 ) {
                     Ok(mut req) => {
@@ -484,7 +476,6 @@ impl WsClient {
                         }
                         attempt = 0;
                         retried_clock_sync = false;
-                        retried_gate_refresh = false;
                         retried_auth_refresh = false;
                         Self::transition_state(
                             &connected_flag,
@@ -579,18 +570,6 @@ impl WsClient {
                             }
                         }
 
-                        if failure.is_gate_expired && !retried_gate_refresh {
-                            retried_gate_refresh = true;
-                            if let Some(ref gate_fn) = refresh_gate {
-                                tracing::warn!("WebSocket handshake bị từ chối (ERR_GATE_EXPIRED); thử làm mới Gate token...");
-                                if gate_fn().await.is_ok() {
-                                    attempt = 0;
-                                    tokio::time::sleep(Duration::from_millis(120)).await;
-                                    continue;
-                                }
-                            }
-                        }
-
                         let mut detail_override: Option<String> = None;
                         if failure.is_device_banned {
                             tracing::error!(
@@ -650,7 +629,6 @@ impl WsClient {
 
                         if failure.http_status == Some(403)
                             && (failure.is_unrecoverable_forbidden
-                                || (failure.is_gate_expired && retried_gate_refresh)
                                 || (failure.is_timestamp_expired && retried_clock_sync))
                         {
                             tracing::warn!(
@@ -773,7 +751,6 @@ impl WsClient {
                         }
 
                         retried_clock_sync = false;
-                        retried_gate_refresh = false;
                         retried_auth_refresh = false;
 
                         attempt = attempt.saturating_add(1);
@@ -1216,27 +1193,16 @@ pub fn format_ws_endpoint_with_path(base_url: &str, path: &str) -> String {
 pub fn build_ws_request(
     base_url: &str,
     access_token: &str,
-    access_key: Option<&str>,
-    gate_token: Option<&str>,
     sign_fn: SignHeadersRef<'_>,
 ) -> Result<tokio_tungstenite::tungstenite::http::Request<()>, AppError> {
     let path = obfstr!("/api/v1/ws/chat").to_string();
-    build_ws_request_with_path(
-        base_url,
-        &path,
-        access_token,
-        access_key,
-        gate_token,
-        sign_fn,
-    )
+    build_ws_request_with_path(base_url, &path, access_token, sign_fn)
 }
 
 pub fn build_ws_request_with_path(
     base_url: &str,
     path: &str,
     access_token: &str,
-    access_key: Option<&str>,
-    gate_token: Option<&str>,
     sign_fn: SignHeadersRef<'_>,
 ) -> Result<tokio_tungstenite::tungstenite::http::Request<()>, AppError> {
     let trimmed = base_url.trim().trim_end_matches('/');
@@ -1291,16 +1257,6 @@ pub fn build_ws_request_with_path(
             reason: err.to_string(),
         })?,
     );
-    if let Some(key) = access_key.map(str::trim).filter(|k| !k.is_empty())
-        && let Ok(val) = HeaderValue::from_str(key)
-    {
-        headers.insert(HeaderName::from_static("x-access-key"), val);
-    }
-    if let Some(gate) = gate_token.map(str::trim).filter(|g| !g.is_empty())
-        && let Ok(val) = HeaderValue::from_str(gate)
-    {
-        headers.insert(HeaderName::from_static("x-gate-token"), val);
-    }
 
     Ok(request)
 }
@@ -1358,8 +1314,6 @@ mod tests {
         let req = build_ws_request(
             "https://api.soullink.test/",
             "jwt-abc",
-            Some("KEY-999"),
-            Some("gate-xyz"),
             &sign,
         )
         .expect("build ws request");
@@ -1379,25 +1333,11 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("android-dev-1")
         );
-        assert_eq!(
-            req.headers()
-                .get("x-access-key")
-                .and_then(|v| v.to_str().ok()),
-            Some("KEY-999")
-        );
-        assert_eq!(
-            req.headers()
-                .get("x-gate-token")
-                .and_then(|v| v.to_str().ok()),
-            Some("gate-xyz")
-        );
 
         let fallback_req = build_ws_request_with_path(
             "https://api.soullink.test/",
             "/api/v1/ws",
             "jwt-abc",
-            Some("KEY-999"),
-            None,
             &sign,
         )
         .expect("build legacy fallback ws request");

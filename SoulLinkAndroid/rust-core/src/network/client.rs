@@ -31,7 +31,6 @@ use crate::network::signing::{
 use crate::storage::LocalCacheDb;
 use crate::{PersistedSession, SignedHeadersDto};
 
-pub const SETTING_KEY_ACCESS_KEY: &str = "auth.access_key";
 pub const SETTING_KEY_DEVICE_FINGERPRINT: &str = "device.fingerprint";
 
 /// Giá trị header `X-Platform` gửi lên backend để áp dụng chính sách phiên bản độc lập giữa `android` và `ios`.
@@ -304,7 +303,6 @@ impl CoreHttpContext {
             body_bytes,
             content_type,
             bearer,
-            None,
         )?;
         let version_code = self.app_version_code.load(Ordering::Relaxed);
         if version_code > 0
@@ -891,50 +889,6 @@ impl CoreHttpContext {
         });
 
         Ok(auth.access_token)
-    }
-
-    /// Làm mới ngầm `gate_token` qua `/api/v1/gate/refresh` cho thiết bị đã bind Access Key.
-    pub async fn try_refresh_gate_token(&self) -> Result<String, SoulLinkError> {
-        let path = obfstr!("/api/v1/gate/refresh").to_string();
-        let empty_body = serde_json::json!({});
-        let outcome = self
-            .send_signed::<serde_json::Value, shared_types::VerifyKeyResponse>(
-                reqwest::Method::POST,
-                &path,
-                Some(&empty_body),
-                None,
-            )
-            .await?;
-
-        if outcome.status == reqwest::StatusCode::UNAUTHORIZED
-            || outcome.status == reqwest::StatusCode::FORBIDDEN
-        {
-            let _ = self.update_session(|s| {
-                s.gate_token = None;
-            });
-            let detail = outcome
-                .response
-                .message
-                .as_deref()
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .unwrap_or("Gate token has expired or device is no longer bound")
-                .to_string();
-            return Err(SoulLinkError::Api {
-                code: "ERR_GATE_EXPIRED".to_string(),
-                detail,
-            });
-        }
-
-        let data = extract_api_data(
-            outcome,
-            "ERR_GATE_REFRESH",
-            "Không thể làm mới Developer Gate",
-        )?;
-        let _ = self.update_session(|s| {
-            s.gate_token = Some(data.gate_token.clone());
-        });
-        Ok(data.gate_token)
     }
 
     pub async fn authenticated_request<Req, Res>(
@@ -1629,7 +1583,7 @@ mod tests {
     }
 
     #[test]
-    fn build_signed_headers_attaches_bearer_and_access_key() {
+    fn build_signed_headers_attaches_bearer_and_zero_trust_headers() {
         let headers = crate::network::signing::build_signed_headers(
             "dev-1",
             "secret-hmac",
@@ -1639,16 +1593,11 @@ mod tests {
             b"",
             None,
             Some("jwt-abc"),
-            Some("SL-KEY-999"),
         )
         .expect("signed headers");
         assert_eq!(
             headers.get("authorization").and_then(|v| v.to_str().ok()),
             Some("Bearer jwt-abc")
-        );
-        assert_eq!(
-            headers.get("x-access-key").and_then(|v| v.to_str().ok()),
-            Some("SL-KEY-999")
         );
         assert!(headers.contains_key("x-signature"));
     }
@@ -1689,13 +1638,11 @@ mod tests {
         let bus = Arc::new(CoreEventBus::new());
         let session_path = tmp_dir.join("session.json");
         let initial_session = PersistedSession {
-            gate_token: Some("gate-ok".to_string()),
             access_token: Some("expired-access".to_string()),
             refresh_token: Some("revoked-refresh".to_string()),
             user_id: Some("user-1".to_string()),
             username: Some("minh".to_string()),
             display_name: Some("Minh".to_string()),
-            access_key: Some("SL-KEY".to_string()),
             sensitive_change_locked_until: None,
         };
 
@@ -1732,7 +1679,6 @@ mod tests {
         assert!(guard.access_token.is_none());
         assert!(guard.refresh_token.is_none());
         assert!(guard.user_id.is_none());
-        assert_eq!(guard.gate_token.as_deref(), Some("gate-ok"));
         assert!(session_path.exists());
         drop(guard);
 
@@ -1740,7 +1686,6 @@ mod tests {
         let persisted: PersistedSession = serde_json::from_str(&persisted_raw).expect("parse session");
         assert!(persisted.access_token.is_none());
         assert!(persisted.refresh_token.is_none());
-        assert_eq!(persisted.gate_token.as_deref(), Some("gate-ok"));
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
@@ -1773,13 +1718,11 @@ mod tests {
         assert_eq!(extract_jwt_device_id("gate-ok"), None);
 
         let initial_session = PersistedSession {
-            gate_token: Some(old_gate),
             access_token: Some(make_fake_jwt("android-old-uuid")),
             refresh_token: Some(make_fake_jwt("android-old-uuid")),
             user_id: Some("user-1".to_string()),
             username: Some("minh".to_string()),
             display_name: Some("Minh".to_string()),
-            access_key: Some("SL-KEY".to_string()),
             sensitive_change_locked_until: None,
         };
 
@@ -1806,8 +1749,6 @@ mod tests {
         ctx.reconcile_session_device_mismatch();
         {
             let guard = ctx.session.read().expect("session read");
-            assert!(guard.gate_token.is_none());
-            assert!(guard.access_key.is_none());
             assert!(guard.access_token.is_none());
             assert!(guard.refresh_token.is_none());
         }
@@ -1888,7 +1829,6 @@ mod tests {
             api_base_url: Arc::new(RwLock::new(server_base.clone())),
             session: Arc::new(RwLock::new(PersistedSession {
                 access_token: Some("secret-bearer-jwt".to_string()),
-                access_key: Some("SL-ACCESS-1".to_string()),
                 ..PersistedSession::default()
             })),
             server_time_offset_secs: Arc::new(AtomicI64::new(0)),
@@ -2039,11 +1979,9 @@ mod tests {
             device_model: Arc::new(RwLock::new(String::new())),
             api_base_url: Arc::new(RwLock::new(format!("http://{addr}"))),
             session: Arc::new(RwLock::new(PersistedSession {
-                gate_token: Some("gate-ok".to_string()),
                 access_token: Some("new-login-access".to_string()),
                 refresh_token: Some("new-login-refresh".to_string()),
                 user_id: Some("user-1".to_string()),
-                access_key: Some("SL-KEEP-KEY".to_string()),
                 ..PersistedSession::default()
             })),
             server_time_offset_secs: Arc::new(AtomicI64::new(0)),

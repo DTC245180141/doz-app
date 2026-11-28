@@ -89,9 +89,6 @@ pub struct CreatePostBody {
     pub video_url: Option<String>,
     #[serde(default)]
     pub video_thumbnail_url: Option<String>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    pub media_type: Option<String>,
     #[serde(default, alias = "kind")]
     pub post_kind: Option<String>,
     #[serde(default)]

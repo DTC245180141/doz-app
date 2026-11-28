@@ -49,7 +49,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -222,7 +221,6 @@ import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText
 import com.soullink.android.ui.diagnostic.diagnosticError
 import com.soullink.android.ui.diagnostic.isSessionExpiredBanner
 import com.soullink.android.ui.diagnostic.isSessionExpiredError
-import com.soullink.android.ui.diagnostic.toDiagnosticError
 import kotlinx.coroutines.flow.collectLatest
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import com.soullink.android.ui.haptics.SoulLinkHaptics
@@ -247,13 +245,9 @@ import com.soullink.android.ui.theme.CouplePalette
 import com.soullink.android.ui.theme.IosDivider
 import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.LocalCouplePalette
-import com.soullink.android.ui.theme.iosPress
 import com.soullink.android.ui.theme.iosPressEffect
-import com.soullink.android.ui.theme.glass.LiquidBottomSheet
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
-import com.soullink.android.ui.theme.glass.LiquidGlassContainer
 import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
-import com.soullink.android.ui.theme.glass.LiquidTopAppBar
 import com.soullink.android.ui.theme.glass.LocalLiquidGlassDarkTheme
 import com.soullink.android.ui.theme.glass.ProvideLiquidGlassBackdrop
 import com.soullink.android.ui.theme.glass.liquidGlass
