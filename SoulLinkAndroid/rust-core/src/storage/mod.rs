@@ -85,6 +85,7 @@ impl LocalCacheDb {
              DELETE FROM viewed_stories;
              DELETE FROM notifications_cache;
              DELETE FROM pending_video_uploads;
+             DELETE FROM pending_ws_outbox;
              DELETE FROM app_settings WHERE key IN ('auth.access_token', 'auth.refresh_token', 'cache.current_mood');",
         )
         .map_err(|err| SoulLinkError::Storage {

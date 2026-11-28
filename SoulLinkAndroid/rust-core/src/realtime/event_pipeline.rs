@@ -1,12 +1,17 @@
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
-use shared_types::{PostUpdateAction, PresenceStatus, WsClientMessage, WsEvent};
+use rand::Rng;
+use shared_types::{FeedPostDto, PostUpdateAction, PresenceStatus, WsClientMessage, WsEvent};
 
 use crate::{
     CallSignalRecord, MoodRecord, NotificationRecord,
     domain::{chat::ChatDomainService, state_store::FeedStateStore},
     events::{CoreEvent, CoreEventBus},
-    group_summary_dto_to_record,
+    feed_dto_to_record, group_summary_dto_to_record,
     network::client::CoreHttpContext,
     notification_dto_to_record,
     realtime::{
@@ -15,6 +20,11 @@ use crate::{
     },
     storage::LocalCacheDb,
 };
+
+#[derive(Default)]
+pub struct PostUpdateDebouncer {
+    pending: Mutex<HashMap<String, PostUpdateAction>>,
+}
 
 /// Dependencies needed by the Rust realtime event pipeline.
 pub struct EventPipelineDeps {
@@ -25,6 +35,7 @@ pub struct EventPipelineDeps {
     pub http_ctx: Arc<CoreHttpContext>,
     pub local_cache: LocalCacheDb,
     pub event_bus: Arc<CoreEventBus>,
+    pub post_debouncer: Arc<PostUpdateDebouncer>,
 }
 
 /// Processes every incoming Axum `WsEvent` completely inside Rust Core:
@@ -397,11 +408,7 @@ pub async fn process_ws_event(deps: Arc<EventPipelineDeps>, event: WsEvent) {
                 | PostUpdateAction::Updated
                 | PostUpdateAction::ReactionChanged
                 | PostUpdateAction::CommentAdded => {
-                    let _ = crate::network::endpoints::fetch_feed_posts(
-                        &deps.http_ctx,
-                        &deps.feed_store,
-                    )
-                    .await;
+                    schedule_single_post_refresh(Arc::clone(&deps), post_id_str, action);
                 }
             }
         }
@@ -573,6 +580,86 @@ async fn refresh_couple_dashboard_background(deps: &EventPipelineDeps) {
     let _ = crate::network::endpoints::fetch_couple_dashboard_state(&deps.http_ctx, &my_name).await;
 }
 
+fn schedule_single_post_refresh(
+    deps: Arc<EventPipelineDeps>,
+    post_id: String,
+    action: PostUpdateAction,
+) {
+    let is_tracked_locally = action == PostUpdateAction::Created
+        || deps.feed_store.has_post(&post_id)
+        || deps.local_cache.has_cached_post(&post_id);
+    if !is_tracked_locally {
+        return;
+    }
+
+    let should_spawn = {
+        let Ok(mut guard) = deps.post_debouncer.pending.lock() else {
+            return;
+        };
+        let is_new = !guard.contains_key(&post_id);
+        guard.insert(post_id.clone(), action);
+        is_new
+    };
+
+    if !should_spawn {
+        return;
+    }
+
+    let jitter_ms = rand::thread_rng().gen_range(250..=450);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(jitter_ms)).await;
+        let latest_action = deps
+            .post_debouncer
+            .pending
+            .lock()
+            .ok()
+            .and_then(|mut g| g.remove(&post_id));
+        let Some(latest_action) = latest_action else {
+            return;
+        };
+        refresh_single_post_counters(&deps, &post_id, latest_action).await;
+    });
+}
+
+async fn refresh_single_post_counters(
+    deps: &EventPipelineDeps,
+    post_id: &str,
+    action: PostUpdateAction,
+) {
+    let path = format!("{}/{}", obfstr::obfstr!("/api/v1/posts"), post_id.trim());
+    let Ok(dto) = deps
+        .http_ctx
+        .authenticated_request::<(), FeedPostDto>(reqwest::Method::GET, &path, None)
+        .await
+    else {
+        return;
+    };
+    let record = feed_dto_to_record(dto);
+    match action {
+        PostUpdateAction::ReactionChanged | PostUpdateAction::CommentAdded => {
+            let _ = deps.local_cache.update_cached_post_counters(
+                &record.id,
+                record.likes_count,
+                record.comments_count,
+            );
+            deps.feed_store.apply_post_counters_update(
+                &record.id,
+                record.likes_count,
+                record.comments_count,
+            );
+        }
+        PostUpdateAction::Updated | PostUpdateAction::Created => {
+            let _ = deps.local_cache.update_cached_post_counters(
+                &record.id,
+                record.likes_count,
+                record.comments_count,
+            );
+            deps.feed_store.upsert_feed_post(record);
+        }
+        PostUpdateAction::Deleted => {}
+    }
+}
+
 pub fn serialize_ws_client_message(msg: &WsClientMessage) -> Result<String, crate::error::AppError> {
     serde_json::to_string(msg).map_err(|err| crate::error::AppError::InvalidInput {
         reason: err.to_string(),
@@ -665,6 +752,7 @@ mod tests {
             http_ctx,
             local_cache: db.clone(),
             event_bus: Arc::clone(&bus),
+            post_debouncer: Arc::new(PostUpdateDebouncer::default()),
         });
 
         // 1. Incoming encrypted E2EE message from peer
@@ -885,6 +973,7 @@ mod tests {
             http_ctx,
             local_cache: db.clone(),
             event_bus: Arc::clone(&bus),
+            post_debouncer: Arc::new(PostUpdateDebouncer::default()),
         });
 
         let enc = peer_new_keys
@@ -1064,6 +1153,7 @@ mod tests {
             http_ctx,
             local_cache: db.clone(),
             event_bus: Arc::clone(&bus),
+            post_debouncer: Arc::new(PostUpdateDebouncer::default()),
         });
 
         // 1. PostUpdated (Deleted)
@@ -1189,5 +1279,194 @@ mod tests {
 
         bus.unregister_listener(lid);
         let _ = std::fs::remove_dir_all(dir_me);
+    }
+
+    #[tokio::test]
+    async fn post_updated_refreshes_single_post_counters_with_debounce_instead_of_full_feed() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = std::env::temp_dir().join(format!("sl_post_upd_{}", Uuid::new_v4()));
+        let my_id = Uuid::new_v4();
+        let post_id = Uuid::new_v4();
+        let my_keys = Arc::new(IdentityKeyPair::load_or_create(&dir).expect("keys"));
+        let db = LocalCacheDb::open(&dir).expect("open db");
+        let bus = Arc::new(CoreEventBus::new());
+
+        let feed_hits = Arc::new(AtomicUsize::new(0));
+        let detail_hits = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let feed_hits_srv = Arc::clone(&feed_hits);
+        let detail_hits_srv = Arc::clone(&detail_hits);
+
+        let srv = tokio::spawn(async move {
+            let post_dto = shared_types::FeedPostDto {
+                id: post_id,
+                author: shared_types::PostAuthorDto {
+                    id: my_id,
+                    username: "minh".to_string(),
+                    display_name: "Minh".to_string(),
+                    avatar_url: None,
+                    is_verified_real_user: false,
+                },
+                content: "Clip mới".to_string(),
+                image_urls: Vec::new(),
+                video_url: None,
+                video_thumbnail_url: None,
+                media_type: "text".to_string(),
+                post_kind: "clip".to_string(),
+                visibility: shared_types::PostVisibility::Public,
+                reactions: shared_types::ReactionCountsDto {
+                    like: 42,
+                    total: 42,
+                    ..Default::default()
+                },
+                my_reaction: None,
+                is_bookmarked: false,
+                comments_count: 9,
+                likes_count: 42,
+                is_liked: false,
+                reactions_count: Default::default(),
+                user_reaction: None,
+                allow_download: true,
+                music_id: None,
+                has_music: false,
+                created_at: Utc::now(),
+            };
+            let body = serde_json::to_string(&shared_types::ApiResponse::ok(post_dto)).expect("json");
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.contains("/api/v1/posts/feed") {
+                    feed_hits_srv.fetch_add(1, AtomicOrdering::SeqCst);
+                } else if req.contains(&format!("/api/v1/posts/{post_id}")) {
+                    detail_hits_srv.fetch_add(1, AtomicOrdering::SeqCst);
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let http_ctx = Arc::new(CoreHttpContext {
+            session_file_path: dir.join("session.json"),
+            http: reqwest::Client::new(),
+            vault: build_vault(),
+            local_cache: db.clone(),
+            event_bus: Arc::clone(&bus),
+            device_id: my_keys.device_id.clone(),
+            device_fingerprint: Arc::new(RwLock::new(None)),
+            device_model: Arc::new(RwLock::new(String::new())),
+            api_base_url: Arc::new(RwLock::new(format!("http://{addr}"))),
+            session: Arc::new(RwLock::new(PersistedSession {
+                user_id: Some(my_id.to_string()),
+                display_name: Some("Minh".to_string()),
+                access_token: Some("tok".to_string()),
+                ..PersistedSession::default()
+            })),
+            server_time_offset_secs: Arc::new(AtomicI64::new(0)),
+            clock_synced: Arc::new(AtomicBool::new(true)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
+            app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
+            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_cleanup_hook: Arc::new(RwLock::new(None)),
+        });
+
+        let initial_post = crate::FeedPostRecord {
+            id: post_id.to_string(),
+            author_id: my_id.to_string(),
+            author_username: "minh".to_string(),
+            author_display_name: "Minh".to_string(),
+            author_avatar_url: None,
+            author_is_verified_real_user: false,
+            content: "Clip mới".to_string(),
+            image_urls: Vec::new(),
+            video_url: None,
+            video_thumbnail_url: None,
+            video_thumbnail_media_id: None,
+            media_type: "text".to_string(),
+            post_kind: "clip".to_string(),
+            visibility: "PUBLIC".to_string(),
+            likes_count: 1,
+            comments_count: 0,
+            is_liked: false,
+            is_bookmarked: false,
+            allow_download: true,
+            music_id: None,
+            has_music: false,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        db.replace_feed_bucket("FEED", &[initial_post])
+            .expect("seed feed");
+        let cached_before = db.get_feed_bucket("FEED").expect("read feed");
+        assert_eq!(cached_before[0].post_kind, "clip");
+
+        let feed_store = Arc::new(FeedStateStore::new(&db, Arc::clone(&bus)));
+        let chat_service = Arc::new(ChatDomainService::new(
+            Arc::clone(&my_keys),
+            Arc::clone(&http_ctx),
+            db.clone(),
+            Arc::clone(&bus),
+        ));
+        let deps = Arc::new(EventPipelineDeps {
+            chat_service,
+            feed_store: Arc::clone(&feed_store),
+            call_machine: Arc::new(CallStateMachine::new()),
+            ws_client: Arc::new(WsClient::new(Arc::clone(&bus))),
+            http_ctx,
+            local_cache: db.clone(),
+            event_bus: Arc::clone(&bus),
+            post_debouncer: Arc::new(PostUpdateDebouncer::default()),
+        });
+
+        // Burst of 3 PostUpdated events must coalesce into a single GET /api/v1/posts/{id}
+        for action in [
+            PostUpdateAction::ReactionChanged,
+            PostUpdateAction::CommentAdded,
+            PostUpdateAction::ReactionChanged,
+        ] {
+            process_ws_event(
+                Arc::clone(&deps),
+                WsEvent::PostUpdated {
+                    post_id,
+                    author_id: my_id,
+                    action,
+                    updated_at: Utc::now(),
+                },
+            )
+            .await;
+        }
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if detail_hits.load(AtomicOrdering::SeqCst) >= 1
+                    && feed_store.snapshot().feed_posts[0].likes_count == 42
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("counters updated");
+
+        assert_eq!(feed_hits.load(AtomicOrdering::SeqCst), 0);
+        assert_eq!(detail_hits.load(AtomicOrdering::SeqCst), 1);
+        let cached_after = db.get_feed_bucket("FEED").expect("read feed after");
+        assert_eq!(cached_after[0].likes_count, 42);
+        assert_eq!(cached_after[0].comments_count, 9);
+        assert_eq!(cached_after[0].post_kind, "clip");
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

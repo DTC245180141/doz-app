@@ -8,10 +8,12 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
 use futures_util::StreamExt;
 use obfstr::obfstr;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{CONTENT_LENGTH, HeaderMap, HeaderName, HeaderValue};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use tokio::io::AsyncWriteExt;
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_util::io::ReaderStream;
 use shared_types::{
     AppVersionOutdatedResponse, AuthResponse, DeviceTelemetryRequest, DeviceTelemetryResponse,
     HealthData, RefreshTokenRequest,
@@ -25,8 +27,8 @@ use crate::network::error_mapper::{
     is_retryable_status, is_session_expired_error,
 };
 use crate::network::signing::{
-    build_signed_headers, extract_api_data, format_reqwest_error, parse_api_json_response,
-    SignedApiOutcome,
+    build_signed_headers_from_digest, extract_api_data, format_reqwest_error,
+    parse_api_json_response, SignedApiOutcome,
 };
 use crate::storage::LocalCacheDb;
 use crate::{PersistedSession, SignedHeadersDto};
@@ -291,16 +293,28 @@ impl CoreHttpContext {
         content_type: Option<&str>,
         bearer: Option<&str>,
     ) -> Result<HeaderMap, SoulLinkError> {
+        let body_hash = hex::encode(Sha256::digest(body_bytes));
+        self.build_signed_headers_from_digest(method, path, &body_hash, content_type, bearer)
+    }
+
+    pub fn build_signed_headers_from_digest(
+        &self,
+        method: &str,
+        path: &str,
+        body_sha256_hex: &str,
+        content_type: Option<&str>,
+        bearer: Option<&str>,
+    ) -> Result<HeaderMap, SoulLinkError> {
         let offset = self.server_time_offset_secs.load(Ordering::Relaxed);
         let secret = self.vault.hmac_secret();
         let dev_id = self.effective_device_id();
-        let mut headers = build_signed_headers(
+        let mut headers = build_signed_headers_from_digest(
             &dev_id,
             &secret,
             offset,
             method,
             path,
-            body_bytes,
+            body_sha256_hex,
             content_type,
             bearer,
         )?;
@@ -998,6 +1012,174 @@ impl CoreHttpContext {
                 bytes,
                 Some(content_type),
                 Some(&new_token),
+            )
+            .await?
+        } else {
+            outcome
+        };
+
+        extract_api_data(final_outcome, "ERR_UPLOAD", "Tải tệp lên thất bại")
+    }
+
+    async fn compute_file_sha256_and_len(file_path: &Path) -> Result<(String, u64), SoulLinkError> {
+        let mut file = tokio::fs::File::open(file_path).await.map_err(|err| {
+            SoulLinkError::Storage {
+                reason: format!("Không thể mở tệp {}: {err}", file_path.display()),
+            }
+        })?;
+        let meta = file.metadata().await.map_err(|err| SoulLinkError::Storage {
+            reason: format!("Không thể đọc kích thước tệp {}: {err}", file_path.display()),
+        })?;
+        let total_len = meta.len();
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0_u8; 64 * 1024];
+        loop {
+            let n = file.read(&mut buf).await.map_err(|err| SoulLinkError::Storage {
+                reason: format!("Lỗi đọc tệp {}: {err}", file_path.display()),
+            })?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        Ok((hex::encode(hasher.finalize()), total_len))
+    }
+
+    async fn send_signed_file_raw<Res: DeserializeOwned>(
+        &self,
+        path: &str,
+        file_path: &Path,
+        body_sha256_hex: &str,
+        content_len: u64,
+        content_type: &str,
+        bearer: &str,
+    ) -> Result<SignedApiOutcome<Res>, SoulLinkError> {
+        if !self.clock_synced.load(Ordering::Relaxed) {
+            let _ = self.sync_server_time_offset().await;
+        }
+
+        let url = self.full_endpoint_url(path);
+        let parsed_url = reqwest::Url::parse(&url).map_err(|err| SoulLinkError::InvalidInput {
+            reason: format!("URL không hợp lệ ({url}): {err}"),
+        })?;
+        let sign_path = Self::canonical_sign_path_from_url(&parsed_url);
+        let mut did_resync_clock = false;
+
+        for attempt in 0..2usize {
+            let mut headers = self.build_signed_headers_from_digest(
+                "POST",
+                &sign_path,
+                body_sha256_hex,
+                Some(content_type),
+                Some(bearer),
+            )?;
+            if let Ok(hv) = HeaderValue::from_str(&content_len.to_string()) {
+                headers.insert(CONTENT_LENGTH, hv);
+            }
+
+            let file = tokio::fs::File::open(file_path).await.map_err(|err| {
+                SoulLinkError::Storage {
+                    reason: format!("Không thể mở tệp để stream {}: {err}", file_path.display()),
+                }
+            })?;
+            let stream = ReaderStream::with_capacity(file, 64 * 1024);
+            let body = reqwest::Body::wrap_stream(stream);
+
+            let resp = self
+                .http
+                .post(parsed_url.clone())
+                .timeout(Duration::from_secs(240))
+                .headers(headers)
+                .body(body)
+                .send()
+                .await
+                .map_err(|err| SoulLinkError::Network {
+                    reason: format_reqwest_error(&err, &url),
+                })?;
+
+            let status = resp.status();
+            self.update_clock_offset_from_headers(resp.headers());
+            let raw_body = resp.text().await.map_err(|err| SoulLinkError::Network {
+                reason: format!("Không đọc được phản hồi từ {url}: {err}"),
+            })?;
+
+            let parsed = parse_api_json_response::<Res>(status, &raw_body, &url)?;
+            if (status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN)
+                && (parsed.error_code.as_deref() == Some("ERR_SESSION_KICKED_NEW_DEVICE")
+                    || raw_body.contains("\"ERR_SESSION_KICKED_NEW_DEVICE\""))
+            {
+                let detail_msg = parsed
+                    .message
+                    .clone()
+                    .filter(|m| !m.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác. Phiên trên thiết bị này đã bị đăng xuất."
+                            .to_string()
+                    });
+                self.handle_session_kicked_new_device(&detail_msg, None, None);
+                return Err(SoulLinkError::Api {
+                    code: "ERR_SESSION_KICKED_NEW_DEVICE".to_string(),
+                    detail: detail_msg,
+                });
+            }
+            if !did_resync_clock
+                && status == reqwest::StatusCode::UNAUTHORIZED
+                && parsed.error_code.as_deref() == Some("ERR_TIMESTAMP_EXPIRED")
+            {
+                did_resync_clock = true;
+                if self.sync_server_time_offset().await.is_ok() && attempt == 0 {
+                    continue;
+                }
+            }
+
+            return Ok(SignedApiOutcome {
+                status,
+                url,
+                response: parsed,
+            });
+        }
+
+        Err(SoulLinkError::Network {
+            reason: format!("Request failed after retries: {url}"),
+        })
+    }
+
+    /// Streams a file directly from disk to HTTP (`tokio::fs::File` + `ReaderStream` + `reqwest::Body::wrap_stream`)
+    /// without buffering the entire file payload into RAM.
+    pub async fn authenticated_binary_post_file<Res: DeserializeOwned>(
+        &self,
+        path: &str,
+        content_type: &str,
+        file_path: &Path,
+    ) -> Result<Res, SoulLinkError> {
+        let token = self
+            .current_bearer_token()
+            .ok_or_else(|| self.missing_token_error("Bạn chưa đăng nhập phiên tài khoản hợp lệ"))?;
+
+        let (body_sha256_hex, content_len) = Self::compute_file_sha256_and_len(file_path).await?;
+        let outcome = self
+            .send_signed_file_raw::<Res>(
+                path,
+                file_path,
+                &body_sha256_hex,
+                content_len,
+                content_type,
+                &token,
+            )
+            .await?;
+
+        let final_outcome = if outcome.status == reqwest::StatusCode::UNAUTHORIZED
+            || (outcome.response.data.is_none()
+                && outcome.response.error_code.as_deref() == Some("ERR_TOKEN_EXPIRED"))
+        {
+            let new_token = self.try_refresh_access_token(Some(&token)).await?;
+            self.send_signed_file_raw::<Res>(
+                path,
+                file_path,
+                &body_sha256_hex,
+                content_len,
+                content_type,
+                &new_token,
             )
             .await?
         } else {

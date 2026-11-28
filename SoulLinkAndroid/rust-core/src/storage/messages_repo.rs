@@ -7,6 +7,16 @@ use crate::{
     storage::LocalCacheDb,
 };
 
+#[derive(Debug, Clone)]
+pub struct PendingWsOutboxRow {
+    pub outbox_id: String,
+    pub conv_id: String,
+    pub client_msg_id: String,
+    pub payload_json: String,
+    pub created_at_ms: i64,
+    pub retry_count: i32,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RawCiphertextMeta {
     pub raw_ciphertext: Option<String>,
@@ -1153,5 +1163,143 @@ impl LocalCacheDb {
         })?;
 
         Ok(found)
+    }
+
+    pub fn enqueue_ws_outbox(
+        &self,
+        outbox_id: &str,
+        conv_id: &str,
+        client_msg_id: &str,
+        payload_json: &str,
+    ) -> Result<(), AppError> {
+        let clean_id = outbox_id.trim();
+        if clean_id.is_empty() || payload_json.trim().is_empty() {
+            return Ok(());
+        }
+        let now_ms = Utc::now().timestamp_millis();
+        let conn = self.conn.lock().map_err(|_| AppError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        conn.execute(
+            "INSERT INTO pending_ws_outbox (
+                 outbox_id, conv_id, client_msg_id, payload_json, created_at_ms, retry_count, last_sent_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 0, 0)
+             ON CONFLICT(outbox_id) DO NOTHING",
+            params![clean_id, conv_id.trim(), client_msg_id.trim(), payload_json, now_ms],
+        )
+        .map_err(|err| AppError::Storage {
+            reason: format!("Failed to enqueue pending_ws_outbox item: {err}"),
+        })?;
+        Ok(())
+    }
+
+    pub fn list_pending_ws_outbox(&self, max_retries: i32) -> Result<Vec<PendingWsOutboxRow>, AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT outbox_id, conv_id, client_msg_id, payload_json, created_at_ms, retry_count
+                 FROM pending_ws_outbox
+                 WHERE retry_count < ?1
+                 ORDER BY created_at_ms ASC, rowid ASC",
+            )
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to prepare pending_ws_outbox query: {err}"),
+            })?;
+        let rows = stmt
+            .query_map(params![max_retries.max(1)], |row| {
+                Ok(PendingWsOutboxRow {
+                    outbox_id: row.get(0)?,
+                    conv_id: row.get(1)?,
+                    client_msg_id: row.get(2)?,
+                    payload_json: row.get(3)?,
+                    created_at_ms: row.get(4)?,
+                    retry_count: row.get(5)?,
+                })
+            })
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to query pending_ws_outbox: {err}"),
+            })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|err| AppError::Storage {
+                reason: format!("Failed to decode pending_ws_outbox row: {err}"),
+            })?);
+        }
+        Ok(out)
+    }
+
+    pub fn mark_ws_outbox_sent_attempt(&self, outbox_id: &str) -> Result<(), AppError> {
+        let clean_id = outbox_id.trim();
+        if clean_id.is_empty() {
+            return Ok(());
+        }
+        let now_ms = Utc::now().timestamp_millis();
+        let conn = self.conn.lock().map_err(|_| AppError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        conn.execute(
+            "UPDATE pending_ws_outbox
+             SET retry_count = retry_count + 1, last_sent_ms = ?2
+             WHERE outbox_id = ?1",
+            params![clean_id, now_ms],
+        )
+        .map_err(|err| AppError::Storage {
+            reason: format!("Failed to update pending_ws_outbox attempt: {err}"),
+        })?;
+        Ok(())
+    }
+
+    pub fn ack_ws_outbox_by_client_msg_id(&self, client_msg_id: &str) -> Result<usize, AppError> {
+        let clean_cid = client_msg_id.trim();
+        if clean_cid.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.conn.lock().map_err(|_| AppError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM pending_ws_outbox WHERE client_msg_id = ?1",
+                params![clean_cid],
+            )
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to ack pending_ws_outbox item: {err}"),
+            })?;
+        Ok(deleted)
+    }
+
+    pub fn delete_ws_outbox_item(&self, outbox_id: &str) -> Result<(), AppError> {
+        let clean_id = outbox_id.trim();
+        if clean_id.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().map_err(|_| AppError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        conn.execute(
+            "DELETE FROM pending_ws_outbox WHERE outbox_id = ?1",
+            params![clean_id],
+        )
+        .map_err(|err| AppError::Storage {
+            reason: format!("Failed to delete pending_ws_outbox item: {err}"),
+        })?;
+        Ok(())
+    }
+
+    pub fn purge_exhausted_ws_outbox(&self, max_retries: i32) -> Result<usize, AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM pending_ws_outbox WHERE retry_count >= ?1",
+                params![max_retries.max(1)],
+            )
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to purge exhausted pending_ws_outbox items: {err}"),
+            })?;
+        Ok(deleted)
     }
 }

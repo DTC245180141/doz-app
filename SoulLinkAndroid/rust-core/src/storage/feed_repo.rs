@@ -59,14 +59,19 @@ impl LocalCacheDb {
             } else {
                 "PUBLIC"
             };
+            let post_kind = if post.post_kind.trim().is_empty() {
+                "post"
+            } else {
+                post.post_kind.trim()
+            };
             tx.execute(
                 "INSERT INTO cached_feed_posts (
                      id, bucket, author_id, author_username, author_display_name,
                      author_avatar_url, author_is_verified_real_user, content,
                      image_urls_json, video_url, video_thumbnail_url, video_thumbnail_media_id,
-                     media_type, visibility, likes_count, comments_count, is_liked, is_bookmarked,
+                     media_type, post_kind, visibility, likes_count, comments_count, is_liked, is_bookmarked,
                      allow_download, music_id, has_music, created_at, sort_order, cached_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
                 params![
                     post.id,
                     norm_bucket,
@@ -81,6 +86,7 @@ impl LocalCacheDb {
                     post.video_thumbnail_url,
                     post.video_thumbnail_media_id,
                     post.media_type,
+                    post_kind,
                     visibility,
                     post.likes_count,
                     post.comments_count,
@@ -128,7 +134,8 @@ impl LocalCacheDb {
                 "SELECT id, author_id, author_username, author_display_name,
                         author_avatar_url, author_is_verified_real_user, content,
                         image_urls_json, video_url, video_thumbnail_url, video_thumbnail_media_id,
-                        media_type, visibility, likes_count, comments_count, is_liked, is_bookmarked,
+                        media_type, COALESCE(NULLIF(post_kind, ''), 'post') AS post_kind,
+                        visibility, likes_count, comments_count, is_liked, is_bookmarked,
                         allow_download, music_id, has_music, created_at
                  FROM cached_feed_posts
                  WHERE bucket = ?1
@@ -144,10 +151,10 @@ impl LocalCacheDb {
                 let image_urls: Vec<String> =
                     serde_json::from_str(&imgs_json).unwrap_or_default();
                 let is_verified: i32 = row.get(5)?;
-                let is_liked: i32 = row.get(15)?;
-                let is_bookmarked: i32 = row.get(16)?;
-                let allow_download: i32 = row.get(17)?;
-                let has_music: i32 = row.get(19)?;
+                let is_liked: i32 = row.get(16)?;
+                let is_bookmarked: i32 = row.get(17)?;
+                let allow_download: i32 = row.get(18)?;
+                let has_music: i32 = row.get(20)?;
                 Ok(FeedPostRecord {
                     id: row.get(0)?,
                     author_id: row.get(1)?,
@@ -161,16 +168,16 @@ impl LocalCacheDb {
                     video_thumbnail_url: row.get(9)?,
                     video_thumbnail_media_id: row.get(10)?,
                     media_type: row.get(11)?,
-                    post_kind: "post".to_string(),
-                    visibility: row.get(12)?,
-                    likes_count: row.get(13)?,
-                    comments_count: row.get(14)?,
+                    post_kind: row.get(12)?,
+                    visibility: row.get(13)?,
+                    likes_count: row.get(14)?,
+                    comments_count: row.get(15)?,
                     is_liked: is_liked != 0,
                     is_bookmarked: is_bookmarked != 0,
                     allow_download: allow_download != 0,
-                    music_id: row.get(18)?,
+                    music_id: row.get(19)?,
                     has_music: has_music != 0,
-                    created_at: row.get(20)?,
+                    created_at: row.get(21)?,
                 })
             })
             .map_err(|err| SoulLinkError::Storage {
@@ -249,6 +256,46 @@ impl LocalCacheDb {
         }
         tx.commit().map_err(|err| SoulLinkError::Storage {
             reason: format!("Failed to commit like cache update: {err}"),
+        })?;
+        Ok(())
+    }
+
+    pub fn has_cached_post(&self, post_id: &str) -> bool {
+        let clean = post_id.trim();
+        if clean.is_empty() {
+            return false;
+        }
+        let Ok(conn) = self.conn.lock() else {
+            return false;
+        };
+        conn.query_row(
+            "SELECT 1 FROM cached_feed_posts WHERE LOWER(id) = LOWER(?1) LIMIT 1",
+            params![clean],
+            |_| Ok(true),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+    }
+
+    pub fn update_cached_post_counters(
+        &self,
+        post_id: &str,
+        likes_count: i64,
+        comments_count: i64,
+    ) -> Result<(), SoulLinkError> {
+        let conn = self.conn.lock().map_err(|_| SoulLinkError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        conn.execute(
+            "UPDATE cached_feed_posts
+             SET likes_count = ?2, comments_count = ?3
+             WHERE LOWER(id) = LOWER(?1)",
+            params![post_id.trim(), likes_count.max(0), comments_count.max(0)],
+        )
+        .map_err(|err| SoulLinkError::Storage {
+            reason: format!("Failed to update cached post counters: {err}"),
         })?;
         Ok(())
     }

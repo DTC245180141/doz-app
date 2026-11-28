@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     future::Future,
     pin::Pin,
     sync::{
@@ -11,7 +12,7 @@ use std::{
 use futures_util::{SinkExt, StreamExt};
 use obfstr::obfstr;
 use rand::Rng;
-use shared_types::{ApiResponse, WsEvent};
+use shared_types::{ApiResponse, WsClientMessage, WsEvent};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::{
     Connector, connect_async_tls_with_config,
@@ -26,6 +27,7 @@ use crate::{
     SignedHeadersDto,
     error::{AppError, CoreDiagnosticError, DiagnosticScope},
     events::{CoreEvent, CoreEventBus, WsConnectionState},
+    storage::LocalCacheDb,
 };
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
@@ -33,6 +35,33 @@ const HEARTBEAT_RX_TIMEOUT: Duration = Duration::from_secs(60);
 const INITIAL_BACKOFF_MS: u64 = 2_000;
 const MAX_BACKOFF_MS: u64 = 30_000;
 const MAX_JITTER_MS: u64 = 450;
+const OUTBOX_MAX_RETRY_COUNT: i32 = 5;
+
+fn classify_ws_outbox_message(json_text: &str) -> Option<(String, String, String)> {
+    if !json_text.contains("\"SEND_MESSAGE\"") && !json_text.contains("\"SEND_GROUP_MESSAGE\"") {
+        return None;
+    }
+    match serde_json::from_str::<WsClientMessage>(json_text).ok()? {
+        WsClientMessage::SendMessage {
+            to_user_id, nonce, ..
+        } => {
+            let clean_nonce = nonce.trim().to_string();
+            if clean_nonce.is_empty() {
+                return None;
+            }
+            Some((
+                format!("dm:{to_user_id}:{clean_nonce}"),
+                to_user_id.to_string(),
+                clean_nonce,
+            ))
+        }
+        WsClientMessage::SendGroupMessage { group_id, .. } => {
+            let outbox_id = format!("gm:{group_id}:{}", uuid::Uuid::new_v4());
+            Some((outbox_id, group_id.to_string(), String::new()))
+        }
+        _ => None,
+    }
+}
 
 pub type SignHeadersFn =
     Arc<dyn Fn(&str, &str, &[u8]) -> Result<SignedHeadersDto, AppError> + Send + Sync>;
@@ -223,6 +252,8 @@ pub struct WsClient {
     force_reconnect_notify: Arc<tokio::sync::Notify>,
     force_reconnect_epoch: Arc<AtomicU64>,
     tls_config: Option<Arc<rustls::ClientConfig>>,
+    local_cache: Option<LocalCacheDb>,
+    queued_outbox_ids: Arc<Mutex<HashSet<String>>>,
     event_bus: Arc<CoreEventBus>,
 }
 
@@ -238,6 +269,14 @@ impl WsClient {
     pub fn new_with_tls(
         event_bus: Arc<CoreEventBus>,
         tls_config: Option<Arc<rustls::ClientConfig>>,
+    ) -> Self {
+        Self::new_with_tls_and_cache(event_bus, tls_config, None)
+    }
+
+    pub fn new_with_tls_and_cache(
+        event_bus: Arc<CoreEventBus>,
+        tls_config: Option<Arc<rustls::ClientConfig>>,
+        local_cache: Option<LocalCacheDb>,
     ) -> Self {
         let initial_state = WsConnectionState::Disconnected {
             endpoint: "/api/v1/ws/chat".to_string(),
@@ -257,6 +296,8 @@ impl WsClient {
             force_reconnect_notify: Arc::new(tokio::sync::Notify::new()),
             force_reconnect_epoch: Arc::new(AtomicU64::new(0)),
             tls_config,
+            local_cache,
+            queued_outbox_ids: Arc::new(Mutex::new(HashSet::new())),
             event_bus,
         }
     }
@@ -353,6 +394,8 @@ impl WsClient {
         let force_reconnect_notify = Arc::clone(&self.force_reconnect_notify);
         let force_reconnect_epoch = Arc::clone(&self.force_reconnect_epoch);
         let tls_config = self.tls_config.clone();
+        let local_cache = self.local_cache.clone();
+        let queued_outbox_ids = Arc::clone(&self.queued_outbox_ids);
         let event_bus = Arc::clone(&self.event_bus);
         let refresh_auth = hooks.refresh_auth;
         let sync_clock = hooks.sync_clock;
@@ -828,9 +871,33 @@ impl WsClient {
                 heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 heartbeat.tick().await;
                 let mut last_rx_at = tokio::time::Instant::now();
-                let disconnect_reason;
+                let mut disconnect_reason = String::new();
                 let mut immediate_reconnect = false;
+                let mut outbox_flush_failed = false;
 
+                // Flush un-acked chat messages from SQLite `pending_ws_outbox` in FIFO order on connect/reconnect.
+                if let Some(ref cache_db) = local_cache {
+                    let _ = cache_db.purge_exhausted_ws_outbox(OUTBOX_MAX_RETRY_COUNT);
+                    if let Ok(pending_items) = cache_db.list_pending_ws_outbox(OUTBOX_MAX_RETRY_COUNT) {
+                        for item in pending_items {
+                            let already_queued = queued_outbox_ids
+                                .lock()
+                                .ok()
+                                .is_some_and(|g| g.contains(&item.outbox_id));
+                            if already_queued {
+                                continue;
+                            }
+                            if let Err(err) = ws_sink.send(WsMessage::Text(item.payload_json.into())).await {
+                                disconnect_reason = format!("Lỗi gửi lại khung Outbox WebSocket: {err}");
+                                outbox_flush_failed = true;
+                                break;
+                            }
+                            let _ = cache_db.mark_ws_outbox_sent_attempt(&item.outbox_id);
+                        }
+                    }
+                }
+
+                if !outbox_flush_failed {
                 loop {
                     tokio::select! {
                         _ = force_reconnect_notify.notified() => {
@@ -844,6 +911,11 @@ impl WsClient {
                         maybe_out = out_rx.recv() => {
                             match maybe_out {
                                 Some(json_text) => {
+                                    if let Some((outbox_id, _, _)) = classify_ws_outbox_message(&json_text)
+                                        && let Ok(mut qguard) = queued_outbox_ids.lock()
+                                    {
+                                        qguard.remove(&outbox_id);
+                                    }
                                     if let Err(err) = ws_sink.send(WsMessage::Text(json_text.into())).await {
                                         disconnect_reason = format!("Lỗi gửi khung WebSocket: {err}");
                                         break;
@@ -882,6 +954,11 @@ impl WsClient {
                                     last_rx_at = tokio::time::Instant::now();
                                     match serde_json::from_str::<WsEvent>(text.as_str()) {
                                         Ok(ev) => {
+                                            if let Some(ref cache_db) = local_cache
+                                                && let WsEvent::NewMessage { ref packet, .. } = ev
+                                            {
+                                                let _ = cache_db.ack_ws_outbox_by_client_msg_id(&packet.nonce);
+                                            }
                                             on_event(ev);
                                         }
                                         Err(parse_err) => {
@@ -930,6 +1007,7 @@ impl WsClient {
                             }
                         }
                     }
+                }
                 }
 
                 if immediate_reconnect {
@@ -1096,6 +1174,7 @@ impl WsClient {
 
     /// Sends a WebSocket JSON frame, waiting briefly (up to `wait_timeout`) when a handshake or
     /// reconnect is already in flight so outgoing chat messages never fail during transient transitions.
+    /// Chat frames are persisted in SQLite `pending_ws_outbox` before enqueueing and removed only on server ACK.
     pub async fn send_json_wait(
         &self,
         mut json_text: String,
@@ -1103,6 +1182,13 @@ impl WsClient {
     ) -> Result<(), AppError> {
         let deadline = tokio::time::Instant::now() + wait_timeout;
         let mut rx = self.connected_watch_rx.clone();
+
+        let outbox_meta = classify_ws_outbox_message(&json_text);
+        if let (Some(cache_db), Some((outbox_id, conv_id, client_msg_id))) =
+            (self.local_cache.as_ref(), outbox_meta.as_ref())
+        {
+            let _ = cache_db.enqueue_ws_outbox(outbox_id, conv_id, client_msg_id, &json_text);
+        }
 
         // Wake sleeping backoff/auth loop once upfront if not actively connected/handshaking.
         if !self.is_connected()
@@ -1126,13 +1212,28 @@ impl WsClient {
                     if remaining.is_zero() {
                         return Err(self.build_not_connected_error(true));
                     }
+                    if let Some((ref outbox_id, _, _)) = outbox_meta
+                        && let Ok(mut qguard) = self.queued_outbox_ids.lock()
+                    {
+                        qguard.insert(outbox_id.clone());
+                    }
                     match tokio::time::timeout(remaining, sender.send(json_text)).await {
                         Ok(Ok(())) => return Ok(()),
                         Ok(Err(mpsc::error::SendError(recovered))) => {
                             // Outbound channel closed during reconnect swap; await next state change.
+                            if let Some((ref outbox_id, _, _)) = outbox_meta
+                                && let Ok(mut qguard) = self.queued_outbox_ids.lock()
+                            {
+                                qguard.remove(outbox_id);
+                            }
                             json_text = recovered;
                         }
                         Err(_) => {
+                            if let Some((ref outbox_id, _, _)) = outbox_meta
+                                && let Ok(mut qguard) = self.queued_outbox_ids.lock()
+                            {
+                                qguard.remove(outbox_id);
+                            }
                             return Err(self.build_not_connected_error(true));
                         }
                     }
@@ -1148,6 +1249,11 @@ impl WsClient {
                     || lower.contains("err_session_kicked_new_device")
                     || lower.contains("app_version_outdated")
                 {
+                    if let (Some(cache_db), Some((outbox_id, _, _))) =
+                        (self.local_cache.as_ref(), outbox_meta.as_ref())
+                    {
+                        let _ = cache_db.delete_ws_outbox_item(outbox_id);
+                    }
                     return Err(self.build_not_connected_error(true));
                 }
             }
@@ -1693,5 +1799,149 @@ mod tests {
             true,
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn pending_ws_outbox_persists_resends_on_reconnect_and_clears_on_ack() {
+        use std::sync::atomic::AtomicUsize;
+
+        let temp_dir = std::env::temp_dir().join(format!("sl_ws_outbox_{}", uuid::Uuid::new_v4()));
+        let db = LocalCacheDb::open(&temp_dir).expect("open db");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind outbox listener");
+        let addr = listener.local_addr().expect("addr");
+        let conn_idx = Arc::new(AtomicUsize::new(0));
+        let received_payloads = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let conn_idx_srv = Arc::clone(&conn_idx);
+        let received_srv = Arc::clone(&received_payloads);
+        let my_id = uuid::Uuid::new_v4();
+        let peer_id = uuid::Uuid::new_v4();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    break;
+                };
+                let idx = conn_idx_srv.fetch_add(1, Ordering::SeqCst);
+                let rec = Arc::clone(&received_srv);
+                tokio::spawn(async move {
+                    if let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await {
+                        while let Some(Ok(frame)) = ws.next().await {
+                            if let WsMessage::Text(txt) = frame {
+                                if let Ok(mut g) = rec.lock() {
+                                    g.push(txt.to_string());
+                                }
+                                if idx == 0 {
+                                    // First connection drops immediately BEFORE sending server ACK!
+                                    let _ = ws.close(None).await;
+                                    break;
+                                }
+                                // Second connection sends authoritative WsEvent::NewMessage ACK with matching nonce
+                                if let Ok(WsClientMessage::SendMessage {
+                                    to_user_id,
+                                    msg_type,
+                                    ciphertext,
+                                    nonce,
+                                    ..
+                                }) = serde_json::from_str::<WsClientMessage>(&txt)
+                                {
+                                    let ack_ev = WsEvent::NewMessage {
+                                        id: uuid::Uuid::new_v4(),
+                                        sender_id: my_id,
+                                        receiver_id: to_user_id,
+                                        msg_type,
+                                        packet: shared_types::EncryptedPacket {
+                                            ciphertext,
+                                            nonce,
+                                            sender_public_key: None,
+                                            algorithm: shared_types::EncryptionAlgorithm::ChaCha20Poly1305,
+                                        },
+                                        file_url: None,
+                                        file_name: None,
+                                        file_size: None,
+                                        mime_type: None,
+                                        created_at: chrono::Utc::now(),
+                                    };
+                                    if let Ok(encoded) = serde_json::to_string(&ack_ev) {
+                                        let _ = ws.send(WsMessage::Text(encoded.into())).await;
+                                    }
+                                }
+                            } else if matches!(frame, WsMessage::Close(_)) {
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let bus = Arc::new(CoreEventBus::new());
+        let client = WsClient::new_with_tls_and_cache(Arc::clone(&bus), None, Some(db.clone()));
+        let base_url = format!("http://{addr}");
+        let snapshot_auth: SnapshotAuthFn =
+            Arc::new(move || (base_url.clone(), Some("jwt-outbox".to_string()), None, None));
+        let sign_fn: SignHeadersFn = Arc::new(|_m, _p, _b| {
+            Ok(SignedHeadersDto {
+                device_id: "dev-outbox".to_string(),
+                timestamp: "1700000000".to_string(),
+                nonce: "0123456789abcdef0123456789abcdef".to_string(),
+                signature: "sig".to_string(),
+            })
+        });
+        client.ensure_started(
+            snapshot_auth,
+            sign_fn,
+            WsRecoveryHooks::default(),
+            Arc::new(|_| {}),
+        );
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !client.is_connected() {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("connected");
+
+        let chat_frame = serde_json::to_string(&WsClientMessage::SendMessage {
+            to_user_id: peer_id,
+            msg_type: shared_types::MessageType::Text,
+            ciphertext: "Y2lwaGVy".to_string(),
+            nonce: "bm9uY2Utb3V0Ym94".to_string(),
+            file_url: None,
+            file_name: None,
+            file_size: None,
+            mime_type: None,
+        })
+        .expect("serialize SendMessage");
+
+        client
+            .send_json_wait(chat_frame, Duration::from_secs(2))
+            .await
+            .expect("enqueue outbox");
+
+        // Wait for reconnect + ACK clearance
+        tokio::time::timeout(Duration::from_secs(6), async {
+            loop {
+                if db
+                    .list_pending_ws_outbox(OUTBOX_MAX_RETRY_COUNT)
+                    .map(|v| v.is_empty())
+                    .unwrap_or(false)
+                    && conn_idx.load(Ordering::SeqCst) >= 2
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("outbox resent on reconnect and cleared on ACK");
+
+        assert!(received_payloads.lock().expect("rec").len() >= 2);
+        client.stop();
+        srv.abort();
+        let _ = std::fs::remove_dir_all(temp_dir);
     }
 }

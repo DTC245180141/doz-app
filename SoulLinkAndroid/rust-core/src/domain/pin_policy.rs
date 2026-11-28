@@ -1,4 +1,9 @@
+use argon2::{
+    Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version,
+    password_hash::SaltString,
+};
 use chrono::Utc;
+use rand::{RngCore, rngs::OsRng};
 use sha2::{Digest, Sha256};
 
 use crate::error::SoulLinkError;
@@ -64,7 +69,41 @@ fn sha256_hex(raw: &str) -> String {
     hex::encode(Sha256::digest(raw.as_bytes()))
 }
 
-fn hash_pin_v2(pin: &str) -> String {
+fn argon2id_engine() -> Result<Argon2<'static>, SoulLinkError> {
+    let params = Params::new(19_456, 2, 1, Some(32)).map_err(|err| SoulLinkError::Crypto {
+        reason: format!("Không thể khởi tạo tham số Argon2id: {err}"),
+    })?;
+    Ok(Argon2::new(Algorithm::Argon2id, Version::V0x13, params))
+}
+
+fn hash_pin_v2(pin: &str) -> Result<String, SoulLinkError> {
+    let mut salt_bytes = [0_u8; 16];
+    OsRng.fill_bytes(&mut salt_bytes);
+    let salt = SaltString::encode_b64(&salt_bytes).map_err(|err| SoulLinkError::Crypto {
+        reason: format!("Không thể mã hóa salt Argon2id: {err}"),
+    })?;
+    let engine = argon2id_engine()?;
+    let phc = engine
+        .hash_password(pin.trim().as_bytes(), &salt)
+        .map_err(|err| SoulLinkError::Crypto {
+            reason: format!("Không thể băm mã PIN bằng Argon2id: {err}"),
+        })?;
+    Ok(phc.to_string())
+}
+
+fn verify_pin_argon2id(pin: &str, phc_hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(phc_hash.trim()) else {
+        return false;
+    };
+    let Ok(engine) = argon2id_engine() else {
+        return false;
+    };
+    engine
+        .verify_password(pin.trim().as_bytes(), &parsed)
+        .is_ok()
+}
+
+fn hash_pin_legacy_v2_sha256(pin: &str) -> String {
     sha256_hex(&format!("{V2_DOMAIN_PREFIX}{}", pin.trim()))
 }
 
@@ -209,9 +248,12 @@ pub fn migrate_legacy_pin_settings(
     Ok(get_pin_security_state(db))
 }
 
-pub fn save_new_pin(db: &LocalCacheDb, new_pin: &str) -> Result<PinSecurityStateRecord, SoulLinkError> {
+pub fn save_new_pin(
+    db: &LocalCacheDb,
+    new_pin: &str,
+) -> Result<PinSecurityStateRecord, SoulLinkError> {
     let clean = validate_pin_format(new_pin)?;
-    let hash = hash_pin_v2(&clean);
+    let hash = hash_pin_v2(&clean)?;
     db.set_app_setting(KEY_PIN_HASH_V2, &hash)?;
     let _ = db.remove_app_setting(KEY_PIN_LEGACY_HASH);
     db.set_app_setting(KEY_PIN_ENABLED, "true")?;
@@ -260,9 +302,20 @@ pub fn verify_pin(db: &LocalCacheDb, input_pin: &str) -> Result<bool, SoulLinkEr
         .get_app_setting(KEY_PIN_HASH_V2)?
         .filter(|s| !s.trim().is_empty())
     {
-        let candidate_v2 = hash_pin_v2(clean);
-        let ok = constant_time_str_eq(&candidate_v2, expected_v2.trim());
+        let trimmed_expected = expected_v2.trim();
+        let (ok, needs_argon2_upgrade) = if trimmed_expected.starts_with("$argon2id$") {
+            (verify_pin_argon2id(clean, trimmed_expected), false)
+        } else {
+            let candidate_legacy_v2 = hash_pin_legacy_v2_sha256(clean);
+            (
+                constant_time_str_eq(&candidate_legacy_v2, trimmed_expected),
+                true,
+            )
+        };
         if ok {
+            if needs_argon2_upgrade && let Ok(upgraded) = hash_pin_v2(clean) {
+                let _ = db.set_app_setting(KEY_PIN_HASH_V2, &upgraded);
+            }
             let _ = db.set_app_setting(KEY_LOCK_REQUESTED, "false");
             clear_failed_attempts_state(db);
         } else {
@@ -277,9 +330,11 @@ pub fn verify_pin(db: &LocalCacheDb, input_pin: &str) -> Result<bool, SoulLinkEr
     {
         let candidate_legacy = hash_pin_legacy(clean);
         if constant_time_str_eq(&candidate_legacy, expected_legacy.trim()) {
-            // Tự động nâng cấp hash legacy lên hash v2 có domain prefix
-            let _ = db.set_app_setting(KEY_PIN_HASH_V2, &hash_pin_v2(clean));
-            let _ = db.remove_app_setting(KEY_PIN_LEGACY_HASH);
+            // Tự động nâng cấp hash legacy lên Argon2id kèm salt ngẫu nhiên 16 byte
+            if let Ok(upgraded) = hash_pin_v2(clean) {
+                let _ = db.set_app_setting(KEY_PIN_HASH_V2, &upgraded);
+                let _ = db.remove_app_setting(KEY_PIN_LEGACY_HASH);
+            }
             let _ = db.set_app_setting(KEY_LOCK_REQUESTED, "false");
             clear_failed_attempts_state(db);
             return Ok(true);
@@ -311,7 +366,10 @@ pub fn set_biometric_unlock_enabled(
             reason: "Cần bật khóa PIN trước khi kích hoạt mở khóa sinh trắc học".to_string(),
         });
     }
-    db.set_app_setting(KEY_BIOMETRIC_ENABLED, if enabled { "true" } else { "false" })?;
+    db.set_app_setting(
+        KEY_BIOMETRIC_ENABLED,
+        if enabled { "true" } else { "false" },
+    )?;
     Ok(get_pin_security_state(db))
 }
 
@@ -319,7 +377,10 @@ pub fn set_auto_lock_enabled(
     db: &LocalCacheDb,
     enabled: bool,
 ) -> Result<PinSecurityStateRecord, SoulLinkError> {
-    db.set_app_setting(KEY_AUTO_LOCK_ENABLED, if enabled { "true" } else { "false" })?;
+    db.set_app_setting(
+        KEY_AUTO_LOCK_ENABLED,
+        if enabled { "true" } else { "false" },
+    )?;
     Ok(get_pin_security_state(db))
 }
 
@@ -433,24 +494,56 @@ mod tests {
         let db = LocalCacheDb::open(&dir).expect("open db");
         let legacy_hash = hash_pin_legacy("123456");
 
-        let migrated = migrate_legacy_pin_settings(
-            &db,
-            Some(legacy_hash),
-            true,
-            true,
-            true,
-            300,
-            0,
-        )
-        .expect("migrate legacy");
+        let migrated =
+            migrate_legacy_pin_settings(&db, Some(legacy_hash), true, true, true, 300, 0)
+                .expect("migrate legacy");
         assert!(migrated.pin_enabled);
         assert!(migrated.biometric_enabled);
         assert_eq!(migrated.timeout_secs, 300);
 
         assert!(verify_pin(&db, "123456").expect("legacy verify works"));
-        assert!(db
+        let upgraded = db
             .get_app_setting(KEY_PIN_HASH_V2)
             .expect("read v2 hash")
-            .is_some());
+            .expect("v2 hash exists");
+        assert!(upgraded.starts_with("$argon2id$"), "upgraded={upgraded}");
+    }
+
+    #[test]
+    fn uses_salted_argon2id_with_unique_16_byte_salt_and_upgrades_v2_sha256() {
+        use argon2::password_hash::PasswordHash;
+
+        let dir = temp_dir();
+        let db = LocalCacheDb::open(&dir).expect("open db");
+
+        save_new_pin(&db, "654321").expect("save first");
+        let h1 = db
+            .get_app_setting(KEY_PIN_HASH_V2)
+            .expect("read h1")
+            .expect("h1");
+        assert!(h1.starts_with("$argon2id$"));
+        let parsed1 = PasswordHash::new(&h1).expect("valid phc 1");
+        assert_eq!(parsed1.salt.expect("salt 1").as_str().len(), 22); // 16 bytes base64-nopad = 22 chars
+
+        save_new_pin(&db, "654321").expect("save second");
+        let h2 = db
+            .get_app_setting(KEY_PIN_HASH_V2)
+            .expect("read h2")
+            .expect("h2");
+        assert_ne!(
+            h1, h2,
+            "each save must generate a fresh random 16-byte salt"
+        );
+        assert!(verify_pin(&db, "654321").expect("verify argon2id"));
+
+        // Legacy unsalted-domain-sha256 v2 format upgrades automatically on verify
+        db.set_app_setting(KEY_PIN_HASH_V2, &hash_pin_legacy_v2_sha256("2468"))
+            .expect("seed legacy v2 sha256");
+        assert!(verify_pin(&db, "2468").expect("verify legacy v2 sha256"));
+        let h3 = db
+            .get_app_setting(KEY_PIN_HASH_V2)
+            .expect("read h3")
+            .expect("h3");
+        assert!(h3.starts_with("$argon2id$"), "must upgrade to argon2id");
     }
 }

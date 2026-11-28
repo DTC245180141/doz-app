@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::AppError;
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 7;
+pub const CURRENT_SCHEMA_VERSION: i32 = 8;
 
 /// Applies WAL pragmas and idempotent `PRAGMA user_version` schema migrations.
 pub fn configure_and_migrate(conn: &Connection) -> Result<(), AppError> {
@@ -74,9 +74,17 @@ pub fn configure_and_migrate(conn: &Connection) -> Result<(), AppError> {
 
     if current_version < 7 {
         migrate_to_v7(conn)?;
-        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
+        conn.pragma_update(None, "user_version", 7)
             .map_err(|err| AppError::Storage {
                 reason: format!("Failed to set SQLite user_version=7: {err}"),
+            })?;
+    }
+
+    if current_version < 8 {
+        migrate_to_v8(conn)?;
+        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to set SQLite user_version=8: {err}"),
             })?;
     }
 
@@ -238,6 +246,7 @@ fn migrate_to_v2(conn: &Connection) -> Result<(), AppError> {
              video_thumbnail_url          TEXT NULL,
              video_thumbnail_media_id     TEXT NULL,
              media_type                   TEXT NOT NULL DEFAULT 'text',
+             post_kind                    TEXT NOT NULL DEFAULT 'post',
              likes_count                  INTEGER NOT NULL DEFAULT 0,
              comments_count               INTEGER NOT NULL DEFAULT 0,
              is_liked                     INTEGER NOT NULL DEFAULT 0,
@@ -348,6 +357,32 @@ fn migrate_to_v7(conn: &Connection) -> Result<(), AppError> {
     ensure_column_exists(conn, "messages", "raw_ciphertext", "TEXT NULL")?;
     ensure_column_exists(conn, "messages", "raw_nonce", "TEXT NULL")?;
     ensure_column_exists(conn, "messages", "raw_sender_pub_key", "TEXT NULL")
+}
+
+fn migrate_to_v8(conn: &Connection) -> Result<(), AppError> {
+    ensure_column_exists(
+        conn,
+        "cached_feed_posts",
+        "post_kind",
+        "TEXT NOT NULL DEFAULT 'post'",
+    )?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pending_ws_outbox (
+             outbox_id      TEXT PRIMARY KEY,
+             conv_id        TEXT NOT NULL DEFAULT '',
+             client_msg_id  TEXT NOT NULL DEFAULT '',
+             payload_json   TEXT NOT NULL,
+             created_at_ms  INTEGER NOT NULL,
+             retry_count    INTEGER NOT NULL DEFAULT 0,
+             last_sent_ms   INTEGER NOT NULL DEFAULT 0
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_pending_ws_outbox_order
+             ON pending_ws_outbox (created_at_ms ASC);",
+    )
+    .map_err(|err| AppError::Storage {
+        reason: format!("Failed to migrate SQLite schema to v8: {err}"),
+    })
 }
 
 fn ensure_column_exists(

@@ -150,6 +150,92 @@ impl FeedStateStore {
             .emit(CoreEvent::FeedSnapshotUpdated { snapshot });
     }
 
+    pub fn has_post(&self, post_id: &str) -> bool {
+        let Ok(guard) = self.buckets.read() else {
+            return false;
+        };
+        guard.feed_posts.iter().any(|p| p.id.eq_ignore_ascii_case(post_id))
+            || guard
+                .bookmarked_posts
+                .iter()
+                .any(|p| p.id.eq_ignore_ascii_case(post_id))
+            || guard.liked_posts.iter().any(|p| p.id.eq_ignore_ascii_case(post_id))
+    }
+
+    pub fn apply_post_counters_update(
+        &self,
+        post_id: &str,
+        likes_count: i64,
+        comments_count: i64,
+    ) {
+        let snapshot = {
+            let Ok(mut guard) = self.buckets.write() else {
+                return;
+            };
+            let buckets = &mut *guard;
+            let mut changed = false;
+            for slice in [
+                buckets.feed_posts.as_mut_slice(),
+                buckets.bookmarked_posts.as_mut_slice(),
+                buckets.liked_posts.as_mut_slice(),
+            ] {
+                for post in slice.iter_mut() {
+                    if post.id.eq_ignore_ascii_case(post_id) {
+                        post.likes_count = likes_count.max(0);
+                        post.comments_count = comments_count.max(0);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                return;
+            }
+            FeedStateRecord {
+                feed_posts: buckets.feed_posts.clone(),
+                bookmarked_posts: buckets.bookmarked_posts.clone(),
+                liked_posts: buckets.liked_posts.clone(),
+            }
+        };
+        self.event_bus
+            .emit(CoreEvent::FeedSnapshotUpdated { snapshot });
+    }
+
+    pub fn upsert_feed_post(&self, post: FeedPostRecord) {
+        let snapshot = {
+            let Ok(mut guard) = self.buckets.write() else {
+                return;
+            };
+            let buckets = &mut *guard;
+            if let Some(existing) = buckets
+                .feed_posts
+                .iter_mut()
+                .find(|p| p.id.eq_ignore_ascii_case(&post.id))
+            {
+                *existing = post.clone();
+            } else {
+                buckets.feed_posts.insert(0, post.clone());
+            }
+            for slice in [
+                buckets.bookmarked_posts.as_mut_slice(),
+                buckets.liked_posts.as_mut_slice(),
+            ] {
+                if let Some(existing) = slice.iter_mut().find(|p| p.id.eq_ignore_ascii_case(&post.id)) {
+                    existing.likes_count = post.likes_count;
+                    existing.comments_count = post.comments_count;
+                    existing.content = post.content.clone();
+                    existing.post_kind = post.post_kind.clone();
+                }
+            }
+            FeedStateRecord {
+                feed_posts: buckets.feed_posts.clone(),
+                bookmarked_posts: buckets.bookmarked_posts.clone(),
+                liked_posts: buckets.liked_posts.clone(),
+            }
+        };
+        self.event_bus
+            .emit(CoreEvent::FeedSnapshotUpdated { snapshot });
+    }
+
     pub fn remove_post(&self, post_id: &str) {
         let snapshot = {
             let Ok(mut guard) = self.buckets.write() else {

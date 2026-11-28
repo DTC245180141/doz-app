@@ -2776,6 +2776,11 @@ impl SoulLinkEngine {
                 reason: "Tệp vượt quá giới hạn dung lượng 50 MB".to_string(),
             });
         }
+        let orig_len = u64::try_from(file_bytes.len()).unwrap_or(0);
+        let (encrypted_bytes, eph_secret_b64) =
+            domain::crypto::IdentityKeyPair::encrypt_ephemeral_e2ee_bytes(&file_bytes)?;
+        drop(file_bytes);
+
         let clean_name = file_name.trim();
         let resolved_name = if clean_name.is_empty() {
             "attachment.bin"
@@ -2795,13 +2800,175 @@ impl SoulLinkEngine {
             percent_encode_query_value(resolved_mime)
         );
         let resp: UploadedChatFileResponse = self
-            .authenticated_binary_post(&path, resolved_mime, file_bytes)
+            .authenticated_binary_post(&path, resolved_mime, encrypted_bytes)
+            .await?;
+        Ok(UploadedChatFileRecord {
+            url: attach_e2ee_fragment(&resp.url, &eph_secret_b64),
+            file_url: attach_e2ee_fragment(&resp.file_url, &eph_secret_b64),
+            file_name: resp.file_name,
+            file_size: if orig_len > 0 { orig_len } else { resp.file_size },
+            mime_type: resp.mime_type,
+            message_type: resp.message_type,
+        })
+    }
+
+    pub async fn upload_chat_file_encrypted_bytes(
+        &self,
+        peer_id: String,
+        file_name: String,
+        mime_type: String,
+        file_bytes: Vec<u8>,
+    ) -> Result<UploadedChatFileRecord, AppError> {
+        const MAX_CHAT_FILE_BYTES: usize = 50 * 1024 * 1024;
+        if file_bytes.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Tệp tải lên bị trống".to_string(),
+            });
+        }
+        if file_bytes.len() > MAX_CHAT_FILE_BYTES {
+            return Err(AppError::InvalidInput {
+                reason: "Tệp vượt quá giới hạn dung lượng 50 MB".to_string(),
+            });
+        }
+        let orig_len = u64::try_from(file_bytes.len()).unwrap_or(0);
+        let peer_contact = self.chat_service.resolve_peer_contact(&peer_id).await?;
+        let encrypted_bytes = self
+            .identity
+            .encrypt_e2ee_bytes(&peer_contact.public_key_x25519, &file_bytes)?;
+        drop(file_bytes);
+
+        let clean_name = file_name.trim();
+        let resolved_name = if clean_name.is_empty() {
+            "attachment.bin"
+        } else {
+            clean_name
+        };
+        let clean_mime = mime_type.trim();
+        let resolved_mime = if clean_mime.is_empty() {
+            "application/octet-stream"
+        } else {
+            clean_mime
+        };
+        let path = format!(
+            "{}?file_name={}&mime_type={}",
+            obfstr!("/api/v1/chat/upload"),
+            percent_encode_query_value(resolved_name),
+            percent_encode_query_value(resolved_mime)
+        );
+        let resp: UploadedChatFileResponse = self
+            .authenticated_binary_post(&path, resolved_mime, encrypted_bytes)
             .await?;
         Ok(UploadedChatFileRecord {
             url: resp.url,
             file_url: resp.file_url,
             file_name: resp.file_name,
-            file_size: resp.file_size,
+            file_size: if orig_len > 0 { orig_len } else { resp.file_size },
+            mime_type: resp.mime_type,
+            message_type: resp.message_type,
+        })
+    }
+
+    pub async fn upload_chat_file_from_path(
+        &self,
+        peer_id: Option<String>,
+        file_name: String,
+        mime_type: String,
+        file_path: String,
+    ) -> Result<UploadedChatFileRecord, AppError> {
+        const MAX_CHAT_FILE_BYTES: u64 = 50 * 1024 * 1024;
+        let clean_path = file_path.trim();
+        if clean_path.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Đường dẫn tệp tải lên trống".to_string(),
+            });
+        }
+        let meta = tokio::fs::metadata(clean_path).await.map_err(|err| AppError::Storage {
+            reason: format!("Không thể đọc thông tin tệp {clean_path}: {err}"),
+        })?;
+        let orig_len = meta.len();
+        if orig_len == 0 {
+            return Err(AppError::InvalidInput {
+                reason: "Tệp tải lên bị trống".to_string(),
+            });
+        }
+        if orig_len > MAX_CHAT_FILE_BYTES {
+            return Err(AppError::InvalidInput {
+                reason: "Tệp vượt quá giới hạn dung lượng 50 MB".to_string(),
+            });
+        }
+
+        let peer_pk_opt = match peer_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(pid) => Some(self.chat_service.resolve_peer_contact(pid).await?.public_key_x25519),
+            None => None,
+        };
+
+        let src_path = PathBuf::from(clean_path);
+        let tmp_dir = self.media_cache_dir.clone();
+        let tmp_enc_path = tmp_dir.join(format!("upload_enc_{}.tmp", Uuid::new_v4().simple()));
+        let tmp_write_path = tmp_enc_path.clone();
+        let identity_ref = Arc::clone(&self.identity);
+
+        let eph_secret_opt = tokio::task::spawn_blocking(move || -> Result<Option<String>, AppError> {
+            fs::create_dir_all(&tmp_dir).map_err(|err| AppError::Storage {
+                reason: format!("Không thể tạo thư mục tạm mã hóa: {err}"),
+            })?;
+            let plain = fs::read(&src_path).map_err(|err| AppError::Storage {
+                reason: format!("Không thể đọc tệp {}: {err}", src_path.display()),
+            })?;
+            let (encrypted, eph_sec) = if let Some(ref peer_pk) = peer_pk_opt {
+                (identity_ref.encrypt_e2ee_bytes(peer_pk, &plain)?, None)
+            } else {
+                let (enc, sec) = domain::crypto::IdentityKeyPair::encrypt_ephemeral_e2ee_bytes(&plain)?;
+                (enc, Some(sec))
+            };
+            drop(plain);
+            fs::write(&tmp_write_path, &encrypted).map_err(|err| AppError::Storage {
+                reason: format!("Không thể ghi tệp tạm đã mã hóa: {err}"),
+            })?;
+            Ok(eph_sec)
+        })
+        .await
+        .map_err(|err| AppError::Storage {
+            reason: format!("Luồng mã hóa tệp chat gặp sự cố: {err}"),
+        })??;
+
+        let clean_name = file_name.trim();
+        let resolved_name = if clean_name.is_empty() {
+            "attachment.bin"
+        } else {
+            clean_name
+        };
+        let clean_mime = mime_type.trim();
+        let resolved_mime = if clean_mime.is_empty() {
+            "application/octet-stream"
+        } else {
+            clean_mime
+        };
+        let path = format!(
+            "{}?file_name={}&mime_type={}",
+            obfstr!("/api/v1/chat/upload"),
+            percent_encode_query_value(resolved_name),
+            percent_encode_query_value(resolved_mime)
+        );
+        let upload_res: Result<UploadedChatFileResponse, AppError> = self
+            .http_ctx
+            .authenticated_binary_post_file(&path, resolved_mime, &tmp_enc_path)
+            .await;
+        let _ = tokio::fs::remove_file(&tmp_enc_path).await;
+        let resp = upload_res?;
+
+        let (url, file_url) = match eph_secret_opt {
+            Some(ref sec) => (
+                attach_e2ee_fragment(&resp.url, sec),
+                attach_e2ee_fragment(&resp.file_url, sec),
+            ),
+            None => (resp.url, resp.file_url),
+        };
+        Ok(UploadedChatFileRecord {
+            url,
+            file_url,
+            file_name: resp.file_name,
+            file_size: orig_len,
             mime_type: resp.mime_type,
             message_type: resp.message_type,
         })
@@ -2945,6 +3112,57 @@ impl SoulLinkEngine {
         Ok(resp.url)
     }
 
+    pub async fn upload_report_evidence_from_path(
+        &self,
+        file_name: String,
+        mime_type: String,
+        file_path: String,
+    ) -> Result<String, AppError> {
+        const MAX_REPORT_EVIDENCE_BYTES: u64 = 50 * 1024 * 1024;
+        let clean_path = file_path.trim();
+        if clean_path.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Đường dẫn tệp bằng chứng trống".to_string(),
+            });
+        }
+        let meta = tokio::fs::metadata(clean_path).await.map_err(|err| AppError::Storage {
+            reason: format!("Không thể đọc tệp bằng chứng {clean_path}: {err}"),
+        })?;
+        if meta.len() == 0 {
+            return Err(AppError::InvalidInput {
+                reason: "Tệp bằng chứng bị trống".to_string(),
+            });
+        }
+        if meta.len() > MAX_REPORT_EVIDENCE_BYTES {
+            return Err(AppError::InvalidInput {
+                reason: "Tệp bằng chứng vượt quá giới hạn 50 MB".to_string(),
+            });
+        }
+        let clean_name = file_name.trim();
+        let resolved_name = if clean_name.is_empty() {
+            "evidence.bin"
+        } else {
+            clean_name
+        };
+        let clean_mime = mime_type.trim();
+        let resolved_mime = if clean_mime.is_empty() {
+            "application/octet-stream"
+        } else {
+            clean_mime
+        };
+        let path = format!(
+            "{}?file_name={}&mime_type={}",
+            obfstr!("/api/v1/reports/upload-evidence"),
+            percent_encode_query_value(resolved_name),
+            percent_encode_query_value(resolved_mime)
+        );
+        let resp: UploadedReportEvidenceResponse = self
+            .http_ctx
+            .authenticated_binary_post_file(&path, resolved_mime, std::path::Path::new(clean_path))
+            .await?;
+        Ok(resp.url)
+    }
+
     pub async fn submit_user_report(
         &self,
         reported_user_id: String,
@@ -2976,9 +3194,108 @@ impl SoulLinkEngine {
         &self,
         path_or_url: String,
     ) -> Result<Vec<u8>, AppError> {
-        self.http_ctx
-            .fetch_external_or_protected_bytes(&path_or_url)
+        let (clean_url, eph_secret_opt) = split_e2ee_fragment(path_or_url.trim());
+        let bytes = self
+            .http_ctx
+            .fetch_external_or_protected_bytes(clean_url)
+            .await?;
+        if bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_EPH)
+            && let Some(eph_sec) = eph_secret_opt
+        {
+            return domain::crypto::IdentityKeyPair::decrypt_ephemeral_e2ee_bytes(
+                eph_sec, &bytes,
+            );
+        }
+        Ok(bytes)
+    }
+
+    pub async fn fetch_protected_media_to_file(
+        &self,
+        path_or_url: String,
+        file_path: String,
+    ) -> Result<u64, AppError> {
+        self.fetch_and_decrypt_chat_file_to_file(None, path_or_url, file_path)
             .await
+    }
+
+    pub async fn fetch_and_decrypt_chat_file_bytes(
+        &self,
+        peer_id: Option<String>,
+        path_or_url: String,
+    ) -> Result<Vec<u8>, AppError> {
+        let (clean_url, eph_secret_opt) = split_e2ee_fragment(path_or_url.trim());
+        let bytes = self
+            .http_ctx
+            .fetch_external_or_protected_bytes(clean_url)
+            .await?;
+        self.decrypt_chat_attachment_if_needed(peer_id.as_deref(), eph_secret_opt, bytes)
+            .await
+    }
+
+    pub async fn fetch_and_decrypt_chat_file_to_file(
+        &self,
+        peer_id: Option<String>,
+        path_or_url: String,
+        file_path: String,
+    ) -> Result<u64, AppError> {
+        let clean_dest = file_path.trim();
+        if clean_dest.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Đường dẫn đích lưu tệp trống".to_string(),
+            });
+        }
+        let (clean_url, eph_secret_opt) = split_e2ee_fragment(path_or_url.trim());
+        let has_peer = peer_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        if !has_peer && eph_secret_opt.is_none() {
+            return self
+                .http_ctx
+                .fetch_external_or_protected_to_file(clean_url, std::path::Path::new(clean_dest))
+                .await;
+        }
+
+        let tmp_dir = self.media_cache_dir.clone();
+        let tmp_enc_path = tmp_dir.join(format!("dl_enc_{}.tmp", Uuid::new_v4().simple()));
+        let downloaded = self
+            .http_ctx
+            .fetch_external_or_protected_to_file(clean_url, &tmp_enc_path)
+            .await;
+        if let Err(err) = downloaded {
+            let _ = tokio::fs::remove_file(&tmp_enc_path).await;
+            return Err(err);
+        }
+
+        let raw_bytes = match tokio::fs::read(&tmp_enc_path).await {
+            Ok(b) => b,
+            Err(err) => {
+                let _ = tokio::fs::remove_file(&tmp_enc_path).await;
+                return Err(AppError::Storage {
+                    reason: format!("Không thể đọc tệp tạm đã tải: {err}"),
+                });
+            }
+        };
+        let _ = tokio::fs::remove_file(&tmp_enc_path).await;
+
+        let decrypted = self
+            .decrypt_chat_attachment_if_needed(peer_id.as_deref(), eph_secret_opt, raw_bytes)
+            .await?;
+        let dest = PathBuf::from(clean_dest);
+        if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|err| AppError::Storage {
+                    reason: format!("Không thể tạo thư mục đích {}: {err}", parent.display()),
+                })?;
+        }
+        let out_len = u64::try_from(decrypted.len()).unwrap_or(0);
+        tokio::fs::write(&dest, &decrypted)
+            .await
+            .map_err(|err| AppError::Storage {
+                reason: format!("Không thể lưu tệp đã giải mã {}: {err}", dest.display()),
+            })?;
+        Ok(out_len)
     }
 
     pub async fn fetch_feed_posts(&self) -> Result<Vec<FeedPostRecord>, AppError> {
@@ -4681,6 +4998,23 @@ fn extract_profile_lookup_identifier(raw: &str) -> String {
         .to_string()
 }
 
+fn split_e2ee_fragment(url_or_path: &str) -> (&str, Option<&str>) {
+    if let Some((base, frag)) = url_or_path.split_once('#')
+        && let Some(key) = frag.strip_prefix("k=")
+    {
+        let clean_key = key.trim();
+        if !clean_key.is_empty() {
+            return (base, Some(clean_key));
+        }
+    }
+    (url_or_path, None)
+}
+
+fn attach_e2ee_fragment(url: &str, eph_secret_b64: &str) -> String {
+    let base = url.split('#').next().unwrap_or(url);
+    format!("{base}#k={eph_secret_b64}")
+}
+
 fn percent_encode_query_value(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
@@ -4791,6 +5125,38 @@ impl SoulLinkEngine {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    async fn decrypt_chat_attachment_if_needed(
+        &self,
+        peer_id: Option<&str>,
+        eph_secret_opt: Option<&str>,
+        raw_bytes: Vec<u8>,
+    ) -> Result<Vec<u8>, AppError> {
+        if raw_bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_EPH) {
+            let Some(eph_sec) = eph_secret_opt else {
+                return Err(AppError::Crypto {
+                    reason: "Thiếu khóa giải mã tệp đính kèm E2EE".to_string(),
+                });
+            };
+            return domain::crypto::IdentityKeyPair::decrypt_ephemeral_e2ee_bytes(
+                eph_sec,
+                &raw_bytes,
+            );
+        }
+        if raw_bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_PEER) {
+            let clean_peer = peer_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AppError::Crypto {
+                    reason: "Thiếu peer_id để giải mã tệp đính kèm E2EE".to_string(),
+                })?;
+            let peer_contact = self.chat_service.resolve_peer_contact(clean_peer).await?;
+            return self
+                .identity
+                .decrypt_e2ee_bytes(&peer_contact.public_key_x25519, &raw_bytes);
+        }
+        Ok(raw_bytes)
+    }
+
     async fn upload_video_file_internal(
         &self,
         file_path: String,
@@ -4838,12 +5204,16 @@ impl SoulLinkEngine {
             })?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, target_id, message_type, content, sent_at, created_at_iso \
+                "SELECT id, target_id, message_type, content, image_media_ids_json, video_url, video_thumbnail_media_id, sent_at, created_at_iso \
                  FROM messages \
                  WHERE conv_type = 'DIRECT' \
                    AND is_recalled = 0 \
-                   AND content IS NOT NULL \
-                   AND content != '' \
+                   AND COALESCE(is_undecryptable, 0) = 0 \
+                   AND ( \
+                       (content IS NOT NULL AND TRIM(content) != '') \
+                       OR (image_media_ids_json IS NOT NULL AND TRIM(image_media_ids_json) != '' AND TRIM(image_media_ids_json) != '[]') \
+                       OR (video_url IS NOT NULL AND TRIM(video_url) != '') \
+                   ) \
                    AND NOT EXISTS ( \
                        SELECT 1 FROM deleted_message_tombstones t WHERE t.message_id = messages.id \
                    ) \
@@ -4855,18 +5225,37 @@ impl SoulLinkEngine {
             })?;
         let rows = stmt
             .query_map([], |row| {
-                let sent_at: String = row.get(4)?;
-                let created_at_iso: String = row.get(5)?;
+                let message_type: String = row.get(2)?;
+                let content: String = row.get(3)?;
+                let image_media_ids_json: String = row.get(4)?;
+                let video_url: Option<String> = row.get(5)?;
+                let video_thumbnail_media_id: Option<String> = row.get(6)?;
+                let sent_at: String = row.get(7)?;
+                let created_at_iso: String = row.get(8)?;
                 let created_at = if created_at_iso.trim().is_empty() {
                     sent_at
                 } else {
                     created_at_iso
                 };
+                let plaintext = if !content.trim().is_empty() {
+                    content
+                } else {
+                    let image_urls: Vec<String> =
+                        serde_json::from_str(&image_media_ids_json).unwrap_or_default();
+                    serde_json::json!({
+                        "t": message_type,
+                        "c": "",
+                        "imgs": image_urls,
+                        "vurl": video_url,
+                        "vthumb": video_thumbnail_media_id,
+                    })
+                    .to_string()
+                };
                 Ok(CloudBackupMessageSource {
                     id: row.get(0)?,
                     peer_id: row.get(1)?,
-                    msg_type: row.get(2)?,
-                    plaintext: row.get(3)?,
+                    msg_type: message_type,
+                    plaintext,
                     created_at,
                 })
             })
@@ -5306,8 +5695,34 @@ mod tests {
         assert_eq!(backup_rows[0].plaintext, "Tin nhắn 1");
         assert!(!backup_rows[0].created_at.is_empty());
 
+        // Media-only message (empty content + image/video) must be included, while undecryptable is excluded
+        let media_only_msg = MessageRecord {
+            id: Uuid::new_v4().to_string(),
+            message_type: "IMAGE_GROUP".to_string(),
+            content: String::new(),
+            image_media_ids: vec!["/api/v1/media/files/sample.webp".to_string()],
+            sent_at: "2026-01-01T10:03:00Z".to_string(),
+            ..msg_1.clone()
+        };
+        let undecryptable_msg = MessageRecord {
+            id: Uuid::new_v4().to_string(),
+            content: "locked".to_string(),
+            decrypt_error: Some("bad key".to_string()),
+            sent_at: "2026-01-01T10:04:00Z".to_string(),
+            ..msg_1.clone()
+        };
+        engine
+            .local_cache
+            .upsert_messages("DIRECT", &peer_id, &[media_only_msg.clone(), undecryptable_msg])
+            .expect("upsert media & undecryptable");
+        let backup_rows_2 = engine
+            .get_local_messages_for_cloud_backup()
+            .expect("cloud backup query 2");
+        assert_eq!(backup_rows_2.len(), 2);
+        assert!(backup_rows_2.iter().any(|r| r.id == media_only_msg.id));
+
         let cached_messages = engine.get_cached_messages();
-        assert_eq!(cached_messages.len(), 3);
+        assert_eq!(cached_messages.len(), 5);
 
         let mood = MoodRecord {
             user_id: Uuid::new_v4().to_string(),

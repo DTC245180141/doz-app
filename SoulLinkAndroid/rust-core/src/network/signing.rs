@@ -17,24 +17,23 @@ pub struct SignedApiOutcome<Res> {
     pub response: ApiResponse<Res>,
 }
 
-pub fn sign_zero_trust_bytes(
+pub fn sign_zero_trust_digest(
     device_id: &str,
     hmac_secret: &str,
     server_time_offset_secs: i64,
     method: &str,
     path: &str,
-    body_bytes: &[u8],
+    body_sha256_hex: &str,
 ) -> Result<SignedHeadersDto, SoulLinkError> {
     let timestamp = (Utc::now().timestamp() + server_time_offset_secs).to_string();
     let nonce = Uuid::new_v4().simple().to_string();
-    let body_hash = hex::encode(Sha256::digest(body_bytes));
     let canonical = format!(
         "{}\n{}\n{}\n{}\n{}",
         method.trim().to_uppercase(),
         path.trim(),
         timestamp,
         nonce,
-        body_hash
+        body_sha256_hex.trim()
     );
 
     let mut mac = <HmacSha256 as Mac>::new_from_slice(hmac_secret.as_bytes()).map_err(|err| {
@@ -53,23 +52,43 @@ pub fn sign_zero_trust_bytes(
     })
 }
 
-pub fn build_signed_headers(
+pub fn sign_zero_trust_bytes(
     device_id: &str,
     hmac_secret: &str,
     server_time_offset_secs: i64,
     method: &str,
     path: &str,
     body_bytes: &[u8],
-    content_type: Option<&str>,
-    bearer: Option<&str>,
-) -> Result<HeaderMap, SoulLinkError> {
-    let signed = sign_zero_trust_bytes(
+) -> Result<SignedHeadersDto, SoulLinkError> {
+    let body_hash = hex::encode(Sha256::digest(body_bytes));
+    sign_zero_trust_digest(
         device_id,
         hmac_secret,
         server_time_offset_secs,
         method,
         path,
-        body_bytes,
+        &body_hash,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_signed_headers_from_digest(
+    device_id: &str,
+    hmac_secret: &str,
+    server_time_offset_secs: i64,
+    method: &str,
+    path: &str,
+    body_sha256_hex: &str,
+    content_type: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<HeaderMap, SoulLinkError> {
+    let signed = sign_zero_trust_digest(
+        device_id,
+        hmac_secret,
+        server_time_offset_secs,
+        method,
+        path,
+        body_sha256_hex,
     )?;
 
     let mut headers = HeaderMap::new();
@@ -117,6 +136,30 @@ pub fn build_signed_headers(
     }
 
     Ok(headers)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_signed_headers(
+    device_id: &str,
+    hmac_secret: &str,
+    server_time_offset_secs: i64,
+    method: &str,
+    path: &str,
+    body_bytes: &[u8],
+    content_type: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<HeaderMap, SoulLinkError> {
+    let body_hash = hex::encode(Sha256::digest(body_bytes));
+    build_signed_headers_from_digest(
+        device_id,
+        hmac_secret,
+        server_time_offset_secs,
+        method,
+        path,
+        &body_hash,
+        content_type,
+        bearer,
+    )
 }
 
 pub fn format_reqwest_error(err: &reqwest::Error, url: &str) -> String {

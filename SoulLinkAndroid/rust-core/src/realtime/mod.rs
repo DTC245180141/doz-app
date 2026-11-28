@@ -2,9 +2,15 @@ pub mod call_machine;
 pub mod event_pipeline;
 pub mod ws_client;
 
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
-use shared_types::WsClientMessage;
+use shared_types::{
+    ConversationKind, WsClientMessage, WsEvent, direct_conversation_id, group_conversation_id,
+};
+use tokio::sync::mpsc;
 
 use crate::{
     domain::{chat::ChatDomainService, state_store::FeedStateStore},
@@ -13,7 +19,9 @@ use crate::{
     network::client::CoreHttpContext,
     realtime::{
         call_machine::CallStateMachine,
-        event_pipeline::{EventPipelineDeps, process_ws_event, serialize_ws_client_message},
+        event_pipeline::{
+            EventPipelineDeps, PostUpdateDebouncer, process_ws_event, serialize_ws_client_message,
+        },
         ws_client::{
             EventDispatchFn, InvalidateSessionFn, RefreshAuthFn, SignHeadersFn, SnapshotAuthFn,
             SyncClockFn, WsClient, WsRecoveryHooks,
@@ -22,12 +30,92 @@ use crate::{
     storage::LocalCacheDb,
 };
 
+fn ws_event_lane_key(ev: &WsEvent) -> String {
+    match ev {
+        WsEvent::NewMessage {
+            sender_id,
+            receiver_id,
+            ..
+        }
+        | WsEvent::Typing {
+            sender_id,
+            receiver_id,
+            ..
+        }
+        | WsEvent::MessageDelivered {
+            sender_id,
+            receiver_id,
+            ..
+        } => direct_conversation_id(*sender_id, *receiver_id),
+        WsEvent::MessageRead {
+            reader_id, peer_id, ..
+        }
+        | WsEvent::MessagesRead {
+            reader_id, peer_id, ..
+        } => direct_conversation_id(*reader_id, *peer_id),
+        WsEvent::MessageRecalled {
+            conversation_type,
+            peer_id,
+            group_id,
+            sender_id,
+            ..
+        } => match conversation_type {
+            ConversationKind::Direct => match peer_id {
+                Some(pid) => direct_conversation_id(*sender_id, *pid),
+                None => format!("direct_recall:{sender_id}"),
+            },
+            ConversationKind::Group => group_id
+                .map(group_conversation_id)
+                .unwrap_or_else(|| "__group_misc__".to_string()),
+        },
+        WsEvent::NewGroupMessage { entry } => group_conversation_id(entry.group_id),
+        WsEvent::GroupTyping { group_id, .. } => group_conversation_id(*group_id),
+        WsEvent::GroupCreatedOrUpdated { group } => group_conversation_id(group.id),
+        WsEvent::MessageReactionUpdated {
+            conversation_id, ..
+        } => {
+            let trimmed = conversation_id.trim();
+            if trimmed.is_empty() {
+                "__chat_misc__".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+        WsEvent::ConversationCleared {
+            conversation_type,
+            group_id,
+            conversation_id,
+            ..
+        } => match conversation_type {
+            ConversationKind::Group => group_id
+                .map(group_conversation_id)
+                .unwrap_or_else(|| conversation_id.trim().to_string()),
+            ConversationKind::Direct => {
+                let trimmed = conversation_id.trim();
+                if trimmed.is_empty() {
+                    "__chat_misc__".to_string()
+                } else {
+                    trimmed.to_string()
+                }
+            }
+        },
+        WsEvent::CallInvite { .. }
+        | WsEvent::CallAnswer { .. }
+        | WsEvent::CallIceCandidate { .. }
+        | WsEvent::CallReject { .. }
+        | WsEvent::CallEnd { .. }
+        | WsEvent::CallBusy { .. } => "__call_signaling__".to_string(),
+        _ => "__global_social__".to_string(),
+    }
+}
+
 /// Unified Realtime Coordinator owning the WebSocket State Machine, Call State Machine,
 /// and direct Rust event pipeline (zero Kotlin polling loop).
 pub struct RealtimeCoordinator {
     ws_client: Arc<WsClient>,
     call_machine: Arc<CallStateMachine>,
     pipeline_deps: Arc<EventPipelineDeps>,
+    event_lanes: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<WsEvent>>>>,
 }
 
 impl RealtimeCoordinator {
@@ -40,7 +128,11 @@ impl RealtimeCoordinator {
     ) -> Self {
         let tls_config =
             crate::network::tls_pinning::build_pinned_rustls_config(&*http_ctx.vault).ok();
-        let ws_client = Arc::new(WsClient::new_with_tls(Arc::clone(&event_bus), tls_config));
+        let ws_client = Arc::new(WsClient::new_with_tls_and_cache(
+            Arc::clone(&event_bus),
+            tls_config,
+            Some(local_cache.clone()),
+        ));
         let call_machine = Arc::new(CallStateMachine::new());
         let pipeline_deps = Arc::new(EventPipelineDeps {
             chat_service,
@@ -50,11 +142,13 @@ impl RealtimeCoordinator {
             http_ctx,
             local_cache,
             event_bus,
+            post_debouncer: Arc::new(PostUpdateDebouncer::default()),
         });
         Self {
             ws_client,
             call_machine,
             pipeline_deps,
+            event_lanes: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -104,13 +198,9 @@ impl RealtimeCoordinator {
         });
 
         let deps = Arc::clone(&self.pipeline_deps);
+        let lanes = Arc::clone(&self.event_lanes);
         let on_event: EventDispatchFn = Arc::new(move |ev| {
-            let task_deps = Arc::clone(&deps);
-            if let Ok(rt) = crate::runtime::core_runtime() {
-                rt.spawn(async move {
-                    process_ws_event(task_deps, ev).await;
-                });
-            }
+            Self::dispatch_to_fifo_lane(&deps, &lanes, ev);
         });
 
         self.ws_client.ensure_started(
@@ -127,9 +217,48 @@ impl RealtimeCoordinator {
         );
     }
 
+    fn dispatch_to_fifo_lane(
+        deps: &Arc<EventPipelineDeps>,
+        lanes: &Arc<Mutex<HashMap<String, mpsc::UnboundedSender<WsEvent>>>>,
+        ev: WsEvent,
+    ) {
+        let lane_key = ws_event_lane_key(&ev);
+        let Ok(mut guard) = lanes.lock() else {
+            return;
+        };
+        if let Some(tx) = guard.get(&lane_key)
+            && tx.send(ev.clone()).is_ok()
+        {
+            return;
+        }
+        let Ok(rt) = crate::runtime::core_runtime() else {
+            return;
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel::<WsEvent>();
+        let _ = tx.send(ev);
+        guard.insert(lane_key.clone(), tx);
+        drop(guard);
+
+        let worker_deps = Arc::clone(deps);
+        let lanes_ref = Arc::clone(lanes);
+        rt.spawn(async move {
+            while let Some(next_ev) = rx.recv().await {
+                process_ws_event(Arc::clone(&worker_deps), next_ev).await;
+            }
+            if let Ok(mut g) = lanes_ref.lock()
+                && g.get(&lane_key).is_some_and(mpsc::UnboundedSender::is_closed)
+            {
+                g.remove(&lane_key);
+            }
+        });
+    }
+
     pub fn disconnect(&self) {
         self.ws_client.stop();
         self.call_machine.reset();
+        if let Ok(mut guard) = self.event_lanes.lock() {
+            guard.clear();
+        }
     }
 
     pub fn notify_network_changed(&self) {
@@ -174,5 +303,55 @@ impl RealtimeCoordinator {
 
     pub fn call_machine(&self) -> &CallStateMachine {
         &self.call_machine
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use shared_types::{EncryptedPacket, EncryptionAlgorithm, MessageType};
+    use uuid::Uuid;
+
+    #[test]
+    fn fifo_lane_key_groups_direct_message_recall_and_delivery_together() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let new_ev = WsEvent::NewMessage {
+            id: Uuid::new_v4(),
+            sender_id: a,
+            receiver_id: b,
+            msg_type: MessageType::Text,
+            packet: EncryptedPacket {
+                ciphertext: "ct".to_string(),
+                nonce: "nn".to_string(),
+                sender_public_key: None,
+                algorithm: EncryptionAlgorithm::ChaCha20Poly1305,
+            },
+            file_url: None,
+            file_name: None,
+            file_size: None,
+            mime_type: None,
+            created_at: Utc::now(),
+        };
+        let deliv_ev = WsEvent::MessageDelivered {
+            message_id: Uuid::new_v4(),
+            conversation_id: direct_conversation_id(a, b),
+            sender_id: a,
+            receiver_id: b,
+            delivered_at: Utc::now(),
+        };
+        let recall_ev = WsEvent::MessageRecalled {
+            message_id: Uuid::new_v4(),
+            conversation_type: ConversationKind::Direct,
+            peer_id: Some(b),
+            group_id: None,
+            sender_id: a,
+            recalled_at: Utc::now(),
+        };
+        let lane = direct_conversation_id(a, b);
+        assert_eq!(ws_event_lane_key(&new_ev), lane);
+        assert_eq!(ws_event_lane_key(&deliv_ev), lane);
+        assert_eq!(ws_event_lane_key(&recall_ev), lane);
     }
 }
