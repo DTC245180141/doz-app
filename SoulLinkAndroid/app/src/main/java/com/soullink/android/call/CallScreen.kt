@@ -43,6 +43,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,6 +62,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import coil3.compose.AsyncImage
 import com.soullink.android.ui.diagnostic.AppDiagnosticError
 import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText
+import com.soullink.android.ui.media.LocalSoulLinkImageLoader
+import com.soullink.android.ui.media.ProtectedRemoteImageModel
 import org.webrtc.EglBase
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
@@ -690,8 +693,18 @@ private fun SolidCallAvatar(
         contentAlignment = Alignment.Center,
     ) {
         if (!avatarUrl.isNullOrBlank()) {
+            val imageLoader = LocalSoulLinkImageLoader.current
+            val imageModel = remember(avatarUrl) {
+                val trimmed = avatarUrl.trim()
+                if (trimmed.startsWith("file://") || trimmed.startsWith("content://")) {
+                    android.net.Uri.parse(trimmed)
+                } else {
+                    ProtectedRemoteImageModel(trimmed)
+                }
+            }
             AsyncImage(
-                model = avatarUrl,
+                model = imageModel,
+                imageLoader = imageLoader,
                 contentDescription = name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -719,7 +732,7 @@ private fun WebRtcVideoRendererView(
     onRendererInitialized: ((EglBase.Context) -> Unit)? = null,
 ) {
     key(videoTrack, eglContext) {
-        var rendererRef: SurfaceViewRenderer? = remember { null }
+        var rendererRef by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
 
         DisposableEffect(videoTrack, eglContext) {
             onDispose {

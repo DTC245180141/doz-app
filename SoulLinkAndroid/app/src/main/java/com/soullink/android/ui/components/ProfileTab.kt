@@ -2272,6 +2272,13 @@ internal fun ProfilePostsAndVideosCarousels(
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
                     } else {
+                        val thumbDensity = androidx.compose.ui.platform.LocalDensity.current
+                        val thumbWidthPx = remember(thumbDensity) {
+                            with(thumbDensity) { 125.dp.roundToPx() }.coerceAtLeast(1)
+                        }
+                        val thumbHeightPx = remember(thumbDensity) {
+                            with(thumbDensity) { 175.dp.roundToPx() }.coerceAtLeast(1)
+                        }
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2287,48 +2294,56 @@ internal fun ProfilePostsAndVideosCarousels(
                                     videoPost.videoThumbnailMediaId,
                                     videoPost.imageUrls,
                                     videoPost.videoUrl,
+                                    thumbWidthPx,
+                                    thumbHeightPx,
                                 ) {
                                     val thumbUrl = videoPost.videoThumbnailUrl?.trim()?.takeIf { it.isNotBlank() }
                                     val thumbMediaId = videoPost.videoThumbnailMediaId?.trim()?.takeIf { it.isNotBlank() }
                                     val fallbackImage = videoPost.imageUrls.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
                                     val videoPath = resolvePostVideoPath(videoPost)
-                                    when {
-                                        thumbUrl != null -> {
-                                            when {
-                                                thumbUrl.startsWith("file://") || thumbUrl.startsWith("content://") ->
-                                                    android.net.Uri.parse(thumbUrl)
-                                                !thumbUrl.startsWith("http") && java.io.File(thumbUrl).exists() ->
-                                                    java.io.File(thumbUrl)
-                                                else -> ProtectedRemoteImageModel(thumbUrl)
-                                            }
+                                    val resolvedData: Any? = when {
+                                        thumbUrl != null -> when {
+                                            thumbUrl.startsWith("file://") || thumbUrl.startsWith("content://") ->
+                                                android.net.Uri.parse(thumbUrl)
+                                            !thumbUrl.startsWith("http") && java.io.File(thumbUrl).exists() ->
+                                                java.io.File(thumbUrl)
+                                            else -> ProtectedRemoteImageModel(thumbUrl)
                                         }
                                         thumbMediaId != null -> EncryptedMediaModel(thumbMediaId)
-                                        fallbackImage != null -> {
-                                            when {
-                                                fallbackImage.startsWith("file://") || fallbackImage.startsWith("content://") ->
-                                                    android.net.Uri.parse(fallbackImage)
-                                                !fallbackImage.startsWith("http") && java.io.File(fallbackImage).exists() ->
-                                                    java.io.File(fallbackImage)
-                                                fallbackImage.startsWith("http") || fallbackImage.startsWith("/") ->
-                                                    ProtectedRemoteImageModel(fallbackImage)
-                                                else -> EncryptedMediaModel(fallbackImage)
-                                            }
+                                        fallbackImage != null -> when {
+                                            fallbackImage.startsWith("file://") || fallbackImage.startsWith("content://") ->
+                                                android.net.Uri.parse(fallbackImage)
+                                            !fallbackImage.startsWith("http") && java.io.File(fallbackImage).exists() ->
+                                                java.io.File(fallbackImage)
+                                            fallbackImage.startsWith("http") || fallbackImage.startsWith("/") ->
+                                                ProtectedRemoteImageModel(fallbackImage)
+                                            else -> EncryptedMediaModel(fallbackImage)
                                         }
-                                        !videoPath.isNullOrBlank() -> {
-                                            val videoData: Any = when {
-                                                videoPath.startsWith("file://") || videoPath.startsWith("content://") ->
-                                                    android.net.Uri.parse(videoPath)
-                                                !videoPath.startsWith("http") && java.io.File(videoPath).exists() ->
-                                                    java.io.File(videoPath)
-                                                else -> ProtectedRemoteImageModel(videoPath)
-                                            }
-                                            ImageRequest.Builder(context)
-                                                .data(videoData)
-                                                .decoderFactory(VideoFrameDecoder.Factory())
-                                                .videoFrameMillis(500)
-                                                .build()
+                                        !videoPath.isNullOrBlank() -> when {
+                                            videoPath.startsWith("file://") || videoPath.startsWith("content://") ->
+                                                android.net.Uri.parse(videoPath)
+                                            !videoPath.startsWith("http") && java.io.File(videoPath).exists() ->
+                                                java.io.File(videoPath)
+                                            else -> ProtectedRemoteImageModel(videoPath)
                                         }
                                         else -> null
+                                    }
+                                    val isLocalVideoFallback = thumbUrl == null &&
+                                        thumbMediaId == null &&
+                                        fallbackImage == null &&
+                                        (resolvedData is android.net.Uri || resolvedData is java.io.File)
+                                    resolvedData?.let { data ->
+                                        ImageRequest.Builder(context)
+                                            .data(data)
+                                            .size(thumbWidthPx, thumbHeightPx)
+                                            .precision(coil3.size.Precision.INEXACT)
+                                            .apply {
+                                                if (isLocalVideoFallback) {
+                                                    decoderFactory(VideoFrameDecoder.Factory())
+                                                    videoFrameMillis(500)
+                                                }
+                                            }
+                                            .build()
                                     }
                                 }
 

@@ -12,6 +12,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -21,7 +22,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.soullink.android.service.CallForegroundService
 import com.soullink.android.service.CallSessionStatus
+import com.soullink.android.service.SoulLinkEngineProvider
 import com.soullink.android.ui.diagnostic.AppDiagnosticError
+import com.soullink.android.ui.media.LocalSoulLinkImageLoader
+import com.soullink.android.ui.media.createSoulLinkImageLoader
 import com.soullink.android.ui.preferences.SoulLinkPreferences
 import com.soullink.android.ui.theme.SoulLinkTheme
 import kotlinx.coroutines.delay
@@ -249,11 +253,21 @@ class CallActivity : ComponentActivity() {
                 }
             }
 
+            val callImageLoader = remember(applicationContext) {
+                createSoulLinkImageLoader(
+                    applicationContext,
+                    SoulLinkEngineProvider.get(applicationContext),
+                )
+            }
+
             SoulLinkTheme(
                 dynamicColor = false,
                 coupleAccent = coupleAccent,
             ) {
-                CallScreen(
+                CompositionLocalProvider(
+                    LocalSoulLinkImageLoader provides callImageLoader,
+                ) {
+                    CallScreen(
                     peerName = peerNameState,
                     peerAvatar = peerAvatarState,
                     isVideoCall = isVideoCallState,
@@ -324,6 +338,7 @@ class CallActivity : ComponentActivity() {
                         scheduleCloseCallScreen()
                     },
                 )
+                }
             }
         }
     }

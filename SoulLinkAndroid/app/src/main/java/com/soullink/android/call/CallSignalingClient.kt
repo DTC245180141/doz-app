@@ -19,6 +19,7 @@ import com.soullink.android.ui.diagnostic.toDiagnosticError
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -164,8 +165,25 @@ object CallSignalingClient {
     @Volatile
     private var appContextRef: Context? = null
 
-    private val _signalingEvents = MutableSharedFlow<CallSignalingEvent>(extraBufferCapacity = 64)
+    private val _signalingEvents = MutableSharedFlow<CallSignalingEvent>(extraBufferCapacity = 256)
     val signalingEvents: SharedFlow<CallSignalingEvent> = _signalingEvents.asSharedFlow()
+
+    // Hàng đợi tuần tự không giới hạn đảm bảo không rơi gói Offer/Answer/ICE/Hangup
+    private val signalingEmitQueue = Channel<CallSignalingEvent>(Channel.UNLIMITED).also { queue ->
+        ioScope.launch {
+            for (ev in queue) {
+                _signalingEvents.emit(ev)
+            }
+        }
+    }
+
+    private fun enqueueSignalingEvent(event: CallSignalingEvent) {
+        if (!signalingEmitQueue.trySend(event).isSuccess) {
+            ioScope.launch {
+                _signalingEvents.emit(event)
+            }
+        }
+    }
 
     private val _incomingInvitation = MutableStateFlow<IncomingCallInvitation?>(null)
     val incomingInvitation: StateFlow<IncomingCallInvitation?> = _incomingInvitation.asStateFlow()
@@ -238,6 +256,14 @@ object CallSignalingClient {
                     Log.i(TAG, "Rust CallStateMachine auto-sent CALL_BUSY for call ${signal.callId}")
                     return
                 }
+                if (WebRtcCallManager.isCallActiveOrConnecting(signal.callId)) {
+                    WebRtcCallManager.onRemoteOffer(
+                        callId = signal.callId,
+                        peerId = signal.peerId,
+                        sdpOffer = signal.sdp.orEmpty(),
+                    )
+                    return
+                }
 
                 val callerName = signal.peerName?.takeIf { it.isNotBlank() }
                     ?: "Người dùng SoulLink"
@@ -279,7 +305,7 @@ object CallSignalingClient {
                         _signalingDiagnosticError.value = err.toDiagnosticError("WebRTC_Call", "CallActivity.startActivity")
                     }
 
-                _signalingEvents.tryEmit(
+                enqueueSignalingEvent(
                     CallSignalingEvent.Invite(
                         callId = invitation.callId,
                         callerId = invitation.callerId,
@@ -293,7 +319,7 @@ object CallSignalingClient {
             "call_answer" -> {
                 CallRingtoneController.stopRinging()
                 WebRtcCallManager.onRemoteAnswer(signal.callId, signal.sdp.orEmpty())
-                _signalingEvents.tryEmit(
+                enqueueSignalingEvent(
                     CallSignalingEvent.Answer(
                         callId = signal.callId,
                         responderId = signal.peerId,
@@ -308,7 +334,7 @@ object CallSignalingClient {
                     sdpMid = signal.sdpMid,
                     sdpMlineIndex = signal.sdpMlineIndex ?: 0,
                 )
-                _signalingEvents.tryEmit(
+                enqueueSignalingEvent(
                     CallSignalingEvent.IceCandidate(
                         callId = signal.callId,
                         senderId = signal.peerId,
@@ -321,7 +347,7 @@ object CallSignalingClient {
             "call_reject" -> {
                 WebRtcCallManager.endCall()
                 clearSessionIfMatching(appContext, signal.callId)
-                _signalingEvents.tryEmit(
+                enqueueSignalingEvent(
                     CallSignalingEvent.Reject(
                         callId = signal.callId,
                         senderId = signal.peerId,
@@ -332,7 +358,7 @@ object CallSignalingClient {
             "call_end" -> {
                 WebRtcCallManager.endCall()
                 clearSessionIfMatching(appContext, signal.callId)
-                _signalingEvents.tryEmit(
+                enqueueSignalingEvent(
                     CallSignalingEvent.End(
                         callId = signal.callId,
                         senderId = signal.peerId,
@@ -343,7 +369,7 @@ object CallSignalingClient {
             "call_busy" -> {
                 WebRtcCallManager.endCall()
                 clearSessionIfMatching(appContext, signal.callId)
-                _signalingEvents.tryEmit(
+                enqueueSignalingEvent(
                     CallSignalingEvent.Busy(
                         callId = signal.callId,
                         senderId = signal.peerId,
@@ -382,7 +408,7 @@ object CallSignalingClient {
         }
         clearSessionIfMatching(context.applicationContext, callId)
         if (emitLocalEvent && callId.isNotBlank()) {
-            _signalingEvents.tryEmit(
+            enqueueSignalingEvent(
                 CallSignalingEvent.Reject(
                     callId = callId,
                     senderId = peerId,
@@ -404,7 +430,7 @@ object CallSignalingClient {
         }
         clearSessionIfMatching(context.applicationContext, callId)
         if (emitLocalEvent && callId.isNotBlank()) {
-            _signalingEvents.tryEmit(
+            enqueueSignalingEvent(
                 CallSignalingEvent.End(
                     callId = callId,
                     senderId = peerId,

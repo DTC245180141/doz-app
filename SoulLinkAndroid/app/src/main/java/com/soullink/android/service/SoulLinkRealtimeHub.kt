@@ -13,6 +13,8 @@ import com.soullink.android.call.CallSignalingClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -50,8 +52,22 @@ object SoulLinkRealtimeHub {
 
     private val hubScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val _coreEvents = MutableSharedFlow<CoreEvent>(extraBufferCapacity = 128)
+    private val _coreEvents = MutableSharedFlow<CoreEvent>(
+        extraBufferCapacity = 256,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     val coreEvents: SharedFlow<CoreEvent> = _coreEvents.asSharedFlow()
+
+    private val coreEventQueue = Channel<CoreEvent>(
+        capacity = 512,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    ).also { queue ->
+        hubScope.launch {
+            for (ev in queue) {
+                _coreEvents.emit(ev)
+            }
+        }
+    }
 
     private val _authStateEvents = MutableSharedFlow<AuthState>(
         replay = 1,
@@ -225,7 +241,7 @@ object SoulLinkRealtimeHub {
                                 }
                                 else -> Unit
                             }
-                            _coreEvents.tryEmit(event)
+                            coreEventQueue.trySend(event)
                         }
                     },
                 )

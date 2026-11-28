@@ -174,6 +174,12 @@ class SoulLinkStateViewModel(
     )
         private set
 
+    // Trạng thái mở màn hình con Bạn bè & Tìm kiếm (FriendsAreaScreen)
+    var showFriendsScreen by mutableStateOf(
+        savedStateHandle.get<Boolean>(KEY_SHOW_FRIENDS_SCREEN) ?: false
+    )
+        private set
+
     var pendingScrollToMessageId by mutableStateOf<String?>(null)
 
     var activeConversation by mutableStateOf(restoreActiveConversation())
@@ -1048,6 +1054,10 @@ class SoulLinkStateViewModel(
                     null
                 }
 
+                val allowDownload = obj.optBoolean("allow_download", true)
+                val musicId = obj.optNullableString("music_id")
+                val hasMusic = obj.optBoolean("has_music", !musicId.isNullOrBlank())
+
                 add(
                     FeedPostUiModel(
                         id = id,
@@ -1074,6 +1084,9 @@ class SoulLinkStateViewModel(
                         distanceKm = distanceKm,
                         userReaction = userReaction,
                         reactionsCount = reactionsCount,
+                        allowDownload = allowDownload,
+                        musicId = musicId,
+                        hasMusic = hasMusic,
                     ),
                 )
             }
@@ -1934,6 +1947,7 @@ class SoulLinkStateViewModel(
     fun selectTab(index: Int, recordHistory: Boolean = true) {
         val clamped = index.coerceIn(0, 4)
         updateShowMessagesScreen(false)
+        updateShowFriendsScreen(false)
         if (selectedTab == clamped) return
         if (recordHistory) {
             // Loại bỏ trùng lặp liền kề và giới hạn tối đa 10 bước để Bundle luôn gọn nhẹ
@@ -2717,6 +2731,18 @@ class SoulLinkStateViewModel(
     fun updateShowMessagesScreen(show: Boolean) {
         showMessagesScreen = show
         savedStateHandle[KEY_SHOW_MESSAGES_SCREEN] = show
+        if (show) {
+            updateShowFriendsScreen(false)
+        }
+    }
+
+    fun updateShowFriendsScreen(show: Boolean) {
+        showFriendsScreen = show
+        savedStateHandle[KEY_SHOW_FRIENDS_SCREEN] = show
+        if (show) {
+            showMessagesScreen = false
+            savedStateHandle[KEY_SHOW_MESSAGES_SCREEN] = false
+        }
     }
 
     fun isConversationArchived(conversationType: String, targetId: String): Boolean =
@@ -3383,6 +3409,7 @@ class SoulLinkStateViewModel(
         updateShowCoupleSubScreen(false)
         updateShowMessageArchive(false)
         updateShowMessagesScreen(false)
+        updateShowFriendsScreen(false)
         pendingScrollToMessageId = null
         selectTab(0, recordHistory = false)
         feedDraftContent = ""
@@ -3529,6 +3556,7 @@ class SoulLinkStateViewModel(
         const val KEY_SHOW_COUPLE_SUB_SCREEN = "nav_show_couple_sub_screen"
         const val KEY_SHOW_MESSAGE_ARCHIVE = "nav_show_message_archive"
         const val KEY_SHOW_MESSAGES_SCREEN = "nav_show_messages_screen"
+        const val KEY_SHOW_FRIENDS_SCREEN = "nav_show_friends_screen"
 
         const val KEY_CONV_KIND = "conv_kind"
         const val KEY_CONV_PARTNER_ID = "conv_partner_id"

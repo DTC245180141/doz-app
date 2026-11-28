@@ -141,6 +141,42 @@ data class DeviceHardwareProfile(
             val vendorTier = resolveSocVendorTier(fingerprint)
             val isLowRamByCapacity = totalRamBytes in 1L..RAM_4_5_GB_BYTES
             val isHighRamByCapacity = totalRamBytes > RAM_9_0_GB_BYTES
+            val preferredCodecs = when (vendorTier) {
+                SocVendorTier.QUALCOMM_SNAPDRAGON -> listOf("c2.qti.", "omx.qcom.")
+                SocVendorTier.MEDIATEK -> listOf("c2.mtk.", "omx.mtk.")
+                SocVendorTier.SAMSUNG_EXYNOS -> listOf("c2.exynos.", "omx.exynos.", "c2.sec.")
+                SocVendorTier.GOOGLE_TENSOR -> listOf("c2.exynos.", "c2.google.", "omx.google.")
+                SocVendorTier.UNISOC -> listOf("c2.unisoc.", "omx.sprd.")
+                SocVendorTier.OTHER_ARM64 -> emptyList()
+            }
+
+            if (isLowRamByCapacity) {
+                return DeviceHardwareProfile(
+                    socVendorTier = vendorTier,
+                    performanceTier = HardwarePerformanceTier.LITE,
+                    socModel = socModel,
+                    hardware = hardware,
+                    board = board,
+                    totalRamBytes = totalRamBytes,
+                    availRamBytes = availRamBytes,
+                    totalRamGb = totalRamGb,
+                    screenWidthDp = screenWidthDp,
+                    screenHeightDp = screenHeightDp,
+                    densityDpi = densityDpi,
+                    fontScale = fontScale,
+                    preferredHardwareCodecPrefixes = preferredCodecs,
+                    maxExportFps = 30f,
+                    prefer30FpsExport = true,
+                    enableSoftwareEncoderFallback = true,
+                    maxAutoPlayVideos = 1,
+                    preferCenterAutoPlay = true,
+                    precacheVideoCount = 0,
+                    coilMemoryCacheAvailFraction = 0.14,
+                    coilMemoryCacheCapBytes = 24L * MB,
+                    maxImageDecodePx = 720,
+                    preferMaxRefreshRate = false,
+                )
+            }
 
             return when (vendorTier) {
                 SocVendorTier.QUALCOMM_SNAPDRAGON -> DeviceHardwareProfile(
@@ -156,7 +192,7 @@ data class DeviceHardwareProfile(
                     screenHeightDp = screenHeightDp,
                     densityDpi = densityDpi,
                     fontScale = fontScale,
-                    preferredHardwareCodecPrefixes = listOf("c2.qti.", "omx.qcom."),
+                    preferredHardwareCodecPrefixes = preferredCodecs,
                     maxExportFps = 60f,
                     prefer30FpsExport = false,
                     enableSoftwareEncoderFallback = true,
@@ -171,11 +207,7 @@ data class DeviceHardwareProfile(
 
                 SocVendorTier.MEDIATEK -> DeviceHardwareProfile(
                     socVendorTier = vendorTier,
-                    performanceTier = if (isLowRamByCapacity) {
-                        HardwarePerformanceTier.BALANCED
-                    } else {
-                        HardwarePerformanceTier.HIGH
-                    },
+                    performanceTier = HardwarePerformanceTier.HIGH,
                     socModel = socModel,
                     hardware = hardware,
                     board = board,
@@ -186,26 +218,22 @@ data class DeviceHardwareProfile(
                     screenHeightDp = screenHeightDp,
                     densityDpi = densityDpi,
                     fontScale = fontScale,
-                    preferredHardwareCodecPrefixes = listOf("c2.mtk.", "omx.mtk."),
-                    maxExportFps = if (isLowRamByCapacity) 30f else 60f,
-                    prefer30FpsExport = isLowRamByCapacity,
+                    preferredHardwareCodecPrefixes = preferredCodecs,
+                    maxExportFps = 60f,
+                    prefer30FpsExport = false,
                     enableSoftwareEncoderFallback = true,
                     maxAutoPlayVideos = 1,
                     preferCenterAutoPlay = false,
                     precacheVideoCount = 2,
                     coilMemoryCacheAvailFraction = 0.14,
                     coilMemoryCacheCapBytes = if (isHighRamByCapacity) 42L * MB else 36L * MB,
-                    maxImageDecodePx = if (isLowRamByCapacity) 720 else 1080,
+                    maxImageDecodePx = 1080,
                     preferMaxRefreshRate = true,
                 )
 
                 SocVendorTier.SAMSUNG_EXYNOS -> DeviceHardwareProfile(
                     socVendorTier = vendorTier,
-                    performanceTier = if (isLowRamByCapacity) {
-                        HardwarePerformanceTier.LITE
-                    } else {
-                        HardwarePerformanceTier.BALANCED
-                    },
+                    performanceTier = HardwarePerformanceTier.BALANCED,
                     socModel = socModel,
                     hardware = hardware,
                     board = board,
@@ -216,7 +244,7 @@ data class DeviceHardwareProfile(
                     screenHeightDp = screenHeightDp,
                     densityDpi = densityDpi,
                     fontScale = fontScale,
-                    preferredHardwareCodecPrefixes = listOf("c2.exynos.", "omx.exynos.", "c2.sec."),
+                    preferredHardwareCodecPrefixes = preferredCodecs,
                     maxExportFps = 60f,
                     prefer30FpsExport = false,
                     enableSoftwareEncoderFallback = true,
@@ -242,7 +270,7 @@ data class DeviceHardwareProfile(
                     screenHeightDp = screenHeightDp,
                     densityDpi = densityDpi,
                     fontScale = fontScale,
-                    preferredHardwareCodecPrefixes = listOf("c2.exynos.", "c2.google.", "omx.google."),
+                    preferredHardwareCodecPrefixes = preferredCodecs,
                     maxExportFps = 60f,
                     prefer30FpsExport = false,
                     enableSoftwareEncoderFallback = true,
@@ -268,7 +296,7 @@ data class DeviceHardwareProfile(
                     screenHeightDp = screenHeightDp,
                     densityDpi = densityDpi,
                     fontScale = fontScale,
-                    preferredHardwareCodecPrefixes = listOf("c2.unisoc.", "omx.sprd."),
+                    preferredHardwareCodecPrefixes = preferredCodecs,
                     maxExportFps = 30f,
                     prefer30FpsExport = true,
                     enableSoftwareEncoderFallback = true,
@@ -282,12 +310,11 @@ data class DeviceHardwareProfile(
                 )
 
                 SocVendorTier.OTHER_ARM64 -> {
-                    val perfTier = when {
-                        isLowRamByCapacity -> HardwarePerformanceTier.LITE
-                        isHighRamByCapacity -> HardwarePerformanceTier.HIGH
-                        else -> HardwarePerformanceTier.BALANCED
+                    val perfTier = if (isHighRamByCapacity) {
+                        HardwarePerformanceTier.HIGH
+                    } else {
+                        HardwarePerformanceTier.BALANCED
                     }
-                    val isLite = perfTier == HardwarePerformanceTier.LITE
                     val isHigh = perfTier == HardwarePerformanceTier.HIGH
                     DeviceHardwareProfile(
                         socVendorTier = vendorTier,
@@ -302,21 +329,17 @@ data class DeviceHardwareProfile(
                         screenHeightDp = screenHeightDp,
                         densityDpi = densityDpi,
                         fontScale = fontScale,
-                        preferredHardwareCodecPrefixes = emptyList(),
-                        maxExportFps = if (isLite) 30f else 60f,
-                        prefer30FpsExport = isLite,
+                        preferredHardwareCodecPrefixes = preferredCodecs,
+                        maxExportFps = 60f,
+                        prefer30FpsExport = false,
                         enableSoftwareEncoderFallback = true,
                         maxAutoPlayVideos = 1,
-                        preferCenterAutoPlay = isLite,
+                        preferCenterAutoPlay = false,
                         precacheVideoCount = if (isHigh) 2 else 1,
-                        coilMemoryCacheAvailFraction = if (isLite) 0.15 else 0.135,
-                        coilMemoryCacheCapBytes = when (perfTier) {
-                            HardwarePerformanceTier.LITE -> 24L * MB
-                            HardwarePerformanceTier.BALANCED -> 36L * MB
-                            HardwarePerformanceTier.HIGH -> 48L * MB
-                        },
-                        maxImageDecodePx = if (isLite) 720 else 1080,
-                        preferMaxRefreshRate = !isLite,
+                        coilMemoryCacheAvailFraction = 0.135,
+                        coilMemoryCacheCapBytes = if (isHigh) 48L * MB else 36L * MB,
+                        maxImageDecodePx = 1080,
+                        preferMaxRefreshRate = true,
                     )
                 }
             }

@@ -313,10 +313,10 @@ private fun formatFileSizeLabel(bytes: Long): String {
     return String.format(Locale.US, "%.2f MB", mb)
 }
 
-private fun readPickedFileMetaAndBytes(
+private fun copyPickedFileToTempFile(
     context: android.content.Context,
     uri: Uri,
-): Triple<String, String, ByteArray> {
+): Triple<String, String, java.io.File> {
     val resolver = context.contentResolver
     var fileName = "attachment.bin"
     var fileSize = -1L
@@ -340,22 +340,29 @@ private fun readPickedFileMetaAndBytes(
     }
     val mimeType = resolver.getType(uri)?.trim()?.takeIf { it.isNotEmpty() }
         ?: "application/octet-stream"
-    val bytes = resolver.openInputStream(uri)?.use { input ->
-        val buffer = java.io.ByteArrayOutputStream()
-        val chunk = ByteArray(16 * 1024)
-        var total = 0L
-        while (true) {
-            val read = input.read(chunk)
-            if (read <= 0) break
-            total += read
-            if (total > MAX_CHAT_FILE_BYTES) {
-                throw IllegalArgumentException("Tệp vượt quá giới hạn dung lượng 50 MB")
+    val tempFile = java.io.File.createTempFile("chat_upload_", ".tmp", context.cacheDir)
+    try {
+        resolver.openInputStream(uri)?.use { input ->
+            tempFile.outputStream().use { output ->
+                val chunk = ByteArray(16 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(chunk)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_CHAT_FILE_BYTES) {
+                        throw IllegalArgumentException("Tệp vượt quá giới hạn dung lượng 50 MB")
+                    }
+                    output.write(chunk, 0, read)
+                }
+                output.flush()
             }
-            buffer.write(chunk, 0, read)
-        }
-        buffer.toByteArray()
-    } ?: throw IllegalStateException("Không thể đọc nội dung tệp đã chọn")
-    return Triple(fileName, mimeType, bytes)
+        } ?: throw IllegalStateException("Không thể đọc nội dung tệp đã chọn")
+        return Triple(fileName, mimeType, tempFile)
+    } catch (t: Throwable) {
+        runCatching { tempFile.delete() }
+        throw t
+    }
 }
 
 private suspend fun downloadAndOpenChatFile(
@@ -879,12 +886,15 @@ fun MessagesScreen(
             haptics.onSegmentTick()
             screenScope.launch {
                 isUploadingFile = true
+                var tempFile: java.io.File? = null
                 try {
-                    val (fileName, mimeType, bytes) = withContext(Dispatchers.IO) {
-                        readPickedFileMetaAndBytes(context, uri)
+                    val (fileName, mimeType, copiedFile) = withContext(Dispatchers.IO) {
+                        copyPickedFileToTempFile(context, uri)
                     }
+                    tempFile = copiedFile
+                    val targetPeerId = (validActiveTarget as? ActiveConversationTarget.Direct)?.partner?.userId
                     val uploaded = withContext(Dispatchers.IO) {
-                        engine.uploadChatFileBytes(fileName, mimeType, bytes)
+                        engine.uploadChatFileFromPath(targetPeerId, fileName, mimeType, copiedFile.absolutePath)
                     }
                     val payloadJson = JSONObject().apply {
                         put("type", "file")
@@ -901,6 +911,7 @@ fun MessagesScreen(
                         err.message ?: "Không thể tải tệp tin lên máy chủ"
                     )
                 } finally {
+                    tempFile?.let { file -> runCatching { file.delete() } }
                     isUploadingFile = false
                 }
             }

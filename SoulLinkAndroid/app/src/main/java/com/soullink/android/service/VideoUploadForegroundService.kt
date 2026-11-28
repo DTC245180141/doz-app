@@ -23,6 +23,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -75,7 +77,7 @@ class VideoUploadForegroundService : Service() {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
                 )
                 hasStartedForeground = true
-                if (pendingStopAfterStart && activeTaskJob == null) {
+                if (pendingStopAfterStart && activeTaskJobs.isEmpty()) {
                     pendingStopAfterStart = false
                     stopForegroundCompat()
                     stopSelf()
@@ -138,10 +140,7 @@ class VideoUploadForegroundService : Service() {
         private const val EXTRA_PROGRESS_PCT = "extra_progress_pct"
 
         private val activeServiceRef = AtomicReference<VideoUploadForegroundService?>(null)
-        private val taskLock = Any()
-
-        @Volatile
-        private var activeTaskJob: Job? = null
+        private val activeTaskJobs = ConcurrentHashMap<String, Job>()
 
         @Volatile
         private var currentStageTitle: String = "Đang chuẩn bị xử lý video..."
@@ -161,9 +160,10 @@ class VideoUploadForegroundService : Service() {
         private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
         fun cancelActiveTask() {
-            synchronized(taskLock) {
-                activeTaskJob?.cancel(CancellationException("Người dùng đã hủy xử lý video"))
-                activeTaskJob = null
+            val snapshot = activeTaskJobs.entries.toList()
+            activeTaskJobs.clear()
+            snapshot.forEach { (_, job) ->
+                job.cancel(CancellationException("Người dùng đã hủy xử lý video"))
             }
         }
 
@@ -214,6 +214,7 @@ class VideoUploadForegroundService : Service() {
                 }
             }.getOrNull()
 
+            val taskKey = UUID.randomUUID().toString()
             val deferred = CompletableDeferred<T>()
             val job = backgroundScope.launch {
                 val reporter = VideoTaskProgressReporter { stage, pct ->
@@ -233,17 +234,13 @@ class VideoUploadForegroundService : Service() {
                 } catch (t: Throwable) {
                     deferred.completeExceptionally(t)
                 } finally {
-                    synchronized(taskLock) {
-                        if (activeTaskJob === coroutineContext[Job]) {
-                            activeTaskJob = null
-                        }
-                    }
+                    activeTaskJobs.remove(taskKey)
                     runCatching {
                         if (wakeLock?.isHeld == true) {
                             wakeLock.release()
                         }
                     }
-                    if (startedForeground) {
+                    if (startedForeground && activeTaskJobs.isEmpty()) {
                         val svc = activeServiceRef.get()
                         if (svc != null && hasStartedForeground) {
                             svc.finishAndStop()
@@ -255,9 +252,7 @@ class VideoUploadForegroundService : Service() {
                 }
             }
 
-            synchronized(taskLock) {
-                activeTaskJob = job
-            }
+            activeTaskJobs[taskKey] = job
 
             return deferred.await()
         }

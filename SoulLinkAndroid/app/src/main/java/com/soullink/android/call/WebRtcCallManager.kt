@@ -301,6 +301,8 @@ object WebRtcCallManager {
     private var isCameraCapturing = false
     private val pendingIceCandidates = ConcurrentHashMap<String, CopyOnWriteArrayList<IceCandidate>>()
     private var iceRecoveryJob: Job? = null
+    @Volatile
+    private var stopCallAudioJob: Job? = null
 
     @Volatile
     private var latestIceState: PeerConnection.IceConnectionState? = null
@@ -453,6 +455,8 @@ object WebRtcCallManager {
         }
 
         Log.i(TAG, "startOutgoingCall callId=$callId peerId=$peerId isVideo=$isVideoCall")
+        stopCallAudioJob?.cancel()
+        stopCallAudioJob = null
         resetIceRecoveryState()
         CallSignalingClient.setActiveCallId(callId)
         CallAudioManager.resetCallToneSession(callId)
@@ -628,6 +632,8 @@ object WebRtcCallManager {
         }
 
         Log.i(TAG, "acceptIncomingCall callId=$callId peerId=$peerId isVideo=$isVideoCall sdpLen=${sdpOffer.length}")
+        stopCallAudioJob?.cancel()
+        stopCallAudioJob = null
         resetIceRecoveryState()
         CallSignalingClient.setActiveCallId(callId)
         CallAudioManager.startCallAudio(appContext, speakerOn = isVideoCall)
@@ -1087,12 +1093,91 @@ object WebRtcCallManager {
             disposePeerResourcesOnly(preserveCallId = null)
         }
         if (appContext != null) {
-            scope.launch {
+            stopCallAudioJob?.cancel()
+            stopCallAudioJob = scope.launch {
                 if (playEndTone && wasActiveCall) {
                     delay(450L)
                 }
                 CallAudioManager.stopCallAudio(appContext)
             }
+        }
+    }
+
+    fun isCallActiveOrConnecting(callId: String): Boolean {
+        val state = _callState.value
+        return state.callId == callId && (
+            state.stage == WebRtcConnectionStage.CONNECTING ||
+                state.stage == WebRtcConnectionStage.CONNECTED ||
+                state.stage == WebRtcConnectionStage.RECONNECTING
+            )
+    }
+
+    fun onRemoteOffer(callId: String, peerId: String, sdpOffer: String) {
+        if (sdpOffer.isBlank()) return
+        Log.i(TAG, "onRemoteOffer (ICE restart/renegotiation) callId=$callId sdpLen=${sdpOffer.length}")
+        rtcExecutor.execute {
+            val state = _callState.value
+            if (state.callId != callId || state.stage == WebRtcConnectionStage.ENDED) return@execute
+            val pc = peerConnection ?: return@execute
+            val offerDesc = SessionDescription(
+                SessionDescription.Type.OFFER,
+                preferWebRtcCodecs(sdpOffer, state.isVideoCall),
+            )
+            pc.setRemoteDescription(
+                object : SimpleSdpObserver("setRemoteRestartOffer") {
+                    override fun onSetSuccess() {
+                        val shouldFlush = synchronized(iceLock) {
+                            if (_callState.value.callId == callId && peerConnection === pc) {
+                                remoteDescriptionSet = true
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        if (shouldFlush) {
+                            rtcExecutor.execute {
+                                if (_callState.value.callId == callId && peerConnection === pc) {
+                                    flushPendingIceCandidates(callId, pc)
+                                }
+                            }
+                        }
+                        val answerConstraints = MediaConstraints().apply {
+                            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+                            mandatory.add(
+                                MediaConstraints.KeyValuePair(
+                                    "OfferToReceiveVideo",
+                                    if (state.isVideoCall) "true" else "false",
+                                ),
+                            )
+                        }
+                        pc.createAnswer(
+                            object : SimpleSdpObserver("createRestartAnswer") {
+                                override fun onCreateSuccess(desc: SessionDescription?) {
+                                    val rawAnswer = desc ?: return
+                                    val answer = SessionDescription(
+                                        rawAnswer.type,
+                                        preferWebRtcCodecs(rawAnswer.description, state.isVideoCall),
+                                    )
+                                    pc.setLocalDescription(
+                                        object : SimpleSdpObserver("setLocalRestartAnswer") {
+                                            override fun onSetSuccess() {
+                                                CallSignalingClient.sendCallAnswer(
+                                                    targetUserId = peerId.ifBlank { state.peerId },
+                                                    callId = callId,
+                                                    sdpAnswer = answer.description,
+                                                )
+                                            }
+                                        },
+                                        answer,
+                                    )
+                                }
+                            },
+                            answerConstraints,
+                        )
+                    }
+                },
+                offerDesc,
+            )
         }
     }
 
@@ -1706,19 +1791,31 @@ object WebRtcCallManager {
                             "ICE recovery timed out after ${ICE_FAILURE_GRACE_MS}ms callId=$callId ice=$latestIceState peer=$latestPeerState",
                         )
                         CallAudioManager.playEndCallTone(callId)
-                        _callState.update {
-                            if (it.callId != callId) {
-                                it
-                            } else {
-                                it.copy(
-                                    stage = WebRtcConnectionStage.ENDED,
-                                    diagnosticError = diagnosticError(
-                                        featureName = "WebRTC_Call",
-                                        reason = reason,
-                                        endpointOrSource = source,
-                                        rawDetail = rawDetail,
-                                    ),
-                                )
+                        val appContext = appContextRef
+                        rtcExecutor.execute {
+                            pendingIceCandidates.clear()
+                            disposePeerResourcesOnly(preserveCallId = null)
+                            _callState.update {
+                                if (it.callId != callId) {
+                                    it
+                                } else {
+                                    it.copy(
+                                        stage = WebRtcConnectionStage.ENDED,
+                                        diagnosticError = diagnosticError(
+                                            featureName = "WebRTC_Call",
+                                            reason = reason,
+                                            endpointOrSource = source,
+                                            rawDetail = rawDetail,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                        if (appContext != null) {
+                            stopCallAudioJob?.cancel()
+                            stopCallAudioJob = scope.launch {
+                                delay(450L)
+                                CallAudioManager.stopCallAudio(appContext)
                             }
                         }
                     }
@@ -1728,7 +1825,7 @@ object WebRtcCallManager {
         }
 
         if (shouldStartTimer) {
-            Log.w(TAG, "ICE entered FAILED ($source) for callId=$callId; calling restartIce() with ${ICE_FAILURE_GRACE_MS}ms grace")
+            Log.w(TAG, "ICE entered FAILED ($source) for callId=$callId; calling restartIce() + IceRestart offer with ${ICE_FAILURE_GRACE_MS}ms grace")
             _callState.update {
                 if (it.callId != callId || it.stage == WebRtcConnectionStage.ENDED) {
                     it
@@ -1738,8 +1835,47 @@ object WebRtcCallManager {
             }
             rtcExecutor.execute {
                 val pc = peerConnection
-                if (pc != null && _callState.value.callId == callId && _callState.value.stage != WebRtcConnectionStage.ENDED) {
-                    runCatching { pc.restartIce() }.onFailure { err ->
+                val state = _callState.value
+                if (pc != null && state.callId == callId && state.stage != WebRtcConnectionStage.ENDED) {
+                    runCatching {
+                        pc.restartIce()
+                        val iceRestartConstraints = MediaConstraints().apply {
+                            mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+                            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+                            mandatory.add(
+                                MediaConstraints.KeyValuePair(
+                                    "OfferToReceiveVideo",
+                                    if (state.isVideoCall) "true" else "false",
+                                ),
+                            )
+                        }
+                        pc.createOffer(
+                            object : SimpleSdpObserver("createIceRestartOffer") {
+                                override fun onCreateSuccess(desc: SessionDescription?) {
+                                    val rawOffer = desc ?: return
+                                    val offer = SessionDescription(
+                                        rawOffer.type,
+                                        preferWebRtcCodecs(rawOffer.description, state.isVideoCall),
+                                    )
+                                    pc.setLocalDescription(
+                                        object : SimpleSdpObserver("setLocalIceRestartOffer") {
+                                            override fun onSetSuccess() {
+                                                Log.i(TAG, "Sending ICE restart Offer for callId=$callId")
+                                                CallSignalingClient.sendCallInvite(
+                                                    targetUserId = state.peerId,
+                                                    callId = callId,
+                                                    isVideo = state.isVideoCall,
+                                                    sdpOffer = offer.description,
+                                                )
+                                            }
+                                        },
+                                        offer,
+                                    )
+                                }
+                            },
+                            iceRestartConstraints,
+                        )
+                    }.onFailure { err ->
                         Log.w(TAG, "restartIce failed for callId=$callId: ${err.message}")
                     }
                 }

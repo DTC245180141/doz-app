@@ -1674,6 +1674,7 @@ private fun MainHomeScreen(
     val showCoupleSubScreen = stateViewModel.showCoupleSubScreen
     val showMessageArchive = stateViewModel.showMessageArchive
     val showMessagesScreen = stateViewModel.showMessagesScreen
+    val showFriendsScreen = stateViewModel.showFriendsScreen
 
     // Badge chỉ tính thông báo từ Tim (POST_LIKE) và Bình luận (POST_COMMENT),
     // tuyệt đối không tính hành động Lưu bài viết.
@@ -1757,6 +1758,7 @@ private fun MainHomeScreen(
         if (cleanId.isBlank()) return
         if (cleanId.equals(stateViewModel.profile.id, ignoreCase = true)) {
             stateViewModel.updateShowMessagesScreen(false)
+            stateViewModel.updateShowFriendsScreen(false)
             stateViewModel.updateActiveCommunityGroup(null)
             stateViewModel.updateShowAlbumOverlay(false)
             stateViewModel.updateShowProfileSettings(false)
@@ -1780,6 +1782,7 @@ private fun MainHomeScreen(
         enabled = !isAppLocked &&
             !isOnProfileDetailRoute &&
             activeCommunityGroup == null &&
+            !showFriendsScreen &&
             !showMessagesScreen &&
             !(selectedTab == 2 && stateViewModel.selectedMarketItem != null) &&
             !(selectedTab == 3 && (activeConversation != null || showMessageArchive)) &&
@@ -2115,7 +2118,7 @@ private fun MainHomeScreen(
         if (!incomingProfileLink.isNullOrBlank()) {
             stateViewModel.updateActiveCommunityGroup(null)
             stateViewModel.updateShowAlbumOverlay(false)
-            stateViewModel.selectTab(3)
+            stateViewModel.updateShowFriendsScreen(true)
         }
     }
 
@@ -2125,6 +2128,7 @@ private fun MainHomeScreen(
             stateViewModel.updateActiveCommunityGroup(null)
             stateViewModel.updateActiveConversation(null)
             stateViewModel.updateShowAlbumOverlay(false)
+            stateViewModel.updateShowFriendsScreen(false)
             stateViewModel.selectTab(4)
             stateViewModel.updateShowCoupleSubScreen(true)
             refreshDashboardAndFriends()
@@ -2138,10 +2142,12 @@ private fun MainHomeScreen(
             stateViewModel.updateActiveCommunityGroup(null)
             stateViewModel.updateActiveConversation(null)
             stateViewModel.updateShowAlbumOverlay(false)
+            stateViewModel.updateShowFriendsScreen(false)
             stateViewModel.selectTab(targetTab)
-            if (targetTab == 1) {
+            if (targetTab == 3) {
+                refreshDashboardAndFriends()
                 refreshNotificationsAndUnread()
-            } else if (targetTab == 2 || targetTab == 3) {
+            } else if (targetTab == 1 || targetTab == 2) {
                 refreshDashboardAndFriends()
             }
         }
@@ -2483,20 +2489,76 @@ private fun MainHomeScreen(
                                 onGroupUpdated = { updated -> stateViewModel.updateActiveCommunityGroup(updated) },
                                 onOpenUserProfile = ::navigateToUserProfile,
                             )
-            } else if (showMessagesScreen || selectedTab == 3) {
+                        } else if (showFriendsScreen) {
+                            BackHandler(enabled = true) {
+                                stateViewModel.updateShowFriendsScreen(false)
+                            }
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .statusBarsPadding()
+                                        .consumeWindowInsets(WindowInsets.statusBars)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    IconButton(onClick = { stateViewModel.updateShowFriendsScreen(false) }) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = "Quay lại",
+                                        )
+                                    }
+                                    Text(
+                                        text = "Bạn bè & Tìm kiếm",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                FriendsAreaScreen(
+                                    stateViewModel = stateViewModel,
+                                    engine = engine,
+                                    scaffoldInnerPadding = PaddingValues(
+                                        top = 0.dp,
+                                        bottom = navBottomPadding + 16.dp,
+                                    ),
+                                    pendingProfileLink = incomingProfileLink,
+                                    onConsumePendingProfileLink = onConsumeIncomingProfileLink,
+                                    onQuickMessage = { friend ->
+                                        if (!friend.userId.equals(profile.id, ignoreCase = true)) {
+                                            stateViewModel.updateShowFriendsScreen(false)
+                                            stateViewModel.updateActiveConversation(
+                                                ActiveConversationTarget.Direct(
+                                                    ChatPartnerUiModel(
+                                                        userId = friend.userId,
+                                                        username = friend.username,
+                                                        displayName = friend.displayName,
+                                                        avatarUrl = friend.avatarUrl,
+                                                        isOnline = friend.isOnline,
+                                                        isVerifiedRealUser = friend.isVerifiedRealUser,
+                                                        relationType = friend.relationType,
+                                                        moodSummary = listOf(friend.moodEmoji, friend.moodText)
+                                                            .filter { it.isNotBlank() }
+                                                            .joinToString(" "),
+                                                    )
+                                                )
+                                            )
+                                            stateViewModel.updateShowMessagesScreen(true)
+                                        }
+                                    },
+                                    onOpenCommunityGroup = { group ->
+                                        stateViewModel.updateShowFriendsScreen(false)
+                                        stateViewModel.updateActiveCommunityGroup(group)
+                                    },
+                                    onOpenUserProfile = ::navigateToUserProfile,
+                                )
+                            }
+                        } else if (showMessagesScreen || selectedTab == 3) {
                 suspend fun dispatchChatPhotoBytes(
                     target: ActiveConversationTarget,
                     replyTarget: MessageUiModel?,
                     webpBytes: ByteArray,
                     caption: String,
                 ) {
-                    val localMediaId = "chat-img-${System.currentTimeMillis()}"
-                    withContext(Dispatchers.IO) {
-                        engine.storeEncryptedMedia(
-                            mediaId = localMediaId,
-                            plaintextImageBytes = webpBytes,
-                        )
-                    }
                     val uploadedRes = withContext(Dispatchers.IO) {
                         runCatching { engine.uploadPostImageBytes(webpBytes) }
                     }
@@ -2788,7 +2850,7 @@ private fun MainHomeScreen(
                         }
                     },
                     onFindFriendsClick = {
-                        stateViewModel.selectTab(3)
+                        stateViewModel.updateShowFriendsScreen(true)
                     },
                     onPairCoupleClick = {
                         couplePairingDialogOpen = true
@@ -3085,7 +3147,9 @@ private fun MainHomeScreen(
                                     stateViewModel.updateShowMessagesScreen(true)
                                 }
                             },
-                            onOpenQrOrLinkScanner = null,
+                            onOpenQrOrLinkScanner = {
+                                stateViewModel.updateShowFriendsScreen(true)
+                            },
                             onOpenMessages = {
                                 stateViewModel.updateShowMessageArchive(false)
                                 stateViewModel.updateActiveConversation(null)
@@ -3093,7 +3157,7 @@ private fun MainHomeScreen(
                                 scope.launch { refreshDashboardAndFriends() }
                             },
                             onOpenFriendsTab = {
-                                stateViewModel.selectTab(3)
+                                stateViewModel.updateShowFriendsScreen(true)
                                 scope.launch { refreshDashboardAndFriends() }
                             },
                             onOpenCoupleTab = {
@@ -3149,39 +3213,8 @@ private fun MainHomeScreen(
                             },
                         )
 
-                        // Tab 3: Bạn bè (Danh sách bạn bè, tìm kiếm Mọi người/Nhóm, QR/Link, GPS lân cận)
-                        3 -> FriendsAreaScreen(
-                            stateViewModel = stateViewModel,
-                            engine = engine,
-                            scaffoldInnerPadding = innerPadding,
-                            pendingProfileLink = incomingProfileLink,
-                            onConsumePendingProfileLink = onConsumeIncomingProfileLink,
-                            onQuickMessage = { friend ->
-                                if (!friend.userId.equals(profile.id, ignoreCase = true)) {
-                                    stateViewModel.updateActiveConversation(
-                                        ActiveConversationTarget.Direct(
-                                            ChatPartnerUiModel(
-                                                userId = friend.userId,
-                                                username = friend.username,
-                                                displayName = friend.displayName,
-                                                avatarUrl = friend.avatarUrl,
-                                                isOnline = friend.isOnline,
-                                                isVerifiedRealUser = friend.isVerifiedRealUser,
-                                                relationType = friend.relationType,
-                                                moodSummary = listOf(friend.moodEmoji, friend.moodText)
-                                                    .filter { it.isNotBlank() }
-                                                    .joinToString(" "),
-                                            )
-                                        )
-                                    )
-                                    stateViewModel.updateShowMessagesScreen(true)
-                                }
-                            },
-                            onOpenCommunityGroup = { group ->
-                                stateViewModel.updateActiveCommunityGroup(group)
-                            },
-                            onOpenUserProfile = ::navigateToUserProfile,
-                        )
+                        // Tab 3 được xử lý trực tiếp bởi nhánh MessagesScreen ở trên
+                        3 -> Unit
 
                         // Tab 4: Hồ sơ (hiển thị tối giản), màn hình con "Cài đặt & Bảo mật" và "Kho lưu trữ Story"
                         else -> ProfileTabContent(
@@ -3305,7 +3338,7 @@ private fun MainHomeScreen(
                                         },
                                         onFindInFriendsTab = {
                                             stateViewModel.updateShowCoupleSubScreen(false)
-                                            stateViewModel.selectTab(3)
+                                            stateViewModel.updateShowFriendsScreen(true)
                                         },
                                         onOpenPartnerChat = {
                                             val pid = coupleState.partnerId
@@ -3398,6 +3431,7 @@ private fun MainHomeScreen(
 
         val shouldShowBottomNav = !isAppLocked &&
             activeCommunityGroup == null &&
+            !showFriendsScreen &&
             !showMessagesScreen &&
             !(selectedTab == 2 && stateViewModel.selectedMarketItem != null) &&
             !(selectedTab == 3 && (activeConversation != null || showMessageArchive)) &&
@@ -3724,7 +3758,7 @@ private fun MainHomeScreen(
             },
             onNavigateToFriendsTab = {
                 couplePairingDialogOpen = false
-                stateViewModel.selectTab(3)
+                stateViewModel.updateShowFriendsScreen(true)
             },
         )
     }
