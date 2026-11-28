@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Visibility
@@ -1069,6 +1070,7 @@ fun VerticalVideoFeedScreen(
     onSelectReaction: (FeedPostUiModel, FeedReaction) -> Unit,
     onToggleBookmark: (FeedPostUiModel) -> Unit,
     onOpenComments: (FeedPostUiModel) -> Unit,
+    onSharePost: ((FeedPostUiModel) -> Unit)? = null,
     onAuthorClick: (String) -> Unit = {},
     onDeletePost: suspend (FeedPostUiModel) -> Result<Unit>,
     onDismiss: (lastPostId: String, lastPositionMs: Long) -> Unit,
@@ -1739,23 +1741,26 @@ fun VerticalVideoFeedScreen(
                             }
 
                             if (activePost.content.isNotBlank()) {
+                                var captionExpanded by remember(activePost.id) { mutableStateOf(false) }
                                 Text(
                                     text = activePost.content,
                                     style = MaterialTheme.typography.bodyMedium.copy(shadow = bottomTextShadow),
                                     color = Color.White.copy(alpha = 0.96f),
-                                    maxLines = 3,
+                                    maxLines = if (captionExpanded) Int.MAX_VALUE else 2,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable { captionExpanded = !captionExpanded },
                                 )
                             }
                         }
 
-                        // Cột dọc sát cạnh phải: Tim, Bình luận, Lưu, Lượt xem, Loa (trực tiếp màu trắng, không khung/vòng tròn nền)
+                        // Cột dọc sát cạnh phải: Tim, Bình luận, Chia sẻ, Lưu, Lượt xem, Loa
                         ReelsRightActionColumn(
                             post = activePost,
                             isMuted = isMuted,
                             onQuickLike = { onToggleLike(activePost) },
                             onSelectReaction = { rx -> onSelectReaction(activePost, rx) },
                             onOpenComments = { onOpenComments(activePost) },
+                            onSharePost = onSharePost?.let { share -> { share(activePost) } },
                             onToggleBookmark = { onToggleBookmark(activePost) },
                             onToggleMute = {
                                 haptics.onSegmentTick()
@@ -2020,6 +2025,7 @@ private fun ReelsRightActionColumn(
     onQuickLike: () -> Unit,
     onSelectReaction: (FeedReaction) -> Unit,
     onOpenComments: () -> Unit,
+    onSharePost: (() -> Unit)? = null,
     onToggleBookmark: () -> Unit,
     onToggleMute: () -> Unit,
 ) {
@@ -2289,7 +2295,33 @@ private fun ReelsRightActionColumn(
             )
         }
 
-        // 3. Nút Lưu
+        // 3. Nút Chia sẻ
+        if (onSharePost != null) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier
+                    .iosPress(
+                        scaleDown = IosPressScale.ICON_OR_SMALL,
+                        onClick = onSharePost,
+                    )
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            ) {
+                ShadowedWhiteIcon(
+                    imageVector = Icons.Default.Share,
+                    contentDescription = "Chia sẻ video",
+                    sizeDp = 23,
+                )
+                Text(
+                    text = "Chia sẻ",
+                    style = MaterialTheme.typography.labelSmall.copy(shadow = whiteTextShadow),
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                )
+            }
+        }
+
+        // 4. Nút Lưu
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp),

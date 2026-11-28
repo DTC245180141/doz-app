@@ -34,6 +34,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -96,6 +97,7 @@ import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
@@ -236,6 +238,7 @@ import com.soullink.android.ui.theme.iosPress
 import com.soullink.android.ui.theme.iosPressEffect
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
+import com.soullink.android.ui.theme.glass.LocalLiquidGlassDarkTheme
 import com.soullink.android.ui.theme.glass.liquidGlassScrollMotion
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassMotionState
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassScrollConnection
@@ -329,15 +332,24 @@ fun FeedTabContent(
             .toHashSet()
     }
     val displayedPosts = remember(posts, filterFriendsOnly, friendIds) {
-        if (!filterFriendsOnly) {
-            posts
-        } else {
-            posts.filter { post ->
+        posts.filter { post ->
+            val isTextOrImageOnly = resolvePostVideoPath(post).isNullOrBlank()
+            val matchesFriends = !filterFriendsOnly ||
                 post.authorId.trim().lowercase() in friendIds ||
-                    post.visibility.equals("FRIENDS", ignoreCase = true)
-            }
+                post.visibility.equals("FRIENDS", ignoreCase = true)
+            isTextOrImageOnly && matchesFriends
         }
     }
+    val videoPosts = remember(posts, filterFriendsOnly, friendIds) {
+        posts.filter { post ->
+            val hasVideo = !resolvePostVideoPath(post).isNullOrBlank()
+            val matchesFriends = !filterFriendsOnly ||
+                post.authorId.trim().lowercase() in friendIds ||
+                post.visibility.equals("FRIENDS", ignoreCase = true)
+            hasVideo && matchesFriends
+        }
+    }
+    var isReelsTabOpen by rememberSaveable { mutableStateOf(false) }
 
     var isLoadingFeed by rememberSaveable { mutableStateOf(false) }
     val draftContent = stateViewModel.feedDraftContent
@@ -437,6 +449,7 @@ fun FeedTabContent(
         showInAppCamera ||
         viewerTarget != null ||
         fullScreenVideoTarget != null ||
+        isReelsTabOpen ||
         commentingPost != null ||
         isSearchSheetOpen ||
         isComposerDialogOpen ||
@@ -1358,10 +1371,43 @@ fun FeedTabContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            haptics.onSegmentTick()
+                            releaseActiveFeedExoPlayer(savePosition = false)
+                            isReelsTabOpen = true
+                        },
+                        label = {
+                            Text(
+                                text = if (videoPosts.isNotEmpty()) "Video (${videoPosts.size})" else "Video",
+                                fontWeight = FontWeight.Bold,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayCircle,
+                                contentDescription = "Mở trang Video toàn màn hình",
+                                modifier = Modifier.size(17.dp),
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = palette.heartColor.copy(alpha = 0.14f),
+                            labelColor = palette.heartColor,
+                            iconColor = palette.heartColor,
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = false,
+                            borderColor = palette.heartColor.copy(alpha = 0.35f),
+                        ),
+                    )
                     HomeFeedMode.entries.forEach { mode ->
                         val selected = activeFeedMode == mode
                         FilterChip(
@@ -1487,31 +1533,29 @@ fun FeedTabContent(
         }
 
         item(key = "feed_stories", contentType = "stories") {
-            Box(modifier = Modifier.padding(bottom = 6.dp)) {
-                StoryHorizontalStrip(
-                    buckets = storyBuckets,
-                    myDisplayName = currentUserName,
-                    myAvatarUrl = currentUserAvatarUrl,
-                    imageLoader = imageLoader,
-                    motionState = feedMotionState,
-                    onCreateStoryClick = {
-                        if (stateViewModel.homeLocationCoords == null &&
-                            LocationTracker.hasAnyLocationPermission(context) &&
-                            stateViewModel.myLocationState.isSharingEnabled
-                        ) {
-                            scope.launch { runCatching { syncCoordinatesForNearby() } }
-                        }
-                        stateViewModel.updateFeedShowStoryCreator(true)
-                    },
-                    onOpenBucket = { idx -> viewingStoryBucketIndex = idx },
-                    storyUploadProgress = storyUploadProgress,
-                    storyUploadStatusLabel = storyUploadStatusLabel,
-                    onCancelStoryUpload = {
-                        haptics.onSegmentTick()
-                        MediaTaskCoordinator.cancelOrDismissGlobalUpload(context)
-                    },
-                )
-            }
+            StoryHorizontalStrip(
+                buckets = storyBuckets,
+                myDisplayName = currentUserName,
+                myAvatarUrl = currentUserAvatarUrl,
+                imageLoader = imageLoader,
+                motionState = feedMotionState,
+                onCreateStoryClick = {
+                    if (stateViewModel.homeLocationCoords == null &&
+                        LocationTracker.hasAnyLocationPermission(context) &&
+                        stateViewModel.myLocationState.isSharingEnabled
+                    ) {
+                        scope.launch { runCatching { syncCoordinatesForNearby() } }
+                    }
+                    stateViewModel.updateFeedShowStoryCreator(true)
+                },
+                onOpenBucket = { idx -> viewingStoryBucketIndex = idx },
+                storyUploadProgress = storyUploadProgress,
+                storyUploadStatusLabel = storyUploadStatusLabel,
+                onCancelStoryUpload = {
+                    haptics.onSegmentTick()
+                    MediaTaskCoordinator.cancelOrDismissGlobalUpload(context)
+                },
+            )
         }
 
         if (displayedPosts.isEmpty()) {
@@ -1565,12 +1609,7 @@ fun FeedTabContent(
             ) { index, post ->
                 val isFirstPost = index == 0
                 val isLastPost = index == displayedPosts.lastIndex
-                val feedBlockShape: Shape = when {
-                    isFirstPost && isLastPost -> RoundedCornerShape(16.dp)
-                    isFirstPost -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-                    isLastPost -> RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
-                    else -> RectangleShape
-                }
+                val feedBlockShape: Shape = RectangleShape
                 val isActiveVideo = post.id == activeVideoPostId
                 val isOwnPost = remember(
                     post.id,
@@ -2259,6 +2298,38 @@ fun FeedTabContent(
         )
     }
 
+    if (isReelsTabOpen) {
+        ReelsTabScreen(
+            videoPosts = videoPosts.toImmutableList(),
+            currentUserId = currentUserId,
+            currentUserUsername = currentUserUsername,
+            isDeletingPost = isDeletingPost,
+            engine = engine,
+            imageLoader = imageLoader,
+            onToggleLike = { postItem -> toggleFeedPostLike(postItem) },
+            onSelectReaction = { postItem, rx -> selectFeedPostReaction(postItem, rx) },
+            onToggleBookmark = { postItem -> toggleFeedPostBookmark(postItem) },
+            onOpenComments = { postItem ->
+                haptics.onSegmentTick()
+                commentingPost = postItem
+            },
+            onSharePost = { postItem ->
+                haptics.onSegmentTick()
+                sharingPost = postItem
+            },
+            onAuthorClick = { uid ->
+                isReelsTabOpen = false
+                onOpenUserProfile(uid)
+            },
+            onDeletePost = { postItem ->
+                deletePost(postItem)
+            },
+            onDismiss = {
+                isReelsTabOpen = false
+            },
+        )
+    }
+
     commentingPost?.let { activePost ->
         CommentsBottomSheet(
             post = activePost,
@@ -2554,22 +2625,26 @@ internal fun FeedPostCard(
     }
     val shouldRenderVideo = !resolvedVideoPath.isNullOrBlank()
 
+    val isDarkTheme = LocalLiquidGlassDarkTheme.current
+    val cardBackgroundColor = if (isDarkTheme) Color(0xFF000000) else MaterialTheme.colorScheme.surface
+    val xDividerColor = if (isDarkTheme) Color(0xFF262629) else MaterialTheme.colorScheme.outlineVariant
+    val cleanUsername = remember(post.authorUsername) { post.authorUsername.trim().removePrefix("@") }
+    val timeLabel = remember(post.createdAt) { formatPostTimestamp(post.createdAt) }
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(containerShape),
         shape = containerShape,
-        color = MaterialTheme.colorScheme.surface,
+        color = cardBackgroundColor,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top,
             ) {
                 Box(
                     modifier = Modifier
@@ -2589,15 +2664,20 @@ internal fun FeedPostCard(
                     )
                 }
 
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
                             text = post.authorDisplayName.ifBlank { post.authorUsername },
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
@@ -2612,38 +2692,57 @@ internal fun FeedPostCard(
                         if (post.authorIsVerifiedRealUser) {
                             VerifiedRealUserBadge(compact = true)
                         }
-                    }
-                    PostAuthorTimestampRow(
-                        authorUsername = post.authorUsername,
-                        createdAtIso = post.createdAt,
-                        visibility = post.visibility,
-                        locationLabel = formatPostLocationBadge(post.distanceKm, post.province),
-                    )
-                }
-
-                Box(modifier = Modifier.zIndex(10f)) {
-                    val moreInteraction = remember { MutableInteractionSource() }
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        interactionSource = moreInteraction,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .iosPressEffect(
-                                interactionSource = moreInteraction,
-                                scaleDown = IosPressScale.ICON_OR_SMALL,
+                        if (cleanUsername.isNotBlank()) {
+                            Text(
+                                text = "@$cleanUsername",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
-                            .zIndex(10f),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "Tùy chọn bài viết",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                    ) {
+                        }
+                        if (timeLabel.isNotBlank()) {
+                            Text(
+                                text = "·",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = timeLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        Box(modifier = Modifier.zIndex(10f)) {
+                            val moreInteraction = remember { MutableInteractionSource() }
+                            IconButton(
+                                onClick = { menuExpanded = true },
+                                interactionSource = moreInteraction,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .iosPressEffect(
+                                        interactionSource = moreInteraction,
+                                        scaleDown = IosPressScale.ICON_OR_SMALL,
+                                    )
+                                    .zIndex(10f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Tùy chọn bài viết",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false },
+                            ) {
                         val downloadEligibility = MediaDownloadManager.evaluatePostVideoDownload(post)
                         if (
                             shouldRenderVideo &&
@@ -3031,9 +3130,13 @@ internal fun FeedPostCard(
                     )
                 }
             }
+                }
             }
             if (showBottomDivider) {
-                IosDivider()
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = xDividerColor,
+                )
             }
         }
     }

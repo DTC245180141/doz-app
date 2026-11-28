@@ -85,6 +85,7 @@ import com.soullink.android.ui.media.NetworkStateMonitor
 import com.soullink.android.ui.media.ProtectedRemoteImageModel
 import com.soullink.android.ui.media.VideoProcessor
 import com.soullink.android.ui.media.rememberFeedCardImageRequest
+import com.soullink.android.ui.model.FeedPostUiModel
 import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.iosPress
 import com.soullink.android.ui.theme.iosPressEffect
@@ -161,23 +162,17 @@ fun FeedAutoPlayVideoCard(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(aspectRatio.coerceIn(0.6f, 1.85f))
-            .then(
-                if (!canControlInline) {
-                    Modifier.iosPress(
-                        scaleDown = IosPressScale.CARD_OR_MEDIA,
-                        alphaDown = IosPressScale.ALPHA_DOWN,
-                        enabled = !videoUrl.isNullOrBlank(),
-                    ) {
-                        haptics.onSegmentTick()
-                        when {
-                            playbackErrorMessage != null -> onRetry()
-                            else -> onOpenFullScreen()
-                        }
-                    }
-                } else {
-                    Modifier
+            .iosPress(
+                scaleDown = IosPressScale.CARD_OR_MEDIA,
+                alphaDown = IosPressScale.ALPHA_DOWN,
+                enabled = !videoUrl.isNullOrBlank(),
+            ) {
+                haptics.onSegmentTick()
+                when {
+                    playbackErrorMessage != null -> onRetry()
+                    else -> onOpenFullScreen()
                 }
-            )
+            }
             .clip(RoundedCornerShape(16.dp))
             .background(Color(0xFF000000)),
         contentAlignment = Alignment.Center,
@@ -236,30 +231,6 @@ fun FeedAutoPlayVideoCard(
             !canControlInline -> {
                 VideoPlayIconBadge()
             }
-        }
-
-        if (activePlayer != null) {
-            ActiveFeedVideoControllerOverlay(
-                player = activePlayer,
-                isBuffering = isBuffering,
-                isManuallyPaused = isManuallyPaused,
-                fallbackDurationMs = durationMs,
-                showControls = showControls,
-                onShowControlsChange = { showControls = it },
-                onTogglePlayPause = {
-                    showControls = true
-                    if (onTogglePlayPause !== DEFAULT_NO_OP_PLAY_PAUSE) {
-                        onTogglePlayPause()
-                    } else if (activePlayer.isPlaying) {
-                        activePlayer.pause()
-                    } else {
-                        activePlayer.playWhenReady = true
-                        activePlayer.play()
-                    }
-                },
-                onOpenFullScreen = onOpenFullScreen,
-                onDoubleTapLike = onDoubleTapLike,
-            )
         }
 
         VideoQualityDurationBadge(durationMs = durationMs)
@@ -539,6 +510,7 @@ fun SoulLinkVideoPlayerCard(
     aspectRatio: Float = 16f / 9f,
     durationMs: Long = 0L,
     cachePartition: MediaCachePartition = MediaCachePartition.CHAT,
+    onOpenFullScreen: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val haptics = LocalSoulLinkHaptics.current
@@ -563,6 +535,7 @@ fun SoulLinkVideoPlayerCard(
     var preferSoftwareDecoder by remember(resolvedVideoUrl) { mutableStateOf(false) }
     var playbackErrorMessage by remember { mutableStateOf<String?>(null) }
     var playerInstance by remember { mutableStateOf<ExoPlayer?>(null) }
+    var showFullScreenViewer by remember { mutableStateOf(false) }
 
     val hasCachedThumb by produceState(initialValue = false, key1 = thumbnailMediaId, key2 = engine) {
         value = if (thumbnailMediaId.isNullOrBlank()) {
@@ -788,14 +761,18 @@ fun SoulLinkVideoPlayerCard(
                 onDoubleTapLike = null,
             )
         } else {
-            // Hiển thị ảnh xem trước khi chưa bấm phát hoặc khi gặp lỗi nguồn phát
+            // Hiển thị ảnh xem trước và mở thẳng trình phát toàn màn hình kiểu TikTok khi bấm vào
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .clickable(enabled = !resolvedVideoUrl.isNullOrBlank()) {
                         haptics.onSegmentTick()
-                        playbackErrorMessage = null
-                        playbackRequested = true
+                        val url = resolvedVideoUrl ?: return@clickable
+                        if (onOpenFullScreen != null) {
+                            onOpenFullScreen(url)
+                        } else {
+                            showFullScreenViewer = true
+                        }
                     },
                 contentAlignment = Alignment.Center,
             ) {
@@ -834,6 +811,39 @@ fun SoulLinkVideoPlayerCard(
                 },
             )
         }
+    }
+
+    val fullScreenUrl = resolvedVideoUrl
+    if (showFullScreenViewer && fullScreenUrl != null) {
+        val syntheticPost = remember(fullScreenUrl, thumbnailMediaId, videoThumbnailUrl) {
+            FeedPostUiModel(
+                id = "inline-video:${fullScreenUrl.hashCode()}",
+                authorId = "",
+                authorUsername = "",
+                authorDisplayName = "Video",
+                authorAvatarUrl = null,
+                content = "",
+                videoUrl = fullScreenUrl,
+                videoThumbnailUrl = videoThumbnailUrl,
+                videoThumbnailMediaId = thumbnailMediaId,
+                mediaType = "video",
+                likesCount = 0L,
+                commentsCount = 0L,
+                isLiked = false,
+                createdAt = "",
+            )
+        }
+        FullScreenVideoViewer(
+            post = syntheticPost,
+            videoUrl = fullScreenUrl,
+            initialPositionMs = 0L,
+            isOwnPost = false,
+            isDeletingPost = false,
+            engine = engine,
+            imageLoader = imageLoader,
+            onDeletePost = { Result.success(Unit) },
+            onDismiss = { showFullScreenViewer = false },
+        )
     }
 }
 
