@@ -1,10 +1,11 @@
 use std::{
+    collections::HashMap,
     fs::OpenOptions,
     io::{Read, Seek, SeekFrom, Write},
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use argon2::password_hash::rand_core::{OsRng, RngCore};
@@ -19,7 +20,7 @@ pub const DEFAULT_LATEST_APP_VERSION_CODE_IOS: i32 = 35;
 pub const DEFAULT_IOS_ENFORCE_FORCE_UPDATE: bool = false;
 pub const DEFAULT_FORCE_UPDATE_MESSAGE: &str = "Phiên bản ứng dụng của bạn đã cũ và không còn được hỗ trợ. Vui lòng cập nhật phiên bản mới nhất để tiếp tục sử dụng.";
 pub const DEFAULT_FEED_MAX_AGE_DAYS: i32 = 30;
-const VERSION_POLICY_CACHE_TTL: Duration = Duration::from_secs(5);
+const VERSION_POLICY_CACHE_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientPlatform {
@@ -112,6 +113,7 @@ impl AppVersionPolicy {
 struct CachedVersionPolicy {
     policy: AppVersionPolicy,
     refreshed_at: Instant,
+    dotenv_modified_at: Option<SystemTime>,
 }
 
 #[derive(Debug, Clone)]
@@ -200,6 +202,38 @@ fn read_nonempty_key_from_dotenv(env_path: &Path, target_key: &str) -> Option<St
         }
     }
     None
+}
+
+/// Đọc và parse `.env` bất đồng bộ bằng `tokio::fs` để không block runtime threads.
+async fn parse_dotenv_file_async(env_path: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Ok(content) = tokio::fs::read_to_string(env_path).await else {
+        return map;
+    };
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").map(str::trim).unwrap_or(line);
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let mut val = v.trim();
+        if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
+            || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
+        {
+            val = &val[1..val.len() - 1];
+        } else if let Some((before_comment, _)) = val.split_once(" #") {
+            val = before_comment.trim();
+        }
+        map.insert(key.to_string(), val.to_string());
+    }
+    map
 }
 
 /// Đọc biến `ADMIN_MASTER_KEY` từ môi trường hoặc từ file `env_path`; nếu chưa có thì tự sinh key an toàn
@@ -577,9 +611,13 @@ impl AppConfig {
             min_supported_version_ios,
             ios_enforce_force_update,
         );
+        let dotenv_modified_at = std::fs::metadata(&dotenv_path)
+            .and_then(|m| m.modified())
+            .ok();
         let version_policy_cache = Arc::new(RwLock::new(CachedVersionPolicy {
             policy: initial_policy,
             refreshed_at: Instant::now(),
+            dotenv_modified_at,
         }));
 
         Ok(Self {
@@ -622,43 +660,67 @@ impl AppConfig {
         })
     }
 
-    /// Đọc chính sách phiên bản hiện tại (có cache 5 giây và tự động nạp lại từ `.env` nếu file thay đổi,
-    /// giúp cập nhật `LATEST_APP_VERSION_CODE` / `MAX_VERSION_LAG` / `MIN_SUPPORTED_VERSION_IOS` mà không cần build lại Rust).
-    pub fn current_version_policy(&self) -> AppVersionPolicy {
-        if let Ok(guard) = self.version_policy_cache.read()
-            && guard.refreshed_at.elapsed() < VERSION_POLICY_CACHE_TTL {
-                return guard.policy.clone();
-            }
+    /// Đọc chính sách phiên bản hiện tại bất đồng bộ (`tokio::fs`, cache 30 giây và chỉ parse lại `.env` khi mtime thay đổi).
+    pub async fn current_version_policy(&self) -> AppVersionPolicy {
+        let cached_snapshot = self.version_policy_cache.read().ok().map(|guard| {
+            (
+                guard.policy.clone(),
+                guard.refreshed_at.elapsed() < VERSION_POLICY_CACHE_TTL,
+                guard.dotenv_modified_at,
+            )
+        });
 
-        let latest_version_code = read_nonempty_key_from_dotenv(&self.dotenv_path, "LATEST_APP_VERSION_CODE")
+        if let Some((policy, true, _)) = cached_snapshot {
+            return policy;
+        }
+
+        let prev_mtime = cached_snapshot.and_then(|(_, _, m)| m);
+        let current_mtime = tokio::fs::metadata(&self.dotenv_path)
+            .await
+            .and_then(|m| m.modified())
+            .ok();
+
+        if current_mtime == prev_mtime
+            && let Ok(mut guard) = self.version_policy_cache.write()
+        {
+            guard.refreshed_at = Instant::now();
+            return guard.policy.clone();
+        }
+
+        let env_map = parse_dotenv_file_async(&self.dotenv_path).await;
+        let read_key = |key: &str| -> Option<String> {
+            env_map
+                .get(key)
+                .map(|v| v.trim())
+                .filter(|v| !v.is_empty())
+                .map(ToString::to_string)
+        };
+
+        let latest_version_code = read_key("LATEST_APP_VERSION_CODE")
             .and_then(|raw| raw.parse::<i32>().ok())
             .unwrap_or(self.latest_app_version_code);
 
-        let max_version_lag = read_nonempty_key_from_dotenv(&self.dotenv_path, "MAX_VERSION_LAG")
+        let max_version_lag = read_key("MAX_VERSION_LAG")
             .and_then(|raw| raw.parse::<i32>().ok())
             .unwrap_or(self.max_version_lag);
 
-        let update_url = read_nonempty_key_from_dotenv(&self.dotenv_path, "APP_UPDATE_URL")
+        let update_url = read_key("APP_UPDATE_URL")
             .unwrap_or_else(|| self.app_update_url.clone());
 
-        let force_update_message =
-            read_nonempty_key_from_dotenv(&self.dotenv_path, "APP_FORCE_UPDATE_MESSAGE")
-                .unwrap_or_else(|| self.app_force_update_message.clone());
+        let force_update_message = read_key("APP_FORCE_UPDATE_MESSAGE")
+            .unwrap_or_else(|| self.app_force_update_message.clone());
 
-        let min_supported_version_ios =
-            read_nonempty_key_from_dotenv(&self.dotenv_path, "MIN_SUPPORTED_VERSION_IOS")
-                .and_then(|raw| raw.parse::<i32>().ok())
-                .unwrap_or(self.min_supported_version_ios);
+        let min_supported_version_ios = read_key("MIN_SUPPORTED_VERSION_IOS")
+            .and_then(|raw| raw.parse::<i32>().ok())
+            .unwrap_or(self.min_supported_version_ios);
 
-        let latest_version_code_ios =
-            read_nonempty_key_from_dotenv(&self.dotenv_path, "LATEST_APP_VERSION_CODE_IOS")
-                .and_then(|raw| raw.parse::<i32>().ok())
-                .unwrap_or(self.latest_app_version_code_ios);
+        let latest_version_code_ios = read_key("LATEST_APP_VERSION_CODE_IOS")
+            .and_then(|raw| raw.parse::<i32>().ok())
+            .unwrap_or(self.latest_app_version_code_ios);
 
-        let ios_enforce_force_update =
-            read_nonempty_key_from_dotenv(&self.dotenv_path, "IOS_ENFORCE_FORCE_UPDATE")
-                .map(|raw| parse_env_bool(&raw))
-                .unwrap_or(self.ios_enforce_force_update);
+        let ios_enforce_force_update = read_key("IOS_ENFORCE_FORCE_UPDATE")
+            .map(|raw| parse_env_bool(&raw))
+            .unwrap_or(self.ios_enforce_force_update);
 
         let policy = AppVersionPolicy::new(
             latest_version_code,
@@ -673,6 +735,7 @@ impl AppConfig {
         if let Ok(mut guard) = self.version_policy_cache.write() {
             guard.policy = policy.clone();
             guard.refreshed_at = Instant::now();
+            guard.dotenv_modified_at = current_mtime;
         }
 
         policy

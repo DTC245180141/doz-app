@@ -101,15 +101,13 @@ pub async fn update_cloud_settings(
          SET cloud_backup_enabled = COALESCE($1, cloud_backup_enabled), \
              chat_key_salt = COALESCE($2, chat_key_salt), \
              chat_key_verifier = COALESCE($3, chat_key_verifier), \
-             active_device_id = COALESCE($4, active_device_id), \
              last_seen_at = NOW() \
-         WHERE id = $5 \
+         WHERE id = $4 \
          RETURNING cloud_backup_enabled, cloud_storage_used_bytes, chat_key_salt, chat_key_verifier, active_device_id",
     )
     .bind(payload.cloud_backup_enabled)
     .bind(payload.chat_key_salt.as_deref().map(str::trim))
     .bind(payload.chat_key_verifier.as_deref().map(str::trim))
-    .bind(payload.active_device_id.as_deref().map(str::trim))
     .bind(auth.user_id)
     .fetch_optional(&state.db.pg_pool)
     .await?;
@@ -179,42 +177,74 @@ pub async fn sync_cloud_backup(
             .into_response());
     }
 
-    let current_used: i64 = user_row.try_get("cloud_storage_used_bytes").unwrap_or(0);
-    let batch_size: i64 = payload
-        .items
-        .iter()
-        .map(|item| item.encrypted_payload.len() as i64)
-        .sum();
+    let current_used: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(payload_size_bytes), 0)::BIGINT \
+         FROM messages \
+         WHERE (sender_id = $1 OR receiver_id = $1) AND is_encrypted_backup = TRUE",
+    )
+    .bind(auth.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let _ = user_row.try_get::<i64, _>("cloud_storage_used_bytes").unwrap_or(current_used);
 
-    if current_used.saturating_add(batch_size) > CLOUD_QUOTA_BYTES {
-        return Ok((
-            StatusCode::INSUFFICIENT_STORAGE,
-            Json(ApiResponse::<()>::err(
-                "CLOUD_QUOTA_EXCEEDED",
-                "Dung lượng Cloud Backup đã vượt quá giới hạn 1GB.",
-            )),
-        )
-            .into_response());
-    }
-
-    let mut added_bytes: i64 = 0;
     let synced_count = payload.items.len();
+    let mut verified_peers: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
 
     for item in payload.items {
         let msg_id = item.message_id.unwrap_or_else(Uuid::now_v7);
-        let peer_id = item.peer_id.unwrap_or(auth.user_id);
+        let peer_id = item
+            .peer_id
+            .filter(|&pid| pid != auth.user_id)
+            .ok_or_else(|| {
+                AppError::BadRequest(
+                    "peer_id không hợp lệ (không thể trùng với tài khoản hiện tại)".to_string(),
+                )
+            })?;
+
+        if !verified_peers.contains(&peer_id) {
+            let valid_peer: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM users WHERE id = $2) \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM user_blocks b \
+                       WHERE (b.blocker_id = $1 AND b.blocked_id = $2) \
+                          OR (b.blocker_id = $2 AND b.blocked_id = $1) \
+                   ) \
+                   AND ( \
+                       EXISTS ( \
+                           SELECT 1 FROM friendships f \
+                           WHERE LOWER(f.status) = 'accepted' \
+                             AND ((f.requester_id = $1 AND f.addressee_id = $2) \
+                               OR (f.requester_id = $2 AND f.addressee_id = $1)) \
+                       ) \
+                       OR EXISTS ( \
+                           SELECT 1 FROM couples c \
+                           WHERE c.status IN ('ACTIVE', 'MARRIED', 'BREAKUP_PENDING') \
+                             AND ((c.user_1_id = $1 AND c.user_2_id = $2) \
+                               OR (c.user_1_id = $2 AND c.user_2_id = $1)) \
+                       ) \
+                       OR EXISTS ( \
+                           SELECT 1 FROM messages m \
+                           WHERE (m.sender_id = $1 AND m.receiver_id = $2) \
+                              OR (m.sender_id = $2 AND m.receiver_id = $1) \
+                       ) \
+                   )",
+            )
+            .bind(auth.user_id)
+            .bind(peer_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !valid_peer {
+                return Err(AppError::Forbidden(
+                    "Không có quan hệ hợp lệ với peer_id để sao lưu tin nhắn".to_string(),
+                ));
+            }
+            verified_peers.insert(peer_id);
+        }
+
         let msg_type = item.msg_type.as_deref().unwrap_or("TEXT");
         let nonce = item.nonce.as_deref().unwrap_or("");
         let created_at = item.created_at.unwrap_or_else(Utc::now);
-        let payload_size = item.encrypted_payload.len() as i64;
-
-        let prev_size: Option<i64> = sqlx::query_scalar(
-            "SELECT payload_size_bytes FROM messages WHERE id = $1 AND (sender_id = $2 OR receiver_id = $2)",
-        )
-        .bind(msg_id)
-        .bind(auth.user_id)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let payload_size = i64::try_from(item.encrypted_payload.len()).unwrap_or(i64::MAX);
 
         let upsert_res = sqlx::query(
             "INSERT INTO messages \
@@ -226,7 +256,8 @@ pub async fn sync_cloud_backup(
                  encrypted_payload = EXCLUDED.encrypted_payload, \
                  payload_size_bytes = EXCLUDED.payload_size_bytes, \
                  delivered_to_local = TRUE \
-             WHERE messages.sender_id = EXCLUDED.sender_id OR messages.receiver_id = EXCLUDED.sender_id",
+             WHERE (messages.sender_id = $2 AND messages.receiver_id = $3) \
+                OR (messages.sender_id = $3 AND messages.receiver_id = $2)",
         )
         .bind(msg_id)
         .bind(auth.user_id)
@@ -245,18 +276,36 @@ pub async fn sync_cloud_backup(
                 "Không có quyền đồng bộ bản sao lưu cho tin nhắn không thuộc về bạn".to_string(),
             ));
         }
+    }
 
-        let delta = payload_size - prev_size.unwrap_or(0);
-        added_bytes = added_bytes.saturating_add(delta);
+    let exact_used: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(payload_size_bytes), 0)::BIGINT \
+         FROM messages \
+         WHERE (sender_id = $1 OR receiver_id = $1) AND is_encrypted_backup = TRUE",
+    )
+    .bind(auth.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if exact_used > CLOUD_QUOTA_BYTES {
+        let _ = tx.rollback().await;
+        return Ok((
+            StatusCode::INSUFFICIENT_STORAGE,
+            Json(ApiResponse::<()>::err(
+                "CLOUD_QUOTA_EXCEEDED",
+                "Dung lượng Cloud Backup đã vượt quá giới hạn 1GB.",
+            )),
+        )
+            .into_response());
     }
 
     let new_used: i64 = sqlx::query_scalar(
         "UPDATE users \
-         SET cloud_storage_used_bytes = GREATEST(0, cloud_storage_used_bytes + $1) \
+         SET cloud_storage_used_bytes = $1 \
          WHERE id = $2 \
          RETURNING cloud_storage_used_bytes",
     )
-    .bind(added_bytes)
+    .bind(exact_used)
     .bind(auth.user_id)
     .fetch_one(&mut *tx)
     .await?;
@@ -449,6 +498,7 @@ pub async fn reactivate_account(
         sqlx::query(
             "UPDATE users \
              SET account_status = 'active', \
+                 is_banned = FALSE, \
                  locked_at = NULL, \
                  inactivity_warned_at = NULL, \
                  last_active_at = NOW(), \
@@ -458,6 +508,14 @@ pub async fn reactivate_account(
         .bind(auth.user_id)
         .execute(&state.db.pg_pool)
         .await?;
+
+        if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
+            let _: Result<i64, _> = redis::cmd("DEL")
+                .arg(format!("user_account_status:{}", auth.user_id))
+                .arg(format!("ban_check:user:{}", auth.user_id))
+                .query_async(&mut conn)
+                .await;
+        }
     }
 
     Ok((

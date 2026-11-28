@@ -141,7 +141,21 @@ pub async fn search_users(
 
     let rows = sqlx::query(
         "SELECT id, COALESCE(NULLIF(TRIM(handle), ''), username) AS public_handle, display_name, \
-                public_key_x25519, avatar_url, is_verified_real_user, last_seen_at \
+                public_key_x25519, avatar_url, is_verified_real_user, last_seen_at, \
+                ( \
+                    EXISTS ( \
+                        SELECT 1 FROM friendships f \
+                        WHERE LOWER(f.status) = 'accepted' \
+                          AND ((f.requester_id = $1 AND f.addressee_id = users.id) \
+                               OR (f.requester_id = users.id AND f.addressee_id = $1)) \
+                    ) \
+                    OR EXISTS ( \
+                        SELECT 1 FROM couples c \
+                        WHERE c.status IN ('ACTIVE', 'MARRIED', 'BREAKUP_PENDING') \
+                          AND ((c.user_1_id = $1 AND c.user_2_id = users.id) \
+                               OR (c.user_1_id = users.id AND c.user_2_id = $1)) \
+                    ) \
+                ) AS has_relation \
          FROM users \
          WHERE id <> $1 \
            AND NOT EXISTS ( \
@@ -152,11 +166,10 @@ pub async fn search_users(
            AND ( \
                COALESCE(is_private, FALSE) = FALSE \
                OR LOWER(TRIM(COALESCE(NULLIF(TRIM(handle), ''), username))) = LOWER($4) \
-               OR LOWER(TRIM(COALESCE(email, ''))) = LOWER($4) \
                OR LOWER(TRIM(id::text)) = LOWER($4) \
                OR EXISTS ( \
                    SELECT 1 FROM friendships f \
-                   WHERE f.status IN ('accepted', 'pending') \
+                   WHERE LOWER(f.status) IN ('accepted', 'pending') \
                      AND ((f.requester_id = $1 AND f.addressee_id = users.id) \
                           OR (f.requester_id = users.id AND f.addressee_id = $1)) \
                ) \
@@ -164,17 +177,17 @@ pub async fn search_users(
            AND ( \
                TRIM(COALESCE(NULLIF(TRIM(handle), ''), username)) ILIKE $2 ESCAPE '\\' \
                OR TRIM(display_name) ILIKE $2 ESCAPE '\\' \
-               OR TRIM(COALESCE(email, '')) ILIKE $2 ESCAPE '\\' \
+               OR (COALESCE(is_private, FALSE) = FALSE AND TRIM(COALESCE(email, '')) ILIKE $2 ESCAPE '\\') \
                OR LOWER(TRIM(COALESCE(NULLIF(TRIM(handle), ''), username))) = LOWER($4) \
                OR LOWER(TRIM(display_name)) = LOWER($4) \
-               OR LOWER(TRIM(COALESCE(email, ''))) = LOWER($4) \
+               OR (COALESCE(is_private, FALSE) = FALSE AND LOWER(TRIM(COALESCE(email, ''))) = LOWER($4)) \
                OR id::text ILIKE $3 ESCAPE '\\' \
            ) \
          ORDER BY \
            CASE \
              WHEN LOWER(TRIM(COALESCE(NULLIF(TRIM(handle), ''), username))) = LOWER($4) THEN 0 \
              WHEN LOWER(TRIM(display_name)) = LOWER($4) THEN 1 \
-             WHEN LOWER(TRIM(COALESCE(email, ''))) = LOWER($4) THEN 2 \
+             WHEN COALESCE(is_private, FALSE) = FALSE AND LOWER(TRIM(COALESCE(email, ''))) = LOWER($4) THEN 2 \
              ELSE 3 \
            END ASC, \
            is_verified_real_user DESC, \
@@ -198,12 +211,21 @@ pub async fn search_users(
     let mut contacts = Vec::with_capacity(rows.len());
     for (idx, row) in rows.iter().enumerate() {
         let id: Uuid = row.try_get("id")?;
+        let has_relation: bool = row.try_get("has_relation").unwrap_or(false);
         let username: String = row.try_get("public_handle")?;
         let display_name: String = row.try_get("display_name")?;
-        let public_key_x25519: String = row.try_get("public_key_x25519")?;
+        let public_key_x25519: String = if has_relation {
+            row.try_get("public_key_x25519")?
+        } else {
+            String::new()
+        };
         let avatar_url: Option<String> = row.try_get("avatar_url")?;
         let last_seen_at: DateTime<Utc> = row.try_get("last_seen_at")?;
-        let is_online = online_flags.get(idx).copied().unwrap_or(false);
+        let is_online = if has_relation {
+            online_flags.get(idx).copied().unwrap_or(false)
+        } else {
+            false
+        };
 
         contacts.push(UserContactDto {
             id,
@@ -288,10 +310,10 @@ pub async fn get_user_profile(
     let is_online = online_flags.first().copied().unwrap_or(false);
 
     let mut profile = row_to_user_profile(&row)?;
-    if user_id != auth.user_id && profile.is_private {
+    if user_id != auth.user_id {
         let has_relation = sqlx::query_scalar::<_, i32>(
             "SELECT 1 FROM friendships \
-             WHERE status = 'ACCEPTED' \
+             WHERE LOWER(status) = 'accepted' \
                AND ((requester_id = $1 AND addressee_id = $2) OR (requester_id = $2 AND addressee_id = $1)) \
              UNION ALL \
              SELECT 1 FROM couples \
@@ -305,12 +327,22 @@ pub async fn get_user_profile(
         .await?
         .is_some();
         if !has_relation {
-            return Err(AppError::Forbidden(
-                "Tài khoản này đang ở chế độ riêng tư".to_string(),
-            ));
+            if profile.is_private {
+                return Err(AppError::Forbidden(
+                    "Tài khoản này đang ở chế độ riêng tư".to_string(),
+                ));
+            }
+            profile.public_key_x25519 = String::new();
+            profile.mood_status = String::new();
+            profile.nickname_for_partner = String::new();
+            profile.birthday = None;
+            profile.is_online = false;
+        } else {
+            profile.is_online = is_online;
         }
+    } else {
+        profile.is_online = is_online;
     }
-    profile.is_online = is_online;
 
     Ok((StatusCode::OK, Json(ApiResponse::ok(profile))))
 }
@@ -545,16 +577,21 @@ pub async fn get_profile_by_username_or_id(
     };
 
     let uid: Uuid = row.try_get("id")?;
-    let online_flags = check_online_flags(&state, &[uid]).await;
-    let is_online = uid == auth.user_id || online_flags.first().copied().unwrap_or(false);
-
     let friendship_id: Option<Uuid> = row.try_get("friendship_id").ok().flatten();
     let status: Option<String> = row.try_get("status").ok().flatten();
     let relation_type: Option<String> = row.try_get("relation_type").ok().flatten();
     let requester_id: Option<Uuid> = row.try_get("requester_id").ok().flatten();
 
+    let is_couple_partner = if uid != auth.user_id {
+        find_active_partner_id(&state, auth.user_id).await? == Some(uid)
+    } else {
+        false
+    };
+
     let relation_status = if uid == auth.user_id {
         "self".to_string()
+    } else if is_couple_partner {
+        "accepted".to_string()
     } else {
         match status.as_deref() {
             Some("accepted") => "accepted".to_string(),
@@ -569,22 +606,55 @@ pub async fn get_profile_by_username_or_id(
         }
     };
 
+    let can_view_sensitive = matches!(relation_status.as_str(), "self" | "accepted");
+    let is_private: bool = row.try_get("is_private").unwrap_or(false);
+    let is_online = if can_view_sensitive {
+        if uid == auth.user_id {
+            true
+        } else {
+            let online_flags = check_online_flags(&state, &[uid]).await;
+            online_flags.first().copied().unwrap_or(false)
+        }
+    } else {
+        false
+    };
+
     Ok((
         StatusCode::OK,
         Json(ApiResponse::ok(UserSearchResultDto {
             id: uid,
             username: row.try_get("public_handle")?,
             display_name: row.try_get("display_name")?,
-            public_key_x25519: row.try_get("public_key_x25519")?,
+            public_key_x25519: if can_view_sensitive {
+                row.try_get("public_key_x25519")?
+            } else {
+                String::new()
+            },
             avatar_url: row.try_get("avatar_url").ok().flatten(),
-            bio: row.try_get("bio").unwrap_or_default(),
+            bio: if can_view_sensitive || !is_private {
+                row.try_get("bio").unwrap_or_default()
+            } else {
+                String::new()
+            },
             is_online,
             is_verified_real_user: row.try_get("is_verified_real_user").unwrap_or(false),
-            is_private: row.try_get("is_private").unwrap_or(false),
+            is_private,
             relation_status,
-            relation_type,
-            mood_emoji: row.try_get("mood_emoji").unwrap_or_default(),
-            mood_text: row.try_get("mood_text").unwrap_or_default(),
+            relation_type: if is_couple_partner && relation_type.is_none() {
+                Some("couple".to_string())
+            } else {
+                relation_type
+            },
+            mood_emoji: if can_view_sensitive {
+                row.try_get("mood_emoji").unwrap_or_default()
+            } else {
+                String::new()
+            },
+            mood_text: if can_view_sensitive {
+                row.try_get("mood_text").unwrap_or_default()
+            } else {
+                String::new()
+            },
             friendship_id,
         })),
     ))
@@ -789,7 +859,12 @@ pub async fn update_my_profile(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedUser>,
     Json(payload): Json<UpdateProfileRequest>,
-) -> AppResult<(StatusCode, Json<ApiResponse<UserProfile>>)> {
+) -> AppResult<Response> {
+    if payload.public_key_x25519.is_some()
+        && let Some(blocked) = check_sensitive_action_cooldown(&state.db.pg_pool, auth.user_id).await?
+    {
+        return Ok(blocked);
+    }
     let current_row = sqlx::query(
         "SELECT id, username, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, \
                 nickname_for_partner, birthday, gender, profile_theme, last_seen_at, created_at \
@@ -924,7 +999,7 @@ pub async fn update_my_profile(
 
     let profile = row_to_user_profile(&updated_row)?;
 
-    Ok((StatusCode::OK, Json(ApiResponse::ok(profile))))
+    Ok((StatusCode::OK, Json(ApiResponse::ok(profile))).into_response())
 }
 
 /// POST /api/v1/users/avatar -> Upload avatar image
@@ -1431,7 +1506,7 @@ pub async fn save_and_broadcast_user_mood(
     let partner_id: Option<Uuid> = {
         let couple_row = sqlx::query(
             "SELECT user_1_id, user_2_id FROM couples \
-             WHERE (user_1_id = $1 OR user_2_id = $1) AND status = 'ACTIVE' LIMIT 1",
+             WHERE (user_1_id = $1 OR user_2_id = $1) AND status IN ('ACTIVE', 'MARRIED') LIMIT 1",
         )
         .bind(user_id)
         .fetch_optional(&state.db.pg_pool)
@@ -1585,34 +1660,25 @@ pub async fn get_target_user_mood(
             ));
         }
 
-        let is_private: bool =
-            sqlx::query_scalar("SELECT COALESCE(is_private, FALSE) FROM users WHERE id = $1")
-                .bind(target_id)
-                .fetch_optional(&state.db.pg_pool)
-                .await?
-                .unwrap_or(false);
-
-        if is_private {
-            let has_relation = sqlx::query_scalar::<_, i32>(
-                "SELECT 1 FROM friendships \
-                 WHERE status = 'ACCEPTED' \
-                   AND ((requester_id = $1 AND addressee_id = $2) OR (requester_id = $2 AND addressee_id = $1)) \
-                 UNION ALL \
-                 SELECT 1 FROM couples \
-                 WHERE status IN ('ACTIVE', 'MARRIED', 'BREAKUP_PENDING') \
-                   AND ((user_1_id = $1 AND user_2_id = $2) OR (user_1_id = $2 AND user_2_id = $1)) \
-                 LIMIT 1",
-            )
-            .bind(auth.user_id)
-            .bind(target_id)
-            .fetch_optional(&state.db.pg_pool)
-            .await?
-            .is_some();
-            if !has_relation {
-                return Err(AppError::Forbidden(
-                    "Tài khoản này đang ở chế độ riêng tư".to_string(),
-                ));
-            }
+        let has_relation = sqlx::query_scalar::<_, i32>(
+            "SELECT 1 FROM friendships \
+             WHERE LOWER(status) = 'accepted' \
+               AND ((requester_id = $1 AND addressee_id = $2) OR (requester_id = $2 AND addressee_id = $1)) \
+             UNION ALL \
+             SELECT 1 FROM couples \
+             WHERE status IN ('ACTIVE', 'MARRIED', 'BREAKUP_PENDING') \
+               AND ((user_1_id = $1 AND user_2_id = $2) OR (user_1_id = $2 AND user_2_id = $1)) \
+             LIMIT 1",
+        )
+        .bind(auth.user_id)
+        .bind(target_id)
+        .fetch_optional(&state.db.pg_pool)
+        .await?
+        .is_some();
+        if !has_relation {
+            return Err(AppError::Forbidden(
+                "Chỉ bạn bè hoặc người yêu mới có thể xem trạng thái này".to_string(),
+            ));
         }
     }
 

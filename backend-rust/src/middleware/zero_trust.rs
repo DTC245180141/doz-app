@@ -27,8 +27,11 @@ const MAX_TIMESTAMP_DRIFT_SECS: i64 = 30;
 const MAX_MEDIA_TIMESTAMP_DRIFT_SECS: i64 = 300;
 const NONCE_TTL_SECS: u64 = 60;
 const MAX_BODY_BYTES: usize = 1024 * 1024; // 1 MiB limit for normal API requests
-const MAX_COVER_BODY_BYTES: usize = 2 * 1024 * 1024; // 2 MiB limit for user cover uploads
+const MAX_COVER_BODY_BYTES: usize = 2 * 1024 * 1024; // 2 MiB limit for user cover & market image uploads
 const MAX_CHUNK_BODY_BYTES: usize = 5 * 1024 * 1024; // 5 MiB limit for chunked video upload slices (2 MB chunk + overhead)
+const MAX_CLOUD_BACKUP_BODY_BYTES: usize = 20 * 1024 * 1024; // 20 MiB limit for cloud backup sync
+const MAX_REPORT_EVIDENCE_BODY_BYTES: usize = 50 * 1024 * 1024; // 50 MiB limit for report evidence uploads
+const MAX_CHAT_UPLOAD_BODY_BYTES: usize = 51 * 1024 * 1024; // 51 MiB limit for chat attachment uploads
 const MAX_VIDEO_BODY_BYTES: usize = 100 * 1024 * 1024; // 100 MiB limit for legacy single-shot video uploads
 
 #[derive(Debug, Clone)]
@@ -107,6 +110,9 @@ fn is_media_upload_path(method: &axum::http::Method, req_path: &str) -> bool {
                     req_path,
                     "/api/v1/media"
                         | "/api/media/upload"
+                        | "/api/v1/chat/upload"
+                        | "/api/chat/upload"
+                        | "/api/v1/reports/upload-evidence"
                         | "/api/v1/posts/upload-video"
                         | "/api/v1/posts/upload-image"
                         | "/api/v1/market/upload-image"
@@ -130,6 +136,17 @@ fn max_body_limit_for_request(method: &axum::http::Method, req_path: &str) -> us
         )
     {
         MAX_VIDEO_BODY_BYTES
+    } else if *method == axum::http::Method::POST
+        && matches!(
+            req_path,
+            "/api/v1/chat/upload" | "/api/chat/upload" | "/api/v1/media/upload"
+        )
+    {
+        MAX_CHAT_UPLOAD_BODY_BYTES
+    } else if *method == axum::http::Method::POST && req_path == "/api/v1/reports/upload-evidence" {
+        MAX_REPORT_EVIDENCE_BODY_BYTES
+    } else if *method == axum::http::Method::POST && req_path == "/api/v1/cloud/backup/sync" {
+        MAX_CLOUD_BACKUP_BODY_BYTES
     } else if *method == axum::http::Method::POST
         && matches!(
             req_path,
@@ -245,8 +262,42 @@ async fn verify_zero_trust_inner(state: AppState, request: Request) -> AppResult
     let server_now = Utc::now().timestamp();
     validate_timestamp_drift_with_window(&timestamp_raw, server_now, drift_window_secs)?;
 
-    // 3. Read raw body bytes & verify constant-time HMAC-SHA256 signature
+    // 3. For large uploads (> 1 MiB), verify JWT + revocation + nonce BEFORE buffering body into RAM
     let max_body = max_body_limit_for_request(&parts.method, req_path);
+    let redis_key = format!("nonce:{device_id}:{nonce}");
+    let mut redis_conn = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await?;
+
+    if max_body > MAX_BODY_BYTES {
+        let claims = crate::jwt::authenticate_access_request(
+            &parts.headers,
+            &state.config.jwt_secret,
+            &device_id,
+        )?;
+        crate::middleware::jwt_auth::ensure_token_not_revoked(
+            &state,
+            claims.jti,
+            claims.sub,
+            &claims.device_id,
+            claims.iat,
+            false,
+            req_path,
+        )
+        .await?;
+
+        let already_used: i64 = redis::cmd("EXISTS")
+            .arg(&redis_key)
+            .query_async(&mut redis_conn)
+            .await?;
+        if already_used > 0 {
+            return Err(AppError::ReplayAttack("Replay Attack Detected".to_string()));
+        }
+    }
+
+    // 4. Read raw body bytes & verify constant-time HMAC-SHA256 signature
     let body_bytes = to_bytes(body, max_body).await.map_err(|_| {
         AppError::BadRequest("Request body exceeds maximum allowed size".to_string())
     })?;
@@ -268,14 +319,7 @@ async fn verify_zero_trust_inner(state: AppState, request: Request) -> AppResult
         &signature_hex,
     )?;
 
-    // 4. Anti-Replay protection via Redis atomic SET NX EX 60
-    let redis_key = format!("nonce:{device_id}:{nonce}");
-    let mut redis_conn = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await?;
-
+    // 5. Anti-Replay protection via Redis atomic SET NX EX 60
     let stored: Option<String> = redis::cmd("SET")
         .arg(&redis_key)
         .arg("1")

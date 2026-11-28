@@ -531,13 +531,18 @@ async fn fetch_live_couple_for_user(
     state: &AppState,
     user_id: Uuid,
 ) -> AppResult<Option<CoupleInfoDto>> {
-    let _ = purge_expired_breakups(state).await;
-
     let sql = format!(
         "SELECT {COUPLE_SELECT_COLUMNS} \
          FROM couples \
          WHERE (user_1_id = $1 OR user_2_id = $1) \
            AND status IN ('PENDING', 'ACTIVE', 'MARRIED', 'BREAKUP_PENDING') \
+           AND NOT ( \
+               status = 'BREAKUP_PENDING' \
+               AND ( \
+                   (scheduled_delete_at IS NOT NULL AND scheduled_delete_at <= NOW()) \
+                   OR (breakup_requested_at IS NOT NULL AND breakup_requested_at + INTERVAL '30 days' <= NOW()) \
+               ) \
+           ) \
          LIMIT 1"
     );
     let row = sqlx::query(&sql)
@@ -591,7 +596,6 @@ pub async fn create_couple(
         ));
     }
 
-    let _ = purge_expired_breakups(&state).await;
     let mut tx = state.db.pg_pool.begin().await?;
 
     let existing = sqlx::query_scalar::<_, Uuid>(
@@ -673,7 +677,6 @@ pub async fn join_couple(
         ));
     }
 
-    let _ = purge_expired_breakups(&state).await;
     let mut tx = state.db.pg_pool.begin().await?;
 
     let already_live = sqlx::query_scalar::<_, Uuid>(
@@ -1148,7 +1151,6 @@ pub async fn marry_couple(
     Extension(auth): Extension<AuthenticatedUser>,
     Json(payload): Json<MarryCoupleRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<CoupleStatusResponse>>)> {
-    let _ = purge_expired_breakups(&state).await;
 
     // Bảo mật: không tin cờ `pin_verified` hay `require_partner_confirm = false` từ client.
     // Bắt buộc xác thực mật khẩu tài khoản trên server và luôn yêu cầu cả hai người xác nhận.
@@ -1285,7 +1287,6 @@ pub async fn breakup(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedUser>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<CoupleStatusResponse>>)> {
-    let _ = purge_expired_breakups(&state).await;
     let mut tx = state.db.pg_pool.begin().await?;
 
     let lock_sql = format!(
@@ -1377,7 +1378,6 @@ pub async fn confirm_permanent_breakup(
     Extension(auth): Extension<AuthenticatedUser>,
     Json(payload): Json<BreakupTerminateRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<CoupleStatusResponse>>)> {
-    let _ = purge_expired_breakups(&state).await;
     let mut tx = state.db.pg_pool.begin().await?;
 
     let lock_sql = format!(
@@ -1467,7 +1467,6 @@ pub async fn reunite_couple(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedUser>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<CoupleStatusResponse>>)> {
-    let _ = purge_expired_breakups(&state).await;
     let mut tx = state.db.pg_pool.begin().await?;
 
     let lock_sql = format!(

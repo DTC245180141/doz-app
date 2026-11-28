@@ -801,15 +801,7 @@ async fn run() -> AppResult<()> {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             interval.tick().await;
-            match couple::purge_expired_breakups(&cleanup_state).await {
-                Ok(purged) if purged > 0 => {
-                    tracing::info!(purged, "Purged expired pending couple breakups");
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "Failed to sweep expired couple breakups");
-                }
-                _ => {}
-            }
+            backend_rust::lifecycle_cron::run_breakup_purge_tick(&cleanup_state).await;
         }
     });
 

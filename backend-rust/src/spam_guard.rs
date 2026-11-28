@@ -29,9 +29,81 @@ struct InMemorySpamEntry {
 }
 
 static IN_MEMORY_SPAM_TRACKER: OnceLock<RwLock<HashMap<Uuid, InMemorySpamEntry>>> = OnceLock::new();
+static IN_MEMORY_RATE_LIMITS: OnceLock<RwLock<HashMap<String, VecDeque<i64>>>> = OnceLock::new();
 
 fn memory_tracker() -> &'static RwLock<HashMap<Uuid, InMemorySpamEntry>> {
     IN_MEMORY_SPAM_TRACKER.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn memory_rate_limits() -> &'static RwLock<HashMap<String, VecDeque<i64>>> {
+    IN_MEMORY_RATE_LIMITS.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+const RATE_LIMIT_LUA: &str = r#"
+local c = redis.call('INCR', KEYS[1])
+if c == 1 then
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+else
+    local ttl = redis.call('TTL', KEYS[1])
+    if ttl < 0 then
+        redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+    end
+end
+return c
+"#;
+
+fn rate_limit_script() -> &'static redis::Script {
+    static SCRIPT: OnceLock<redis::Script> = OnceLock::new();
+    SCRIPT.get_or_init(|| redis::Script::new(RATE_LIMIT_LUA))
+}
+
+/// Sliding/fixed-window Redis rate limiter with in-memory fallback when Redis is unavailable.
+pub async fn check_redis_rate_limit(
+    state: &AppState,
+    bucket_key: &str,
+    max_requests: i64,
+    window_secs: i64,
+    error_message: &str,
+) -> AppResult<()> {
+    let max_req = max_requests.max(1);
+    let win_secs = window_secs.max(1);
+
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+        && let Ok(count) = rate_limit_script()
+            .key(bucket_key)
+            .arg(win_secs)
+            .invoke_async::<i64>(&mut conn)
+            .await
+    {
+        if count > max_req {
+            return Err(AppError::TooManyRequests(error_message.to_string()));
+        }
+        return Ok(());
+    }
+
+    let now_ts = Utc::now().timestamp();
+    let cutoff = now_ts - win_secs;
+    let mut guard = memory_rate_limits().write().await;
+    if guard.len() > IN_MEMORY_PRUNE_THRESHOLD {
+        guard.retain(|_, q| q.back().is_some_and(|&t| t > cutoff));
+    }
+    let entry = guard.entry(bucket_key.to_string()).or_default();
+    while let Some(&front) = entry.front() {
+        if front <= cutoff {
+            entry.pop_front();
+        } else {
+            break;
+        }
+    }
+    if i64::try_from(entry.len()).unwrap_or(i64::MAX) >= max_req {
+        return Err(AppError::TooManyRequests(error_message.to_string()));
+    }
+    entry.push_back(now_ts);
+    Ok(())
 }
 
 fn format_ban_message(unlock_ts: i64, now_ts: i64) -> String {

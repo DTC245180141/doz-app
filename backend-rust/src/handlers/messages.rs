@@ -43,19 +43,25 @@ fn resolve_upload_disk_path(upload_dir: &std::path::Path, url: &str) -> Option<P
 }
 
 pub(crate) async fn cleanup_unreferenced_media_url(state: &AppState, media_url: &str) {
+    let trimmed = media_url.trim();
+    if trimmed.is_empty() || resolve_upload_disk_path(&state.config.upload_dir, trimmed).is_none() {
+        return;
+    }
+
     let ref_count: i64 = sqlx::query_scalar(
         "SELECT \
             (SELECT COUNT(*) FROM stories WHERE media_url = $1 OR thumbnail_url = $1) \
           + (SELECT COUNT(*) FROM posts WHERE video_url = $1 OR video_thumbnail_url = $1 OR image_urls @> to_jsonb(ARRAY[$1]::text[])) \
-          + (SELECT COUNT(*) FROM group_messages_or_posts WHERE video_url = $1 OR video_thumbnail_url = $1 OR image_urls @> to_jsonb(ARRAY[$1]::text[]))",
+          + (SELECT COUNT(*) FROM group_messages_or_posts WHERE file_url = $1 OR video_url = $1 OR video_thumbnail_url = $1 OR image_urls @> to_jsonb(ARRAY[$1]::text[])) \
+          + (SELECT COUNT(*) FROM messages WHERE file_url = $1 OR ciphertext = $1 OR encrypted_payload = $1)",
     )
-    .bind(media_url)
+    .bind(trimmed)
     .fetch_one(&state.db.pg_pool)
     .await
     .unwrap_or(1);
 
     if ref_count == 0
-        && let Some(disk_path) = resolve_upload_disk_path(&state.config.upload_dir, media_url) {
+        && let Some(disk_path) = resolve_upload_disk_path(&state.config.upload_dir, trimmed) {
             let _ = tokio::fs::remove_file(disk_path).await;
         }
 }
@@ -482,7 +488,7 @@ pub async fn recall_message(
 ) -> AppResult<(StatusCode, Json<ApiResponse<RecallMessageResponse>>)> {
     // 1) Kiểm tra tin nhắn 1-1 E2EE trong bảng `messages`
     let direct_row = sqlx::query(
-        "SELECT sender_id, receiver_id, is_recalled, recalled_at \
+        "SELECT sender_id, receiver_id, is_recalled, recalled_at, file_url, ciphertext, encrypted_payload \
          FROM messages WHERE id = $1",
     )
     .bind(message_id)
@@ -499,6 +505,10 @@ pub async fn recall_message(
         }
 
         let already_recalled: bool = row.try_get("is_recalled").unwrap_or(false);
+        let old_file_url: Option<String> = row.try_get("file_url").ok().flatten();
+        let old_ciphertext: String = row.try_get("ciphertext").unwrap_or_default();
+        let old_encrypted_payload: Option<String> = row.try_get("encrypted_payload").ok().flatten();
+
         let recalled_at: DateTime<Utc> = if already_recalled {
             row.try_get::<Option<DateTime<Utc>>, _>("recalled_at")
                 .ok()
@@ -507,7 +517,9 @@ pub async fn recall_message(
         } else {
             let updated = sqlx::query(
                 "UPDATE messages \
-                 SET is_recalled = TRUE, recalled_at = NOW(), ciphertext = '', nonce = '' \
+                 SET is_recalled = TRUE, recalled_at = NOW(), ciphertext = '', nonce = '', \
+                     encrypted_payload = NULL, payload_size_bytes = 0, \
+                     file_url = NULL, file_name = NULL, file_size = NULL, mime_type = NULL \
                  WHERE id = $1 AND sender_id = $2 \
                  RETURNING recalled_at",
             )
@@ -515,6 +527,15 @@ pub async fn recall_message(
             .bind(auth.user_id)
             .fetch_one(&state.db.pg_pool)
             .await?;
+
+            if let Some(ref f_url) = old_file_url {
+                cleanup_unreferenced_media_url(&state, f_url).await;
+            }
+            cleanup_unreferenced_media_url(&state, &old_ciphertext).await;
+            if let Some(ref enc_payload) = old_encrypted_payload {
+                cleanup_unreferenced_media_url(&state, enc_payload).await;
+            }
+
             updated.try_get("recalled_at").unwrap_or_else(|_| Utc::now())
         };
 
@@ -558,7 +579,7 @@ pub async fn recall_message(
 
     // 2) Nếu không có trong chat 1-1, kiểm tra tin nhắn nhóm chat trong `group_messages_or_posts`
     let group_row = sqlx::query(
-        "SELECT group_id, author_id, image_urls, video_url, video_thumbnail_url, is_recalled, recalled_at \
+        "SELECT group_id, author_id, image_urls, video_url, video_thumbnail_url, file_url, is_recalled, recalled_at \
          FROM group_messages_or_posts WHERE id = $1 AND entry_kind = 'CHAT'",
     )
     .bind(message_id)
@@ -568,6 +589,7 @@ pub async fn recall_message(
 
     let group_id: Uuid = group_row.try_get("group_id")?;
     let author_id: Uuid = group_row.try_get("author_id")?;
+    let _ = require_group_membership(&state, group_id, auth.user_id).await?;
     if author_id != auth.user_id {
         return Err(AppError::Forbidden(
             "Chỉ người gửi mới có quyền thu hồi tin nhắn này".to_string(),
@@ -578,6 +600,7 @@ pub async fn recall_message(
     let old_images: SqlxJson<Vec<String>> = group_row.try_get("image_urls")?;
     let old_video: Option<String> = group_row.try_get("video_url").ok().flatten();
     let old_thumb: Option<String> = group_row.try_get("video_thumbnail_url").ok().flatten();
+    let old_file_url: Option<String> = group_row.try_get("file_url").ok().flatten();
 
     let recalled_at: DateTime<Utc> = if already_recalled {
         group_row
@@ -590,6 +613,7 @@ pub async fn recall_message(
             "UPDATE group_messages_or_posts \
              SET is_recalled = TRUE, recalled_at = NOW(), content = '', \
                  image_urls = '[]'::jsonb, video_url = NULL, video_thumbnail_url = NULL, \
+                 file_url = NULL, file_name = NULL, file_size = NULL, mime_type = NULL, \
                  reply_to_id = NULL, reply_preview = NULL \
              WHERE id = $1 AND author_id = $2 \
              RETURNING recalled_at",
@@ -607,6 +631,9 @@ pub async fn recall_message(
         }
         if let Some(ref thumb) = old_thumb {
             cleanup_unreferenced_media_url(&state, thumb).await;
+        }
+        if let Some(ref f_url) = old_file_url {
+            cleanup_unreferenced_media_url(&state, f_url).await;
         }
 
         updated.try_get("recalled_at").unwrap_or_else(|_| Utc::now())
@@ -1078,15 +1105,38 @@ pub async fn clear_conversation_messages(
     } else {
         match conv_kind {
             ConversationKind::Direct => {
-                sqlx::query(
+                let deleted_rows = sqlx::query(
                     "DELETE FROM messages \
                      WHERE (sender_id = $1 AND receiver_id = $2) \
-                        OR (sender_id = $2 AND receiver_id = $1)",
+                        OR (sender_id = $2 AND receiver_id = $1) \
+                     RETURNING id, file_url, ciphertext, encrypted_payload",
                 )
                 .bind(auth.user_id)
                 .bind(target_id)
-                .execute(&state.db.pg_pool)
+                .fetch_all(&state.db.pg_pool)
                 .await?;
+
+                let mut deleted_ids = Vec::with_capacity(deleted_rows.len());
+                for r in deleted_rows {
+                    if let Ok(mid) = r.try_get::<Uuid, _>("id") {
+                        deleted_ids.push(mid);
+                    }
+                    if let Ok(Some(f_url)) = r.try_get::<Option<String>, _>("file_url") {
+                        cleanup_unreferenced_media_url(&state, &f_url).await;
+                    }
+                    if let Ok(ct) = r.try_get::<String, _>("ciphertext") {
+                        cleanup_unreferenced_media_url(&state, &ct).await;
+                    }
+                    if let Ok(Some(ep)) = r.try_get::<Option<String>, _>("encrypted_payload") {
+                        cleanup_unreferenced_media_url(&state, &ep).await;
+                    }
+                }
+                if !deleted_ids.is_empty() {
+                    let _ = sqlx::query("DELETE FROM message_reactions WHERE message_id = ANY($1)")
+                        .bind(&deleted_ids)
+                        .execute(&state.db.pg_pool)
+                        .await;
+                }
             }
             ConversationKind::Group => {
                 let role: Option<String> = sqlx::query_scalar(
@@ -1106,13 +1156,17 @@ pub async fn clear_conversation_messages(
                 let deleted_rows = sqlx::query(
                     "DELETE FROM group_messages_or_posts \
                      WHERE group_id = $1 AND entry_kind = 'CHAT' \
-                     RETURNING image_urls, video_url, video_thumbnail_url",
+                     RETURNING id, image_urls, video_url, video_thumbnail_url, file_url",
                 )
                 .bind(target_id)
                 .fetch_all(&state.db.pg_pool)
                 .await?;
 
+                let mut deleted_ids = Vec::with_capacity(deleted_rows.len());
                 for r in deleted_rows {
+                    if let Ok(mid) = r.try_get::<Uuid, _>("id") {
+                        deleted_ids.push(mid);
+                    }
                     if let Ok(imgs) = r.try_get::<SqlxJson<Vec<String>>, _>("image_urls") {
                         for url in &imgs.0 {
                             cleanup_unreferenced_media_url(&state, url).await;
@@ -1124,6 +1178,15 @@ pub async fn clear_conversation_messages(
                     if let Ok(Some(t_url)) = r.try_get::<Option<String>, _>("video_thumbnail_url") {
                         cleanup_unreferenced_media_url(&state, &t_url).await;
                     }
+                    if let Ok(Some(f_url)) = r.try_get::<Option<String>, _>("file_url") {
+                        cleanup_unreferenced_media_url(&state, &f_url).await;
+                    }
+                }
+                if !deleted_ids.is_empty() {
+                    let _ = sqlx::query("DELETE FROM message_reactions WHERE message_id = ANY($1)")
+                        .bind(&deleted_ids)
+                        .execute(&state.db.pg_pool)
+                        .await;
                 }
             }
         }

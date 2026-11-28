@@ -1,5 +1,5 @@
 use axum::{
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{Extension, Path, Query, State},
     http::{header, HeaderValue, StatusCode},
     response::Response,
@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shared_types::ApiResponse;
 use sqlx::{types::Json as SqlxJson, Row};
+use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 use crate::{
@@ -282,6 +283,52 @@ pub async fn list_market_items(
     Ok((StatusCode::OK, Json(ApiResponse::ok(items))))
 }
 
+fn validate_market_image_filename(filename: &str) -> Option<&'static str> {
+    let (stem, content_type) = if let Some(s) = filename.strip_suffix(".webp") {
+        (s, "image/webp")
+    } else if let Some(s) = filename.strip_suffix(".jpg") {
+        (s, "image/jpeg")
+    } else if let Some(s) = filename.strip_suffix(".jpeg") {
+        (s, "image/jpeg")
+    } else {
+        let s = filename.strip_suffix(".png")?;
+        (s, "image/png")
+    };
+
+    let is_single_uuid = Uuid::parse_str(stem).is_ok();
+    let is_user_prefixed_uuid = stem.len() == 73
+        && stem.as_bytes().get(36) == Some(&b'-')
+        && Uuid::parse_str(&stem[..36]).is_ok()
+        && Uuid::parse_str(&stem[37..]).is_ok();
+
+    if is_single_uuid || is_user_prefixed_uuid {
+        Some(content_type)
+    } else {
+        None
+    }
+}
+
+fn validate_internal_market_media_url(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed).trim();
+    let filename = without_query
+        .strip_prefix("/uploads/market/")
+        .or_else(|| without_query.strip_prefix("/media/market/"))
+        .ok_or_else(|| {
+            AppError::BadRequest(
+                "Đường dẫn ảnh sản phẩm không hợp lệ (chỉ chấp nhận ảnh nội bộ /uploads/market/ hoặc /media/market/)".to_string(),
+            )
+        })?;
+
+    if validate_market_image_filename(filename).is_none() {
+        return Err(AppError::BadRequest(
+            "Tên file ảnh sản phẩm không đúng định dạng UUID hợp lệ".to_string(),
+        ));
+    }
+
+    Ok(format!("/uploads/market/{filename}"))
+}
+
 /// POST /api/v1/market/items -> Đăng bán sản phẩm mới (Bắt buộc đã xác thực CCCD)
 pub async fn create_market_item(
     State(state): State<AppState>,
@@ -336,13 +383,17 @@ pub async fn create_market_item(
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(MAX_MARKET_LOCATION_CHARS).collect::<String>());
 
-    let media_urls: Vec<String> = payload
+    let raw_media_urls: Vec<String> = payload
         .media_urls
         .into_iter()
         .map(|u| u.trim().to_string())
         .filter(|u| !u.is_empty())
         .take(MAX_MARKET_MEDIA_ITEMS)
         .collect();
+    let mut media_urls = Vec::with_capacity(raw_media_urls.len());
+    for url in &raw_media_urls {
+        media_urls.push(validate_internal_market_media_url(url)?);
+    }
 
     let item_id = Uuid::now_v7();
     let inserted = sqlx::query(
@@ -555,33 +606,39 @@ pub async fn serve_market_upload(
     State(state): State<AppState>,
     Path(filename): Path<String>,
 ) -> AppResult<Response> {
-    if filename.contains("..") || filename.contains('/') || filename.contains('\\') {
+    let Some(content_type) = validate_market_image_filename(&filename) else {
         return Err(AppError::BadRequest("Tên file không hợp lệ".to_string()));
-    }
-
-    let file_path = state.config.upload_dir.join("market").join(&filename);
-    let bytes = tokio::fs::read(&file_path)
-        .await
-        .map_err(|_| AppError::NotFound("Không tìm thấy ảnh sản phẩm".to_string()))?;
-
-    let content_type = if filename.ends_with(".webp") {
-        "image/webp"
-    } else if filename.ends_with(".png") {
-        "image/png"
-    } else {
-        "image/jpeg"
     };
 
-    let mut resp = Response::new(axum::body::Body::from(bytes));
-    *resp.status_mut() = StatusCode::OK;
-    if let Ok(val) = HeaderValue::from_str(content_type) {
-        resp.headers_mut().insert(header::CONTENT_TYPE, val);
+    let file_path = state.config.upload_dir.join("market").join(&filename);
+    let file = match tokio::fs::File::open(&file_path).await {
+        Ok(f) => f,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AppError::NotFound("Không tìm thấy ảnh sản phẩm".to_string()));
+        }
+        Err(err) => {
+            return Err(AppError::Internal(format!("Không thể mở ảnh sản phẩm: {err}")));
+        }
+    };
+
+    let content_len = file.metadata().await.map(|m| m.len()).ok();
+    let stream = ReaderStream::new(file);
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, HeaderValue::from_static(content_type))
+        .header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=86400"),
+        );
+    if let Some(len) = content_len
+        && let Ok(len_val) = HeaderValue::from_str(&len.to_string())
+    {
+        builder = builder.header(header::CONTENT_LENGTH, len_val);
     }
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=86400"),
-    );
-    Ok(resp)
+
+    builder
+        .body(Body::from_stream(stream))
+        .map_err(|err| AppError::Internal(format!("Lỗi tạo stream ảnh sản phẩm: {err}")))
 }
 
 // =========================================================================

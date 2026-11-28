@@ -221,7 +221,7 @@ async fn collect_user_media_paths(state: &AppState, user_id: Uuid) -> Vec<PathBu
     }
 
     if let Ok(rows) = sqlx::query(
-        "SELECT video_url, video_thumbnail_url, image_urls FROM posts WHERE user_id = $1",
+        "SELECT video_url, video_thumbnail_url, image_urls FROM posts WHERE author_id = $1",
     )
     .bind(user_id)
     .fetch_all(&state.db.pg_pool)
@@ -245,7 +245,7 @@ async fn collect_user_media_paths(state: &AppState, user_id: Uuid) -> Vec<PathBu
     }
 
     if let Ok(rows) =
-        sqlx::query("SELECT media_url, thumbnail_url FROM stories WHERE user_id = $1")
+        sqlx::query("SELECT media_url, thumbnail_url FROM stories WHERE author_id = $1")
             .bind(user_id)
             .fetch_all(&state.db.pg_pool)
             .await
@@ -260,14 +260,41 @@ async fn collect_user_media_paths(state: &AppState, user_id: Uuid) -> Vec<PathBu
         }
     }
 
+    if let Ok(rows) = sqlx::query(
+        "SELECT image_urls, video_url, video_thumbnail_url, file_url \
+         FROM group_messages_or_posts \
+         WHERE author_id = $1",
+    )
+    .bind(user_id)
+    .fetch_all(&state.db.pg_pool)
+    .await
+    {
+        for row in rows {
+            for col in ["video_url", "video_thumbnail_url", "file_url"] {
+                if let Ok(Some(url)) = row.try_get::<Option<String>, _>(col)
+                    && let Some(p) = resolve_any_upload_disk_path(upload_dir, &url)
+                {
+                    paths.push(p);
+                }
+            }
+            if let Ok(imgs) = row.try_get::<sqlx::types::Json<Vec<String>>, _>("image_urls") {
+                for url in imgs.0 {
+                    if let Some(p) = resolve_any_upload_disk_path(upload_dir, &url) {
+                        paths.push(p);
+                    }
+                }
+            }
+        }
+    }
+
     if let Ok(rows) =
-        sqlx::query("SELECT image_urls FROM market_items WHERE seller_id = $1")
+        sqlx::query("SELECT media_urls FROM market_items WHERE seller_id = $1")
             .bind(user_id)
             .fetch_all(&state.db.pg_pool)
             .await
     {
         for row in rows {
-            if let Ok(imgs) = row.try_get::<sqlx::types::Json<Vec<String>>, _>("image_urls") {
+            if let Ok(imgs) = row.try_get::<sqlx::types::Json<Vec<String>>, _>("media_urls") {
                 for url in imgs.0 {
                     if let Some(p) = resolve_any_upload_disk_path(upload_dir, &url) {
                         paths.push(p);
@@ -331,8 +358,12 @@ async fn hard_delete_expired_violation_accounts(state: &AppState) -> u64 {
     for user_id in user_ids {
         let media_paths = collect_user_media_paths(state, user_id).await;
 
-        let Ok(mut tx) = state.db.pg_pool.begin().await else {
-            continue;
+        let mut tx = match state.db.pg_pool.begin().await {
+            Ok(tx) => tx,
+            Err(err) => {
+                tracing::error!(%user_id, error = %err, "Failed to begin hard delete transaction");
+                continue;
+            }
         };
 
         // Delete child records in dependency order before deleting from `users` (releases `cccd_hash`)
@@ -340,22 +371,34 @@ async fn hard_delete_expired_violation_accounts(state: &AppState) -> u64 {
             "DELETE FROM notifications WHERE recipient_id = $1 OR actor_id = $1",
             "DELETE FROM post_bookmarks WHERE user_id = $1 OR post_id IN (SELECT id FROM posts WHERE author_id = $1)",
             "DELETE FROM account_appeals WHERE user_id = $1",
+            "DELETE FROM story_views WHERE viewer_id = $1 OR story_id IN (SELECT id FROM stories WHERE author_id = $1)",
             "DELETE FROM story_reactions WHERE user_id = $1 OR story_id IN (SELECT id FROM stories WHERE author_id = $1)",
             "DELETE FROM comment_reactions WHERE user_id = $1 OR comment_id IN (SELECT id FROM post_comments WHERE author_id = $1)",
             "DELETE FROM post_reactions WHERE user_id = $1 OR post_id IN (SELECT id FROM posts WHERE author_id = $1)",
             "DELETE FROM post_comments WHERE author_id = $1 OR post_id IN (SELECT id FROM posts WHERE author_id = $1)",
+            "DELETE FROM message_reactions WHERE user_id = $1 OR message_id IN (SELECT id FROM messages WHERE sender_id = $1 OR receiver_id = $1) OR message_id IN (SELECT id FROM group_messages_or_posts WHERE author_id = $1 OR group_id IN (SELECT id FROM groups WHERE owner_id = $1))",
+            "DELETE FROM conversation_archives WHERE user_id = $1 OR (conversation_type = 'DIRECT' AND target_id = $1) OR (conversation_type = 'GROUP' AND target_id IN (SELECT id FROM groups WHERE owner_id = $1))",
+            "DELETE FROM conversation_participants WHERE user_id = $1 OR (conversation_type = 'DIRECT' AND target_id = $1) OR (conversation_type = 'GROUP' AND target_id IN (SELECT id FROM groups WHERE owner_id = $1))",
+            "DELETE FROM group_entry_comments WHERE author_id = $1 OR entry_id IN (SELECT id FROM group_messages_or_posts WHERE author_id = $1 OR group_id IN (SELECT id FROM groups WHERE owner_id = $1))",
+            "DELETE FROM group_messages_or_posts WHERE author_id = $1 OR group_id IN (SELECT id FROM groups WHERE owner_id = $1)",
+            "DELETE FROM group_members WHERE user_id = $1 OR group_id IN (SELECT id FROM groups WHERE owner_id = $1)",
+            "DELETE FROM groups WHERE owner_id = $1",
             "DELETE FROM messages WHERE sender_id = $1 OR receiver_id = $1",
             "DELETE FROM stories WHERE author_id = $1",
+            "DELETE FROM seller_reviews WHERE seller_id = $1 OR reviewer_id = $1",
+            "DELETE FROM pro_seller_applications WHERE user_id = $1",
             "DELETE FROM market_items WHERE seller_id = $1",
             "DELETE FROM posts WHERE author_id = $1",
             "DELETE FROM friendships WHERE requester_id = $1 OR addressee_id = $1",
             "DELETE FROM couple_memories WHERE created_by = $1 OR couple_id IN (SELECT id FROM couples WHERE user_1_id = $1 OR user_2_id = $1)",
             "DELETE FROM couples WHERE user_1_id = $1 OR user_2_id = $1",
+            "DELETE FROM user_reports WHERE reporter_id = $1 OR reported_user_id = $1",
             "DELETE FROM user_moods WHERE user_id = $1",
             "DELETE FROM user_locations WHERE user_id = $1",
             "DELETE FROM user_login_devices WHERE user_id = $1",
             "DELETE FROM user_biometric_keys WHERE user_id = $1",
             "DELETE FROM user_sessions WHERE user_id = $1",
+            "DELETE FROM device_accounts WHERE user_id = $1",
             "DELETE FROM user_devices WHERE user_id = $1",
             "DELETE FROM user_blocks WHERE blocker_id = $1 OR blocked_id = $1",
             "DELETE FROM users WHERE id = $1",
@@ -370,23 +413,55 @@ async fn hard_delete_expired_violation_accounts(state: &AppState) -> u64 {
             }
         }
 
-        if tx_ok && tx.commit().await.is_ok() {
+        if tx_ok {
+            if let Err(err) = tx.commit().await {
+                tracing::error!(%user_id, error = %err, "Failed to commit hard delete transaction");
+                continue;
+            }
             deleted_count += 1;
             for path in media_paths {
-                let _ = tokio::fs::remove_file(path).await;
+                if let Err(err) = tokio::fs::remove_file(&path).await
+                    && err.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(%user_id, path = %path.display(), error = %err, "Failed to remove deleted user media file");
+                }
             }
-            if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
-                let _: Result<i64, _> = redis::cmd("DEL")
-                    .arg(format!("presence:{user_id}"))
-                    .arg(format!("user_activity_debounce:{user_id}"))
-                    .query_async(&mut conn)
-                    .await;
+            match state.db.redis_client.get_multiplexed_async_connection().await {
+                Ok(mut conn) => {
+                    if let Err(err) = redis::cmd("DEL")
+                        .arg(format!("presence:{user_id}"))
+                        .arg(format!("user_activity_debounce:{user_id}"))
+                        .arg(format!("user_account_status:{user_id}"))
+                        .arg(format!("ban_check:user:{user_id}"))
+                        .query_async::<i64>(&mut conn)
+                        .await
+                    {
+                        tracing::warn!(%user_id, error = %err, "Failed to clear Redis keys after hard delete");
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(%user_id, error = %err, "Redis unavailable while clearing keys after hard delete");
+                }
             }
             tracing::info!(%user_id, "Hard-deleted expired locked_violation account and media");
+        } else if let Err(err) = tx.rollback().await {
+            tracing::warn!(%user_id, error = %err, "Failed to rollback hard delete transaction");
         }
     }
 
     deleted_count
+}
+
+pub async fn run_breakup_purge_tick(state: &AppState) {
+    match crate::handlers::couple::purge_expired_breakups(state).await {
+        Ok(purged) if purged > 0 => {
+            tracing::info!(purged, "Purged expired pending couple breakups");
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "Failed to sweep expired couple breakups");
+        }
+        _ => {}
+    }
 }
 
 pub async fn run_violation_account_purge_tick(state: &AppState) {

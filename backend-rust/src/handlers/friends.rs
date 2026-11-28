@@ -133,16 +133,21 @@ pub async fn search_friends(
     let rows = sqlx::query(
         "SELECT u.id, COALESCE(NULLIF(TRIM(u.handle), ''), u.username) AS public_handle, u.display_name, u.public_key_x25519, u.avatar_url, \
                 u.bio, u.mood_emoji, u.mood_text, u.is_verified_real_user, u.is_private, u.last_seen_at, \
-                f.id as friendship_id, f.requester_id, f.addressee_id, f.status, f.relation_type \
+                f.id as friendship_id, f.requester_id, f.addressee_id, f.status, f.relation_type, \
+                EXISTS ( \
+                    SELECT 1 FROM couples c \
+                    WHERE c.status IN ('ACTIVE', 'MARRIED', 'BREAKUP_PENDING') \
+                      AND ((c.user_1_id = $1 AND c.user_2_id = u.id) \
+                           OR (c.user_1_id = u.id AND c.user_2_id = $1)) \
+                ) AS is_couple_partner \
          FROM users u \
          LEFT JOIN friendships f ON ( \
              (f.requester_id = $1 AND f.addressee_id = u.id) \
              OR (f.requester_id = u.id AND f.addressee_id = $1) \
-         ) AND f.status IN ('pending', 'accepted') \
+         ) AND LOWER(f.status) IN ('pending', 'accepted') \
          WHERE ( \
              u.id <> $1 \
              OR LOWER(TRIM(COALESCE(NULLIF(TRIM(u.handle), ''), u.username))) = LOWER($4) \
-             OR LOWER(TRIM(COALESCE(u.email, ''))) = LOWER($4) \
              OR LOWER(TRIM(u.id::text)) = LOWER($4) \
          ) \
            AND NOT EXISTS ( \
@@ -152,28 +157,27 @@ pub async fn search_friends(
            ) \
            AND ( \
                COALESCE(u.is_private, FALSE) = FALSE \
-               OR f.status IN ('accepted', 'pending') \
+               OR LOWER(f.status) IN ('accepted', 'pending') \
                OR u.id = $1 \
                OR LOWER(TRIM(COALESCE(NULLIF(TRIM(u.handle), ''), u.username))) = LOWER($4) \
-               OR LOWER(TRIM(COALESCE(u.email, ''))) = LOWER($4) \
                OR LOWER(TRIM(u.id::text)) = LOWER($4) \
            ) \
            AND ( \
                TRIM(COALESCE(NULLIF(TRIM(u.handle), ''), u.username)) ILIKE $2 ESCAPE '\\' \
                OR TRIM(u.display_name) ILIKE $2 ESCAPE '\\' \
-               OR TRIM(COALESCE(u.email, '')) ILIKE $2 ESCAPE '\\' \
+               OR (COALESCE(u.is_private, FALSE) = FALSE AND TRIM(COALESCE(u.email, '')) ILIKE $2 ESCAPE '\\') \
                OR LOWER(TRIM(COALESCE(NULLIF(TRIM(u.handle), ''), u.username))) = LOWER($4) \
                OR LOWER(TRIM(u.display_name)) = LOWER($4) \
-               OR LOWER(TRIM(COALESCE(u.email, ''))) = LOWER($4) \
+               OR (COALESCE(u.is_private, FALSE) = FALSE AND LOWER(TRIM(COALESCE(u.email, ''))) = LOWER($4)) \
                OR u.id::text ILIKE $3 ESCAPE '\\' \
            ) \
          ORDER BY \
            CASE \
              WHEN LOWER(TRIM(COALESCE(NULLIF(TRIM(u.handle), ''), u.username))) = LOWER($4) THEN 0 \
              WHEN LOWER(TRIM(u.display_name)) = LOWER($4) THEN 1 \
-             WHEN LOWER(TRIM(COALESCE(u.email, ''))) = LOWER($4) THEN 2 \
-             WHEN f.status = 'accepted' THEN 3 \
-             WHEN f.status = 'pending' THEN 4 \
+             WHEN COALESCE(u.is_private, FALSE) = FALSE AND LOWER(TRIM(COALESCE(u.email, ''))) = LOWER($4) THEN 2 \
+             WHEN LOWER(f.status) = 'accepted' THEN 3 \
+             WHEN LOWER(f.status) = 'pending' THEN 4 \
              ELSE 5 \
            END ASC, \
            u.is_verified_real_user DESC, \
@@ -196,7 +200,8 @@ pub async fn search_friends(
     let mut results = Vec::with_capacity(rows.len());
     for (i, row) in rows.into_iter().enumerate() {
         let uid: Uuid = row.try_get("id")?;
-        let is_online = uid == auth.user_id || online_flags.get(i).copied().unwrap_or(false);
+        let is_couple_partner: bool = row.try_get("is_couple_partner").unwrap_or(false);
+        let is_private: bool = row.try_get("is_private").unwrap_or(false);
 
         let friendship_id: Option<Uuid> = row.try_get("friendship_id").ok();
         let status: Option<String> = row.try_get("status").ok();
@@ -205,8 +210,10 @@ pub async fn search_friends(
 
         let relation_status = if uid == auth.user_id {
             "self".to_string()
+        } else if is_couple_partner {
+            "accepted".to_string()
         } else {
-            match status.as_deref() {
+            match status.as_deref().map(str::to_ascii_lowercase).as_deref() {
                 Some("accepted") => "accepted".to_string(),
                 Some("pending") => {
                     if requester_id == Some(auth.user_id) {
@@ -219,20 +226,47 @@ pub async fn search_friends(
             }
         };
 
+        let can_view_sensitive = matches!(relation_status.as_str(), "self" | "accepted");
+        let is_online = if can_view_sensitive {
+            uid == auth.user_id || online_flags.get(i).copied().unwrap_or(false)
+        } else {
+            false
+        };
+
         results.push(UserSearchResultDto {
             id: uid,
             username: row.try_get("public_handle")?,
             display_name: row.try_get("display_name")?,
-            public_key_x25519: row.try_get("public_key_x25519")?,
+            public_key_x25519: if can_view_sensitive {
+                row.try_get("public_key_x25519")?
+            } else {
+                String::new()
+            },
             avatar_url: row.try_get("avatar_url").ok(),
-            bio: row.try_get("bio").unwrap_or_default(),
+            bio: if can_view_sensitive || !is_private {
+                row.try_get("bio").unwrap_or_default()
+            } else {
+                String::new()
+            },
             is_online,
             is_verified_real_user: row.try_get("is_verified_real_user").unwrap_or(false),
-            is_private: row.try_get("is_private").unwrap_or(false),
+            is_private,
             relation_status,
-            relation_type,
-            mood_emoji: row.try_get("mood_emoji").unwrap_or_default(),
-            mood_text: row.try_get("mood_text").unwrap_or_default(),
+            relation_type: if is_couple_partner && relation_type.is_none() {
+                Some("couple".to_string())
+            } else {
+                relation_type
+            },
+            mood_emoji: if can_view_sensitive {
+                row.try_get("mood_emoji").unwrap_or_default()
+            } else {
+                String::new()
+            },
+            mood_text: if can_view_sensitive {
+                row.try_get("mood_text").unwrap_or_default()
+            } else {
+                String::new()
+            },
             friendship_id,
         });
     }
@@ -509,7 +543,6 @@ async fn accept_friendship_internal(
 
     // If relation_type == 'couple', automatically link couple for love day widget & E2EE
     if relation_type == "couple" {
-        let _ = crate::handlers::couple::purge_expired_breakups(state).await;
         let existing_active_couple = sqlx::query(
             "SELECT id FROM couples \
              WHERE (user_1_id = $1 OR user_2_id = $1 OR user_1_id = $2 OR user_2_id = $2) \

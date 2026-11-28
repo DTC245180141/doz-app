@@ -95,7 +95,7 @@ pub async fn require_supported_app_version(
         .and_then(|s| s.parse::<i32>().ok());
 
     let platform = detect_client_platform(request.headers());
-    let policy = state.config.current_version_policy();
+    let policy = state.config.current_version_policy().await;
 
     match platform {
         ClientPlatform::Ios => {

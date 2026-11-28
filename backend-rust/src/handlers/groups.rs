@@ -635,9 +635,9 @@ pub async fn list_members(
     Path(group_id): Path<Uuid>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<Vec<GroupMemberDto>>>)> {
     let (_, role) = require_group_membership(&state, group_id, auth.user_id).await?;
-    if !matches!(role, GroupRole::Owner | GroupRole::Admin) {
+    if !matches!(role, GroupRole::Owner | GroupRole::Admin | GroupRole::Member) {
         return Err(AppError::Forbidden(
-            "Chỉ chủ nhóm hoặc quản trị viên mới có quyền mời thành viên".to_string(),
+            "Bạn phải là thành viên của nhóm để xem danh sách thành viên".to_string(),
         ));
     }
 
@@ -784,9 +784,9 @@ pub async fn list_group_feed(
     Path(group_id): Path<Uuid>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<Vec<GroupFeedEntryDto>>>)> {
     let (_, role) = require_group_membership(&state, group_id, auth.user_id).await?;
-    if !matches!(role, GroupRole::Owner | GroupRole::Admin) {
+    if !matches!(role, GroupRole::Owner | GroupRole::Admin | GroupRole::Member) {
         return Err(AppError::Forbidden(
-            "Chỉ chủ nhóm hoặc quản trị viên mới có quyền mời thành viên".to_string(),
+            "Bạn phải là thành viên của nhóm để xem bảng tin nhóm".to_string(),
         ));
     }
 
@@ -1101,9 +1101,9 @@ pub async fn list_group_entry_comments(
     Path((group_id, entry_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<Vec<PostCommentDto>>>)> {
     let (_, role) = require_group_membership(&state, group_id, auth.user_id).await?;
-    if !matches!(role, GroupRole::Owner | GroupRole::Admin) {
+    if !matches!(role, GroupRole::Owner | GroupRole::Admin | GroupRole::Member) {
         return Err(AppError::Forbidden(
-            "Chỉ chủ nhóm hoặc quản trị viên mới có quyền mời thành viên".to_string(),
+            "Bạn phải là thành viên của nhóm để xem bình luận".to_string(),
         ));
     }
 
@@ -1166,9 +1166,9 @@ pub async fn create_group_entry_comment(
     Json(payload): Json<CreateCommentRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<PostCommentDto>>)> {
     let (_, role) = require_group_membership(&state, group_id, auth.user_id).await?;
-    if !matches!(role, GroupRole::Owner | GroupRole::Admin) {
+    if !matches!(role, GroupRole::Owner | GroupRole::Admin | GroupRole::Member) {
         return Err(AppError::Forbidden(
-            "Chỉ chủ nhóm hoặc quản trị viên mới có quyền mời thành viên".to_string(),
+            "Bạn phải là thành viên của nhóm để bình luận".to_string(),
         ));
     }
 

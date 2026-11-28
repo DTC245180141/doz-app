@@ -1625,7 +1625,7 @@ pub async fn stream_file_with_range(
 ///   `Content-Length` đúng kích thước chunk yêu cầu, `416` khi range vượt biên).
 pub async fn stream_video(
     State(state): State<AppState>,
-    Extension(_auth): Extension<AuthenticatedUser>,
+    Extension(auth): Extension<AuthenticatedUser>,
     Path(filename): Path<String>,
     headers: HeaderMap,
 ) -> AppResult<impl IntoResponse> {
@@ -1634,6 +1634,125 @@ pub async fn stream_video(
             "Tên file video không hợp lệ".to_string(),
         ));
     };
+
+    let object_key = format!("uploads/videos/{filename}");
+    let api_url = format!("/api/v1/media/video/{filename}");
+    let media_url = format!("/media/videos/{filename}");
+    let uploads_url = format!("/uploads/videos/{filename}");
+    let suffix_pattern = format!("%/videos/{filename}%");
+
+    let post_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM posts \
+         WHERE COALESCE(is_hidden, FALSE) = FALSE \
+           AND video_url IS NOT NULL \
+           AND ( \
+               video_url = $1 \
+               OR video_url = $2 \
+               OR video_url = $3 \
+               OR video_url = $4 \
+               OR video_url LIKE $5 \
+           ) \
+         LIMIT 20",
+    )
+    .bind(&object_key)
+    .bind(&api_url)
+    .bind(&media_url)
+    .bind(&uploads_url)
+    .bind(&suffix_pattern)
+    .fetch_all(&state.db.pg_pool)
+    .await?;
+
+    let mut has_access = false;
+    for post_id in post_ids {
+        if crate::handlers::feed::ensure_post_accessible(&state, post_id, auth.user_id)
+            .await
+            .is_ok()
+        {
+            has_access = true;
+            break;
+        }
+    }
+
+    if !has_access {
+        has_access = sqlx::query_scalar::<_, bool>(
+            "SELECT ( \
+                 EXISTS ( \
+                     SELECT 1 FROM stories s \
+                     WHERE s.media_url IS NOT NULL \
+                       AND ( \
+                           s.media_url = $2 \
+                           OR s.media_url = $3 \
+                           OR s.media_url = $4 \
+                           OR s.media_url = $5 \
+                           OR s.media_url LIKE $6 \
+                       ) \
+                       AND ( \
+                           s.author_id = $1 \
+                           OR COALESCE(s.visibility, 'PUBLIC') = 'PUBLIC' \
+                           OR (s.visibility = 'FRIENDS' AND EXISTS ( \
+                               SELECT 1 FROM friendships f \
+                               WHERE LOWER(f.status) = 'accepted' \
+                                 AND ((f.requester_id = $1 AND f.addressee_id = s.author_id) \
+                                   OR (f.addressee_id = $1 AND f.requester_id = s.author_id)) \
+                           )) \
+                           OR (s.visibility = 'COUPLE' AND EXISTS ( \
+                               SELECT 1 FROM couples c \
+                               WHERE c.status IN ('ACTIVE', 'MARRIED') \
+                                 AND ((c.user_1_id = $1 AND c.user_2_id = s.author_id) \
+                                   OR (c.user_2_id = $1 AND c.user_1_id = s.author_id)) \
+                           )) \
+                       ) \
+                       AND NOT EXISTS ( \
+                           SELECT 1 FROM user_blocks b \
+                           WHERE (b.blocker_id = $1 AND b.blocked_id = s.author_id) \
+                              OR (b.blocked_id = $1 AND b.blocker_id = s.author_id) \
+                       ) \
+                 ) \
+                 OR EXISTS ( \
+                     SELECT 1 \
+                     FROM group_messages_or_posts gmp \
+                     INNER JOIN group_members gm ON gm.group_id = gmp.group_id \
+                     WHERE gm.user_id = $1 \
+                       AND COALESCE(gmp.is_recalled, FALSE) = FALSE \
+                       AND gmp.video_url IS NOT NULL \
+                       AND ( \
+                           gmp.video_url = $2 \
+                           OR gmp.video_url = $3 \
+                           OR gmp.video_url = $4 \
+                           OR gmp.video_url = $5 \
+                           OR gmp.video_url LIKE $6 \
+                       ) \
+                 ) \
+                 OR EXISTS ( \
+                     SELECT 1 FROM messages m \
+                     WHERE (m.sender_id = $1 OR m.receiver_id = $1) \
+                       AND COALESCE(m.is_recalled, FALSE) = FALSE \
+                       AND m.file_url IS NOT NULL \
+                       AND ( \
+                           m.file_url = $2 \
+                           OR m.file_url = $3 \
+                           OR m.file_url = $4 \
+                           OR m.file_url = $5 \
+                           OR m.file_url LIKE $6 \
+                       ) \
+                 ) \
+             )",
+        )
+        .bind(auth.user_id)
+        .bind(&object_key)
+        .bind(&api_url)
+        .bind(&media_url)
+        .bind(&uploads_url)
+        .bind(&suffix_pattern)
+        .fetch_one(&state.db.pg_pool)
+        .await?;
+    }
+
+    if !has_access {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền truy cập video này".to_string(),
+        ));
+    }
 
     let safe_path = state.config.upload_dir.join("videos").join(&filename);
     let range_header = headers.get(header::RANGE).and_then(|val| val.to_str().ok());
@@ -1871,10 +1990,92 @@ fn validate_chat_file_filename(filename: &str) -> Option<&'static str> {
     chat_file_mime_for_ext(&ext.to_ascii_lowercase())
 }
 
+async fn ensure_chat_file_accessible(
+    state: &AppState,
+    user_id: Uuid,
+    filename: &str,
+) -> AppResult<()> {
+    let trimmed = filename.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('%')
+        || trimmed.contains('_')
+    {
+        return Err(AppError::Forbidden(
+            "Không có quyền truy cập tệp đính kèm này".to_string(),
+        ));
+    }
+    let object_key = format!("uploads/files/{trimmed}");
+    let api_url = format!("/api/v1/media/files/{trimmed}");
+    let media_url = format!("/media/files/{trimmed}");
+    let uploads_url = format!("/uploads/files/{trimmed}");
+    let suffix_pattern = format!("%/files/{trimmed}");
+    let group_img_pattern = format!("%/files/{trimmed}%");
+
+    let has_access: bool = sqlx::query_scalar(
+        "SELECT (
+            EXISTS (
+                SELECT 1 FROM messages
+                WHERE (sender_id = $1 OR receiver_id = $1)
+                  AND COALESCE(is_recalled, FALSE) = FALSE
+                  AND file_url IS NOT NULL
+                  AND (
+                      file_url = $2
+                      OR file_url = $3
+                      OR file_url = $4
+                      OR file_url = $5
+                      OR file_url LIKE $6
+                  )
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM group_messages_or_posts gmp
+                INNER JOIN group_members gm ON gm.group_id = gmp.group_id
+                WHERE gm.user_id = $1
+                  AND COALESCE(gmp.is_recalled, FALSE) = FALSE
+                  AND (
+                      (gmp.file_url IS NOT NULL AND (
+                          gmp.file_url = $2
+                          OR gmp.file_url = $3
+                          OR gmp.file_url = $4
+                          OR gmp.file_url = $5
+                          OR gmp.file_url LIKE $6
+                      ))
+                      OR (gmp.video_url IS NOT NULL AND (
+                          gmp.video_url = $2
+                          OR gmp.video_url = $3
+                          OR gmp.video_url = $4
+                          OR gmp.video_url = $5
+                          OR gmp.video_url LIKE $6
+                      ))
+                      OR gmp.image_urls::text LIKE $7
+                  )
+            )
+        )",
+    )
+    .bind(user_id)
+    .bind(&api_url)
+    .bind(&media_url)
+    .bind(&uploads_url)
+    .bind(&object_key)
+    .bind(&suffix_pattern)
+    .bind(&group_img_pattern)
+    .fetch_one(&state.db.pg_pool)
+    .await?;
+
+    if !has_access {
+        return Err(AppError::Forbidden(
+            "Bạn không phải thành viên của cuộc hội thoại sở hữu tệp này".to_string(),
+        ));
+    }
+
+    Ok(())
+}
+
 /// GET /api/v1/media/files/{filename}, GET /media/files/{filename}, GET /uploads/files/{filename}
 pub async fn serve_chat_file(
     State(state): State<AppState>,
-    Extension(_auth): Extension<AuthenticatedUser>,
+    Extension(auth): Extension<AuthenticatedUser>,
     Path(filename): Path<String>,
     headers: HeaderMap,
 ) -> AppResult<impl IntoResponse> {
@@ -1883,6 +2084,8 @@ pub async fn serve_chat_file(
             "Tên file đính kèm không hợp lệ".to_string(),
         ));
     };
+
+    ensure_chat_file_accessible(&state, auth.user_id, &filename).await?;
 
     let safe_path = state.config.upload_dir.join("files").join(&filename);
     let range_header = headers.get(header::RANGE).and_then(|val| val.to_str().ok());
@@ -2024,78 +2227,7 @@ pub async fn refresh_signed_url(
             ));
         }
     } else if let Some(rest) = object_key.strip_prefix("uploads/files/") {
-        let filename = rest.trim();
-        if filename.is_empty()
-            || filename.contains('/')
-            || filename.contains('%')
-            || filename.contains('_')
-        {
-            return Err(AppError::Forbidden(
-                "Không có quyền truy cập tệp đính kèm này".to_string(),
-            ));
-        }
-        let api_url = format!("/api/v1/media/files/{filename}");
-        let media_url = format!("/media/files/{filename}");
-        let uploads_url = format!("/uploads/files/{filename}");
-        let suffix_pattern = format!("%/files/{filename}");
-        let group_img_pattern = format!("%/files/{filename}%");
-
-        let has_access: bool = sqlx::query_scalar(
-            "SELECT (
-                EXISTS (
-                    SELECT 1 FROM messages
-                    WHERE (sender_id = $1 OR receiver_id = $1)
-                      AND COALESCE(is_recalled, FALSE) = FALSE
-                      AND file_url IS NOT NULL
-                      AND (
-                          file_url = $2
-                          OR file_url = $3
-                          OR file_url = $4
-                          OR file_url = $5
-                          OR file_url LIKE $6
-                      )
-                )
-                OR EXISTS (
-                    SELECT 1
-                    FROM group_messages_or_posts gmp
-                    INNER JOIN group_members gm ON gm.group_id = gmp.group_id
-                    WHERE gm.user_id = $1
-                      AND COALESCE(gmp.is_recalled, FALSE) = FALSE
-                      AND (
-                          (gmp.file_url IS NOT NULL AND (
-                              gmp.file_url = $2
-                              OR gmp.file_url = $3
-                              OR gmp.file_url = $4
-                              OR gmp.file_url = $5
-                              OR gmp.file_url LIKE $6
-                          ))
-                          OR (gmp.video_url IS NOT NULL AND (
-                              gmp.video_url = $2
-                              OR gmp.video_url = $3
-                              OR gmp.video_url = $4
-                              OR gmp.video_url = $5
-                              OR gmp.video_url LIKE $6
-                          ))
-                          OR gmp.image_urls::text LIKE $7
-                      )
-                )
-            )",
-        )
-        .bind(auth.user_id)
-        .bind(&api_url)
-        .bind(&media_url)
-        .bind(&uploads_url)
-        .bind(&object_key)
-        .bind(&suffix_pattern)
-        .bind(&group_img_pattern)
-        .fetch_one(&state.db.pg_pool)
-        .await?;
-
-        if !has_access {
-            return Err(AppError::Forbidden(
-                "Bạn không phải thành viên của cuộc hội thoại sở hữu tệp này".to_string(),
-            ));
-        }
+        ensure_chat_file_accessible(&state, auth.user_id, rest).await?;
     }
 
     if !state.media_storage.exists(&object_key).await? {

@@ -651,9 +651,13 @@ async fn handle_client_text(
             if !clean_id.is_empty()
                 && validate_conversation_access(state, sender_id, clean_id).await
             {
-                let _ = ctrl_tx.try_send(WriterCommand::SubscribeConversation(
-                    conversation_redis_channel(clean_id),
-                ));
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(200),
+                    ctrl_tx.send(WriterCommand::SubscribeConversation(
+                        conversation_redis_channel(clean_id),
+                    )),
+                )
+                .await;
             }
         }
         WsClientMessage::SendMessage {
@@ -706,15 +710,23 @@ async fn handle_client_text(
                     "error_code": error_code,
                     "message": message,
                 });
-                let _ = ctrl_tx.try_send(WriterCommand::Frame(Message::Text(
-                    err_frame.to_string().into(),
-                )));
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(200),
+                    ctrl_tx.send(WriterCommand::Frame(Message::Text(
+                        err_frame.to_string().into(),
+                    ))),
+                )
+                .await;
                 return;
             }
 
             let conv_id = direct_conversation_id(sender_id, to_user_id);
             let conv_channel = conversation_redis_channel(&conv_id);
-            let _ = ctrl_tx.try_send(WriterCommand::SubscribeConversation(conv_channel.clone()));
+            let _ = tokio::time::timeout(
+                Duration::from_millis(200),
+                ctrl_tx.send(WriterCommand::SubscribeConversation(conv_channel.clone())),
+            )
+            .await;
 
             let clean_file_url = file_url
                 .as_deref()
@@ -985,9 +997,13 @@ async fn handle_client_text(
                         "error_code": error_code,
                         "message": message,
                     });
-                    let _ = ctrl_tx.try_send(WriterCommand::Frame(Message::Text(
-                        err_frame.to_string().into(),
-                    )));
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(200),
+                        ctrl_tx.send(WriterCommand::Frame(Message::Text(
+                            err_frame.to_string().into(),
+                        ))),
+                    )
+                    .await;
                 }
             }
         }
@@ -1452,10 +1468,42 @@ async fn handle_call_ice_candidate(
         return;
     }
 
-    // Refresh presence for both signaling peers during up to 30s+ international ICE gathering
-    if let Some(session) = load_call_session(state, trimmed_call_id).await {
-        save_call_session(state, trimmed_call_id, &session).await;
+    let Some(session) = load_call_session(state, trimmed_call_id).await else {
+        tracing::warn!(%sender_id, %target_user_id, call_id = %trimmed_call_id, "Rejected CallIceCandidate: call_session not found on Redis");
+        return;
+    };
+    if !verify_call_session_peers(&session, sender_id, target_user_id) {
+        tracing::warn!(
+            %sender_id,
+            %target_user_id,
+            caller_id = %session.caller_id,
+            callee_id = %session.callee_id,
+            call_id = %trimmed_call_id,
+            "Rejected CallIceCandidate: sender_id/target_user_id not in call_session"
+        );
+        return;
     }
+
+    let is_blocked = sqlx::query(
+        "SELECT 1 FROM user_blocks \
+         WHERE (blocker_id = $1 AND blocked_id = $2) \
+            OR (blocker_id = $2 AND blocked_id = $1) \
+         LIMIT 1",
+    )
+    .bind(sender_id)
+    .bind(target_user_id)
+    .fetch_optional(&state.db.pg_pool)
+    .await
+    .ok()
+    .flatten()
+    .is_some();
+    if is_blocked {
+        tracing::warn!(%sender_id, %target_user_id, call_id = %trimmed_call_id, "Blocked WS CallIceCandidate due to user_blocks");
+        return;
+    }
+
+    // Refresh presence for both signaling peers during up to 30s+ international ICE gathering
+    save_call_session(state, trimmed_call_id, &session).await;
 
     let target_online = is_user_online(state, target_user_id).await;
     tracing::debug!(

@@ -44,33 +44,56 @@ pub async fn require_unbanned_device(
             .into_response();
     }
 
-    // 1. Kiểm tra IP Cloudflare bị chặn
+    // 1. Kiểm tra IP Cloudflare bị chặn (ưu tiên cache Redis)
     let connect_info = request.extensions().get::<ConnectInfo<SocketAddr>>();
     let client_ip = extract_client_ip(request.headers(), connect_info);
     if !client_ip.is_empty() && client_ip != "unknown" {
         let mut ip_banned = false;
+        let mut ip_cache_hit = false;
+        let ip_cache_key = format!("ip_ban_cache:{client_ip}");
         if let Ok(mut conn) = state
             .db
             .redis_client
             .get_multiplexed_async_connection()
             .await
-            && let Ok(exists) = redis::cmd("EXISTS")
+            && let Ok(vals) = redis::cmd("MGET")
                 .arg(format!("banned_ip:{client_ip}"))
-                .query_async::<i64>(&mut conn)
+                .arg(&ip_cache_key)
+                .query_async::<Vec<Option<String>>>(&mut conn)
                 .await
-                && exists > 0 {
-                    ip_banned = true;
-                }
-        if !ip_banned
+        {
+            if vals.first().and_then(|v| v.as_ref()).is_some() {
+                ip_banned = true;
+                ip_cache_hit = true;
+            } else if let Some(cached) = vals.get(1).and_then(|v| v.as_deref()) {
+                ip_banned = cached == "1";
+                ip_cache_hit = true;
+            }
+        }
+        if !ip_cache_hit
             && let Ok(exists_pg) = sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM banned_ips WHERE ip_address = $1)",
             )
             .bind(&client_ip)
             .fetch_one(&state.db.pg_pool)
             .await
+        {
+            ip_banned = exists_pg;
+            if let Ok(mut conn) = state
+                .db
+                .redis_client
+                .get_multiplexed_async_connection()
+                .await
             {
-                ip_banned = exists_pg;
+                let _: Result<String, _> = redis::cmd("SET")
+                    .arg(&ip_cache_key)
+                    .arg(if exists_pg { "1" } else { "0" })
+                    .arg("EX")
+                    .arg(60)
+                    .query_async(&mut conn)
+                    .await;
             }
+        }
         if ip_banned {
             tracing::warn!(ip = %client_ip, path = %request.uri().path(), "Rejected request from banned IP");
             return (
@@ -118,24 +141,55 @@ pub async fn require_unbanned_device(
             Some(claims.sub)
         });
 
-    // 4. Kiểm tra nhanh Redis Set `banned_devices` + PostgreSQL (`banned_devices`, `user_devices`, `users`)
+    // 4. Kiểm tra nhanh Redis Set `banned_devices` + cache `ban_check:*` + PostgreSQL (`banned_devices`, `user_devices`, `users`)
     if device_id.is_some() || user_id.is_some() {
         let mut redis_banned = false;
-        if let Some(dev_id) = device_id.as_deref()
-            && let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await
-                && let Ok(is_member) = redis::cmd("SISMEMBER")
+        let mut dev_clean_cached = device_id.is_none();
+        let mut user_clean_cached = user_id.is_none();
+
+        if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
+            if let Some(dev_id) = device_id.as_deref() {
+                if let Ok(is_member) = redis::cmd("SISMEMBER")
                     .arg("banned_devices")
                     .arg(dev_id)
                     .query_async::<i64>(&mut conn)
                     .await
-                    && is_member > 0 {
+                    && is_member > 0
+                {
+                    redis_banned = true;
+                } else if let Ok(Some(cached)) = redis::cmd("GET")
+                    .arg(format!("ban_check:dev:{dev_id}"))
+                    .query_async::<Option<String>>(&mut conn)
+                    .await
+                {
+                    if cached == "1" {
                         redis_banned = true;
+                    } else if cached == "0" {
+                        dev_clean_cached = true;
                     }
+                }
+            }
+            if !redis_banned
+                && let Some(uid) = user_id
+                && let Ok(Some(cached)) = redis::cmd("GET")
+                    .arg(format!("ban_check:user:{uid}"))
+                    .query_async::<Option<String>>(&mut conn)
+                    .await
+            {
+                if cached == "1" {
+                    redis_banned = true;
+                } else if cached == "0" {
+                    user_clean_cached = true;
+                }
+            }
+        }
 
         let banned_result = if redis_banned {
             Ok(true)
+        } else if dev_clean_cached && user_clean_cached {
+            Ok(false)
         } else {
-            sqlx::query_scalar::<_, bool>(
+            let res = sqlx::query_scalar::<_, bool>(
                 "SELECT ( \
                      ($1::text IS NOT NULL AND EXISTS ( \
                          SELECT 1 FROM banned_devices WHERE device_fingerprint = $1 \
@@ -150,7 +204,10 @@ pub async fn require_unbanned_device(
                      ) \
                      OR ( \
                          $2::uuid IS NOT NULL AND EXISTS ( \
-                             SELECT 1 FROM users WHERE id = $2 AND is_banned = TRUE \
+                             SELECT 1 FROM users \
+                             WHERE id = $2 \
+                               AND is_banned = TRUE \
+                               AND LOWER(COALESCE(account_status, 'active')) <> 'locked_inactive' \
                          ) \
                      ) \
                  )",
@@ -158,7 +215,32 @@ pub async fn require_unbanned_device(
             .bind(device_id.as_deref())
             .bind(user_id)
             .fetch_one(&state.db.pg_pool)
-            .await
+            .await;
+
+            if let Ok(is_banned_val) = res
+                && let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await
+            {
+                let val = if is_banned_val { "1" } else { "0" };
+                if let Some(dev_id) = device_id.as_deref() {
+                    let _: Result<String, _> = redis::cmd("SET")
+                        .arg(format!("ban_check:dev:{dev_id}"))
+                        .arg(val)
+                        .arg("EX")
+                        .arg(45)
+                        .query_async(&mut conn)
+                        .await;
+                }
+                if let Some(uid) = user_id {
+                    let _: Result<String, _> = redis::cmd("SET")
+                        .arg(format!("ban_check:user:{uid}"))
+                        .arg(val)
+                        .arg("EX")
+                        .arg(45)
+                        .query_async(&mut conn)
+                        .await;
+                }
+            }
+            res
         };
 
         match banned_result {

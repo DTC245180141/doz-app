@@ -22,7 +22,8 @@ use crate::{
 
 const MAX_REPORT_EVIDENCE_BYTES: usize = 50 * 1024 * 1024; // 50 MiB
 const MAX_EVIDENCE_ITEMS: usize = 5;
-const AUTO_FLAG_DISTINCT_REPORTER_THRESHOLD: i64 = 5;
+const AUTO_FLAG_DISTINCT_REPORTER_THRESHOLD: i64 = 8;
+const AUTO_FLAG_CRITICAL_TRUSTED_THRESHOLD: i64 = 3;
 
 #[derive(Debug, Deserialize)]
 pub struct UploadEvidenceQuery {
@@ -167,6 +168,15 @@ pub async fn create_report(
     Extension(auth): Extension<AuthenticatedUser>,
     Json(payload): Json<CreateReportRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<CreateReportResponse>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:report:{}", auth.user_id),
+        10,
+        3600,
+        "Bạn đã gửi quá nhiều báo cáo trong thời gian ngắn. Vui lòng thử lại sau.",
+    )
+    .await?;
+
     if auth.user_id == payload.reported_user_id {
         return Err(AppError::BadRequest(
             "Bạn không thể tự báo cáo chính tài khoản của mình.".to_string(),
@@ -257,17 +267,38 @@ pub async fn create_report(
     .execute(&state.db.pg_pool)
     .await?;
 
-    let mut should_flag = severity_level == "critical_media";
-    if !should_flag {
-        let distinct_reporters: i64 = sqlx::query_scalar(
-            "SELECT COUNT(DISTINCT reporter_id) \
-             FROM user_reports \
-             WHERE reported_user_id = $1 AND status = 'pending'",
+    // Chỉ gắn cờ tự động khi có đủ số người báo cáo đáng tin cậy (đã xác thực CCCD hoặc hoạt động >= 7 ngày);
+    // các báo cáo đơn lẻ / tài khoản mới tạo sẽ giữ ở trạng thái chờ Admin duyệt thay vì khóa/cờ ngay.
+    let mut should_flag = false;
+    if severity_level == "critical_media" {
+        let trusted_critical_reporters: i64 = sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT r.reporter_id) \
+             FROM user_reports r \
+             INNER JOIN users rep ON rep.id = r.reporter_id \
+             WHERE r.reported_user_id = $1 \
+               AND r.status = 'pending' \
+               AND r.severity_level = 'critical_media' \
+               AND (COALESCE(rep.is_verified_real_user, FALSE) = TRUE OR rep.created_at <= NOW() - INTERVAL '7 days')",
         )
         .bind(payload.reported_user_id)
         .fetch_one(&state.db.pg_pool)
         .await?;
-        if distinct_reporters >= AUTO_FLAG_DISTINCT_REPORTER_THRESHOLD {
+        if trusted_critical_reporters >= AUTO_FLAG_CRITICAL_TRUSTED_THRESHOLD {
+            should_flag = true;
+        }
+    } else {
+        let distinct_trusted_reporters: i64 = sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT r.reporter_id) \
+             FROM user_reports r \
+             INNER JOIN users rep ON rep.id = r.reporter_id \
+             WHERE r.reported_user_id = $1 \
+               AND r.status = 'pending' \
+               AND (COALESCE(rep.is_verified_real_user, FALSE) = TRUE OR rep.created_at <= NOW() - INTERVAL '7 days')",
+        )
+        .bind(payload.reported_user_id)
+        .fetch_one(&state.db.pg_pool)
+        .await?;
+        if distinct_trusted_reporters >= AUTO_FLAG_DISTINCT_REPORTER_THRESHOLD {
             should_flag = true;
         }
     }
@@ -528,13 +559,32 @@ async fn revoke_user_sessions_on_enforce(state: &AppState, user_id: Uuid) {
         .await;
     if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
         let pattern = format!("refresh:{user_id}:*");
-        if let Ok(keys) = redis::cmd("KEYS")
-            .arg(&pattern)
-            .query_async::<Vec<String>>(&mut conn)
-            .await
-            && !keys.is_empty() {
-                let _: Result<i64, _> = redis::cmd("DEL").arg(&keys).query_async(&mut conn).await;
+        let mut cursor: u64 = 0;
+        let mut keys_to_delete: Vec<String> = Vec::new();
+        loop {
+            let Ok((next_cursor, batch)) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(&pattern)
+                .arg("COUNT")
+                .arg(200)
+                .query_async::<(u64, Vec<String>)>(&mut conn)
+                .await
+            else {
+                break;
+            };
+            keys_to_delete.extend(batch);
+            cursor = next_cursor;
+            if cursor == 0 {
+                break;
             }
+        }
+        if !keys_to_delete.is_empty() {
+            let _: Result<i64, _> = redis::cmd("DEL")
+                .arg(&keys_to_delete)
+                .query_async(&mut conn)
+                .await;
+        }
         let _: Result<String, _> = redis::cmd("SET")
             .arg(format!("revoked_after:{user_id}"))
             .arg(Utc::now().timestamp())
@@ -618,11 +668,25 @@ pub async fn admin_enforce_report(
         ));
     }
 
-    // Khóa tài khoản + bỏ cờ is_flagged
-    sqlx::query("UPDATE users SET is_banned = TRUE, is_flagged = FALSE WHERE id = $1")
-        .bind(reported_user_id)
-        .execute(&state.db.pg_pool)
-        .await?;
+    // Khóa tài khoản vi phạm + đồng bộ account_status = 'locked_violation' + bỏ cờ is_flagged
+    sqlx::query(
+        "UPDATE users \
+         SET is_banned = TRUE, is_flagged = FALSE, account_status = 'locked_violation', \
+             locked_at = COALESCE(locked_at, NOW()), lock_reason = $2 \
+         WHERE id = $1",
+    )
+    .bind(reported_user_id)
+    .bind(&enforce_reason)
+    .execute(&state.db.pg_pool)
+    .await?;
+
+    if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
+        let _: Result<i64, _> = redis::cmd("DEL")
+            .arg(format!("ban_check:user:{reported_user_id}"))
+            .arg(format!("user_account_status:{reported_user_id}"))
+            .query_async(&mut conn)
+            .await;
+    }
 
     revoke_user_sessions_on_enforce(&state, reported_user_id).await;
 
@@ -727,6 +791,10 @@ pub async fn admin_enforce_report(
                 .arg(fp)
                 .query_async(&mut conn)
                 .await;
+            let _: Result<i64, _> = redis::cmd("DEL")
+                .arg(format!("ban_check:dev:{fp}"))
+                .query_async(&mut conn)
+                .await;
             let _: Result<i64, _> = redis::cmd("PUBLISH")
                 .arg(format!("device_ban:{fp}"))
                 .arg("DEVICE_BANNED")
@@ -789,6 +857,10 @@ pub async fn admin_unban_device(
         let _: Result<i64, _> = redis::cmd("SREM")
             .arg("banned_devices")
             .arg(&fp)
+            .query_async(&mut conn)
+            .await;
+        let _: Result<i64, _> = redis::cmd("DEL")
+            .arg(format!("ban_check:dev:{fp}"))
             .query_async(&mut conn)
             .await;
     }

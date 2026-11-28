@@ -166,7 +166,7 @@ pub(crate) async fn find_active_partner_id(state: &AppState, user_id: Uuid) -> A
         "SELECT user_1_id, user_2_id \
          FROM couples \
          WHERE (user_1_id = $1 OR user_2_id = $1) \
-           AND status = 'ACTIVE' \
+           AND status IN ('ACTIVE', 'MARRIED') \
          LIMIT 1",
     )
     .bind(user_id)
@@ -235,30 +235,57 @@ async fn publish_post_updated(
     }
 }
 
-async fn ensure_post_accessible(
+pub(crate) async fn ensure_post_accessible(
     state: &AppState,
     post_id: Uuid,
     viewer_id: Uuid,
 ) -> AppResult<(Uuid, PostVisibility)> {
-    let row = sqlx::query("SELECT author_id, visibility FROM posts WHERE id = $1")
-        .bind(post_id)
-        .fetch_optional(&state.db.pg_pool)
-        .await?;
+    let row = sqlx::query(
+        "SELECT author_id, visibility, COALESCE(is_hidden, FALSE) AS is_hidden \
+         FROM posts WHERE id = $1",
+    )
+    .bind(post_id)
+    .fetch_optional(&state.db.pg_pool)
+    .await?;
 
     let Some(row) = row else {
         return Err(AppError::NotFound("Post not found".to_string()));
     };
 
+    let is_hidden: bool = row.try_get("is_hidden").unwrap_or(false);
+    if is_hidden {
+        return Err(AppError::NotFound("Post not found".to_string()));
+    }
+
     let author_id: Uuid = row.try_get("author_id")?;
     let vis_raw: String = row.try_get("visibility")?;
     let visibility = PostVisibility::from_db_str(&vis_raw);
 
-    if visibility == PostVisibility::Couple && author_id != viewer_id {
-        let partner = find_active_partner_id(state, viewer_id).await?;
-        if partner != Some(author_id) {
+    if author_id != viewer_id {
+        let is_blocked: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM user_blocks b \
+                 WHERE (b.blocker_id = $1 AND b.blocked_id = $2) \
+                    OR (b.blocker_id = $2 AND b.blocked_id = $1) \
+             )",
+        )
+        .bind(viewer_id)
+        .bind(author_id)
+        .fetch_one(&state.db.pg_pool)
+        .await?;
+        if is_blocked {
             return Err(AppError::Forbidden(
-                "You do not have permission to access this couple post".to_string(),
+                "You do not have permission to access this post".to_string(),
             ));
+        }
+
+        if visibility == PostVisibility::Couple {
+            let partner = find_active_partner_id(state, viewer_id).await?;
+            if partner != Some(author_id) {
+                return Err(AppError::Forbidden(
+                    "You do not have permission to access this couple post".to_string(),
+                ));
+            }
         }
     }
 
@@ -350,7 +377,7 @@ fn validate_post_image_filename(filename: &str) -> Option<&'static str> {
 
 pub async fn serve_post_upload(
     State(state): State<AppState>,
-    Extension(_auth): Extension<AuthenticatedUser>,
+    Extension(auth): Extension<AuthenticatedUser>,
     Path(filename): Path<String>,
     headers: HeaderMap,
 ) -> AppResult<impl IntoResponse> {
@@ -359,6 +386,97 @@ pub async fn serve_post_upload(
             "Invalid post media filename".to_string(),
         ));
     };
+
+    let suffix_pattern = format!("%/posts/{filename}%");
+    let exact_pattern = format!("%/posts/{filename}");
+
+    let post_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM posts \
+         WHERE COALESCE(is_hidden, FALSE) = FALSE \
+           AND ( \
+               image_urls::text LIKE $1 \
+               OR video_thumbnail_url LIKE $2 \
+               OR video_thumbnail_url = $3 \
+           ) \
+         LIMIT 20",
+    )
+    .bind(&suffix_pattern)
+    .bind(&suffix_pattern)
+    .bind(format!("uploads/posts/{filename}"))
+    .fetch_all(&state.db.pg_pool)
+    .await?;
+
+    let mut has_access = false;
+    for post_id in post_ids {
+        if ensure_post_accessible(&state, post_id, auth.user_id)
+            .await
+            .is_ok()
+        {
+            has_access = true;
+            break;
+        }
+    }
+
+    if !has_access {
+        has_access = sqlx::query_scalar::<_, bool>(
+            "SELECT ( \
+                 EXISTS ( \
+                     SELECT 1 FROM stories s \
+                     WHERE ( \
+                         s.media_url = $2 \
+                         OR s.media_url LIKE $3 \
+                         OR s.thumbnail_url = $2 \
+                         OR s.thumbnail_url LIKE $3 \
+                     ) \
+                     AND ( \
+                         s.author_id = $1 \
+                         OR COALESCE(s.visibility, 'PUBLIC') = 'PUBLIC' \
+                         OR (s.visibility = 'FRIENDS' AND EXISTS ( \
+                             SELECT 1 FROM friendships f \
+                             WHERE LOWER(f.status) = 'accepted' \
+                               AND ((f.requester_id = $1 AND f.addressee_id = s.author_id) \
+                                 OR (f.addressee_id = $1 AND f.requester_id = s.author_id)) \
+                         )) \
+                         OR (s.visibility = 'COUPLE' AND EXISTS ( \
+                             SELECT 1 FROM couples c \
+                             WHERE c.status IN ('ACTIVE', 'MARRIED') \
+                               AND ((c.user_1_id = $1 AND c.user_2_id = s.author_id) \
+                                 OR (c.user_2_id = $1 AND c.user_1_id = s.author_id)) \
+                         )) \
+                     ) \
+                     AND NOT EXISTS ( \
+                         SELECT 1 FROM user_blocks b \
+                         WHERE (b.blocker_id = $1 AND b.blocked_id = s.author_id) \
+                            OR (b.blocked_id = $1 AND b.blocker_id = s.author_id) \
+                     ) \
+                 ) \
+                 OR EXISTS ( \
+                     SELECT 1 \
+                     FROM group_messages_or_posts gmp \
+                     INNER JOIN group_members gm ON gm.group_id = gmp.group_id \
+                     WHERE gm.user_id = $1 \
+                       AND COALESCE(gmp.is_recalled, FALSE) = FALSE \
+                       AND ( \
+                           gmp.image_urls::text LIKE $4 \
+                           OR gmp.video_thumbnail_url = $2 \
+                           OR gmp.video_thumbnail_url LIKE $3 \
+                       ) \
+                 ) \
+             )",
+        )
+        .bind(auth.user_id)
+        .bind(format!("uploads/posts/{filename}"))
+        .bind(&exact_pattern)
+        .bind(&suffix_pattern)
+        .fetch_one(&state.db.pg_pool)
+        .await?;
+    }
+
+    if !has_access {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền truy cập tệp media này".to_string(),
+        ));
+    }
 
     let safe_path = state.config.upload_dir.join("posts").join(&filename);
     let range_header = headers
@@ -1103,74 +1221,84 @@ pub async fn get_feed(
         };
 
         let mut discover_rows = sqlx::query(
-            "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
-                    COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
-                    u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
-                    COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
-                    NULL::DOUBLE PRECISION AS distance_km, \
-                    ( \
-                        EXISTS (SELECT 1 FROM post_reactions pr WHERE pr.post_id = p.id AND pr.user_id = $1) \
-                        OR EXISTS (SELECT 1 FROM post_comments pc WHERE pc.post_id = p.id AND pc.author_id = $1) \
-                    ) AS has_interacted, \
-                    CASE WHEN p.created_at >= NOW() - INTERVAL '72 hours' THEN 1 ELSE 0 END AS is_recent_72h, \
+            "WITH eligible_posts AS ( \
+                 SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
+                        COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
+                        u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
+                        COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
+                        NULL::DOUBLE PRECISION AS distance_km, \
+                        ( \
+                            EXISTS (SELECT 1 FROM post_reactions pr WHERE pr.post_id = p.id AND pr.user_id = $1) \
+                            OR EXISTS (SELECT 1 FROM post_comments pc WHERE pc.post_id = p.id AND pc.author_id = $1) \
+                        ) AS has_interacted, \
+                        CASE WHEN p.created_at >= NOW() - INTERVAL '72 hours' THEN 1 ELSE 0 END AS is_recent_72h \
+                 FROM posts p \
+                 INNER JOIN users u ON u.id = p.author_id \
+                 LEFT JOIN user_locations ul ON ul.user_id = p.author_id \
+                 WHERE p.visibility = 'PUBLIC' \
+                   AND p.author_id <> $1 \
+                   AND ($2::uuid IS NULL OR p.author_id <> $2) \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM friendships f \
+                       WHERE LOWER(f.status) = 'accepted' \
+                         AND ((f.requester_id = $1 AND f.addressee_id = p.author_id) \
+                           OR (f.requester_id = p.author_id AND f.addressee_id = $1)) \
+                   ) \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM user_blocks b \
+                       WHERE (b.blocker_id = $1 AND b.blocked_id = p.author_id) \
+                          OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
+                   ) \
+                   AND NOT (p.id = ANY($3)) \
+                   AND COALESCE(p.is_hidden, FALSE) = FALSE \
+                   AND ( \
+                       $8::TEXT IS NULL \
+                       OR ($8 = 'clip' AND ( \
+                           p.post_kind = 'clip' \
+                           OR ( \
+                               NULLIF(TRIM(p.video_url), '') IS NOT NULL \
+                               AND jsonb_array_length(COALESCE(p.image_urls, '[]'::jsonb)) = 0 \
+                               AND (p.post_kind IS NULL OR p.post_kind = 'post') \
+                           ) \
+                       )) \
+                       OR ($8 <> 'clip' AND COALESCE(p.post_kind, 'post') = $8) \
+                   ) \
+                   AND p.created_at >= NOW() - MAKE_INTERVAL(days => $6) \
+                   AND ( \
+                       $7::TEXT IS NULL \
+                       OR ($7 = 'video' AND (NULLIF(TRIM(p.video_url), '') IS NOT NULL OR LOWER(COALESCE(p.media_type, '')) = 'video')) \
+                       OR ($7 = 'post' AND NULLIF(TRIM(p.video_url), '') IS NULL AND LOWER(COALESCE(p.media_type, 'text')) <> 'video') \
+                   ) \
+                 ORDER BY p.created_at DESC, p.id DESC \
+                 LIMIT 300 \
+             ) \
+             SELECT ep.id, ep.author_id, ep.content, ep.image_urls, ep.video_url, ep.video_thumbnail_url, \
+                    ep.media_type, ep.post_kind, ep.visibility, ep.allow_download, ep.music_id, ep.has_music, ep.created_at, \
+                    ep.username, ep.display_name, ep.avatar_url, ep.is_verified_real_user, \
+                    ep.eff_province, ep.distance_km, ep.has_interacted, ep.is_recent_72h, \
                     ( \
                         (COALESCE(rc.cnt, 0)::DOUBLE PRECISION * 2.0 + COALESCE(cc.cnt, 0)::DOUBLE PRECISION * 3.0) \
-                        * CASE \
-                            WHEN (EXISTS (SELECT 1 FROM post_reactions pr WHERE pr.post_id = p.id AND pr.user_id = $1) \
-                               OR EXISTS (SELECT 1 FROM post_comments pc WHERE pc.post_id = p.id AND pc.author_id = $1)) \
-                            THEN 0.05 \
-                            ELSE 1.0 \
-                          END \
+                        * CASE WHEN ep.has_interacted THEN 0.05 ELSE 1.0 END \
                     ) AS discover_score \
-             FROM posts p \
-             INNER JOIN users u ON u.id = p.author_id \
-             LEFT JOIN user_locations ul ON ul.user_id = p.author_id \
+             FROM eligible_posts ep \
              LEFT JOIN ( \
-                 SELECT post_id, COUNT(*)::BIGINT AS cnt FROM post_reactions GROUP BY post_id \
-             ) rc ON rc.post_id = p.id \
+                 SELECT post_id, COUNT(*)::BIGINT AS cnt \
+                 FROM post_reactions \
+                 WHERE post_id = ANY(ARRAY(SELECT id FROM eligible_posts)) \
+                 GROUP BY post_id \
+             ) rc ON rc.post_id = ep.id \
              LEFT JOIN ( \
-                 SELECT post_id, COUNT(*)::BIGINT AS cnt FROM post_comments GROUP BY post_id \
-             ) cc ON cc.post_id = p.id \
-             WHERE p.visibility = 'PUBLIC' \
-               AND p.author_id <> $1 \
-               AND ($2::uuid IS NULL OR p.author_id <> $2) \
-               AND NOT EXISTS ( \
-                   SELECT 1 FROM friendships f \
-                   WHERE LOWER(f.status) = 'accepted' \
-                     AND ((f.requester_id = $1 AND f.addressee_id = p.author_id) \
-                       OR (f.requester_id = p.author_id AND f.addressee_id = $1)) \
-               ) \
-               AND NOT EXISTS ( \
-                   SELECT 1 FROM user_blocks b \
-                   WHERE (b.blocker_id = $1 AND b.blocked_id = p.author_id) \
-                      OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
-               ) \
-               AND NOT (p.id = ANY($3)) \
-               AND COALESCE(p.is_hidden, FALSE) = FALSE \
-               AND ( \
-                   $8::TEXT IS NULL \
-                   OR ($8 = 'clip' AND ( \
-                       p.post_kind = 'clip' \
-                       OR ( \
-                           NULLIF(TRIM(p.video_url), '') IS NOT NULL \
-                           AND jsonb_array_length(COALESCE(p.image_urls, '[]'::jsonb)) = 0 \
-                           AND (p.post_kind IS NULL OR p.post_kind = 'post') \
-                       ) \
-                   )) \
-                   OR ($8 <> 'clip' AND COALESCE(p.post_kind, 'post') = $8) \
-               ) \
-               AND p.created_at >= NOW() - MAKE_INTERVAL(days => $6) \
-               AND ( \
-                   $7::TEXT IS NULL \
-                   OR ($7 = 'video' AND (NULLIF(TRIM(p.video_url), '') IS NOT NULL OR LOWER(COALESCE(p.media_type, '')) = 'video')) \
-                   OR ($7 = 'post' AND NULLIF(TRIM(p.video_url), '') IS NULL AND LOWER(COALESCE(p.media_type, 'text')) <> 'video') \
-               ) \
+                 SELECT post_id, COUNT(*)::BIGINT AS cnt \
+                 FROM post_comments \
+                 WHERE post_id = ANY(ARRAY(SELECT id FROM eligible_posts)) \
+                 GROUP BY post_id \
+             ) cc ON cc.post_id = ep.id \
              ORDER BY \
-                 has_interacted ASC, \
-                 is_recent_72h DESC, \
+                 ep.has_interacted ASC, \
+                 ep.is_recent_72h DESC, \
                  discover_score DESC, \
-                 p.created_at DESC, \
-                 p.id DESC \
+                 ep.created_at DESC, \
+                 ep.id DESC \
              LIMIT $4 OFFSET $5",
         )
         .bind(auth.user_id)
@@ -1355,30 +1483,20 @@ pub async fn get_post_detail(
     Extension(auth): Extension<AuthenticatedUser>,
     Path(post_id): Path<Uuid>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<FeedPostDto>>)> {
+    let _ = ensure_post_accessible(&state, post_id, auth.user_id).await?;
+
     let row = sqlx::query(
         "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
                 COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                 u.username, u.display_name, u.avatar_url, u.is_verified_real_user \
          FROM posts p \
          INNER JOIN users u ON u.id = p.author_id \
-         WHERE p.id = $1",
+         WHERE p.id = $1 AND COALESCE(p.is_hidden, FALSE) = FALSE",
     )
     .bind(post_id)
     .fetch_optional(&state.db.pg_pool)
     .await?
     .ok_or_else(|| AppError::NotFound("Post not found".to_string()))?;
-
-    let author_id: Uuid = row.try_get("author_id")?;
-    let vis_raw: String = row.try_get("visibility")?;
-    let visibility = PostVisibility::from_db_str(&vis_raw);
-    if visibility == PostVisibility::Couple && author_id != auth.user_id {
-        let partner = find_active_partner_id(&state, auth.user_id).await?;
-        if partner != Some(author_id) {
-            return Err(AppError::Forbidden(
-                "You do not have permission to access this couple post".to_string(),
-            ));
-        }
-    }
 
     let mut posts = hydrate_feed_posts_from_rows(&state, auth.user_id, &[row]).await?;
     let post = posts
@@ -2530,18 +2648,10 @@ pub async fn search_posts(
                 COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                 u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
                 COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
-                NULL::DOUBLE PRECISION AS distance_km, \
-                COALESCE(rc.cnt, 0)::BIGINT AS likes_count_raw, \
-                COALESCE(cc.cnt, 0)::BIGINT AS comments_count_raw \
+                NULL::DOUBLE PRECISION AS distance_km \
          FROM posts p \
          INNER JOIN users u ON u.id = p.author_id \
          LEFT JOIN user_locations ul ON ul.user_id = p.author_id \
-         LEFT JOIN ( \
-             SELECT post_id, COUNT(*)::BIGINT AS cnt FROM post_reactions GROUP BY post_id \
-         ) rc ON rc.post_id = p.id \
-         LEFT JOIN ( \
-             SELECT post_id, COUNT(*)::BIGINT AS cnt FROM post_comments GROUP BY post_id \
-         ) cc ON cc.post_id = p.id \
          WHERE ( \
              p.visibility = 'PUBLIC' \
              OR (p.visibility = 'COUPLE' AND (p.author_id = $1 OR p.author_id = $2)) \
@@ -2567,15 +2677,50 @@ pub async fn search_posts(
     .fetch_all(&state.db.pg_pool)
     .await?;
 
+    let candidate_ids: Vec<Uuid> = candidate_rows
+        .iter()
+        .filter_map(|r| r.try_get::<Uuid, _>("id").ok())
+        .collect();
+    let mut likes_count_map: HashMap<Uuid, i64> = HashMap::new();
+    let mut comments_count_map: HashMap<Uuid, i64> = HashMap::new();
+    if !candidate_ids.is_empty() {
+        let rc_rows = sqlx::query(
+            "SELECT post_id, COUNT(*)::BIGINT AS cnt \
+             FROM post_reactions WHERE post_id = ANY($1) GROUP BY post_id",
+        )
+        .bind(&candidate_ids)
+        .fetch_all(&state.db.pg_pool)
+        .await?;
+        for r in rc_rows {
+            let pid: Uuid = r.try_get("post_id")?;
+            let cnt: i64 = r.try_get("cnt")?;
+            likes_count_map.insert(pid, cnt);
+        }
+
+        let cc_rows = sqlx::query(
+            "SELECT post_id, COUNT(*)::BIGINT AS cnt \
+             FROM post_comments WHERE post_id = ANY($1) GROUP BY post_id",
+        )
+        .bind(&candidate_ids)
+        .fetch_all(&state.db.pg_pool)
+        .await?;
+        for r in cc_rows {
+            let pid: Uuid = r.try_get("post_id")?;
+            let cnt: i64 = r.try_get("cnt")?;
+            comments_count_map.insert(pid, cnt);
+        }
+    }
+
     let now = Utc::now();
     let mut scored_matches: Vec<(f64, DateTime<Utc>, Vec<String>, PgRow)> = Vec::new();
 
     for row in candidate_rows {
+        let pid: Uuid = row.try_get("id").unwrap_or_default();
         let content = row.try_get::<String, _>("content").unwrap_or_default();
         let display_name = row.try_get::<String, _>("display_name").unwrap_or_default();
         let username = row.try_get::<String, _>("username").unwrap_or_default();
-        let likes_count = row.try_get::<i64, _>("likes_count_raw").unwrap_or(0);
-        let comments_count = row.try_get::<i64, _>("comments_count_raw").unwrap_or(0);
+        let likes_count = likes_count_map.get(&pid).copied().unwrap_or(0);
+        let comments_count = comments_count_map.get(&pid).copied().unwrap_or(0);
         let created_at = row.try_get::<DateTime<Utc>, _>("created_at").unwrap_or(now);
         let age_hours = ((now - created_at).num_minutes().max(0) as f64) / 60.0;
 

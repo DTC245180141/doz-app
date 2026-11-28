@@ -49,6 +49,75 @@ fn evaluate_token_revocation(
     Ok(())
 }
 
+pub(crate) async fn ensure_token_not_revoked(
+    state: &AppState,
+    jti: Uuid,
+    user_id: Uuid,
+    device_id: &str,
+    claims_iat: i64,
+    is_ws: bool,
+    req_path: &str,
+) -> AppResult<()> {
+    let mut conn = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "Redis unavailable while verifying token revocation (fail-closed)");
+            AppError::ServiceUnavailable(
+                "Dịch vụ xác thực tạm thời gián đoạn, vui lòng thử lại sau.".to_string(),
+            )
+        })?;
+
+    let jti_key = format!("revoked_jti:{jti}");
+    let user_revoked_key = format!("revoked_after:{user_id}");
+    let device_revoked_key = format!("revoked_device_after:{user_id}:{device_id}");
+    let vals = redis::cmd("MGET")
+        .arg(&jti_key)
+        .arg(&user_revoked_key)
+        .arg(&device_revoked_key)
+        .query_async::<Vec<Option<String>>>(&mut conn)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "Redis MGET failed while verifying token revocation (fail-closed)");
+            AppError::ServiceUnavailable(
+                "Dịch vụ xác thực tạm thời gián đoạn, vui lòng thử lại sau.".to_string(),
+            )
+        })?;
+
+    let jti_revoked = vals.first().and_then(|v| v.as_ref()).is_some();
+    let user_revoked_after = vals
+        .get(1)
+        .and_then(|v| v.as_deref())
+        .and_then(|s| s.parse::<i64>().ok());
+    let device_revoked_after = vals
+        .get(2)
+        .and_then(|v| v.as_deref())
+        .and_then(|s| s.parse::<i64>().ok());
+
+    if let Err(err) = evaluate_token_revocation(
+        claims_iat,
+        jti_revoked,
+        user_revoked_after,
+        device_revoked_after,
+    ) {
+        if is_ws {
+            tracing::warn!(
+                path = %req_path,
+                user_id = %user_id,
+                jti = %jti,
+                device_id = %device_id,
+                reason = %err,
+                "WebSocket handshake rejected: session revoked"
+            );
+        }
+        return Err(err);
+    }
+
+    Ok(())
+}
+
 pub async fn require_jwt_auth(
     State(state): State<AppState>,
     mut request: Request,
@@ -95,53 +164,17 @@ pub async fn require_jwt_auth(
         err
     })?;
 
-    // Kiểm tra jti bị thu hồi (revoke_session / logout), mốc revoked_after:{user_id} và revoked_device_after
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    {
-        let jti_key = format!("revoked_jti:{}", claims.jti);
-        let user_revoked_key = format!("revoked_after:{}", claims.sub);
-        let device_revoked_key = format!("revoked_device_after:{}:{}", claims.sub, claims.device_id);
-        if let Ok(vals) = redis::cmd("MGET")
-            .arg(&jti_key)
-            .arg(&user_revoked_key)
-            .arg(&device_revoked_key)
-            .query_async::<Vec<Option<String>>>(&mut conn)
-            .await
-        {
-            let jti_revoked = vals.first().and_then(|v| v.as_ref()).is_some();
-            let user_revoked_after = vals
-                .get(1)
-                .and_then(|v| v.as_deref())
-                .and_then(|s| s.parse::<i64>().ok());
-            let device_revoked_after = vals
-                .get(2)
-                .and_then(|v| v.as_deref())
-                .and_then(|s| s.parse::<i64>().ok());
-
-            if let Err(err) = evaluate_token_revocation(
-                claims.iat,
-                jti_revoked,
-                user_revoked_after,
-                device_revoked_after,
-            ) {
-                if is_ws {
-                    tracing::warn!(
-                        path = %req_path,
-                        user_id = %claims.sub,
-                        jti = %claims.jti,
-                        device_id = %device_id,
-                        reason = %err,
-                        "WebSocket handshake rejected: session revoked"
-                    );
-                }
-                return Err(err);
-            }
-        }
-    }
+    // Kiểm tra jti bị thu hồi (fail-closed -> 503 nếu Redis lỗi)
+    ensure_token_not_revoked(
+        &state,
+        claims.jti,
+        claims.sub,
+        &claims.device_id,
+        claims.iat,
+        is_ws,
+        &req_path,
+    )
+    .await?;
 
     if let Err(err) =
         crate::handlers::auth::check_active_device_or_kicked(&state, claims.sub, &device_id).await

@@ -1,6 +1,8 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::OnceLock,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -12,6 +14,7 @@ use axum::{
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use shared_types::{ApiResponse, MusicLibraryTrackDto, MusicTrackDto};
+use tokio::sync::RwLock;
 
 use crate::{
     error::{AppError, AppResult},
@@ -22,6 +25,13 @@ use crate::{
 const VALID_AUDIO_EXTENSIONS: &[&str] = &["mp3", "m4a", "aac", "ogg", "opus", "wav", "flac"];
 const MAX_SCAN_DEPTH: usize = 4;
 const MUSIC_STREAM_CACHE_CONTROL: &str = "public, max-age=2592000, immutable";
+const MUSIC_CACHE_TTL: Duration = Duration::from_secs(60);
+
+static LAST_MUSIC_SCAN: OnceLock<RwLock<Option<Instant>>> = OnceLock::new();
+
+fn last_music_scan_lock() -> &'static RwLock<Option<Instant>> {
+    LAST_MUSIC_SCAN.get_or_init(|| RwLock::new(None))
+}
 
 #[derive(Debug, Deserialize, Default)]
 pub struct MusicLibraryQuery {
@@ -236,52 +246,57 @@ pub async fn refresh_music_library(state: &AppState) -> usize {
     ];
     let scanned = scan_music_directories(&dirs).await;
     let count = scanned.len();
-    let mut guard = state.music_library.write().await;
-    *guard = scanned;
+    {
+        let mut guard = state.music_library.write().await;
+        *guard = scanned;
+    }
+    let mut ts_guard = last_music_scan_lock().write().await;
+    *ts_guard = Some(Instant::now());
     count
 }
 
-/// GET /api/v1/music & GET /api/music (Legacy endpoint giữ nguyên tương thích ngược)
+async fn ensure_music_library_fresh(state: &AppState) {
+    {
+        let ts_guard = last_music_scan_lock().read().await;
+        if let Some(last) = *ts_guard
+            && last.elapsed() < MUSIC_CACHE_TTL
+        {
+            return;
+        }
+    }
+    let _ = refresh_music_library(state).await;
+}
+
+/// GET /api/v1/music & GET /api/music (Legacy endpoint giữ nguyên tương thích ngược, sử dụng cache TTL)
 pub async fn list_music(
     State(state): State<AppState>,
 ) -> AppResult<Json<ApiResponse<Vec<MusicTrackDto>>>> {
+    ensure_music_library_fresh(&state).await;
+
     let music_dir = &state.config.media_music_dir;
     let base_media_url = state.config.base_media_url.trim_end_matches('/');
 
-    let mut tracks = Vec::new();
-
-    if music_dir.exists()
-        && let Ok(mut entries) = tokio::fs::read_dir(music_dir).await {
-            while let Ok(Some(entry)) = entries.next_entry().await {
-                let path = entry.path();
-                if !path.is_file() || !is_valid_audio_file(&path) {
-                    continue;
-                }
-
-                let filename = match path.file_name().and_then(|f| f.to_str()) {
-                    Some(f) => f.to_string(),
-                    None => continue,
-                };
-
-                let file_len = entry.metadata().await.map(|m| m.len()).unwrap_or(0);
-                let duration_sec = estimate_audio_duration_sec(file_len);
-                let title = format_music_title(&filename);
-                let id = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(&filename)
-                    .to_string();
-
-                let stream_url = format!("{base_media_url}/media/music/{filename}");
-
-                tracks.push(MusicTrackDto {
-                    id,
-                    title,
-                    duration_sec,
-                    stream_url,
-                });
+    let guard = state.music_library.read().await;
+    let mut tracks: Vec<MusicTrackDto> = guard
+        .values()
+        .filter(|track| track.path.starts_with(music_dir))
+        .map(|track| {
+            let id = track
+                .path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&track.filename)
+                .to_string();
+            let duration_sec = estimate_audio_duration_sec(track.size_bytes);
+            let stream_url = format!("{base_media_url}/media/music/{}", track.filename);
+            MusicTrackDto {
+                id,
+                title: track.title.clone(),
+                duration_sec,
+                stream_url,
             }
-        }
+        })
+        .collect();
 
     tracks.sort_by(|a, b| a.id.cmp(&b.id));
 
@@ -289,13 +304,13 @@ pub async fn list_music(
 }
 
 /// GET /api/v1/music/library?q=...
-/// Quét kho nhạc từ `music_import` và `media/music`, hỗ trợ tìm kiếm theo tên/nghệ sĩ,
+/// Lấy kho nhạc đã cache TTL từ `music_import` và `media/music`, hỗ trợ tìm kiếm theo tên/nghệ sĩ,
 /// trả về `{ id, title, artist, duration_ms, size_bytes, stream_url }`.
 pub async fn list_music_library(
     State(state): State<AppState>,
     Query(query): Query<MusicLibraryQuery>,
 ) -> AppResult<Json<ApiResponse<Vec<MusicLibraryTrackDto>>>> {
-    let _ = refresh_music_library(&state).await;
+    ensure_music_library_fresh(&state).await;
 
     let base_media_url = state.config.base_media_url.trim_end_matches('/');
     let search_q = query

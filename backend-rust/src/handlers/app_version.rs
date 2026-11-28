@@ -14,6 +14,7 @@ pub async fn get_version_policy(
         state
             .config
             .current_version_policy()
+            .await
             .to_policy_response_for_platform(platform),
     )
 }

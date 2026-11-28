@@ -306,7 +306,7 @@ pub(crate) fn row_to_user_profile(row: &sqlx::postgres::PgRow) -> AppResult<User
     })
 }
 
-fn extract_cf_country(headers: &HeaderMap) -> String {
+pub(crate) fn extract_cf_country(headers: &HeaderMap) -> String {
     headers
         .get("cf-ipcountry")
         .and_then(|v| v.to_str().ok())
@@ -505,7 +505,7 @@ pub(crate) async fn activate_single_device_session(
                 reason,
             };
             if let Ok(payload) = serde_json::to_string(&ws_event) {
-                let channel = format!("user:{user_id}");
+                let channel = format!("user_channel:{user_id}");
                 let _: Result<i64, _> = redis::cmd("PUBLISH")
                     .arg(&channel)
                     .arg(&payload)
@@ -630,6 +630,26 @@ pub async fn register(
     headers: HeaderMap,
     Json(payload): Json<RegisterRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<AuthResponse>>)> {
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:register:dev:{}", verified_device.device_id),
+        5,
+        600,
+        "Bạn thao tác đăng ký quá nhanh trên thiết bị này. Vui lòng thử lại sau.",
+    )
+    .await?;
+    if !client_ip.is_empty() && client_ip != "unknown" {
+        crate::spam_guard::check_redis_rate_limit(
+            &state,
+            &format!("rl:register:ip:{client_ip}"),
+            10,
+            600,
+            "Quá nhiều yêu cầu đăng ký từ địa chỉ IP này. Vui lòng thử lại sau.",
+        )
+        .await?;
+    }
+
     let login_username = normalize_and_validate_login_username(&payload.username)?;
     let display_name = payload.display_name.trim();
     let public_key_x25519 = payload.public_key_x25519.trim();
@@ -786,14 +806,42 @@ pub async fn login(
     headers: HeaderMap,
     Json(payload): Json<LoginRequest>,
 ) -> AppResult<Response> {
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:login:dev:{}", verified_device.device_id),
+        15,
+        300,
+        "Thử đăng nhập quá nhiều lần. Vui lòng thử lại sau 5 phút.",
+    )
+    .await?;
+    if !client_ip.is_empty() && client_ip != "unknown" {
+        crate::spam_guard::check_redis_rate_limit(
+            &state,
+            &format!("rl:login:ip:{client_ip}"),
+            30,
+            300,
+            "Quá nhiều yêu cầu đăng nhập từ địa chỉ IP này. Vui lòng thử lại sau.",
+        )
+        .await?;
+    }
+
     let login_username = normalize_and_validate_login_username(&payload.username)?;
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:login:user:{login_username}"),
+        12,
+        300,
+        "Tài khoản đang bị giới hạn đăng nhập tạm thời do thử quá nhiều lần. Vui lòng thử lại sau 5 phút.",
+    )
+    .await?;
     let public_key_x25519 = payload.public_key_x25519.trim();
 
     validate_password(&payload.password)?;
     validate_public_key_x25519(public_key_x25519)?;
 
     let user_row = sqlx::query(
-        "SELECT id, password_hash, public_key_x25519, account_status, locked_at, lock_reason, accepted_terms_version, \
+        "SELECT id, password_hash, public_key_x25519, account_status, is_banned, locked_at, lock_reason, accepted_terms_version, \
                 last_login_country, temp_locked_until, sensitive_change_locked_until \
          FROM users \
          WHERE LOWER(COALESCE(login_username, username)) = $1 \
@@ -815,6 +863,7 @@ pub async fn login(
     let account_status: String = user_row
         .try_get("account_status")
         .unwrap_or_else(|_| "active".to_string());
+    let user_is_banned: bool = user_row.try_get("is_banned").unwrap_or(false);
     let locked_at: Option<DateTime<Utc>> = user_row.try_get("locked_at").ok().flatten();
     let lock_reason: Option<String> = user_row.try_get("lock_reason").ok().flatten();
     let existing_terms_version: Option<String> =
@@ -870,11 +919,17 @@ pub async fn login(
             .into_response());
     }
 
-    // Chặn đăng nhập nếu user_id hoặc device_id này đã bị gắn cờ is_banned = TRUE trong user_devices
-    let is_banned: bool = sqlx::query_scalar(
-        "SELECT EXISTS( \
-             SELECT 1 FROM user_devices \
-             WHERE is_banned = TRUE AND (device_id = $1 OR user_id = $2) \
+    // Chặn đăng nhập nếu users.is_banned (trừ locked_inactive để cho phép export/reactivate),
+    // user_devices.is_banned hoặc banned_devices
+    let device_is_banned: bool = sqlx::query_scalar(
+        "SELECT ( \
+             EXISTS ( \
+                 SELECT 1 FROM user_devices \
+                 WHERE is_banned = TRUE AND (device_id = $1 OR user_id = $2) \
+             ) \
+             OR EXISTS ( \
+                 SELECT 1 FROM banned_devices WHERE device_fingerprint = $1 \
+             ) \
          )",
     )
     .bind(&verified_device.device_id)
@@ -882,7 +937,10 @@ pub async fn login(
     .fetch_one(&state.db.pg_pool)
     .await?;
 
-    if is_banned {
+    let effective_banned =
+        device_is_banned || (user_is_banned && !account_status.eq_ignore_ascii_case("locked_inactive"));
+
+    if effective_banned {
         return Ok((
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": "DEVICE_BANNED" })),
@@ -1218,7 +1276,7 @@ pub async fn refresh(
         "UPDATE users \
          SET last_seen_at = NOW() \
          WHERE id = $1 \
-         RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, last_seen_at, created_at, account_status, locked_at",
+         RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, last_seen_at, created_at, account_status, is_banned, locked_at",
     )
     .bind(claims.sub)
     .fetch_optional(&state.db.pg_pool)
@@ -1233,6 +1291,12 @@ pub async fn refresh(
     let account_status: String = user_row
         .try_get("account_status")
         .unwrap_or_else(|_| "active".to_string());
+    let user_is_banned: bool = user_row.try_get("is_banned").unwrap_or(false);
+    if user_is_banned && !account_status.eq_ignore_ascii_case("locked_inactive") {
+        return Err(AppError::Forbidden(
+            "Tài khoản đã bị khóa do vi phạm.".to_string(),
+        ));
+    }
     let locked_at: Option<DateTime<Utc>> = user_row.try_get("locked_at").ok().flatten();
     let (is_locked_grace_period, grace_expires_at) = if account_status == "locked_inactive" {
         let expires = locked_at.map(|ts| ts + chrono::Duration::days(7));
@@ -1598,9 +1662,40 @@ async fn send_forgot_password_otp_email(
 
 pub async fn forgot_password_request(
     State(state): State<AppState>,
+    Extension(verified_device): Extension<VerifiedDevice>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(payload): Json<ForgotPasswordRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<ForgotPasswordResponse>>)> {
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:forgot_pw:dev:{}", verified_device.device_id),
+        5,
+        600,
+        "Bạn đã yêu cầu đặt lại mật khẩu quá nhiều lần. Vui lòng thử lại sau.",
+    )
+    .await?;
+    if !client_ip.is_empty() && client_ip != "unknown" {
+        crate::spam_guard::check_redis_rate_limit(
+            &state,
+            &format!("rl:forgot_pw:ip:{client_ip}"),
+            10,
+            600,
+            "Quá nhiều yêu cầu đặt lại mật khẩu từ địa chỉ IP này. Vui lòng thử lại sau.",
+        )
+        .await?;
+    }
+
     let email = normalize_forgot_email(&payload.email)?;
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:forgot_pw:email:{email}"),
+        3,
+        600,
+        "Mã OTP đã được gửi gần đây. Vui lòng kiểm tra hộp thư hoặc thử lại sau vài phút.",
+    )
+    .await?;
 
     let user_row = sqlx::query("SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1")
         .bind(&email)
@@ -2065,9 +2160,42 @@ pub struct SubmitAppealResponse {
 /// Cho phép tài khoản đang bị khóa `LOCKED_VIOLATION` gửi đơn khiếu nại trong thời hạn 7 ngày.
 pub async fn submit_appeal(
     State(state): State<AppState>,
+    Extension(verified_device): Extension<VerifiedDevice>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(payload): Json<SubmitAppealRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<SubmitAppealResponse>>)> {
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:appeal:dev:{}", verified_device.device_id),
+        5,
+        900,
+        "Bạn đã gửi đơn khiếu nại quá nhiều lần. Vui lòng thử lại sau.",
+    )
+    .await?;
+    if !client_ip.is_empty() && client_ip != "unknown" {
+        crate::spam_guard::check_redis_rate_limit(
+            &state,
+            &format!("rl:appeal:ip:{client_ip}"),
+            10,
+            900,
+            "Quá nhiều yêu cầu khiếu nại từ địa chỉ IP này. Vui lòng thử lại sau.",
+        )
+        .await?;
+    }
+
     let login_username = payload.username.trim().to_ascii_lowercase();
+    if !login_username.is_empty() {
+        crate::spam_guard::check_redis_rate_limit(
+            &state,
+            &format!("rl:appeal:user:{login_username}"),
+            5,
+            900,
+            "Quá nhiều yêu cầu khiếu nại cho tài khoản này. Vui lòng thử lại sau.",
+        )
+        .await?;
+    }
     let appeal_reason = payload.reason.trim().to_string();
     if login_username.is_empty() || payload.password.is_empty() {
         return Err(AppError::BadRequest(

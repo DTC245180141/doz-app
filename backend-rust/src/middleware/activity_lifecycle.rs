@@ -12,7 +12,8 @@ use uuid::Uuid;
 
 use crate::{middleware::jwt_auth::AuthenticatedUser, state::AppState};
 
-const ACTIVITY_DEBOUNCE_SECS: i64 = 300; // 5 minutes
+const ACTIVITY_DEBOUNCE_SECS: i64 = 60; // 60 seconds debounce
+const ACCOUNT_STATUS_CACHE_TTL_SECS: i64 = 60;
 
 /// Updates `users.last_active_at = NOW()` at most once every 5 minutes per active user via Redis debounce.
 pub async fn touch_user_activity(state: &AppState, user_id: Uuid) {
@@ -69,8 +70,69 @@ fn is_allowed_during_grace_period(method: &Method, path: &str) -> bool {
     false
 }
 
+async fn load_account_status_cached(
+    state: &AppState,
+    user_id: Uuid,
+) -> Option<(String, Option<DateTime<Utc>>)> {
+    let cache_key = format!("user_account_status:{user_id}");
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+        && let Ok(Some(raw)) = redis::cmd("GET")
+            .arg(&cache_key)
+            .query_async::<Option<String>>(&mut conn)
+            .await
+        && let Some((status, ts_raw)) = raw.split_once('|')
+    {
+        let locked_at = if ts_raw.is_empty() {
+            None
+        } else {
+            ts_raw
+                .parse::<i64>()
+                .ok()
+                .and_then(|sec| DateTime::<Utc>::from_timestamp(sec, 0))
+        };
+        return Some((status.to_string(), locked_at));
+    }
+
+    let row = sqlx::query("SELECT account_status, locked_at FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(&state.db.pg_pool)
+        .await
+        .ok()
+        .flatten()?;
+
+    let account_status: String = row
+        .try_get("account_status")
+        .unwrap_or_else(|_| "active".to_string());
+    let locked_at: Option<DateTime<Utc>> = row.try_get("locked_at").ok().flatten();
+
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    {
+        let encoded = match locked_at {
+            Some(ts) => format!("{account_status}|{}", ts.timestamp()),
+            None => format!("{account_status}|"),
+        };
+        let _: Result<String, _> = redis::cmd("SET")
+            .arg(&cache_key)
+            .arg(encoded)
+            .arg("EX")
+            .arg(ACCOUNT_STATUS_CACHE_TTL_SECS)
+            .query_async(&mut conn)
+            .await;
+    }
+
+    Some((account_status, locked_at))
+}
+
 /// Middleware that:
-/// 1. Tracks user activity (5-minute debounced `last_active_at` update) for active users.
+/// 1. Tracks user activity (60-second debounced `last_active_at` update) for active users.
 /// 2. Enforces 7-day grace-period restrictions when `account_status == 'locked_inactive'`:
 ///    blocks content creation, messaging, market posting, and cloud sync; allows export, media download, and reactivation.
 pub async fn track_activity_and_enforce_grace_period(
@@ -82,19 +144,10 @@ pub async fn track_activity_and_enforce_grace_period(
         return next.run(request).await;
     };
 
-    let row = sqlx::query("SELECT account_status, locked_at FROM users WHERE id = $1")
-        .bind(auth.user_id)
-        .fetch_optional(&state.db.pg_pool)
-        .await;
-
-    let Ok(Some(row)) = row else {
+    let Some((account_status, locked_at)) = load_account_status_cached(&state, auth.user_id).await
+    else {
         return next.run(request).await;
     };
-
-    let account_status: String = row
-        .try_get("account_status")
-        .unwrap_or_else(|_| "active".to_string());
-    let locked_at: Option<DateTime<Utc>> = row.try_get("locked_at").ok().flatten();
 
     if account_status.eq_ignore_ascii_case("locked_violation") {
         let path = request.uri().path();

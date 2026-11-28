@@ -374,7 +374,7 @@ pub async fn list_stories_feed(
                )) \
                OR (s.visibility = 'COUPLE' AND EXISTS ( \
                    SELECT 1 FROM couples c \
-                   WHERE c.status = 'ACTIVE' \
+                   WHERE c.status IN ('ACTIVE', 'MARRIED') \
                      AND ((c.user_1_id = $1 AND c.user_2_id = s.author_id) \
                        OR (c.user_2_id = $1 AND c.user_1_id = s.author_id)) \
                )) \
@@ -697,21 +697,25 @@ async fn fetch_story_reaction_summary(
     Ok((total, counts))
 }
 
-/// Thả cảm xúc vào Story (`POST /api/v1/stories/{story_id}/react`).
-/// Hỗ trợ 6 loại: `heart`, `like`, `haha`, `love`, `angry`, `rage` (mặc định `"heart"`).
-pub async fn react_story(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    Path(story_id): Path<Uuid>,
-    payload: Option<Json<ReactStoryRequest>>,
-) -> AppResult<Json<ApiResponse<ReactStoryResponse>>> {
-    let story_row = sqlx::query("SELECT author_id FROM stories WHERE id = $1")
-        .bind(story_id)
-        .fetch_optional(&state.db.pg_pool)
-        .await?
-        .ok_or_else(|| AppError::NotFound("Không tìm thấy Story".to_string()))?;
+async fn ensure_story_accessible(
+    state: &AppState,
+    story_id: Uuid,
+    viewer_id: Uuid,
+) -> AppResult<Uuid> {
+    let story_row = sqlx::query(
+        "SELECT author_id, COALESCE(visibility, 'PUBLIC') AS visibility FROM stories WHERE id = $1",
+    )
+    .bind(story_id)
+    .fetch_optional(&state.db.pg_pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy Story".to_string()))?;
 
     let author_id: Uuid = story_row.try_get("author_id")?;
+    if author_id == viewer_id {
+        return Ok(author_id);
+    }
+
+    let visibility: String = story_row.try_get("visibility")?;
 
     let blocked: bool = sqlx::query_scalar(
         "SELECT EXISTS ( \
@@ -720,16 +724,70 @@ pub async fn react_story(
                OR (b.blocked_id = $1 AND b.blocker_id = $2) \
         )",
     )
-    .bind(auth.user_id)
+    .bind(viewer_id)
     .bind(author_id)
     .fetch_one(&state.db.pg_pool)
-    .await
-    .unwrap_or(false);
+    .await?;
     if blocked {
         return Err(AppError::Forbidden(
             "Không thể tương tác với Story này".to_string(),
         ));
     }
+
+    match visibility.trim().to_ascii_uppercase().as_str() {
+        "COUPLE" => {
+            let is_partner: bool = sqlx::query_scalar(
+                "SELECT EXISTS ( \
+                     SELECT 1 FROM couples c \
+                     WHERE c.status IN ('ACTIVE', 'MARRIED') \
+                       AND ((c.user_1_id = $1 AND c.user_2_id = $2) \
+                         OR (c.user_2_id = $1 AND c.user_1_id = $2)) \
+                 )",
+            )
+            .bind(viewer_id)
+            .bind(author_id)
+            .fetch_one(&state.db.pg_pool)
+            .await?;
+            if !is_partner {
+                return Err(AppError::Forbidden(
+                    "Bạn không có quyền truy cập Story cặp đôi này".to_string(),
+                ));
+            }
+        }
+        "FRIENDS" => {
+            let is_friend: bool = sqlx::query_scalar(
+                "SELECT EXISTS ( \
+                     SELECT 1 FROM friendships f \
+                     WHERE LOWER(f.status) = 'accepted' \
+                       AND ((f.requester_id = $1 AND f.addressee_id = $2) \
+                         OR (f.addressee_id = $1 AND f.requester_id = $2)) \
+                 )",
+            )
+            .bind(viewer_id)
+            .bind(author_id)
+            .fetch_one(&state.db.pg_pool)
+            .await?;
+            if !is_friend {
+                return Err(AppError::Forbidden(
+                    "Bạn không có quyền truy cập Story bạn bè này".to_string(),
+                ));
+            }
+        }
+        _ => {}
+    }
+
+    Ok(author_id)
+}
+
+/// Thả cảm xúc vào Story (`POST /api/v1/stories/{story_id}/react`).
+/// Hỗ trợ 6 loại: `heart`, `like`, `haha`, `love`, `angry`, `rage` (mặc định `"heart"`).
+pub async fn react_story(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    Path(story_id): Path<Uuid>,
+    payload: Option<Json<ReactStoryRequest>>,
+) -> AppResult<Json<ApiResponse<ReactStoryResponse>>> {
+    let author_id = ensure_story_accessible(&state, story_id, auth.user_id).await?;
 
     let (rt_opt, r_opt) = match payload {
         Some(Json(p)) => (p.reaction_type, p.reaction),
@@ -846,14 +904,7 @@ pub async fn mark_story_viewed(
     Extension(auth): Extension<AuthenticatedUser>,
     Path(story_id): Path<Uuid>,
 ) -> AppResult<Json<ApiResponse<serde_json::Value>>> {
-    let author_id: Option<Uuid> = sqlx::query_scalar("SELECT author_id FROM stories WHERE id = $1")
-        .bind(story_id)
-        .fetch_optional(&state.db.pg_pool)
-        .await?;
-
-    let Some(author_id) = author_id else {
-        return Err(AppError::NotFound("Không tìm thấy Story".to_string()));
-    };
+    let author_id = ensure_story_accessible(&state, story_id, auth.user_id).await?;
 
     if author_id == auth.user_id {
         return Ok(Json(ApiResponse::ok(serde_json::json!({
@@ -1123,7 +1174,7 @@ pub async fn get_story_by_id(
                )) \
                OR (s.visibility = 'COUPLE' AND EXISTS ( \
                    SELECT 1 FROM couples c \
-                   WHERE c.status = 'ACTIVE' \
+                   WHERE c.status IN ('ACTIVE', 'MARRIED') \
                      AND ((c.user_1_id = $1 AND c.user_2_id = s.author_id) \
                        OR (c.user_2_id = $1 AND c.user_1_id = s.author_id)) \
                )) \

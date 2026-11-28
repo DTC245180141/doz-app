@@ -702,6 +702,13 @@ pub async fn toggle_ban_device(
     let linked_user_id: Option<Uuid> = row.try_get("user_id")?;
     let is_banned: bool = row.try_get("is_banned")?;
 
+    if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
+        let _: Result<i64, _> = redis::cmd("DEL")
+            .arg(format!("ban_check:dev:{saved_device_id}"))
+            .query_async(&mut conn)
+            .await;
+    }
+
     let admin_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
     let audit_action = if is_banned {
         "ADMIN_BAN_DEVICE"
@@ -895,15 +902,17 @@ pub async fn toggle_ban_user(
     let target_banned = explicit_ban.unwrap_or(!current_is_banned);
 
     let updated = if target_banned {
+        let set_is_banned = lock_status != "locked_inactive";
         sqlx::query(
             "UPDATE users \
-             SET is_banned = TRUE, account_status = $2, locked_at = NOW(), lock_reason = $3 \
+             SET is_banned = $4, account_status = $2, locked_at = NOW(), lock_reason = $3 \
              WHERE id = $1 \
              RETURNING id, username, is_banned, locked_at",
         )
         .bind(user_id)
         .bind(&lock_status)
         .bind(&lock_reason)
+        .bind(set_is_banned)
         .fetch_one(&state.db.pg_pool)
         .await?
     } else {
@@ -922,27 +931,33 @@ pub async fn toggle_ban_user(
     let username: String = updated.try_get("username")?;
     let locked_at: Option<DateTime<Utc>> = updated.try_get("locked_at").ok().flatten();
 
-    if is_banned {
-        let _ = revoke_all_sessions_internal(&state, user_id).await;
-        if lock_status == "locked_violation" {
-            let deadline_label = locked_at
-                .unwrap_or_else(Utc::now)
-                .checked_add_signed(chrono::Duration::days(7))
-                .unwrap_or_else(Utc::now)
-                .format("%d/%m/%Y %H:%M UTC");
-            let preview = format!(
-                "Tài khoản của bạn bị khóa do vi phạm ({lock_reason}). Bạn có thể gửi khiếu nại trước {deadline_label} trước khi dữ liệu bị xóa vĩnh viễn."
-            );
-            crate::handlers::notifications::create_and_push_system_notification(
-                &state,
-                user_id,
-                NotificationKind::AccountModeration,
-                None,
-                None,
-                &preview,
-            )
+    if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
+        let _: Result<i64, _> = redis::cmd("DEL")
+            .arg(format!("ban_check:user:{user_id}"))
+            .arg(format!("user_account_status:{user_id}"))
+            .query_async(&mut conn)
             .await;
-        }
+    }
+
+    if target_banned && lock_status == "locked_violation" {
+        let _ = revoke_all_sessions_internal(&state, user_id).await;
+        let deadline_label = locked_at
+            .unwrap_or_else(Utc::now)
+            .checked_add_signed(chrono::Duration::days(7))
+            .unwrap_or_else(Utc::now)
+            .format("%d/%m/%Y %H:%M UTC");
+        let preview = format!(
+            "Tài khoản của bạn bị khóa do vi phạm ({lock_reason}). Bạn có thể gửi khiếu nại trước {deadline_label} trước khi dữ liệu bị xóa vĩnh viễn."
+        );
+        crate::handlers::notifications::create_and_push_system_notification(
+            &state,
+            user_id,
+            NotificationKind::AccountModeration,
+            None,
+            None,
+            &preview,
+        )
+        .await;
     }
 
     let admin_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
@@ -1171,6 +1186,10 @@ pub async fn ban_cloudflare_ip(
             .arg("1")
             .query_async(&mut conn)
             .await;
+        let _: Result<i64, _> = redis::cmd("DEL")
+            .arg(format!("ip_ban_cache:{ip}"))
+            .query_async(&mut conn)
+            .await;
     }
 
     let admin_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
@@ -1221,6 +1240,7 @@ pub async fn unban_cloudflare_ip(
     {
         let _: Result<i64, _> = redis::cmd("DEL")
             .arg(format!("banned_ip:{clean_ip}"))
+            .arg(format!("ip_ban_cache:{clean_ip}"))
             .query_async(&mut conn)
             .await;
     }
