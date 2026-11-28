@@ -35,8 +35,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -59,7 +61,6 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
@@ -1489,8 +1490,8 @@ fun VerticalVideoFeedScreen(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
                         .zIndex(6f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -2363,25 +2364,6 @@ private fun ReelsRightActionColumn(
                 text = if (post.isBookmarked) "Đã lưu" else "Lưu",
                 style = MaterialTheme.typography.labelSmall.copy(shadow = whiteTextShadow),
                 fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-            )
-        }
-
-        // 4. Chỉ số Lượt xem (chỉ icon + con số, không bấm mở danh sách)
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-        ) {
-            ShadowedWhiteIcon(
-                imageVector = Icons.Rounded.Visibility,
-                contentDescription = "Lượt xem video",
-                sizeDp = 22,
-            )
-            Text(
-                text = formatCompactViewCount(post.viewsCount),
-                style = MaterialTheme.typography.labelSmall.copy(shadow = whiteTextShadow),
-                fontWeight = FontWeight.Bold,
                 color = Color.White,
             )
         }

@@ -57,6 +57,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -2532,12 +2533,15 @@ fun FeedTabContent(
         )
     }
 
+    var reportingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var reportSuccessNotice by remember { mutableStateOf<String?>(null) }
     sharingPost?.let { targetPost ->
         val sharePreview = buildPostShareSummaryLine(targetPost)
         val shareActionItems = rememberPostShareActionItems(
             post = targetPost,
             engine = engine,
             onDismiss = { sharingPost = null },
+            onReportClick = { reportingPost = targetPost },
         )
         SharePostToFriendsBottomSheet(
             titleText = "Chia sẻ",
@@ -2565,6 +2569,34 @@ fun FeedTabContent(
                 }
             },
             onDismiss = { sharingPost = null },
+        )
+    }
+
+    reportingPost?.let { targetPost ->
+        ReportBottomSheet(
+            engine = engine,
+            reportedUserId = targetPost.authorId,
+            reportedDisplayName = targetPost.authorDisplayName.ifBlank { targetPost.authorUsername },
+            targetType = if (!resolvePostVideoPath(targetPost).isNullOrBlank()) "public_video" else "public_post",
+            onDismiss = { reportingPost = null },
+            onSubmitted = { msg ->
+                reportingPost = null
+                reportSuccessNotice = msg
+            },
+        )
+    }
+
+    reportSuccessNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = { reportSuccessNotice = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Đã gửi báo cáo") },
+            text = { Text(notice) },
+            confirmButton = {
+                TextButton(onClick = { reportSuccessNotice = null }) {
+                    Text("Đóng")
+                }
+            },
         )
     }
 
@@ -3407,6 +3439,7 @@ internal fun FeedPostCard(
             post = post,
             engine = engine,
             onDismiss = { showLocalShareSheet = false },
+            onReportClick = { showReportPostSheet = true },
         )
         SharePostToFriendsBottomSheet(
             titleText = "Chia sẻ",
@@ -5444,6 +5477,7 @@ internal fun rememberPostShareActionItems(
     post: FeedPostUiModel,
     engine: SoulLinkEngine,
     onDismiss: () -> Unit,
+    onReportClick: (() -> Unit)? = null,
 ): List<ShareActionItem> {
     val context = LocalContext.current
     val haptics = LocalSoulLinkHaptics.current
@@ -5554,6 +5588,21 @@ internal fun rememberPostShareActionItems(
                 },
             )
         )
+
+        if (onReportClick != null) {
+            add(
+                ShareActionItem(
+                    id = "report_post",
+                    label = "Báo cáo",
+                    icon = Icons.Rounded.Flag,
+                    onClick = {
+                        haptics.onSegmentTick()
+                        onDismiss()
+                        onReportClick()
+                    },
+                )
+            )
+        }
     }
 }
 
@@ -5699,16 +5748,14 @@ internal fun SharePostToFriendsBottomSheet(
             }
 
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 140.dp, max = 340.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 when {
                     isLoadingFriends -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(140.dp),
+                                .height(92.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             CircularProgressIndicator(strokeWidth = 2.5.dp)
@@ -5718,7 +5765,7 @@ internal fun SharePostToFriendsBottomSheet(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(140.dp),
+                                .height(80.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -5734,8 +5781,9 @@ internal fun SharePostToFriendsBottomSheet(
                         }
                     }
                     else -> {
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             items(
@@ -5744,85 +5792,95 @@ internal fun SharePostToFriendsBottomSheet(
                             ) { friend ->
                                 val isSendingFriend = friend.userId in sendingUserIds
                                 val isSentFriend = friend.userId in sentUserIds
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    shape = RoundedCornerShape(16.dp),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier.fillMaxWidth(),
+                                val friendInteraction = remember { MutableInteractionSource() }
+                                val shortName = friend.displayName.ifBlank { friend.username }
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .width(68.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .iosPressEffect(
+                                            interactionSource = friendInteraction,
+                                            scaleDown = IosPressScale.BUTTON,
+                                            enabled = !isSendingFriend && !isSentFriend,
+                                        )
+                                        .clickable(
+                                            interactionSource = friendInteraction,
+                                            indication = null,
+                                            enabled = !isSendingFriend && !isSentFriend,
+                                        ) {
+                                            haptics.onSegmentTick()
+                                            sendError = null
+                                            sendingUserIds = sendingUserIds + friend.userId
+                                            scope.launch {
+                                                val res = onSendToFriend(friend)
+                                                sendingUserIds = sendingUserIds - friend.userId
+                                                res.onSuccess {
+                                                    haptics.onPinUnlockSuccess()
+                                                    sentUserIds = sentUserIds + friend.userId
+                                                }.onFailure { err ->
+                                                    haptics.onPinUnlockError()
+                                                    sendError = err.message ?: "Không thể gửi tới $shortName"
+                                                }
+                                            }
+                                        }
+                                        .padding(vertical = 4.dp),
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.size(56.dp),
                                     ) {
                                         FeedAuthorAvatar(
                                             avatarUrl = friend.avatarUrl,
-                                            displayName = friend.displayName,
+                                            displayName = shortName,
                                             imageLoader = imageLoader,
-                                            sizeDp = 42,
+                                            sizeDp = 54,
                                         )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = friend.displayName,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = "@${friend.username}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        val sendFriendInteraction = remember { MutableInteractionSource() }
-                                        Button(
-                                            onClick = {
-                                                if (isSendingFriend || isSentFriend) return@Button
-                                                haptics.onSegmentTick()
-                                                sendError = null
-                                                sendingUserIds = sendingUserIds + friend.userId
-                                                scope.launch {
-                                                    val res = onSendToFriend(friend)
-                                                    sendingUserIds = sendingUserIds - friend.userId
-                                                    res.onSuccess {
-                                                        haptics.onPinUnlockSuccess()
-                                                        sentUserIds = sentUserIds + friend.userId
-                                                    }.onFailure { err ->
-                                                        haptics.onPinUnlockError()
-                                                        sendError = err.message ?: "Không thể gửi tới ${friend.displayName}"
-                                                    }
-                                                }
-                                            },
-                                            enabled = !isSendingFriend && !isSentFriend,
-                                            interactionSource = sendFriendInteraction,
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                            modifier = Modifier
-                                                .height(34.dp)
-                                                .iosPressEffect(
-                                                    interactionSource = sendFriendInteraction,
-                                                    scaleDown = IosPressScale.BUTTON,
-                                                    enabled = !isSendingFriend && !isSentFriend,
-                                                ),
-                                        ) {
-                                            if (isSendingFriend) {
+                                        if (isSendingFriend) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(54.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.Black.copy(alpha = 0.45f)),
+                                            ) {
                                                 CircularProgressIndicator(
-                                                    modifier = Modifier.size(14.dp),
+                                                    modifier = Modifier.size(20.dp),
                                                     strokeWidth = 2.dp,
-                                                    color = MaterialTheme.colorScheme.onPrimary,
+                                                    color = Color.White,
                                                 )
-                                            } else {
-                                                Text(
-                                                    text = if (isSentFriend) "Đã gửi" else "Gửi",
-                                                    style = MaterialTheme.typography.labelMedium,
+                                            }
+                                        } else if (isSentFriend) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .size(20.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primary),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = "Đã gửi",
+                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.size(13.dp),
                                                 )
                                             }
                                         }
                                     }
+                                    Text(
+                                        text = if (isSentFriend) "Đã gửi" else shortName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isSentFriend) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                    )
                                 }
                             }
                         }

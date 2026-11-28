@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -143,6 +145,8 @@ fun ReelsTabContent(
     var isDeletingPost by remember { mutableStateOf(false) }
     var commentingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
     var sharingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var reportingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var reportSuccessNotice by remember { mutableStateOf<String?>(null) }
     var isSearchSheetOpen by remember { mutableStateOf(false) }
     var searchVideoTarget by remember { mutableStateOf<Pair<FeedPostUiModel, List<FeedPostUiModel>>?>(null) }
 
@@ -353,6 +357,7 @@ fun ReelsTabContent(
             post = targetPost,
             engine = engine,
             onDismiss = { sharingPost = null },
+            onReportClick = { reportingPost = targetPost },
         )
         SharePostToFriendsBottomSheet(
             titleText = "Chia sẻ",
@@ -380,6 +385,34 @@ fun ReelsTabContent(
                 }
             },
             onDismiss = { sharingPost = null },
+        )
+    }
+
+    reportingPost?.let { targetPost ->
+        ReportBottomSheet(
+            engine = engine,
+            reportedUserId = targetPost.authorId,
+            reportedDisplayName = targetPost.authorDisplayName.ifBlank { targetPost.authorUsername },
+            targetType = "public_video",
+            onDismiss = { reportingPost = null },
+            onSubmitted = { msg ->
+                reportingPost = null
+                reportSuccessNotice = msg
+            },
+        )
+    }
+
+    reportSuccessNotice?.let { notice ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { reportSuccessNotice = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Đã gửi báo cáo") },
+            text = { Text(notice) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { reportSuccessNotice = null }) {
+                    Text("Đóng")
+                }
+            },
         )
     }
 
@@ -500,62 +533,74 @@ fun ReelsTabScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(14.dp),
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
                 ) {
-                    if (onCreateClip != null) {
-                        Button(
-                            onClick = onCreateClip,
-                            shape = RoundedCornerShape(999.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.White.copy(alpha = 0.16f),
-                                contentColor = Color.White,
-                            ),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "Đăng Clip",
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Đăng Clip",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                    Text(
+                        text = "Clips",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (onCreateClip != null) {
+                            Button(
+                                onClick = onCreateClip,
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.White.copy(alpha = 0.16f),
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Đăng Clip",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Đăng Clip",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
-                    }
-                    if (onOpenSearch != null) {
-                        IconButton(
-                            onClick = onOpenSearch,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.14f)),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = "Tìm kiếm",
-                                tint = Color.White,
-                            )
+                        if (onOpenSearch != null) {
+                            IconButton(
+                                onClick = onOpenSearch,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.14f)),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = "Tìm kiếm",
+                                    tint = Color.White,
+                                )
+                            }
                         }
-                    }
-                    if (!embeddedInTab) {
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.14f)),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Đóng trang Video",
-                                tint = Color.White,
-                            )
+                        if (!embeddedInTab) {
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.14f)),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Đóng trang Video",
+                                    tint = Color.White,
+                                )
+                            }
                         }
                     }
                 }

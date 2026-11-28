@@ -96,7 +96,12 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -118,6 +123,10 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
@@ -128,6 +137,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -196,7 +206,9 @@ import com.soullink.android.ui.media.SoulLinkCacheManager
 import com.soullink.android.ui.media.SoulLinkFilterPreset
 import java.io.ByteArrayOutputStream
 import com.soullink.android.ui.model.UserProfileUiModel
+import com.soullink.android.ui.model.FeedPostUiModel
 import com.soullink.android.ui.model.toUiModel
+import kotlinx.collections.immutable.toImmutableList
 import com.soullink.android.ui.preferences.SoulLinkPreferences
 import com.soullink.android.ui.theme.CompactScaledFontScope
 import com.soullink.android.ui.theme.IosDivider
@@ -408,6 +420,7 @@ internal object SavedAccountSlotsStore {
  *    menu đáy, có nút Back quay lại Hồ sơ, chứa toàn bộ mục nhạy cảm & cấu hình hệ thống chia
  *    thành 3 nhóm thẻ rõ ràng (Liên hệ & Xác thực CCCD, Quyền riêng tư & Khóa ứng dụng, Hệ thống & Đăng xuất).
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileTabContent(
     stateViewModel: SoulLinkStateViewModel,
@@ -469,6 +482,17 @@ fun ProfileTabContent(
     var profileFeedback by remember { mutableStateOf<String?>(null) }
     var profileFeedbackIsError by remember { mutableStateOf(false) }
 
+    var showEditProfileSheet by rememberSaveable { mutableStateOf(false) }
+    var showProfileMenuSheet by rememberSaveable { mutableStateOf(false) }
+    var selectedContentTab by rememberSaveable { mutableIntStateOf(0) }
+    var myProfilePosts by remember { mutableStateOf<List<FeedPostUiModel>>(emptyList()) }
+    var isLoadingProfileTabs by remember { mutableStateOf(false) }
+    var showChangeHandleDialog by rememberSaveable { mutableStateOf(false) }
+    var handleInput by rememberSaveable(profile.username) { mutableStateOf(profile.username) }
+    var handleError by remember { mutableStateOf<String?>(null) }
+    var isUpdatingHandle by remember { mutableStateOf(false) }
+    var nextAvailableAtIso by rememberSaveable { mutableStateOf<String?>(null) }
+
     var showShareProfileSheet by rememberSaveable { mutableStateOf(false) }
     var showAccountSwitcherSheet by rememberSaveable { mutableStateOf(false) }
     var showBugReportSheet by rememberSaveable { mutableStateOf(false) }
@@ -513,6 +537,23 @@ fun ProfileTabContent(
     LaunchedEffect(profile.id) {
         if (profile.id.isNotBlank()) {
             stateViewModel.fetchProSellerStatus()
+            isLoadingProfileTabs = true
+            withContext(Dispatchers.IO) {
+                runCatching { engine.getPublicUserProfile(profile.id).toUiModel() }
+                    .onSuccess { detail ->
+                        withContext(Dispatchers.Main) { myProfilePosts = detail.posts }
+                    }
+                runCatching {
+                    val saved = engine.fetchMyBookmarkedPosts().map { it.toUiModel() }.toImmutableList()
+                    withContext(Dispatchers.Main) { stateViewModel.savedPosts = saved }
+                }
+                runCatching {
+                    val liked = engine.fetchMyLikedPosts().map { it.toUiModel() }.toImmutableList()
+                    withContext(Dispatchers.Main) { stateViewModel.likedPosts = liked }
+                }
+            }
+            stateViewModel.fetchMarketItems(mine = true)
+            isLoadingProfileTabs = false
         }
     }
 
@@ -790,13 +831,13 @@ fun ProfileTabContent(
                             IconButton(
                                 onClick = {
                                     haptics.onSegmentTick()
-                                    onOpenSettingsSubScreen()
+                                    showProfileMenuSheet = true
                                 },
                                 modifier = Modifier.fillMaxSize(),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Menu,
-                                    contentDescription = "Mở Cài đặt & Bảo mật",
+                                    contentDescription = "Mở menu tiện ích & cài đặt",
                                     tint = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
@@ -892,7 +933,7 @@ fun ProfileTabContent(
                 }
             }
 
-            // Avatar tròn nổi đè lên mép dưới bên trái của khung ảnh bìa với viền 3.dp cùng màu nền trang
+            // Avatar tròn nổi đè lên mép dưới bên trái của khung ảnh bìa — bấm trực tiếp để mở Sửa hồ sơ
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -900,7 +941,7 @@ fun ProfileTabContent(
                     .size(avatarSize)
                     .clickable(enabled = !isUploadingAvatar) {
                         haptics.onSegmentTick()
-                        mediaActionTarget = ProfileMediaActionTarget.AVATAR
+                        showEditProfileSheet = true
                     },
             ) {
                 Box(
@@ -960,607 +1001,290 @@ fun ProfileTabContent(
             }
         }
 
-        val dimens = LocalAppDimens.current
+        val allMyPosts = remember(myProfilePosts, stateViewModel.feedPosts, profile.id) {
+            if (myProfilePosts.isNotEmpty()) {
+                myProfilePosts
+            } else {
+                stateViewModel.feedPosts.filter {
+                    it.isMine || (profile.id.isNotBlank() && it.authorId == profile.id)
+                }
+            }
+        }
+        val publicPosts = remember(allMyPosts) {
+            allMyPosts.filterNot {
+                it.visibility.equals("PRIVATE", ignoreCase = true) ||
+                    it.visibility.equals("ONLY_ME", ignoreCase = true)
+            }
+        }
+        val privatePosts = remember(allMyPosts) {
+            allMyPosts.filter {
+                it.visibility.equals("PRIVATE", ignoreCase = true) ||
+                    it.visibility.equals("ONLY_ME", ignoreCase = true)
+            }
+        }
+
+        // Vùng tiểu sử + thống kê gọn gàng theo phong cách TikTok
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = dimens.screenHorizontalPadding)
-                .padding(top = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(dimens.sectionSpacing),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // =========================================================================
-            // MÀN HÌNH CHÍNH TAB HỒ SƠ (TỐI GIẢN - CHỈ THÔNG TIN HIỂN THỊ CÔNG KHAI)
-            // =========================================================================
-            LiquidGlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                pressScaleEnabled = false,
+            val bioText = profile.bio.trim()
+            if (bioText.isNotBlank()) {
+                Text(
+                    text = bioText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            } else {
+                Text(
+                    text = "Chạm vào Avatar để sửa hồ sơ & thêm tiểu sử",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Person,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = "Thông tin hiển thị cá nhân",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-
-                        CompactScaledFontScope {
-                            OutlinedButton(
-                                onClick = {
-                                    haptics.onSegmentTick()
-                                    avatarPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
-                                enabled = !isUploadingAvatar,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.height(32.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CameraAlt,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Đổi Avatar",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-
-                    // Username row (@handle) + nút sao chép nhanh + nút Đổi
-                    var showChangeHandleDialog by rememberSaveable { mutableStateOf(false) }
-                    var handleInput by rememberSaveable(profile.username) { mutableStateOf(profile.username) }
-                    var handleError by remember { mutableStateOf<String?>(null) }
-                    var isUpdatingHandle by remember { mutableStateOf(false) }
-                    var nextAvailableAtIso by rememberSaveable { mutableStateOf<String?>(null) }
-
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Username định danh",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = "@${profile.username.ifBlank { "doffzuck" }}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                TextButton(
-                                    onClick = {
-                                        haptics.onSegmentTick()
-                                        handleInput = profile.username
-                                        handleError = null
-                                        showChangeHandleDialog = true
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Edit,
-                                        contentDescription = "Đổi @handle",
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Đổi",
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("Username", "@${profile.username}"))
-                                        haptics.onPinUnlockSuccess()
-                                        profileFeedback = "Đã sao chép @${profile.username}"
-                                        profileFeedbackIsError = false
-                                    },
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ContentCopy,
-                                        contentDescription = "Sao chép username",
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (showChangeHandleDialog) {
-                        val isCooldownActive = remember(nextAvailableAtIso) {
-                            nextAvailableAtIso?.let { iso ->
-                                runCatching {
-                                    java.time.OffsetDateTime.parse(iso).isAfter(java.time.OffsetDateTime.now())
-                                }.getOrDefault(false)
-                            } ?: false
-                        }
-                        val nextAvailableFormatted = remember(nextAvailableAtIso) {
-                            nextAvailableAtIso?.let { iso ->
-                                runCatching {
-                                    java.time.OffsetDateTime.parse(iso)
-                                        .atZoneSameInstant(java.time.ZoneId.systemDefault())
-                                        .format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))
-                                }.getOrNull()
-                            }
-                        }
-                        val isHandleValid = handleInput.length in 3..15 &&
-                            handleInput != profile.username &&
-                            !isCooldownActive
-
-                        AlertDialog(
-                            onDismissRequest = { if (!isUpdatingHandle) showChangeHandleDialog = false },
-                            title = { Text("Đổi @handle định danh") },
-                            text = {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    OutlinedTextField(
-                                        value = handleInput,
-                                        onValueChange = { raw ->
-                                            val filtered = raw.lowercase().filter { c ->
-                                                c in 'a'..'z' || c in '0'..'9' || c == '_'
-                                            }
-                                            if (filtered.length <= 15) {
-                                                handleInput = filtered
-                                                handleError = null
-                                            }
-                                        },
-                                        label = { Text("Handle mới") },
-                                        prefix = { Text("@") },
-                                        singleLine = true,
-                                        enabled = !isUpdatingHandle && !isCooldownActive,
-                                        supportingText = {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                            ) {
-                                                Text("Chỉ gồm a-z, 0-9, _ (3–15 ký tự)")
-                                                Text("${handleInput.length}/15")
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    Text(
-                                        text = "Sau khi đổi, bạn cần chờ đủ 7 ngày mới có thể đổi lại lần tiếp theo.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    if (isCooldownActive && nextAvailableFormatted != null) {
-                                        Text(
-                                            text = "Bạn có thể đổi lại vào: $nextAvailableFormatted",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.error,
-                                        )
-                                    }
-                                    if (!handleError.isNullOrBlank()) {
-                                        Text(
-                                            text = handleError!!,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.error,
-                                        )
-                                    }
-                                }
-                            },
-                            confirmButton = {
-                                Button(
-                                    onClick = {
-                                        haptics.onSegmentTick()
-                                        isUpdatingHandle = true
-                                        handleError = null
-                                        onProfileUpdated(profile.copy(username = handleInput))
-                                        nextAvailableAtIso = java.time.OffsetDateTime.now().plusDays(7).toString()
-                                        isUpdatingHandle = false
-                                        showChangeHandleDialog = false
-                                        profileFeedback = "Đã cập nhật @handle thành @$handleInput"
-                                        profileFeedbackIsError = false
-                                    },
-                                    enabled = isHandleValid && !isUpdatingHandle,
-                                ) {
-                                    Text(if (isUpdatingHandle) "Đang lưu..." else "Lưu")
-                                }
-                            },
-                            dismissButton = {
-                                TextButton(
-                                    onClick = { showChangeHandleDialog = false },
-                                    enabled = !isUpdatingHandle,
-                                ) {
-                                    Text("Hủy")
-                                }
-                            },
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = displayNameInput,
-                        onValueChange = { displayNameInput = it },
-                        label = { Text("Tên hiển thị") },
-                        placeholder = { Text("Nhập tên hiển thị...") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                    Text(
+                        text = "${allMyPosts.size}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
                     )
-
-                    OutlinedTextField(
-                        value = bioInput,
-                        onValueChange = { bioInput = it },
-                        label = { Text("Tiểu sử cá nhân") },
-                        placeholder = { Text("Giới thiệu ngắn về bạn...") },
-                        maxLines = 3,
-                        modifier = Modifier.fillMaxWidth(),
+                    Text(
+                        text = "Bài đăng",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-
-                    InlineErrorDiagnosticText(
-                        error = stateViewModel.profileDiagnosticError,
-                        modifier = Modifier.fillMaxWidth(),
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${stateViewModel.cachedFriends.size}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
                     )
+                    Text(
+                        text = "Bạn bè",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${stateViewModel.likedPosts.size}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = "Đã thích",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
 
-                    if (!profileFeedback.isNullOrBlank()) {
-                        Text(
-                            text = profileFeedback!!,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (profileFeedbackIsError) {
-                                MaterialTheme.colorScheme.error
+        // Thanh Tab nội dung thu gọn chỉ hiển thị Icon kiểu TikTok
+        val profileTabs = remember {
+            listOf(
+                Icons.Rounded.GridOn to "Bài đăng / Video",
+                Icons.Rounded.ShoppingBag to "Cửa hàng / Sản phẩm",
+                Icons.Rounded.Lock to "Nội dung riêng tư",
+                Icons.Rounded.Bookmark to "Nội dung đã lưu",
+                Icons.Rounded.FavoriteBorder to "Nội dung đã thích",
+            )
+        }
+        TabRow(
+            selectedTabIndex = selectedContentTab,
+            containerColor = backgroundColor,
+            contentColor = MaterialTheme.colorScheme.onBackground,
+            indicator = { tabPositions ->
+                if (selectedContentTab in tabPositions.indices) {
+                    TabRowDefaults.SecondaryIndicator(
+                        modifier = Modifier.tabIndicatorOffset(tabPositions[selectedContentTab]),
+                        height = 2.dp,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+            },
+            divider = {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(42.dp),
+        ) {
+            profileTabs.forEachIndexed { index, (icon, label) ->
+                val selected = selectedContentTab == index
+                Tab(
+                    selected = selected,
+                    onClick = {
+                        haptics.onSegmentTick()
+                        selectedContentTab = index
+                    },
+                    modifier = Modifier.height(42.dp),
+                    icon = {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = label,
+                            tint = if (selected) {
+                                MaterialTheme.colorScheme.onBackground
                             } else {
-                                MaterialTheme.colorScheme.primary
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
                             },
+                            modifier = Modifier.size(21.dp),
+                        )
+                    },
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        // Nội dung tương ứng theo Tab đang chọn
+        when (selectedContentTab) {
+            0 -> ProfilePostGridSection(
+                posts = publicPosts,
+                isLoading = isLoadingProfileTabs && publicPosts.isEmpty(),
+                emptyText = "Chưa có bài đăng hoặc video công khai nào.",
+                imageLoader = imageLoader,
+                onPostClick = { onOpenSavedAndLikedSubScreen() },
+            )
+            1 -> {
+                val marketList = stateViewModel.myMarketItems
+                if (isLoadingProfileTabs && marketList.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 2.dp)
+                    }
+                } else if (marketList.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Chưa có sản phẩm nào trong cửa hàng.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
                         )
                     }
-
-                    CompactScaledFontScope {
-                        Button(
-                            onClick = {
-                                val cleanName = displayNameInput.trim()
-                                if (cleanName.isEmpty()) {
-                                    haptics.onPinUnlockError()
-                                    stateViewModel.profileDiagnosticError = diagnosticError(
-                                        featureName = "Profile_Update",
-                                        reason = "ValidationError (Empty DisplayName)",
-                                        endpointOrSource = "ProfileTabContent",
-                                        rawDetail = "Tên hiển thị không được để trống.",
-                                    )
-                                    return@Button
-                                }
-
-                                scope.launch {
-                                    isSavingProfile = true
-                                    profileFeedback = null
-                                    stateViewModel.profileDiagnosticError = null
-
-                                    val updateRes = withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            engine.updateMyProfile(
-                                                displayName = cleanName,
-                                                bio = bioInput.trim(),
-                                                nicknameForPartner = profile.nicknameForPartner,
-                                                profileTheme = profile.profileTheme,
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        marketList.forEach { item ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    val thumb = item.mediaUrls.firstOrNull()
+                                    if (!thumb.isNullOrBlank()) {
+                                        AsyncImage(
+                                            model = when {
+                                                thumb.startsWith("http") -> thumb
+                                                thumb.startsWith("/uploads/") -> ProtectedRemoteImageModel(path = thumb)
+                                                else -> EncryptedMediaModel(mediaId = thumb)
+                                            },
+                                            imageLoader = imageLoader,
+                                            contentDescription = item.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(10.dp)),
+                                        )
+                                    } else {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ShoppingBag,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
                                     }
-
-                                    updateRes.onSuccess { updatedFromServer ->
-                                        val nextProfile = updatedFromServer.toUiModel().copy(
-                                            phoneNumber = profile.phoneNumber,
-                                            email = profile.email,
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
-                                        onProfileUpdated(nextProfile)
-                                        haptics.onPinUnlockSuccess()
-                                        profileFeedback = "Đã lưu thông tin cá nhân thành công!"
-                                        profileFeedbackIsError = false
-                                    }.onFailure { err ->
-                                        haptics.onPinUnlockError()
-                                        val baseUrl = withContext(Dispatchers.IO) {
-                                            runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
-                                        }
-                                        stateViewModel.profileDiagnosticError = err.toDiagnosticError(
-                                            featureName = "Profile_Update",
-                                            endpointOrSource = "$baseUrl/api/v1/users/me",
+                                        Text(
+                                            text = "${item.price} đ",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Bold,
                                         )
                                     }
-                                    isSavingProfile = false
                                 }
-                            },
-                            enabled = !isSavingProfile,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            if (isSavingProfile) {
-                                DoffZuckRefreshIndicator(
-                                    size = 18.dp,
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.Save,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
                             }
-                            Text(
-                                text = if (isSavingProfile) "Đang lưu..." else "Lưu thông tin cá nhân",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                         }
                     }
-
-                    OutlinedButton(
-                        onClick = {
-                            haptics.onSegmentTick()
-                            showShareProfileSheet = true
-                        },
-                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.QrCode2,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Chia sẻ trang cá nhân")
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            haptics.onSegmentTick()
-                            showAccountSwitcherSheet = true
-                        },
-                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Person,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Chuyển đổi tài khoản nhanh (tối đa 3)")
-                    }
                 }
             }
-
-            // Thẻ 0: Đăng ký Bán chuyên - Material 3 phẳng gọn
-            val proStatus = stateViewModel.proSellerStatus
-            val sellerTier = proStatus?.sellerTier ?: "personal"
-            val isPro = sellerTier.equals("pro", ignoreCase = true)
-            val isPendingPro = sellerTier.equals("pending_pro", ignoreCase = true)
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        haptics.onSegmentTick()
-                        if (!profile.isVerifiedRealUser) {
-                            stateViewModel.pendingOpenCccdVerification = true
-                            onOpenSettingsSubScreen()
-                        } else if (!isPro && !isPendingPro) {
-                            showProSellerSheet = true
-                        }
-                    },
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (isPro) Color(0xFFFFF3CD) else MaterialTheme.colorScheme.primaryContainer
-                            ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Storefront,
-                            contentDescription = null,
-                            tint = if (isPro) Color(0xFFD97706) else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = when {
-                                isPro -> "Tài khoản Bán chuyên"
-                                isPendingPro -> "Đang duyệt Bán chuyên"
-                                else -> "Đăng ký Bán chuyên"
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        if (isPro) {
-                            ProSellerBadge(compact = true)
-                        }
-                    }
-                    if (!isPro && !isPendingPro) {
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-
-            // Thẻ 1: Couple & Hẹn hò
-            LiquidGlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                onClick = {
-                    haptics.onSegmentTick()
-                    onOpenCoupleSubScreen()
-                },
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(palette.heartColor.copy(alpha = 0.14f)),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Favorite,
-                            contentDescription = null,
-                            tint = palette.heartColor,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    Text(
-                        text = "Couple & Hẹn hò",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // Thẻ 2: Nội dung đã lưu & đã thích
-            LiquidGlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                onClick = {
-                    haptics.onSegmentTick()
-                    onOpenSavedAndLikedSubScreen()
-                },
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(palette.heartColor.copy(alpha = 0.14f)),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bookmark,
-                            contentDescription = null,
-                            tint = palette.heartColor,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    Text(
-                        text = "Nội dung đã lưu & đã thích",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // Thẻ 3 (dưới cùng): Liên hệ & Báo cáo sự cố
-            LiquidGlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                onClick = {
-                    haptics.onSegmentTick()
-                    showBugReportSheet = true
-                },
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.BugReport,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    Text(
-                        text = "Liên hệ & Báo cáo sự cố",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            2 -> ProfilePostGridSection(
+                posts = privatePosts,
+                isLoading = isLoadingProfileTabs && privatePosts.isEmpty(),
+                emptyText = "Chưa có nội dung riêng tư nào.",
+                imageLoader = imageLoader,
+                onPostClick = { onOpenSavedAndLikedSubScreen() },
+            )
+            3 -> ProfilePostGridSection(
+                posts = stateViewModel.savedPosts,
+                isLoading = isLoadingProfileTabs && stateViewModel.savedPosts.isEmpty(),
+                emptyText = "Chưa có nội dung đã lưu.",
+                imageLoader = imageLoader,
+                onPostClick = { onOpenSavedAndLikedSubScreen() },
+            )
+            else -> ProfilePostGridSection(
+                posts = stateViewModel.likedPosts,
+                isLoading = isLoadingProfileTabs && stateViewModel.likedPosts.isEmpty(),
+                emptyText = "Chưa có nội dung đã thích.",
+                imageLoader = imageLoader,
+                onPostClick = { onOpenSavedAndLikedSubScreen() },
+            )
         }
     }
 
@@ -1666,6 +1390,435 @@ fun ProfileTabContent(
         )
     }
 
+    // BottomSheet: Sửa hồ sơ khi bấm trực tiếp vào Avatar
+    if (showEditProfileSheet) {
+        val editSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showEditProfileSheet = false },
+            sheetState = editSheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Sửa hồ sơ",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            mediaActionTarget = ProfileMediaActionTarget.AVATAR
+                        },
+                        enabled = !isUploadingAvatar,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CameraAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Đổi Avatar", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            mediaActionTarget = ProfileMediaActionTarget.COVER
+                        },
+                        enabled = !isUploadingCover,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PhotoLibrary,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Đổi ảnh bìa", maxLines = 1)
+                    }
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Username định danh",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "@${profile.username.ifBlank { "doffzuck" }}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = {
+                                    haptics.onSegmentTick()
+                                    handleInput = profile.username
+                                    handleError = null
+                                    showChangeHandleDialog = true
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Đổi @handle",
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Đổi", style = MaterialTheme.typography.labelMedium)
+                            }
+                            IconButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("Username", "@${profile.username}"))
+                                    haptics.onPinUnlockSuccess()
+                                    profileFeedback = "Đã sao chép @${profile.username}"
+                                    profileFeedbackIsError = false
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = "Sao chép username",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = displayNameInput,
+                    onValueChange = { displayNameInput = it },
+                    label = { Text("Tên hiển thị") },
+                    placeholder = { Text("Nhập tên hiển thị...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                    value = bioInput,
+                    onValueChange = { bioInput = it },
+                    label = { Text("Tiểu sử cá nhân") },
+                    placeholder = { Text("Giới thiệu ngắn về bạn...") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                InlineErrorDiagnosticText(
+                    error = stateViewModel.profileDiagnosticError,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (!profileFeedback.isNullOrBlank()) {
+                    Text(
+                        text = profileFeedback!!,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (profileFeedbackIsError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        val cleanName = displayNameInput.trim()
+                        if (cleanName.isEmpty()) {
+                            haptics.onPinUnlockError()
+                            stateViewModel.profileDiagnosticError = diagnosticError(
+                                featureName = "Profile_Update",
+                                reason = "ValidationError (Empty DisplayName)",
+                                endpointOrSource = "ProfileTabContent",
+                                rawDetail = "Tên hiển thị không được để trống.",
+                            )
+                            return@Button
+                        }
+                        scope.launch {
+                            isSavingProfile = true
+                            profileFeedback = null
+                            stateViewModel.profileDiagnosticError = null
+                            val updateRes = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    engine.updateMyProfile(
+                                        displayName = cleanName,
+                                        bio = bioInput.trim(),
+                                        nicknameForPartner = profile.nicknameForPartner,
+                                        profileTheme = profile.profileTheme,
+                                    )
+                                }
+                            }
+                            updateRes.onSuccess { updatedFromServer ->
+                                val nextProfile = updatedFromServer.toUiModel().copy(
+                                    phoneNumber = profile.phoneNumber,
+                                    email = profile.email,
+                                )
+                                onProfileUpdated(nextProfile)
+                                haptics.onPinUnlockSuccess()
+                                profileFeedback = "Đã lưu thông tin cá nhân thành công!"
+                                profileFeedbackIsError = false
+                                showEditProfileSheet = false
+                            }.onFailure { err ->
+                                haptics.onPinUnlockError()
+                                val baseUrl = withContext(Dispatchers.IO) {
+                                    runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                                }
+                                stateViewModel.profileDiagnosticError = err.toDiagnosticError(
+                                    featureName = "Profile_Update",
+                                    endpointOrSource = "$baseUrl/api/v1/users/me",
+                                )
+                            }
+                            isSavingProfile = false
+                        }
+                    },
+                    enabled = !isSavingProfile,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (isSavingProfile) {
+                        DoffZuckRefreshIndicator(size = 18.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Save,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(if (isSavingProfile) "Đang lưu..." else "Lưu thông tin cá nhân")
+                }
+            }
+        }
+    }
+
+    if (showChangeHandleDialog) {
+        val isCooldownActive = remember(nextAvailableAtIso) {
+            nextAvailableAtIso?.let { iso ->
+                runCatching {
+                    java.time.OffsetDateTime.parse(iso).isAfter(java.time.OffsetDateTime.now())
+                }.getOrDefault(false)
+            } ?: false
+        }
+        val nextAvailableFormatted = remember(nextAvailableAtIso) {
+            nextAvailableAtIso?.let { iso ->
+                runCatching {
+                    java.time.OffsetDateTime.parse(iso)
+                        .atZoneSameInstant(java.time.ZoneId.systemDefault())
+                        .format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))
+                }.getOrNull()
+            }
+        }
+        val isHandleValid = handleInput.length in 3..15 &&
+            handleInput != profile.username &&
+            !isCooldownActive
+
+        AlertDialog(
+            onDismissRequest = { if (!isUpdatingHandle) showChangeHandleDialog = false },
+            title = { Text("Đổi @handle định danh") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = handleInput,
+                        onValueChange = { raw ->
+                            val filtered = raw.lowercase().filter { c ->
+                                c in 'a'..'z' || c in '0'..'9' || c == '_'
+                            }
+                            if (filtered.length <= 15) {
+                                handleInput = filtered
+                                handleError = null
+                            }
+                        },
+                        label = { Text("Handle mới") },
+                        prefix = { Text("@") },
+                        singleLine = true,
+                        enabled = !isUpdatingHandle && !isCooldownActive,
+                        supportingText = {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("Chỉ gồm a-z, 0-9, _ (3–15 ký tự)")
+                                Text("${handleInput.length}/15")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = "Sau khi đổi, bạn cần chờ đủ 7 ngày mới có thể đổi lại lần tiếp theo.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (isCooldownActive && nextAvailableFormatted != null) {
+                        Text(
+                            text = "Bạn có thể đổi lại vào: $nextAvailableFormatted",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (!handleError.isNullOrBlank()) {
+                        Text(
+                            text = handleError!!,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptics.onSegmentTick()
+                        isUpdatingHandle = true
+                        handleError = null
+                        onProfileUpdated(profile.copy(username = handleInput))
+                        nextAvailableAtIso = java.time.OffsetDateTime.now().plusDays(7).toString()
+                        isUpdatingHandle = false
+                        showChangeHandleDialog = false
+                        profileFeedback = "Đã cập nhật @handle thành @$handleInput"
+                        profileFeedbackIsError = false
+                    },
+                    enabled = isHandleValid && !isUpdatingHandle,
+                ) {
+                    Text(if (isUpdatingHandle) "Đang lưu..." else "Lưu")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showChangeHandleDialog = false },
+                    enabled = !isUpdatingHandle,
+                ) {
+                    Text("Hủy")
+                }
+            },
+        )
+    }
+
+    // BottomSheet: Menu tiện ích & cài đặt khi bấm vào icon 3 gạch góc trên phải
+    if (showProfileMenuSheet) {
+        val menuSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val proStatus = stateViewModel.proSellerStatus
+        val sellerTier = proStatus?.sellerTier ?: "personal"
+        val isPro = sellerTier.equals("pro", ignoreCase = true)
+        val isPendingPro = sellerTier.equals("pending_pro", ignoreCase = true)
+
+        ModalBottomSheet(
+            onDismissRequest = { showProfileMenuSheet = false },
+            sheetState = menuSheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Menu & Tiện ích",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+
+                ProfileMenuSheetRow(
+                    icon = Icons.Default.Person,
+                    title = "Chuyển đổi tài khoản nhanh (tối đa 3)",
+                    onClick = {
+                        haptics.onSegmentTick()
+                        showProfileMenuSheet = false
+                        showAccountSwitcherSheet = true
+                    },
+                )
+                ProfileMenuSheetRow(
+                    icon = Icons.Default.QrCode2,
+                    title = "Chia sẻ trang cá nhân",
+                    onClick = {
+                        haptics.onSegmentTick()
+                        showProfileMenuSheet = false
+                        showShareProfileSheet = true
+                    },
+                )
+                ProfileMenuSheetRow(
+                    icon = Icons.Rounded.Storefront,
+                    title = when {
+                        isPro -> "Tài khoản Bán chuyên"
+                        isPendingPro -> "Đang duyệt Bán chuyên"
+                        else -> "Đăng ký Bán chuyên"
+                    },
+                    onClick = {
+                        haptics.onSegmentTick()
+                        showProfileMenuSheet = false
+                        if (!profile.isVerifiedRealUser) {
+                            stateViewModel.pendingOpenCccdVerification = true
+                            onOpenSettingsSubScreen()
+                        } else if (!isPro && !isPendingPro) {
+                            showProSellerSheet = true
+                        }
+                    },
+                )
+                ProfileMenuSheetRow(
+                    icon = Icons.Default.Favorite,
+                    title = "Couple & Hẹn hò",
+                    onClick = {
+                        haptics.onSegmentTick()
+                        showProfileMenuSheet = false
+                        onOpenCoupleSubScreen()
+                    },
+                )
+                ProfileMenuSheetRow(
+                    icon = Icons.Default.BugReport,
+                    title = "Liên hệ & Báo cáo sự cố",
+                    onClick = {
+                        haptics.onSegmentTick()
+                        showProfileMenuSheet = false
+                        showBugReportSheet = true
+                    },
+                )
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+                ProfileMenuSheetRow(
+                    icon = Icons.Default.Security,
+                    title = "Cài đặt & Bảo mật",
+                    onClick = {
+                        haptics.onSegmentTick()
+                        showProfileMenuSheet = false
+                        onOpenSettingsSubScreen()
+                    },
+                )
+            }
+        }
+    }
+
     mediaActionTarget?.let { target ->
         val isAvatarTarget = target == ProfileMediaActionTarget.AVATAR
         val currentImageUrl = if (isAvatarTarget) {
@@ -1707,6 +1860,156 @@ fun ProfileTabContent(
             )
         } else {
             fullScreenMediaViewerTarget = null
+        }
+    }
+}
+
+@Composable
+private fun ProfilePostGridSection(
+    posts: List<FeedPostUiModel>,
+    isLoading: Boolean,
+    emptyText: String,
+    imageLoader: coil3.ImageLoader,
+    onPostClick: (FeedPostUiModel) -> Unit,
+) {
+    when {
+        isLoading -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(160.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(strokeWidth = 2.dp)
+            }
+        }
+        posts.isEmpty() -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(32.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = emptyText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+        else -> {
+            val rows = remember(posts) { posts.chunked(3) }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                for (rowItems in rows) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        for (post in rowItems) {
+                            val thumb = post.videoThumbnailUrl?.takeIf { it.isNotBlank() }
+                                ?: post.imageUrls.firstOrNull()?.takeIf { it.isNotBlank() }
+                            val isVideo = !post.videoUrl.isNullOrBlank()
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .aspectRatio(0.78f)
+                                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                                    .clickable { onPostClick(post) },
+                            ) {
+                                if (thumb != null) {
+                                    AsyncImage(
+                                        model = when {
+                                            thumb.startsWith("http") -> thumb
+                                            thumb.startsWith("/uploads/") -> ProtectedRemoteImageModel(path = thumb)
+                                            else -> EncryptedMediaModel(mediaId = thumb)
+                                        },
+                                        imageLoader = imageLoader,
+                                        contentDescription = post.content.take(40),
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(8.dp),
+                                    ) {
+                                        Text(
+                                            text = post.content.ifBlank { "Bài viết" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 4,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                }
+                                if (isVideo) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(6.dp)
+                                            .size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                        repeat(3 - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileMenuSheetRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
