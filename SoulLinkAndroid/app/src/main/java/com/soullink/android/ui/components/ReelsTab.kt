@@ -18,20 +18,287 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.ImageLoader
+import com.soullink.android.ui.SoulLinkStateViewModel
+import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
+import com.soullink.android.ui.media.LocalSoulLinkImageLoader
 import com.soullink.android.ui.model.FeedPostUiModel
+import com.soullink.android.ui.model.toUiModel
 import com.soullink.android.ui.theme.ConfigureEdgeToEdgeDialogWindow
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.soullink_core.SoulLinkEngine
+
+/**
+ * Tab 2 (Video) nhúng trực tiếp trong thanh điều hướng dưới đáy chuẩn TikTok.
+ */
+@Composable
+fun ReelsTabContent(
+    stateViewModel: SoulLinkStateViewModel,
+    engine: SoulLinkEngine,
+    currentUserId: String,
+    currentUserUsername: String,
+    bottomBarClearance: Dp,
+    onOpenUserProfile: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val haptics = LocalSoulLinkHaptics.current
+    val imageLoader = LocalSoulLinkImageLoader.current
+
+    val videoPosts = remember(stateViewModel.feedPosts) {
+        stateViewModel.feedPosts
+            .filter { !resolvePostVideoPath(it).isNullOrBlank() }
+            .toImmutableList()
+    }
+
+    var reactingPostIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isDeletingPost by remember { mutableStateOf(false) }
+    var commentingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var sharingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+
+    fun toggleLike(post: FeedPostUiModel) {
+        if (post.id in reactingPostIds) return
+        reactingPostIds = reactingPostIds + post.id
+        val prevLiked = post.isLiked
+        val prevLikesCount = post.likesCount
+        val prevUserReaction = post.userReaction
+        val prevReactionsCount = post.reactionsCount
+
+        val nextLiked = !prevLiked
+        val nextCount = if (prevLiked) (prevLikesCount - 1).coerceAtLeast(0L) else prevLikesCount + 1
+        val nextUserReaction = if (nextLiked) "heart" else null
+        val prevKey = if (prevLiked) (prevUserReaction ?: "heart") else null
+        val nextMap = prevReactionsCount.toMutableMap()
+        if (!prevKey.isNullOrBlank()) {
+            val c = (nextMap[prevKey] ?: 0L) - 1L
+            if (c <= 0L) nextMap.remove(prevKey) else nextMap[prevKey] = c
+        }
+        if (!nextUserReaction.isNullOrBlank()) {
+            nextMap[nextUserReaction] = (nextMap[nextUserReaction] ?: 0L) + 1L
+        }
+
+        haptics.onHeartReaction(nextLiked)
+        stateViewModel.applyPostLikeState(
+            post = post,
+            nextLiked = nextLiked,
+            nextLikesCount = nextCount,
+            nextUserReaction = nextUserReaction,
+            nextReactionsCount = nextMap,
+        )
+        scope.launch {
+            try {
+                val reactionArg = if (prevLiked) null else "heart"
+                stateViewModel.reactToPost(post, reactionArg).onFailure {
+                    stateViewModel.applyPostLikeState(
+                        post = post,
+                        nextLiked = prevLiked,
+                        nextLikesCount = prevLikesCount,
+                        nextUserReaction = prevUserReaction,
+                        nextReactionsCount = prevReactionsCount,
+                    )
+                }
+            } finally {
+                reactingPostIds = reactingPostIds - post.id
+            }
+        }
+    }
+
+    fun selectReaction(post: FeedPostUiModel, reaction: FeedReaction) {
+        if (post.id in reactingPostIds) return
+        reactingPostIds = reactingPostIds + post.id
+        val prevLiked = post.isLiked
+        val prevLikesCount = post.likesCount
+        val prevUserReaction = post.userReaction
+        val prevReactionsCount = post.reactionsCount
+
+        val isSameReaction = prevLiked && (FeedReaction.fromKey(prevUserReaction) == reaction)
+        val nextLiked = !isSameReaction
+        val nextCount = when {
+            isSameReaction -> (prevLikesCount - 1).coerceAtLeast(0L)
+            prevLiked -> prevLikesCount
+            else -> prevLikesCount + 1
+        }
+        val nextUserReaction = if (isSameReaction) null else reaction.key
+        val prevKey = if (prevLiked) (prevUserReaction ?: "heart") else null
+        val nextMap = prevReactionsCount.toMutableMap()
+        if (!prevKey.isNullOrBlank()) {
+            val c = (nextMap[prevKey] ?: 0L) - 1L
+            if (c <= 0L) nextMap.remove(prevKey) else nextMap[prevKey] = c
+        }
+        if (!nextUserReaction.isNullOrBlank()) {
+            nextMap[nextUserReaction] = (nextMap[nextUserReaction] ?: 0L) + 1L
+        }
+
+        haptics.onHeartReaction(nextLiked)
+        stateViewModel.applyPostLikeState(
+            post = post,
+            nextLiked = nextLiked,
+            nextLikesCount = nextCount,
+            nextUserReaction = nextUserReaction,
+            nextReactionsCount = nextMap,
+        )
+        scope.launch {
+            try {
+                stateViewModel.reactToPost(post, nextUserReaction).onFailure {
+                    stateViewModel.applyPostLikeState(
+                        post = post,
+                        nextLiked = prevLiked,
+                        nextLikesCount = prevLikesCount,
+                        nextUserReaction = prevUserReaction,
+                        nextReactionsCount = prevReactionsCount,
+                    )
+                }
+            } finally {
+                reactingPostIds = reactingPostIds - post.id
+            }
+        }
+    }
+
+    fun toggleBookmark(post: FeedPostUiModel) {
+        val prevBookmarked = post.isBookmarked
+        val nextBookmarked = !prevBookmarked
+        haptics.onSegmentTick()
+        stateViewModel.applyPostBookmarkState(post, nextBookmarked)
+        scope.launch(Dispatchers.IO) {
+            runCatching { engine.togglePostBookmark(post.id) }
+                .onSuccess { authoritative ->
+                    withContext(Dispatchers.Main) {
+                        stateViewModel.applyPostBookmarkState(post, authoritative)
+                    }
+                }
+                .onFailure {
+                    withContext(Dispatchers.Main) {
+                        stateViewModel.applyPostBookmarkState(post, prevBookmarked)
+                    }
+                }
+        }
+    }
+
+    suspend fun deletePost(targetPost: FeedPostUiModel): Result<Unit> {
+        if (isDeletingPost) return Result.failure(IllegalStateException("Đang xóa bài viết"))
+        isDeletingPost = true
+        val res = stateViewModel.deleteFeedPost(targetPost, featureName = "Feed_Delete")
+        isDeletingPost = false
+        res.onSuccess {
+            haptics.onPinUnlockSuccess()
+            stateViewModel.feedPublishStatusMessage = "Đã xóa bài viết"
+        }.onFailure {
+            haptics.onPinUnlockError()
+        }
+        return res
+    }
+
+    ReelsTabScreen(
+        videoPosts = videoPosts,
+        currentUserId = currentUserId,
+        currentUserUsername = currentUserUsername,
+        isDeletingPost = isDeletingPost,
+        engine = engine,
+        imageLoader = imageLoader,
+        onToggleLike = ::toggleLike,
+        onSelectReaction = ::selectReaction,
+        onToggleBookmark = ::toggleBookmark,
+        onOpenComments = { postItem ->
+            haptics.onSegmentTick()
+            commentingPost = postItem
+        },
+        onSharePost = { postItem ->
+            haptics.onSegmentTick()
+            sharingPost = postItem
+        },
+        onAuthorClick = onOpenUserProfile,
+        onDeletePost = ::deletePost,
+        onDismiss = {},
+        embeddedInTab = true,
+        bottomBarClearance = bottomBarClearance,
+    )
+
+    commentingPost?.let { activePost ->
+        CommentsBottomSheet(
+            post = activePost,
+            engine = engine,
+            imageLoader = imageLoader,
+            friends = stateViewModel.cachedFriends,
+            onDismiss = { commentingPost = null },
+            onAuthorClick = { uid ->
+                commentingPost = null
+                onOpenUserProfile(uid)
+            },
+            onCommentAdded = {
+                stateViewModel.feedPosts = stateViewModel.feedPosts.map { item ->
+                    if (item.id == activePost.id) {
+                        val updated = item.copy(commentsCount = item.commentsCount + 1)
+                        commentingPost = updated
+                        updated
+                    } else {
+                        item
+                    }
+                }.toImmutableList()
+            },
+            onFetchComments = {
+                stateViewModel.fetchCommentsDetailed(activePost.id)
+                    .getOrNull()?.toImmutableList()
+                    ?: engine.fetchPostComments(activePost.id).map { it.toUiModel() }.toImmutableList()
+            },
+            onCreateCommentWithParent = { content, parentId ->
+                stateViewModel.createCommentDetailed(activePost.id, content, parentId)
+                    .getOrNull()
+                    ?: engine.createPostComment(activePost.id, content).toUiModel()
+            },
+            onReactComment = { comment, rxKey ->
+                stateViewModel.reactToComment(comment, rxKey).getOrNull() ?: comment
+            },
+        )
+    }
+
+    sharingPost?.let { targetPost ->
+        val sharePreview = buildPostShareSummaryLine(targetPost)
+        SharePostToFriendsBottomSheet(
+            titleText = "Chia sẻ qua tin nhắn",
+            previewLabel = sharePreview,
+            engine = engine,
+            imageLoader = imageLoader,
+            cachedFriends = stateViewModel.cachedFriends,
+            onSendToFriend = { friend ->
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val payload = buildPostShareMessagePayload(targetPost, engine)
+                        engine.sendDirectMessage(
+                            peerId = friend.userId,
+                            messageType = "TEXT",
+                            content = payload,
+                            imageUrls = emptyList(),
+                            videoUrl = null,
+                            videoThumbnailMediaId = null,
+                            replyToId = null,
+                            replyPreview = null,
+                        )
+                        Unit
+                    }
+                }
+            },
+            onDismiss = { sharingPost = null },
+        )
+    }
+}
 
 /**
  * Trang Video toàn màn hình kiểu TikTok (`ReelsTabScreen`):
@@ -55,45 +322,43 @@ fun ReelsTabScreen(
     onAuthorClick: (String) -> Unit,
     onDeletePost: suspend (FeedPostUiModel) -> Result<Unit>,
     onDismiss: () -> Unit,
+    embeddedInTab: Boolean = false,
+    bottomBarClearance: Dp = 0.dp,
 ) {
     val firstPost = videoPosts.firstOrNull()
     if (firstPost == null) {
-        Dialog(
-            onDismissRequest = onDismiss,
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false,
-            ),
-        ) {
-            ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
-            BackHandler(onBack = onDismiss)
+        @Composable
+        fun EmptyReelsBody() {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black),
             ) {
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(14.dp)
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.14f)),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Đóng trang Video",
-                        tint = Color.White,
-                    )
+                if (!embeddedInTab) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                            .padding(14.dp)
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f)),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Đóng trang Video",
+                            tint = Color.White,
+                        )
+                    }
                 }
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .padding(horizontal = 32.dp),
+                        .padding(horizontal = 32.dp)
+                        .padding(bottom = bottomBarClearance),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Movie,
@@ -116,6 +381,22 @@ fun ReelsTabScreen(
                 }
             }
         }
+
+        if (embeddedInTab) {
+            EmptyReelsBody()
+        } else {
+            Dialog(
+                onDismissRequest = onDismiss,
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false,
+                ),
+            ) {
+                ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
+                BackHandler(onBack = onDismiss)
+                EmptyReelsBody()
+            }
+        }
         return
     }
 
@@ -136,5 +417,7 @@ fun ReelsTabScreen(
         onAuthorClick = onAuthorClick,
         onDeletePost = onDeletePost,
         onDismiss = { _, _ -> onDismiss() },
+        embeddedInTab = embeddedInTab,
+        bottomBarClearance = bottomBarClearance,
     )
 }

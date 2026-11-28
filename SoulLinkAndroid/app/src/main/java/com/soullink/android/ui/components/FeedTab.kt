@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -71,7 +72,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -225,6 +229,7 @@ import com.soullink.android.ui.model.FeedPostUiModel
 import com.soullink.android.ui.model.FriendLocationUiModel
 import com.soullink.android.ui.model.GroupSummaryUiModel
 import com.soullink.android.ui.model.HomeFeedMode
+import com.soullink.android.ui.model.PendingFriendRequestUiModel
 import com.soullink.android.ui.model.PostCommentUiModel
 import com.soullink.android.ui.model.UserSearchUiModel
 import com.soullink.android.ui.model.isAllowedNotificationType
@@ -1257,23 +1262,30 @@ fun FeedTabContent(
         )
     }
 
+    var friendsManageSheetTab by remember { mutableStateOf<FriendsManageTab?>(null) }
+
     val feedMotionState = rememberLiquidGlassMotionState()
     val feedScrollConnection = rememberLiquidGlassScrollConnection(feedMotionState, scope)
+    val isDarkFeedTheme = LocalLiquidGlassDarkTheme.current
+    val feedBgColor = if (isDarkFeedTheme) Color(0xFF000000) else Color(0xFFFFFFFF)
+    val feedTextColor = if (isDarkFeedTheme) Color(0xFFFFFFFF) else Color(0xFF000000)
+    val feedUnselectedTabColor = Color(0xFF8E8E93)
+    val feedDividerColor = if (isDarkFeedTheme) Color(0xFF262629) else Color(0xFFE5E5EA)
 
     LazyColumn(
         state = feedListState,
         modifier = Modifier
             .fillMaxSize()
+            .background(feedBgColor)
             .liquidGlassScrollMotion(feedScrollConnection),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         item(key = "feed_header", contentType = "header") {
-            val unreadMsgCount = stateViewModel.unreadMessagesCount
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 8.dp),
+                    .padding(bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -1289,6 +1301,7 @@ fun FeedTabContent(
                             text = "DoffZuck",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
+                            color = feedTextColor,
                         )
                         if (isLoadingFeed) {
                             DoffZuckRefreshIndicator(
@@ -1351,122 +1364,61 @@ fun FeedTabContent(
                             isSearchSheetOpen = true
                         },
                     )
-                    ModernMessagesHeaderButton(
-                        unreadCount = unreadMsgCount,
-                        badgeColor = palette.heartColor,
-                        onClick = {
-                            haptics.onSegmentTick()
-                            onOpenMessages()
-                        },
-                    )
                 }
             }
         }
 
         item(key = "feed_mode_selector", contentType = "mode_selector") {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(22.dp),
                 ) {
-                    FilterChip(
-                        selected = false,
-                        onClick = {
+                    val tabs = listOf(
+                        Triple("Đề xuất", activeFeedMode == HomeFeedMode.RECOMMENDED && !filterFriendsOnly) {
+                            filterFriendsOnly = false
+                            switchHomeFeedMode(HomeFeedMode.RECOMMENDED)
+                        },
+                        Triple("Khu vực", activeFeedMode == HomeFeedMode.NEARBY && !filterFriendsOnly) {
+                            filterFriendsOnly = false
+                            switchHomeFeedMode(HomeFeedMode.NEARBY)
+                        },
+                        Triple("Bạn bè", filterFriendsOnly) {
                             haptics.onSegmentTick()
-                            releaseActiveFeedExoPlayer(savePosition = false)
-                            isReelsTabOpen = true
+                            filterFriendsOnly = true
                         },
-                        label = {
-                            Text(
-                                text = if (videoPosts.isNotEmpty()) "Video (${videoPosts.size})" else "Video",
-                                fontWeight = FontWeight.Bold,
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.PlayCircle,
-                                contentDescription = "Mở trang Video toàn màn hình",
-                                modifier = Modifier.size(17.dp),
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = palette.heartColor.copy(alpha = 0.14f),
-                            labelColor = palette.heartColor,
-                            iconColor = palette.heartColor,
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = false,
-                            borderColor = palette.heartColor.copy(alpha = 0.35f),
-                        ),
                     )
-                    HomeFeedMode.entries.forEach { mode ->
-                        val selected = activeFeedMode == mode
-                        FilterChip(
-                            selected = selected,
-                            onClick = { switchHomeFeedMode(mode) },
-                            label = {
-                                Text(
-                                    text = mode.label,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (mode == HomeFeedMode.RECOMMENDED) {
-                                        Icons.Rounded.AutoAwesome
-                                    } else {
-                                        Icons.Rounded.LocationOn
-                                    },
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                selectedLeadingIconColor = MaterialTheme.colorScheme.primary,
-                            ),
-                        )
+                    tabs.forEach { (label, selected, onClick) ->
+                        Column(
+                            modifier = Modifier
+                                .iosPress(scaleDown = IosPressScale.BUTTON) { onClick() }
+                                .padding(top = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 15.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) feedTextColor else feedUnselectedTabColor,
+                                maxLines = 1,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(24.dp)
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (selected) feedTextColor else Color.Transparent),
+                            )
+                        }
                     }
-
-                    FilterChip(
-                        selected = filterFriendsOnly,
-                        onClick = {
-                            haptics.onSegmentTick()
-                            filterFriendsOnly = !filterFriendsOnly
-                        },
-                        label = {
-                            Text(
-                                text = "Bạn bè",
-                                fontWeight = if (filterFriendsOnly) FontWeight.Bold else FontWeight.Medium,
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Group,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            selectedLeadingIconColor = MaterialTheme.colorScheme.primary,
-                        ),
-                    )
 
                     Spacer(modifier = Modifier.weight(1f))
 
-                    if (activeFeedMode == HomeFeedMode.NEARBY) {
+                    if (activeFeedMode == HomeFeedMode.NEARBY && !filterFriendsOnly) {
                         val areaText = stateViewModel.homeLocationAreaLabel
                             ?: stateViewModel.myLocationState.cityDistrict.takeIf { it.isNotBlank() }
                         if (isSyncingLocationForNearby) {
@@ -1483,6 +1435,111 @@ fun FeedTabContent(
                             )
                         }
                     }
+                }
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = feedDividerColor,
+                )
+
+                if (filterFriendsOnly) {
+                    val incomingRequestsCount = stateViewModel.incomingFriendRequests.size
+                    val friendsCount = stateViewModel.cachedFriends.size
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.iosPress(scaleDown = IosPressScale.BUTTON) {
+                                haptics.onSegmentTick()
+                                friendsManageSheetTab = FriendsManageTab.REQUESTS
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PersonAdd,
+                                contentDescription = null,
+                                tint = feedTextColor,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Lời mời",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = feedTextColor,
+                            )
+                            if (incomingRequestsCount > 0) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFE53935))
+                                        .padding(horizontal = 5.dp),
+                                ) {
+                                    Text(
+                                        text = if (incomingRequestsCount > 99) "99+" else incomingRequestsCount.toString(),
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.iosPress(scaleDown = IosPressScale.BUTTON) {
+                                haptics.onSegmentTick()
+                                friendsManageSheetTab = FriendsManageTab.FRIENDS
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Group,
+                                contentDescription = null,
+                                tint = feedTextColor,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Bạn bè ($friendsCount)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = feedTextColor,
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.iosPress(scaleDown = IosPressScale.BUTTON) {
+                                haptics.onSegmentTick()
+                                friendsManageSheetTab = FriendsManageTab.DISCOVER
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = feedUnselectedTabColor,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Tìm bạn",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = feedUnselectedTabColor,
+                            )
+                        }
+                    }
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = feedDividerColor,
+                    )
                 }
 
                 AnimatedVisibility(visible = activeFeedMode == HomeFeedMode.NEARBY && showLocationPermissionBanner && !hasLocationPermission) {
@@ -2398,6 +2455,40 @@ fun FeedTabContent(
         )
     }
 
+    friendsManageSheetTab?.let { activeManageTab ->
+        FriendsManagementBottomSheet(
+            initialTab = activeManageTab,
+            stateViewModel = stateViewModel,
+            engine = engine,
+            imageLoader = imageLoader,
+            currentUserId = currentUserId,
+            onDismiss = { friendsManageSheetTab = null },
+            onOpenUserProfile = { uid ->
+                friendsManageSheetTab = null
+                onOpenUserProfile(uid)
+            },
+            onQuickMessage = { friend ->
+                friendsManageSheetTab = null
+                onUserQuickMessage?.invoke(
+                    UserSearchUiModel(
+                        id = friend.userId,
+                        username = friend.username,
+                        displayName = friend.displayName,
+                        avatarUrl = friend.avatarUrl,
+                        bio = "",
+                        isOnline = friend.isOnline,
+                        isVerifiedRealUser = friend.isVerifiedRealUser,
+                        relationStatus = "accepted",
+                        relationType = friend.relationType,
+                        moodEmoji = friend.moodEmoji,
+                        moodText = friend.moodText,
+                        friendshipId = null,
+                    )
+                )
+            },
+        )
+    }
+
     postPendingDelete?.let { targetPost ->
         AlertDialog(
             onDismissRequest = { if (!isDeletingPost) postPendingDelete = null },
@@ -2626,8 +2717,8 @@ internal fun FeedPostCard(
     val shouldRenderVideo = !resolvedVideoPath.isNullOrBlank()
 
     val isDarkTheme = LocalLiquidGlassDarkTheme.current
-    val cardBackgroundColor = if (isDarkTheme) Color(0xFF000000) else MaterialTheme.colorScheme.surface
-    val xDividerColor = if (isDarkTheme) Color(0xFF262629) else MaterialTheme.colorScheme.outlineVariant
+    val cardBackgroundColor = if (isDarkTheme) Color(0xFF000000) else Color(0xFFFFFFFF)
+    val xDividerColor = if (isDarkTheme) Color(0xFF262629) else Color(0xFFE5E5EA)
     val cleanUsername = remember(post.authorUsername) { post.authorUsername.trim().removePrefix("@") }
     val timeLabel = remember(post.createdAt) { formatPostTimestamp(post.createdAt) }
 
@@ -2677,7 +2768,7 @@ internal fun FeedPostCard(
                             text = post.authorDisplayName.ifBlank { post.authorUsername },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = if (isDarkTheme) Color(0xFFFFFFFF) else Color(0xFF000000),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
@@ -4880,57 +4971,6 @@ private fun SearchHeaderButton(
 }
 
 @Composable
-private fun ModernMessagesHeaderButton(
-    unreadCount: Int,
-    badgeColor: Color,
-    onClick: () -> Unit,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val iconTint = MaterialTheme.colorScheme.onSurface
-
-    BadgedBox(
-        badge = {
-            if (unreadCount > 0) {
-                Badge(
-                    containerColor = badgeColor,
-                    contentColor = Color.White,
-                ) {
-                    Text(
-                        text = if (unreadCount > 99) "99+" else unreadCount.toString(),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-        },
-        modifier = Modifier.iosPressEffect(
-            interactionSource = interactionSource,
-            scaleDown = IosPressScale.ICON_OR_SMALL,
-            alphaDown = IosPressScale.ALPHA_DOWN,
-        ),
-    ) {
-        Surface(
-            onClick = onClick,
-            interactionSource = interactionSource,
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            border = BorderStroke(
-                width = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
-            ),
-            modifier = Modifier.size(42.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                MessengerBubbleLightningIcon(
-                    tint = iconTint,
-                    modifier = Modifier.size(24.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun MessengerBubbleLightningIcon(
     tint: Color,
     modifier: Modifier = Modifier,
@@ -5523,5 +5563,584 @@ internal fun SharePostToFriendsBottomSheet(
                 }
             }
         }
+    }
+}
+
+private enum class FriendsManageTab(val label: String) {
+    REQUESTS("Lời mời"),
+    FRIENDS("Bạn bè"),
+    DISCOVER("Tìm bạn mới"),
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FriendsManagementBottomSheet(
+    initialTab: FriendsManageTab,
+    stateViewModel: SoulLinkStateViewModel,
+    engine: SoulLinkEngine,
+    imageLoader: ImageLoader,
+    currentUserId: String,
+    onDismiss: () -> Unit,
+    onOpenUserProfile: (String) -> Unit,
+    onQuickMessage: (FriendLocationUiModel) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val haptics = LocalSoulLinkHaptics.current
+    val isDark = LocalLiquidGlassDarkTheme.current
+    val sheetBg = if (isDark) Color(0xFF000000) else Color(0xFFFFFFFF)
+    val sheetText = if (isDark) Color(0xFFFFFFFF) else Color(0xFF000000)
+    val sheetMuted = Color(0xFF8E8E93)
+    val sheetDivider = if (isDark) Color(0xFF262629) else Color(0xFFE5E5EA)
+
+    var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
+    var isRefreshing by remember { mutableStateOf(false) }
+    var statusNotice by remember { mutableStateOf<String?>(null) }
+    var processingRequestIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var removingFriendIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var friendPendingUnfriend by remember { mutableStateOf<FriendLocationUiModel?>(null) }
+
+    var friendsFilterQuery by remember { mutableStateOf("") }
+    var discoverQuery by remember { mutableStateOf("") }
+    var discoverResults by remember { mutableStateOf<List<UserSearchUiModel>>(emptyList()) }
+    var isSearchingUsers by remember { mutableStateOf(false) }
+    var sendingRequestIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var sentRequestIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    suspend fun refreshFriendsData() {
+        isRefreshing = true
+        val friendsRes = withContext(Dispatchers.IO) {
+            runCatching { engine.getFriendsByArea(null).map { it.toUiModel() }.toImmutableList() }
+        }
+        friendsRes.onSuccess { loaded ->
+            stateViewModel.cachedFriends = loaded
+        }
+        val reqRes = withContext(Dispatchers.IO) {
+            runCatching { engine.getFriendRequests().incoming.map { it.toUiModel() }.toImmutableList() }
+        }
+        reqRes.onSuccess { loaded ->
+            stateViewModel.incomingFriendRequests = loaded
+        }
+        isRefreshing = false
+    }
+
+    suspend fun runUserSearch(rawQuery: String) {
+        isSearchingUsers = true
+        val res = withContext(Dispatchers.IO) {
+            runCatching { engine.searchUsers(rawQuery.trim()).map { it.toUiModel() } }
+        }
+        res.onSuccess { list ->
+            discoverResults = list.filterNot { it.id.equals(currentUserId, ignoreCase = true) }
+        }
+        isSearchingUsers = false
+    }
+
+    LaunchedEffect(Unit) {
+        refreshFriendsData()
+        runUserSearch("")
+    }
+
+    val sheetState = rememberBottomSheetState(initialValue = SheetValue.Expanded)
+    val incomingRequests = stateViewModel.incomingFriendRequests
+    val friends = stateViewModel.cachedFriends
+    val filteredFriends = remember(friends, friendsFilterQuery) {
+        val q = friendsFilterQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            friends
+        } else {
+            friends.filter {
+                it.displayName.lowercase().contains(q) || it.username.lowercase().contains(q)
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = sheetBg,
+        contentColor = sheetText,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 380.dp, max = 640.dp)
+                .background(sheetBg),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(22.dp),
+            ) {
+                FriendsManageTab.entries.forEach { tab ->
+                    val isSelected = selectedTab == tab
+                    val title = when (tab) {
+                        FriendsManageTab.REQUESTS ->
+                            if (incomingRequests.isNotEmpty()) "${tab.label} (${incomingRequests.size})" else tab.label
+                        FriendsManageTab.FRIENDS -> "${tab.label} (${friends.size})"
+                        FriendsManageTab.DISCOVER -> tab.label
+                    }
+                    Column(
+                        modifier = Modifier
+                            .iosPress(scaleDown = IosPressScale.BUTTON) {
+                                haptics.onSegmentTick()
+                                selectedTab = tab
+                            }
+                            .padding(top = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = title,
+                            fontSize = 14.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) sheetText else sheetMuted,
+                            maxLines = 1,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(22.dp)
+                                .height(2.5.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (isSelected) sheetText else Color.Transparent),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                if (isRefreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = sheetText,
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = sheetDivider)
+
+            statusNotice?.let { notice ->
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = sheetDivider)
+            }
+
+            when (selectedTab) {
+                FriendsManageTab.REQUESTS -> {
+                    if (incomingRequests.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Không có lời mời kết bạn nào đang chờ.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = sheetMuted,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        ) {
+                            items(incomingRequests, key = { it.id }) { req: PendingFriendRequestUiModel ->
+                                val isBusy = req.id in processingRequestIds
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenUserProfile(req.userId) }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    FeedAuthorAvatar(
+                                        avatarUrl = req.avatarUrl,
+                                        displayName = req.displayName,
+                                        imageLoader = imageLoader,
+                                        sizeDp = 42,
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = req.displayName.ifBlank { req.username },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = sheetText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "@${req.username.removePrefix("@")}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = sheetMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    TextButton(
+                                        enabled = !isBusy,
+                                        onClick = {
+                                            haptics.onPinUnlockError()
+                                            scope.launch {
+                                                processingRequestIds = processingRequestIds + req.id
+                                                val res = withContext(Dispatchers.IO) {
+                                                    runCatching { engine.rejectFriendRequest(req.id) }
+                                                }
+                                                res.onSuccess {
+                                                    stateViewModel.incomingFriendRequests = stateViewModel.incomingFriendRequests
+                                                        .filterNot { it.id == req.id }
+                                                        .toImmutableList()
+                                                    statusNotice = "Đã từ chối lời mời của ${req.displayName}"
+                                                }.onFailure { err ->
+                                                    statusNotice = err.message ?: "Không thể từ chối lời mời"
+                                                }
+                                                processingRequestIds = processingRequestIds - req.id
+                                            }
+                                        },
+                                    ) {
+                                        Text("Từ chối", color = sheetMuted)
+                                    }
+                                    Button(
+                                        enabled = !isBusy,
+                                        onClick = {
+                                            haptics.onPinUnlockSuccess()
+                                            scope.launch {
+                                                processingRequestIds = processingRequestIds + req.id
+                                                val res = withContext(Dispatchers.IO) {
+                                                    runCatching { engine.acceptFriendRequest(req.id) }
+                                                }
+                                                res.onSuccess {
+                                                    stateViewModel.incomingFriendRequests = stateViewModel.incomingFriendRequests
+                                                        .filterNot { it.id == req.id }
+                                                        .toImmutableList()
+                                                    statusNotice = "Đã trở thành bạn bè với ${req.displayName}"
+                                                    refreshFriendsData()
+                                                }.onFailure { err ->
+                                                    statusNotice = err.message ?: "Không thể chấp nhận lời mời"
+                                                }
+                                                processingRequestIds = processingRequestIds - req.id
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    ) {
+                                        if (isBusy) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                            )
+                                        } else {
+                                            Text("Chấp nhận")
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(thickness = 0.5.dp, color = sheetDivider)
+                            }
+                        }
+                    }
+                }
+
+                FriendsManageTab.FRIENDS -> {
+                    OutlinedTextField(
+                        value = friendsFilterQuery,
+                        onValueChange = { friendsFilterQuery = it },
+                        singleLine = true,
+                        placeholder = { Text("Lọc bạn bè theo tên hoặc @handle...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = sheetDivider)
+                    if (filteredFriends.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (friends.isEmpty()) "Chưa có bạn bè nào." else "Không tìm thấy bạn bè phù hợp.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = sheetMuted,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        ) {
+                            items(filteredFriends, key = { it.userId }) { friend ->
+                                val isRemoving = friend.userId in removingFriendIds
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenUserProfile(friend.userId) }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Box {
+                                        FeedAuthorAvatar(
+                                            avatarUrl = friend.avatarUrl,
+                                            displayName = friend.displayName,
+                                            imageLoader = imageLoader,
+                                            sizeDp = 42,
+                                        )
+                                        if (friend.isOnline) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .size(11.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFF34C759))
+                                                    .border(1.5.dp, sheetBg, CircleShape),
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = friend.displayName.ifBlank { friend.username },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = sheetText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "@${friend.username.removePrefix("@")}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = sheetMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onQuickMessage(friend) },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Chat,
+                                            contentDescription = "Nhắn tin",
+                                            tint = sheetText,
+                                        )
+                                    }
+                                    IconButton(
+                                        enabled = !isRemoving,
+                                        onClick = { friendPendingUnfriend = friend },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PersonRemove,
+                                            contentDescription = "Hủy kết bạn",
+                                            tint = sheetMuted,
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(thickness = 0.5.dp, color = sheetDivider)
+                            }
+                        }
+                    }
+                }
+
+                FriendsManageTab.DISCOVER -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = discoverQuery,
+                            onValueChange = { next ->
+                                discoverQuery = next
+                                scope.launch { runUserSearch(next) }
+                            },
+                            singleLine = true,
+                            placeholder = { Text("Tìm bạn mới theo tên hoặc @handle...") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = sheetDivider)
+                    if (isSearchingUsers) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                        }
+                    } else if (discoverResults.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Không tìm thấy người dùng phù hợp.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = sheetMuted,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    } else {
+                        val existingFriendIds = remember(friends) { friends.map { it.userId }.toSet() }
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        ) {
+                            items(discoverResults, key = { it.id }) { user ->
+                                val isFriend = user.id in existingFriendIds || !user.relationType.isNullOrBlank()
+                                val isSending = user.id in sendingRequestIds
+                                val isSent = user.id in sentRequestIds
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenUserProfile(user.id) }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    FeedAuthorAvatar(
+                                        avatarUrl = user.avatarUrl,
+                                        displayName = user.displayName.ifBlank { user.username },
+                                        imageLoader = imageLoader,
+                                        sizeDp = 42,
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = user.displayName.ifBlank { user.username },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = sheetText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "@${user.username.removePrefix("@")}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = sheetMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    when {
+                                        isFriend -> {
+                                            Text(
+                                                text = "Bạn bè",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = sheetMuted,
+                                            )
+                                        }
+                                        isSent -> {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Text(
+                                                    text = "Đã gửi",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
+                                        }
+                                        else -> {
+                                            Button(
+                                                enabled = !isSending,
+                                                onClick = {
+                                                    haptics.onSegmentTick()
+                                                    scope.launch {
+                                                        sendingRequestIds = sendingRequestIds + user.id
+                                                        val res = withContext(Dispatchers.IO) {
+                                                            runCatching { engine.sendFriendRequest(user.id, "friend") }
+                                                        }
+                                                        res.onSuccess {
+                                                            sentRequestIds = sentRequestIds + user.id
+                                                            statusNotice = "Đã gửi lời mời kết bạn tới ${user.displayName}"
+                                                        }.onFailure { err ->
+                                                            statusNotice = err.message ?: "Không thể gửi lời mời"
+                                                        }
+                                                        sendingRequestIds = sendingRequestIds - user.id
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                            ) {
+                                                if (isSending) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(14.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = MaterialTheme.colorScheme.onPrimary,
+                                                    )
+                                                } else {
+                                                    Text("Kết bạn")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(thickness = 0.5.dp, color = sheetDivider)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    friendPendingUnfriend?.let { target ->
+        AlertDialog(
+            onDismissRequest = { friendPendingUnfriend = null },
+            title = { Text("Hủy kết bạn") },
+            text = { Text("Bạn có chắc muốn hủy kết bạn với ${target.displayName} không?") },
+            confirmButton = {
+                TextButton(
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        friendPendingUnfriend = null
+                        scope.launch {
+                            removingFriendIds = removingFriendIds + target.userId
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching { engine.removeFriend(target.userId) }
+                            }
+                            res.onSuccess {
+                                stateViewModel.cachedFriends = stateViewModel.cachedFriends
+                                    .filterNot { it.userId.equals(target.userId, ignoreCase = true) }
+                                    .toImmutableList()
+                                statusNotice = "Đã hủy kết bạn với ${target.displayName}"
+                            }.onFailure { err ->
+                                statusNotice = err.message ?: "Không thể hủy kết bạn"
+                            }
+                            removingFriendIds = removingFriendIds - target.userId
+                        }
+                    },
+                ) {
+                    Text("Hủy kết bạn")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { friendPendingUnfriend = null }) {
+                    Text("Đóng")
+                }
+            },
+        )
     }
 }

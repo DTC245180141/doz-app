@@ -100,6 +100,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -1074,6 +1075,8 @@ fun VerticalVideoFeedScreen(
     onAuthorClick: (String) -> Unit = {},
     onDeletePost: suspend (FeedPostUiModel) -> Result<Unit>,
     onDismiss: (lastPostId: String, lastPositionMs: Long) -> Unit,
+    embeddedInTab: Boolean = false,
+    bottomBarClearance: Dp = 0.dp,
 ) {
     if (videoPosts.isEmpty()) {
         onDismiss(initialPostId, initialPositionMs)
@@ -1150,22 +1153,24 @@ fun VerticalVideoFeedScreen(
         onDismiss(activePost.id, pos)
     }
 
-    // Ẩn thanh trạng thái hệ thống khi ở chế độ Reels toàn màn hình
-    DisposableEffect(view) {
-        val hostActivity = context.findHostActivity()
-        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-        val targetWindow = dialogWindow ?: hostActivity?.window
-        val controller = targetWindow?.let { WindowCompat.getInsetsController(it, view) }
-        val previousBehavior = controller?.systemBarsBehavior
-        controller?.let {
-            it.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            it.hide(WindowInsetsCompat.Type.systemBars())
-        }
-        onDispose {
+    // Ẩn thanh trạng thái hệ thống khi ở chế độ Reels toàn màn hình dạng Dialog
+    if (!embeddedInTab) {
+        DisposableEffect(view) {
+            val hostActivity = context.findHostActivity()
+            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+            val targetWindow = dialogWindow ?: hostActivity?.window
+            val controller = targetWindow?.let { WindowCompat.getInsetsController(it, view) }
+            val previousBehavior = controller?.systemBarsBehavior
             controller?.let {
-                it.show(WindowInsetsCompat.Type.systemBars())
-                if (previousBehavior != null) {
-                    it.systemBarsBehavior = previousBehavior
+                it.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                it.hide(WindowInsetsCompat.Type.systemBars())
+            }
+            onDispose {
+                controller?.let {
+                    it.show(WindowInsetsCompat.Type.systemBars())
+                    if (previousBehavior != null) {
+                        it.systemBarsBehavior = previousBehavior
+                    }
                 }
             }
         }
@@ -1366,14 +1371,8 @@ fun VerticalVideoFeedScreen(
         }
     }
 
-    Dialog(
-        onDismissRequest = { dismissAndSyncPosition() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
-    ) {
-        ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
+    @Composable
+    fun ReelsFeedBody() {
         val viewerMotionState = rememberLiquidGlassMotionState()
         val darkViewerTokens = remember { liquidGlassTokens(isDark = true) }
 
@@ -1614,33 +1613,35 @@ fun VerticalVideoFeedScreen(
                             }
                         }
 
-                        val closeReelInteraction = remember { MutableInteractionSource() }
-                        IconButton(
-                            onClick = {
-                                haptics.onSegmentTick()
-                                dismissAndSyncPosition()
-                            },
-                            interactionSource = closeReelInteraction,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .iosPressEffect(
-                                    interactionSource = closeReelInteraction,
-                                    scaleDown = IosPressScale.ICON_OR_SMALL,
-                                ),
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
+                        if (!embeddedInTab) {
+                            val closeReelInteraction = remember { MutableInteractionSource() }
+                            IconButton(
+                                onClick = {
+                                    haptics.onSegmentTick()
+                                    dismissAndSyncPosition()
+                                },
+                                interactionSource = closeReelInteraction,
                                 modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.52f)),
+                                    .size(42.dp)
+                                    .iosPressEffect(
+                                        interactionSource = closeReelInteraction,
+                                        scaleDown = IosPressScale.ICON_OR_SMALL,
+                                    ),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Đóng Reels",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp),
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.52f)),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Đóng Reels",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1674,8 +1675,8 @@ fun VerticalVideoFeedScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(start = 14.dp, end = 10.dp, bottom = 10.dp)
+                        .then(if (embeddedInTab) Modifier else Modifier.navigationBarsPadding())
+                        .padding(start = 14.dp, end = 10.dp, bottom = 10.dp + bottomBarClearance)
                         .zIndex(5f),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -1849,6 +1850,21 @@ fun VerticalVideoFeedScreen(
                     )
                 }
             }
+        }
+    }
+
+    if (embeddedInTab) {
+        ReelsFeedBody()
+    } else {
+        Dialog(
+            onDismissRequest = { dismissAndSyncPosition() },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+        ) {
+            ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
+            ReelsFeedBody()
         }
     }
 }

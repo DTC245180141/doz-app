@@ -31,6 +31,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -228,9 +229,11 @@ data class LiquidNavTabItem(
 )
 
 /**
- * Thanh điều hướng dưới cùng (Bottom Navigation Bar) dùng nền đặc 100% `surfaceContainer`
- * chuẩn Material 3, không làm mờ xuyên thấu nội dung bên dưới, giữ pill highlight màu
- * hồng/đỏ chủ đạo cho tab đang chọn.
+ * Thanh điều hướng dưới cùng (Bottom Navigation Bar) phẳng, tối giản chuẩn TikTok:
+ * - Bỏ hoàn toàn khung viền bao quanh, chỉ giữ 1 đường kẻ ngang mảnh `0.5.dp` ở mép trên.
+ * - Đồng bộ Dark/Light Mode:
+ *   - Dark: nền `#000000`, chọn `#FFFFFF` (in đậm), chưa chọn `#8E8E93`, divider `#262629`.
+ *   - Light: nền `#FFFFFF`, chọn `#000000` (in đậm), chưa chọn `#8E8E93`, divider `#E5E5EA`.
  */
 @Composable
 fun LiquidFloatingNavBar(
@@ -242,171 +245,101 @@ fun LiquidFloatingNavBar(
     tabBadgeCount: (Int) -> Int = { 0 },
 ) {
     val isDark = LocalLiquidGlassDarkTheme.current
-    val tokens = LiquidGlassTheme.tokens
-    val scheme = MaterialTheme.colorScheme
-    val accentColor = scheme.primary
-    val pillHighlightColor = if (isDark) {
-        scheme.primary.copy(alpha = 0.22f).compositeOver(scheme.surfaceContainer)
-    } else {
-        scheme.primaryContainer
-    }
-    val navSurfaceColor = scheme.surfaceContainer.copy(alpha = 1f)
-    val borderColor = scheme.outlineVariant
-    val pillShape = RoundedCornerShape(999.dp)
-
-    var prevIndex by remember { mutableIntStateOf(selectedIndex) }
-    val pillPosition = remember { Animatable(selectedIndex.toFloat()) }
-
-    LaunchedEffect(selectedIndex) {
-        if (prevIndex != selectedIndex) {
-            pillPosition.animateTo(
-                targetValue = selectedIndex.toFloat(),
-                animationSpec = spring(
-                    dampingRatio = 0.78f,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-            )
-            prevIndex = selectedIndex
-        } else {
-            pillPosition.snapTo(selectedIndex.toFloat())
-        }
-    }
+    val navSurfaceColor = if (isDark) Color(0xFF000000) else Color(0xFFFFFFFF)
+    val selectedColor = if (isDark) Color(0xFFFFFFFF) else Color(0xFF000000)
+    val unselectedColor = Color(0xFF8E8E93)
+    val dividerColor = if (isDark) Color(0xFF262629) else Color(0xFFE5E5EA)
 
     val dimens = LocalAppDimens.current
     CompactScaledFontScope {
-        Box(
+        Column(
             modifier = modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(
-                    start = dimens.navBarHorizontalPadding,
-                    end = dimens.navBarHorizontalPadding,
-                    top = 4.dp,
-                    bottom = 0.dp,
-                ),
-            contentAlignment = Alignment.Center,
+                .background(navSurfaceColor)
+                .navigationBarsPadding(),
         ) {
-            Surface(
-                shape = pillShape,
-                color = navSurfaceColor,
-                contentColor = scheme.onSurface,
-                border = BorderStroke(tokens.borderWidth, borderColor),
-                shadowElevation = if (isDark) 0.dp else 2.dp,
-                tonalElevation = 0.dp,
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = dividerColor,
+            )
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(64.dp),
+                    .height(56.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 6.dp)
-                        .drawBehind {
-                            val tabCount = tabs.size.coerceAtLeast(1)
-                            val tabW = size.width / tabCount
-                            val activePos = pillPosition.value.coerceIn(0f, (tabCount - 1).toFloat())
-                            val pillInsetX = 2.dp.toPx()
-                            val pillW = (tabW - pillInsetX * 2f).coerceAtLeast(12f)
-                            val pillLeft = activePos * tabW + pillInsetX
-                            val radius = size.height * 0.5f
+                tabs.forEachIndexed { index, item ->
+                    val selected = index == selectedIndex
+                    val itemTint = if (selected) selectedColor else unselectedColor
+                    val tabInteractionSource = remember { MutableInteractionSource() }
 
-                            drawRoundRect(
-                                color = pillHighlightColor,
-                                topLeft = Offset(pillLeft, 0f),
-                                size = Size(pillW, size.height),
-                                cornerRadius = CornerRadius(radius, radius),
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(56.dp)
+                            .iosPressEffect(
+                                interactionSource = tabInteractionSource,
+                                scaleDown = IosPressScale.ICON_OR_SMALL,
+                                alphaDown = IosPressScale.ALPHA_DOWN,
                             )
-                        },
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .selectable(
+                                selected = selected,
+                                interactionSource = tabInteractionSource,
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = { onSelectTab(index) },
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                     ) {
-                        tabs.forEachIndexed { index, item ->
-                            val selected = index == selectedIndex
-                            val itemTint = if (selected) {
-                                accentColor
-                            } else {
-                                scheme.onSurfaceVariant
-                            }
-                            val tabInteractionSource = remember { MutableInteractionSource() }
-
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(52.dp)
-                                    .iosPressEffect(
-                                        interactionSource = tabInteractionSource,
-                                        scaleDown = IosPressScale.ICON_OR_SMALL,
-                                        alphaDown = IosPressScale.ALPHA_DOWN,
+                        val badgeCount = tabBadgeCount(index).coerceAtLeast(0)
+                        val activeIcon = if (selected) item.selectedIcon else item.icon
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = activeIcon,
+                                contentDescription = item.label,
+                                tint = itemTint,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            if (badgeCount > 0) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 8.dp, y = (-4).dp)
+                                        .defaultMinSize(minWidth = 15.dp, minHeight = 15.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFE53935))
+                                        .border(
+                                            width = 1.dp,
+                                            color = navSurfaceColor,
+                                            shape = CircleShape,
+                                        )
+                                        .padding(horizontal = if (badgeCount >= 10) 4.dp else 2.dp),
+                                ) {
+                                    Text(
+                                        text = if (badgeCount > 99) "99+" else badgeCount.toString(),
+                                        color = Color.White,
+                                        fontSize = 9.sp,
+                                        lineHeight = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .selectable(
-                                        selected = selected,
-                                        interactionSource = tabInteractionSource,
-                                        indication = null,
-                                        role = Role.Tab,
-                                        onClick = { onSelectTab(index) },
-                                    ),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                val badgeCount = tabBadgeCount(index).coerceAtLeast(0)
-                                val activeIcon = if (selected) item.selectedIcon else item.icon
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = activeIcon,
-                                        contentDescription = item.label,
-                                        tint = itemTint,
-                                        modifier = Modifier
-                                            .size(if (selected) 21.dp else 19.dp)
-                                            .graphicsLayer {
-                                                val s = if (selected) 1.06f else 0.96f
-                                                scaleX = s
-                                                scaleY = s
-                                            },
-                                    )
-                                    if (badgeCount > 0) {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .offset(x = 8.dp, y = (-4).dp)
-                                                .defaultMinSize(minWidth = 15.dp, minHeight = 15.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xFFE53935))
-                                                .border(
-                                                    width = 1.dp,
-                                                    color = navSurfaceColor,
-                                                    shape = CircleShape,
-                                                )
-                                                .padding(horizontal = if (badgeCount >= 10) 4.dp else 2.dp),
-                                        ) {
-                                            Text(
-                                                text = if (badgeCount > 99) "99+" else badgeCount.toString(),
-                                                color = Color.White,
-                                                fontSize = 9.sp,
-                                                lineHeight = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                            )
-                                        }
-                                    }
                                 }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = item.label,
-                                    fontSize = if (tabs.size > 6) 9.sp else dimens.navBarLabelFontSize,
-                                    lineHeight = 11.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = itemTint,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
                             }
                         }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = item.label,
+                            fontSize = if (tabs.size > 6) 9.sp else dimens.navBarLabelFontSize,
+                            lineHeight = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = itemTint,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }

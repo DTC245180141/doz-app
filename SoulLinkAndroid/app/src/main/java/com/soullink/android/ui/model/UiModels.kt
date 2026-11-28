@@ -875,6 +875,9 @@ private val AllowedNotificationTypes: Set<String> = setOf(
     "COUPLE_REQUEST",
     "POST_MODERATION",
     "ACCOUNT_MODERATION",
+    "SYSTEM_NOTICE",
+    "APP_UPDATE",
+    "SECURITY_ALERT",
 )
 
 private val InteractionNotificationTypes: Set<String> = setOf(
@@ -882,11 +885,22 @@ private val InteractionNotificationTypes: Set<String> = setOf(
     "POST_COMMENT",
 )
 
+private val SystemNotificationTypes: Set<String> = setOf(
+    "POST_MODERATION",
+    "ACCOUNT_MODERATION",
+    "SYSTEM_NOTICE",
+    "APP_UPDATE",
+    "SECURITY_ALERT",
+)
+
 fun isAllowedNotificationType(rawType: String): Boolean =
     rawType.trim().uppercase() in AllowedNotificationTypes
 
 fun isInteractionNotificationType(rawType: String): Boolean =
     rawType.trim().uppercase() in InteractionNotificationTypes
+
+fun isSystemNotificationType(rawType: String): Boolean =
+    rawType.trim().uppercase() in SystemNotificationTypes
 
 @Immutable
 data class NotificationUiModel(

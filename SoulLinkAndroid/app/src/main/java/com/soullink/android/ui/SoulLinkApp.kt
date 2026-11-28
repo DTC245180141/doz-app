@@ -49,6 +49,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
@@ -63,9 +65,15 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -156,6 +164,7 @@ import com.soullink.android.ui.components.MediaEditorResult
 import com.soullink.android.ui.components.MessagesScreen
 import com.soullink.android.ui.components.NotificationsTabContent
 import com.soullink.android.ui.components.ProfileTabContent
+import com.soullink.android.ui.components.ReelsTabContent
 import com.soullink.android.ui.components.SavedAccountSlot
 import com.soullink.android.ui.components.SavedAccountSlotsStore
 import com.soullink.android.ui.components.ServerUrlConfigDialog
@@ -222,19 +231,31 @@ import uniffi.soullink_core.SoulLinkEngine
 import uniffi.soullink_core.WsConnectionState
 
 private val MainNavTabs: ImmutableList<LiquidNavTabItem> = persistentListOf(
-    LiquidNavTabItem("Trang chủ", Icons.Default.Home),
     LiquidNavTabItem(
-        label = "Thông báo",
-        icon = Icons.Outlined.Notifications,
-        selectedIcon = Icons.Rounded.Notifications,
+        label = "Trang chủ",
+        icon = Icons.Outlined.Home,
+        selectedIcon = Icons.Rounded.Home,
+    ),
+    LiquidNavTabItem(
+        label = "Video",
+        icon = Icons.Outlined.SmartDisplay,
+        selectedIcon = Icons.Rounded.SmartDisplay,
     ),
     LiquidNavTabItem(
         label = "Cửa hàng",
         icon = Icons.Outlined.Storefront,
         selectedIcon = Icons.Rounded.Storefront,
     ),
-    LiquidNavTabItem("Bạn bè", Icons.Default.Explore),
-    LiquidNavTabItem("Hồ sơ", Icons.Default.Person),
+    LiquidNavTabItem(
+        label = "Tin nhắn",
+        icon = Icons.AutoMirrored.Outlined.Chat,
+        selectedIcon = Icons.AutoMirrored.Rounded.Chat,
+    ),
+    LiquidNavTabItem(
+        label = "Hồ sơ",
+        icon = Icons.Outlined.Person,
+        selectedIcon = Icons.Rounded.Person,
+    ),
 )
 
 @Composable
@@ -2019,6 +2040,7 @@ private fun MainHomeScreen(
             activeCommunityGroup == null &&
             !showMessagesScreen &&
             !(selectedTab == 2 && stateViewModel.selectedMarketItem != null) &&
+            !(selectedTab == 3 && (activeConversation != null || showMessageArchive)) &&
             !(selectedTab == 4 && (showProfileSettings || showStoryArchive || showSavedAndLiked || showCoupleSubScreen)),
     ) {
         if (!stateViewModel.popTabBackOrReturnFalseIfHome()) {
@@ -2719,7 +2741,7 @@ private fun MainHomeScreen(
                                 onGroupUpdated = { updated -> stateViewModel.updateActiveCommunityGroup(updated) },
                                 onOpenUserProfile = ::navigateToUserProfile,
                             )
-            } else if (showMessagesScreen) {
+            } else if (showMessagesScreen || selectedTab == 3) {
                 suspend fun dispatchChatPhotoBytes(
                     target: ActiveConversationTarget,
                     replyTarget: MessageUiModel?,
@@ -2872,7 +2894,14 @@ private fun MainHomeScreen(
                     currentUserId = profile.id,
                     messages = activeMessages,
                     replyingTo = replyingTo,
-                    scaffoldInnerPadding = messagesInnerPadding,
+                    scaffoldInnerPadding = if (!showMessagesScreen && selectedTab == 3 && activeConversation == null && !showMessageArchive) {
+                        PaddingValues(
+                            top = statusTopPadding,
+                            bottom = navBottomPadding + 56.dp,
+                        )
+                    } else {
+                        messagesInnerPadding
+                    },
                     activeConversation = activeConversation,
                     availablePartners = availableChatPartners,
                     chatGroups = enrichedChatGroups,
@@ -3257,8 +3286,10 @@ private fun MainHomeScreen(
                             stateViewModel.selectTab(4)
                         }
                     },
-                    onBackFromMessages = {
-                        stateViewModel.updateShowMessagesScreen(false)
+                    onBackFromMessages = if (showMessagesScreen) {
+                        { stateViewModel.updateShowMessagesScreen(false) }
+                    } else {
+                        null
                     },
                     onOpenUserProfile = ::navigateToUserProfile,
                     onClearConversation = { target, clearScope ->
@@ -3331,21 +3362,13 @@ private fun MainHomeScreen(
                             onOpenUserProfile = ::navigateToUserProfile,
                         )
 
-                        // Tab 1: Thông báo (Tim & Bình luận bài viết)
-                        1 -> NotificationsTabContent(
+                        // Tab 1: Video toàn màn hình kiểu TikTok
+                        1 -> ReelsTabContent(
                             stateViewModel = stateViewModel,
                             engine = engine,
-                            contentPadding = feedEdgeToEdgePadding,
-                            onRefreshNotifications = { refreshNotificationsAndUnread() },
-                            onOpenFriendsTab = {
-                                stateViewModel.selectTab(3)
-                                scope.launch { refreshDashboardAndFriends() }
-                            },
-                            onOpenCoupleTab = {
-                                stateViewModel.selectTab(4)
-                                stateViewModel.updateShowCoupleSubScreen(true)
-                                scope.launch { refreshDashboardAndFriends() }
-                            },
+                            currentUserId = profile.id,
+                            currentUserUsername = profile.username,
+                            bottomBarClearance = navBottomPadding + 56.dp,
                             onOpenUserProfile = ::navigateToUserProfile,
                         )
 
@@ -3639,6 +3662,7 @@ private fun MainHomeScreen(
             activeCommunityGroup == null &&
             !showMessagesScreen &&
             !(selectedTab == 2 && stateViewModel.selectedMarketItem != null) &&
+            !(selectedTab == 3 && (activeConversation != null || showMessageArchive)) &&
             !(selectedTab == 4 && (showProfileSettings || showStoryArchive || showSavedAndLiked || showCoupleSubScreen))
 
         val liveNetworkStatus by NetworkStateMonitor.networkStatus.collectAsState()
@@ -3875,7 +3899,11 @@ private fun MainHomeScreen(
                 tabs = MainNavTabs,
                 selectedIndex = selectedTab,
                 tabBadgeCount = { index ->
-                    if (index == 1) unreadInteractionNotificationsCount else 0
+                    if (index == 3) {
+                        stateViewModel.unreadMessagesCount + unreadInteractionNotificationsCount
+                    } else {
+                        0
+                    }
                 },
                 onSelectTab = { index ->
                     haptics.onSegmentTick()
@@ -3889,8 +3917,11 @@ private fun MainHomeScreen(
                         stateViewModel.updateShowMessageArchive(false)
                         stateViewModel.selectTab(index)
                         when (index) {
-                            1 -> scope.launch { refreshNotificationsAndUnread() }
-                            2, 3 -> scope.launch { refreshDashboardAndFriends() }
+                            1, 2 -> scope.launch { refreshDashboardAndFriends() }
+                            3 -> scope.launch {
+                                refreshDashboardAndFriends()
+                                refreshNotificationsAndUnread()
+                            }
                         }
                     } else if (index == 0) {
                         // Đang ở Trang chủ và bấm lại tab Trang chủ -> cuộn lên đầu & làm mới bảng tin

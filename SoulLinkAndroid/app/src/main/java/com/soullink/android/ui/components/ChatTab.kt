@@ -80,6 +80,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.rounded.CallMade
@@ -120,6 +121,7 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.Videocam
@@ -236,7 +238,11 @@ import com.soullink.android.ui.model.ConversationFilter
 import com.soullink.android.ui.model.GroupSummaryUiModel
 import com.soullink.android.ui.model.MessageDeliveryStatus
 import com.soullink.android.ui.model.MessageUiModel
+import com.soullink.android.ui.model.NotificationUiModel
 import com.soullink.android.ui.model.StoryReplyQuoteUiModel
+import com.soullink.android.ui.model.isAllowedNotificationType
+import com.soullink.android.ui.model.isSystemNotificationType
+import com.soullink.android.ui.model.toUiModel
 import com.soullink.android.ui.theme.CouplePalette
 import com.soullink.android.ui.theme.IosDivider
 import com.soullink.android.ui.theme.IosPressScale
@@ -248,6 +254,7 @@ import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassContainer
 import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
 import com.soullink.android.ui.theme.glass.LiquidTopAppBar
+import com.soullink.android.ui.theme.glass.LocalLiquidGlassDarkTheme
 import com.soullink.android.ui.theme.glass.ProvideLiquidGlassBackdrop
 import com.soullink.android.ui.theme.glass.liquidGlass
 import com.soullink.android.ui.theme.glass.liquidGlassBackdropSource
@@ -257,6 +264,7 @@ import com.soullink.android.ui.theme.glass.rememberLiquidGlassMotionState
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassScrollConnection
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -739,12 +747,19 @@ fun MessagesScreen(
         chatGroups.filterNot { it.id.lowercase() in archivedGroupIds }
     }
 
+    var activeNotificationFolder by remember { mutableStateOf<InboxNotificationFolder?>(null) }
+
+    BackHandler(enabled = activeNotificationFolder != null && validActiveTarget == null && previewTarget == null) {
+        activeNotificationFolder = null
+    }
+
     BackHandler(enabled = validActiveTarget != null && previewTarget == null) {
         onClearActiveConversation()
     }
 
     BackHandler(
         enabled = validActiveTarget == null &&
+            activeNotificationFolder == null &&
             !showMessageArchive &&
             previewTarget == null &&
             onBackFromMessages != null,
@@ -1000,7 +1015,8 @@ fun MessagesScreen(
                 scaffoldInnerPadding.calculateTopPadding() + 92.dp
             }
             val listBottomPadding = navClearingImeDp + composerClearanceDp
-            val baseBgColor = MaterialTheme.colorScheme.background
+            val isDarkChatTheme = LocalLiquidGlassDarkTheme.current
+            val baseBgColor = if (isDarkChatTheme) Color(0xFF000000) else Color(0xFFFFFFFF)
 
             Box(
                 modifier = Modifier
@@ -1015,33 +1031,25 @@ fun MessagesScreen(
                         .background(baseBgColor),
                 ) {
                     when {
-                        validActiveTarget == null && visiblePartners.isEmpty() && visibleGroups.isEmpty() && archivedConversations.isEmpty() -> {
-                            NoConversationsEmptyState(
-                                onFindFriendsClick = {
-                                    haptics.onSegmentTick()
-                                    onFindFriendsClick()
-                                },
-                                onPairCoupleClick = {
-                                    haptics.onSegmentTick()
-                                    onPairCoupleClick()
-                                },
-                                onCreateGroupClick = {
-                                    haptics.onSegmentTick()
-                                    showCreateGroupChatDialog = true
-                                },
-                                motionState = chatMotionState,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(
-                                        top = listTopPadding,
-                                        bottom = scaffoldInnerPadding.calculateBottomPadding() + 24.dp,
-                                    ),
+                        validActiveTarget == null && activeNotificationFolder != null -> {
+                            InboxNotificationsFolderScreen(
+                                folder = activeNotificationFolder!!,
+                                stateViewModel = stateViewModel,
+                                engine = engine,
+                                imageLoader = imageLoader,
+                                contentPadding = PaddingValues(
+                                    top = listTopPadding,
+                                    bottom = scaffoldInnerPadding.calculateBottomPadding() + 24.dp,
+                                ),
+                                onBack = { activeNotificationFolder = null },
+                                onOpenUserProfile = onOpenUserProfile,
                             )
                         }
                         validActiveTarget == null -> {
                             UnifiedConversationPickerList(
                                 partners = visiblePartners,
                                 chatGroups = visibleGroups,
+                                notifications = stateViewModel.notifications,
                                 archivedCount = archivedConversations.size,
                                 selectedFilter = selectedFilter,
                                 listState = pickerListState,
@@ -1050,11 +1058,13 @@ fun MessagesScreen(
                                 imageLoader = imageLoader,
                                 motionState = chatMotionState,
                                 contentPadding = PaddingValues(
-                                    start = 16.dp,
-                                    end = 16.dp,
                                     top = listTopPadding,
                                     bottom = scaffoldInnerPadding.calculateBottomPadding() + 24.dp,
                                 ),
+                                onOpenNotificationFolder = { folder ->
+                                    haptics.onSegmentTick()
+                                    activeNotificationFolder = folder
+                                },
                                 onOpenMessageArchive = {
                                     haptics.onSegmentTick()
                                     onOpenMessageArchive()
@@ -2650,11 +2660,17 @@ private sealed interface UnifiedConversationRow {
     }
 }
 
+private enum class InboxNotificationFolder {
+    INTERACTION,
+    SYSTEM,
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun UnifiedConversationPickerList(
     partners: List<ChatPartnerUiModel>,
     chatGroups: List<GroupSummaryUiModel>,
+    notifications: List<NotificationUiModel>,
     archivedCount: Int,
     selectedFilter: ConversationFilter,
     listState: LazyListState,
@@ -2663,6 +2679,7 @@ private fun UnifiedConversationPickerList(
     imageLoader: ImageLoader,
     motionState: LiquidGlassMotionState,
     contentPadding: PaddingValues,
+    onOpenNotificationFolder: (InboxNotificationFolder) -> Unit,
     onOpenMessageArchive: () -> Unit,
     onSelectFilter: (ConversationFilter) -> Unit,
     onSelectPartner: (ChatPartnerUiModel) -> Unit,
@@ -2676,6 +2693,41 @@ private fun UnifiedConversationPickerList(
     onPairCoupleClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isDark = LocalLiquidGlassDarkTheme.current
+    val flatBgColor = if (isDark) Color(0xFF000000) else Color(0xFFFFFFFF)
+    val flatTextColor = if (isDark) Color(0xFFFFFFFF) else Color(0xFF000000)
+    val flatMutedColor = Color(0xFF8E8E93)
+    val flatDividerColor = if (isDark) Color(0xFF262629) else Color(0xFFE5E5EA)
+
+    val interactionNotifications = remember(notifications) {
+        notifications.filter {
+            isAllowedNotificationType(it.notificationType) && !isSystemNotificationType(it.notificationType)
+        }
+    }
+    val systemNotifications = remember(notifications) {
+        notifications.filter { isSystemNotificationType(it.notificationType) }
+    }
+    val unreadInteractionCount = remember(interactionNotifications) {
+        interactionNotifications.count { !it.isRead }
+    }
+    val unreadSystemCount = remember(systemNotifications) {
+        systemNotifications.count { !it.isRead }
+    }
+    val latestInteractionSummary = remember(interactionNotifications) {
+        val latest = interactionNotifications.firstOrNull()
+        if (latest == null) {
+            "Lượt thích, bình luận & lời mời kết bạn"
+        } else {
+            val actor = latest.actorDisplayName.ifBlank { latest.actorUsername }
+            val text = latest.previewText.ifBlank { "Có tương tác mới" }
+            if (actor.isNotBlank()) "$actor: $text" else text
+        }
+    }
+    val latestSystemSummary = remember(systemNotifications) {
+        val latest = systemNotifications.firstOrNull()
+        latest?.previewText?.takeIf { it.isNotBlank() }
+            ?: "Cảnh báo quản trị DoffZuck, bảo mật & cập nhật"
+    }
     val rows = remember(partners, chatGroups, selectedFilter) {
         fun rowActivityMs(row: UnifiedConversationRow): Long = when (row) {
             is UnifiedConversationRow.DirectRow -> row.partner.lastMessageAtMs
@@ -2714,13 +2766,157 @@ private fun UnifiedConversationPickerList(
 
     LazyColumn(
         state = listState,
-        modifier = modifier,
+        modifier = modifier.background(flatBgColor),
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
+        // 1. Thư mục con cố định: Thông báo tương tác (TikTok Inbox style)
+        item(key = "pinned_folder_notifications", contentType = "pinned_folder") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(flatBgColor)
+                    .clickable { onOpenNotificationFolder(InboxNotificationFolder.INTERACTION) },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFFF2D55).copy(alpha = 0.16f)),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Notifications,
+                            contentDescription = "Thông báo",
+                            tint = Color(0xFFFF2D55),
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Thông báo",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = flatTextColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = latestInteractionSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (unreadInteractionCount > 0) flatTextColor else flatMutedColor,
+                            fontWeight = if (unreadInteractionCount > 0) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (unreadInteractionCount > 0) {
+                        Badge(
+                            containerColor = Color(0xFFE53935),
+                            contentColor = Color.White,
+                        ) {
+                            Text(
+                                text = if (unreadInteractionCount > 99) "99+" else "$unreadInteractionCount",
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = flatMutedColor,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = flatDividerColor)
+            }
+        }
+
+        // 2. Mục ghim cố định duy nhất: Thông báo hệ thống (Admin DoffZuck & Bảo mật)
+        item(key = "pinned_folder_system_notifications", contentType = "pinned_folder") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(flatBgColor)
+                    .clickable { onOpenNotificationFolder(InboxNotificationFolder.SYSTEM) },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = "Thông báo hệ thống",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Thông báo hệ thống",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = flatTextColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = latestSystemSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (unreadSystemCount > 0) flatTextColor else flatMutedColor,
+                            fontWeight = if (unreadSystemCount > 0) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (unreadSystemCount > 0) {
+                        Badge(
+                            containerColor = Color(0xFFE53935),
+                            contentColor = Color.White,
+                        ) {
+                            Text(
+                                text = if (unreadSystemCount > 99) "99+" else "$unreadSystemCount",
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = flatMutedColor,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = flatDividerColor)
+            }
+        }
+
         item(key = "conv_filter_bar", contentType = "filter_bar") {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -2938,10 +3134,10 @@ private fun UnifiedConversationPickerList(
                             haptics = haptics,
                             onSwipeArchive = { onArchivePartner(partner) },
                         ) {
-                        Card(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
+                                .background(flatBgColor)
                                 .combinedClickable(
                                     onClick = {
                                         haptics.onSegmentTick()
@@ -2952,27 +3148,11 @@ private fun UnifiedConversationPickerList(
                                         onRequestClearConversation(ActiveConversationTarget.Direct(partner))
                                     },
                                 ),
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isUnread) {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerLow
-                                },
-                            ),
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (isUnread) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                                } else {
-                                    MaterialTheme.colorScheme.outlineVariant
-                                },
-                            ),
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(14.dp),
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
@@ -3089,6 +3269,7 @@ private fun UnifiedConversationPickerList(
                                     Text("Nhắn tin", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
+                            HorizontalDivider(thickness = 0.5.dp, color = flatDividerColor)
                         }
                         }
                     }
@@ -3101,10 +3282,10 @@ private fun UnifiedConversationPickerList(
                             haptics = haptics,
                             onSwipeArchive = { onArchiveGroup(group) },
                         ) {
-                        Card(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
+                                .background(flatBgColor)
                                 .combinedClickable(
                                     onClick = {
                                         haptics.onSegmentTick()
@@ -3115,27 +3296,11 @@ private fun UnifiedConversationPickerList(
                                         onRequestClearConversation(ActiveConversationTarget.Group(group))
                                     },
                                 ),
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isGroupUnread) {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerLow
-                                },
-                            ),
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (isGroupUnread) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                                } else {
-                                    MaterialTheme.colorScheme.outlineVariant
-                                },
-                            ),
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(14.dp),
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
@@ -3228,9 +3393,210 @@ private fun UnifiedConversationPickerList(
                                     Text("Mở", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
+                            HorizontalDivider(thickness = 0.5.dp, color = flatDividerColor)
                         }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InboxNotificationsFolderScreen(
+    folder: InboxNotificationFolder,
+    stateViewModel: SoulLinkStateViewModel,
+    engine: SoulLinkEngine,
+    imageLoader: ImageLoader,
+    contentPadding: PaddingValues,
+    onBack: () -> Unit,
+    onOpenUserProfile: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val haptics = LocalSoulLinkHaptics.current
+    val isDark = LocalLiquidGlassDarkTheme.current
+    val bgColor = if (isDark) Color(0xFF000000) else Color(0xFFFFFFFF)
+    val textColor = if (isDark) Color(0xFFFFFFFF) else Color(0xFF000000)
+    val mutedColor = Color(0xFF8E8E93)
+    val dividerColor = if (isDark) Color(0xFF262629) else Color(0xFFE5E5EA)
+
+    val filteredNotifications = remember(stateViewModel.notifications, folder) {
+        when (folder) {
+            InboxNotificationFolder.INTERACTION -> stateViewModel.notifications.filter {
+                isAllowedNotificationType(it.notificationType) && !isSystemNotificationType(it.notificationType)
+            }
+            InboxNotificationFolder.SYSTEM -> stateViewModel.notifications.filter {
+                isSystemNotificationType(it.notificationType)
+            }
+        }
+    }
+
+    LaunchedEffect(folder) {
+        val snapshot = withContext(Dispatchers.IO) { runCatching { engine.fetchNotifications() }.getOrNull() }
+        if (snapshot != null) {
+            stateViewModel.notifications = snapshot.notifications
+                .filter { isAllowedNotificationType(it.notificationType) }
+                .map { it.toUiModel() }
+                .toImmutableList()
+            stateViewModel.unreadNotificationsCount = snapshot.unreadNotificationsCount.toInt().coerceAtLeast(0)
+        }
+        val unreadIds = stateViewModel.notifications
+            .filter {
+                !it.isRead && when (folder) {
+                    InboxNotificationFolder.INTERACTION ->
+                        isAllowedNotificationType(it.notificationType) && !isSystemNotificationType(it.notificationType)
+                    InboxNotificationFolder.SYSTEM ->
+                        isSystemNotificationType(it.notificationType)
+                }
+            }
+            .map { it.id }
+        if (unreadIds.isNotEmpty()) {
+            stateViewModel.notifications = stateViewModel.notifications.map { item ->
+                if (item.id in unreadIds) item.copy(isRead = true) else item
+            }.toImmutableList()
+            stateViewModel.unreadNotificationsCount =
+                (stateViewModel.unreadNotificationsCount - unreadIds.size).coerceAtLeast(0)
+            withContext(Dispatchers.IO) {
+                for (id in unreadIds) {
+                    runCatching { engine.markNotificationsRead(id) }
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgColor)
+            .padding(top = contentPadding.calculateTopPadding()),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Quay lại",
+                    tint = textColor,
+                )
+            }
+            Text(
+                text = if (folder == InboxNotificationFolder.INTERACTION) "Thông báo" else "Thông báo hệ thống",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = textColor,
+                modifier = Modifier.weight(1f),
+            )
+            if (filteredNotifications.any { !it.isRead }) {
+                TextButton(
+                    onClick = {
+                        haptics.onSegmentTick()
+                        val ids = filteredNotifications.filter { !it.isRead }.map { it.id }
+                        stateViewModel.notifications = stateViewModel.notifications.map {
+                            if (it.id in ids) it.copy(isRead = true) else it
+                        }.toImmutableList()
+                        scope.launch(Dispatchers.IO) {
+                            for (id in ids) {
+                                runCatching { engine.markNotificationsRead(id) }
+                            }
+                        }
+                    },
+                ) {
+                    Text("Đọc tất cả")
+                }
+            }
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+        if (filteredNotifications.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = contentPadding.calculateBottomPadding()),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (folder == InboxNotificationFolder.INTERACTION) {
+                        "Chưa có thông báo tương tác nào."
+                    } else {
+                        "Chưa có thông báo hệ thống nào từ DoffZuck."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = mutedColor,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 32.dp),
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
+            ) {
+                items(filteredNotifications, key = { it.id }) { notif ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = notif.actorId.isNotBlank() && folder == InboxNotificationFolder.INTERACTION) {
+                                onOpenUserProfile(notif.actorId)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (folder == InboxNotificationFolder.SYSTEM) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Shield,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        } else {
+                            FeedAuthorAvatar(
+                                avatarUrl = notif.actorAvatarUrl,
+                                displayName = notif.actorDisplayName.ifBlank { notif.actorUsername },
+                                imageLoader = imageLoader,
+                                sizeDp = 42,
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = if (folder == InboxNotificationFolder.SYSTEM) {
+                                    "Hệ thống DoffZuck"
+                                } else {
+                                    notif.actorDisplayName.ifBlank { notif.actorUsername }.ifBlank { "Thông báo" }
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = textColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = notif.previewText.ifBlank { "Có cập nhật mới" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = mutedColor,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
                 }
             }
         }
