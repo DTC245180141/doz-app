@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use obfstr::obfstr;
@@ -17,6 +18,79 @@ use crate::{UploadedVideoRecord, VideoUploadProgressListener};
 
 pub const DEFAULT_CHUNK_SIZE_BYTES: u64 = 2 * 1024 * 1024; // 2 MB
 pub const MAX_VIDEO_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GB
+
+/// Magic prefix (4 bytes) đồng bộ với `backend-rust` để nhận diện video đã ngụy trang `.bin`.
+pub const DOZ_MASK_PREFIX: &[u8; 4] = b"DOZ1";
+
+/// Khóa XOR cố định 64 bytes đồng bộ với `backend-rust`.
+pub const DOZ_XOR_KEY: [u8; 64] = [
+    0x4B, 0x9E, 0x27, 0xC1, 0x83, 0x15, 0xF6, 0x5A,
+    0xD2, 0x38, 0x6C, 0xA9, 0x0E, 0x74, 0xB5, 0xE3,
+    0x19, 0x8F, 0x42, 0xD7, 0x61, 0xAC, 0x33, 0x58,
+    0xE9, 0x04, 0x7B, 0x2E, 0x95, 0xC8, 0x51, 0xFA,
+    0x3C, 0x67, 0xB1, 0x0D, 0x8A, 0x46, 0xDF, 0x22,
+    0x75, 0x91, 0xCE, 0x1B, 0x53, 0xA4, 0xE0, 0x68,
+    0x29, 0xF1, 0x4E, 0x87, 0x12, 0xBC, 0x35, 0x6F,
+    0xD8, 0x43, 0x9A, 0x07, 0x5E, 0xC4, 0x81, 0xB9,
+];
+
+/// Ngụy trang file video `.mp4` (H.265/HEVC) sang định dạng `.bin` trước khi upload:
+/// - Ghi 4 byte `DOZ1` vào đầu `output_path`.
+/// - XOR 64 byte đầu tiên của video gốc với `DOZ_XOR_KEY`.
+/// - Stream phần dữ liệu còn lại bằng `BufReader` / `BufWriter` để tối ưu RAM.
+#[uniffi::export]
+pub fn mask_video_file(input_path: String, output_path: String) -> Result<(), SoulLinkError> {
+    if input_path.trim().is_empty() || output_path.trim().is_empty() {
+        return Err(SoulLinkError::InvalidInput {
+            reason: "input_path và output_path không được để trống".to_string(),
+        });
+    }
+
+    let src_file = std::fs::File::open(&input_path).map_err(|err| SoulLinkError::Storage {
+        reason: format!("Không thể mở file video đầu vào '{input_path}': {err}"),
+    })?;
+    let mut reader = BufReader::with_capacity(64 * 1024, src_file);
+
+    let mut head = [0u8; 64];
+    let mut head_len = 0usize;
+    while head_len < head.len() {
+        let n = reader
+            .read(&mut head[head_len..])
+            .map_err(|err| SoulLinkError::Storage {
+                reason: format!("Lỗi đọc header video '{input_path}': {err}"),
+            })?;
+        if n == 0 {
+            break;
+        }
+        head_len += n;
+    }
+
+    if head_len == 0 {
+        return Err(SoulLinkError::InvalidInput {
+            reason: "File video đầu vào bị trống".to_string(),
+        });
+    }
+
+    for (byte, key) in head[..head_len].iter_mut().zip(DOZ_XOR_KEY.iter()) {
+        *byte ^= *key;
+    }
+
+    let out_file = std::fs::File::create(&output_path).map_err(|err| SoulLinkError::Storage {
+        reason: format!("Không thể tạo file ngụy trang '{output_path}': {err}"),
+    })?;
+    let mut writer = BufWriter::with_capacity(64 * 1024, out_file);
+
+    writer
+        .write_all(DOZ_MASK_PREFIX)
+        .and_then(|_| writer.write_all(&head[..head_len]))
+        .and_then(|_| std::io::copy(&mut reader, &mut writer).map(|_| ()))
+        .and_then(|_| writer.flush())
+        .map_err(|err| SoulLinkError::Storage {
+            reason: format!("Lỗi ghi file ngụy trang '{output_path}': {err}"),
+        })?;
+
+    Ok(())
+}
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct VideoStreamChunkData {

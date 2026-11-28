@@ -7,7 +7,7 @@ use std::{
 
 use axum::{
     body::{Body, Bytes},
-    extract::{Extension, Path, Query, State},
+    extract::{Extension, FromRequest, Multipart, Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -26,6 +26,9 @@ use crate::{
     error::{AppError, AppResult},
     middleware::jwt_auth::AuthenticatedUser,
     state::AppState,
+    storage::{
+        content_type_for_object_key, normalize_object_key, DEFAULT_MEDIA_URL_TTL_SECS,
+    },
 };
 
 // Giới hạn upload video legacy 100 MB và upload chunked lên tới 4 GB (video 200 phút).
@@ -37,6 +40,46 @@ pub const MAX_VIDEO_CHUNK_BODY_BYTES: usize = 5 * 1024 * 1024; // 5 MB safety ce
 const STALE_TMP_UPLOAD_AGE_SECS: u64 = 2 * 3600; // Purge incomplete .part uploads older than 2 hours
 pub const MAX_VIDEO_SHORT_SIDE: u32 = 1080; // Full HD+ short-side ceiling
 pub const MAX_VIDEO_LONG_SIDE: u32 = 2560;
+
+/// Magic prefix (4 bytes) nhận diện file video đã được ngụy trang header sang `.bin`.
+pub const DOZ_MASK_PREFIX: &[u8; 4] = b"DOZ1";
+
+/// Khóa XOR cố định 64 bytes dùng để ngụy trang 64 bytes đầu của payload video sau `DOZ_MASK_PREFIX`.
+pub const DOZ_XOR_KEY: [u8; 64] = [
+    0x4B, 0x9E, 0x27, 0xC1, 0x83, 0x15, 0xF6, 0x5A,
+    0xD2, 0x38, 0x6C, 0xA9, 0x0E, 0x74, 0xB5, 0xE3,
+    0x19, 0x8F, 0x42, 0xD7, 0x61, 0xAC, 0x33, 0x58,
+    0xE9, 0x04, 0x7B, 0x2E, 0x95, 0xC8, 0x51, 0xFA,
+    0x3C, 0x67, 0xB1, 0x0D, 0x8A, 0x46, 0xDF, 0x22,
+    0x75, 0x91, 0xCE, 0x1B, 0x53, 0xA4, 0xE0, 0x68,
+    0x29, 0xF1, 0x4E, 0x87, 0x12, 0xBC, 0x35, 0x6F,
+    0xD8, 0x43, 0x9A, 0x07, 0x5E, 0xC4, 0x81, 0xB9,
+];
+
+/// Áp dụng/gỡ bỏ khóa XOR đối xứng lên tối đa 64 bytes đầu tiên của `buf`.
+pub fn xor_mask_head(buf: &mut [u8]) {
+    let limit = buf.len().min(DOZ_XOR_KEY.len());
+    for (byte, key) in buf[..limit].iter_mut().zip(DOZ_XOR_KEY.iter()) {
+        *byte ^= *key;
+    }
+}
+
+/// Kiểm tra header đã ngụy trang (`DOZ1` + XOR 64 bytes) hoặc media thô (tương thích ngược).
+/// Trả về `Ok(true)` nếu payload đã có prefix `DOZ1`, `Ok(false)` nếu là media thô chưa ngụy trang.
+fn validate_masqueraded_or_raw_media_header(buf: &[u8]) -> AppResult<bool> {
+    if buf.starts_with(DOZ_MASK_PREFIX) {
+        let masked_payload = &buf[DOZ_MASK_PREFIX.len()..];
+        let copy_len = masked_payload.len().min(DOZ_XOR_KEY.len());
+        let mut unmasked = [0u8; 64];
+        unmasked[..copy_len].copy_from_slice(&masked_payload[..copy_len]);
+        xor_mask_head(&mut unmasked[..copy_len]);
+        validate_supported_media_magic_bytes(&unmasked[..copy_len])?;
+        Ok(true)
+    } else {
+        validate_supported_media_magic_bytes(buf)?;
+        Ok(false)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoMetadata {
@@ -334,11 +377,14 @@ fn is_supported_media_extension(file_name: &str) -> bool {
     };
     matches!(
         ext.as_str(),
-        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4a" | "aac" | "mp3" | "wav" | "flac" | "ogg" | "opus"
+        "bin" | "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4a" | "aac" | "mp3" | "wav" | "flac" | "ogg" | "opus"
     )
 }
 
-fn normalized_storage_extension(mime_lower: &str, file_name: &str) -> &'static str {
+fn normalized_storage_extension(mime_lower: &str, file_name: &str, is_masqueraded: bool) -> &'static str {
+    if is_masqueraded {
+        return "bin";
+    }
     let ext_lower = std::path::Path::new(file_name)
         .extension()
         .and_then(|e| e.to_str())
@@ -430,12 +476,135 @@ pub fn inspect_and_validate_mp4_video(bytes: &[u8]) -> AppResult<VideoMetadata> 
     })
 }
 
+/// Kiểm tra file MP4/MOV trực tiếp trên đĩa bằng Seek/Read theo từng box ISO BMFF,
+/// chỉ đọc `moov` (tối đa 16 MB) và bỏ qua hoàn toàn `mdat` để không nạp video vào RAM.
+pub fn inspect_and_validate_mp4_file(path: &std::path::Path) -> AppResult<VideoMetadata> {
+    use std::io::{Read, Seek};
+
+    const MAX_MOOV_BOX_BYTES: usize = 16 * 1024 * 1024;
+    let mut file = std::fs::File::open(path)
+        .map_err(|err| AppError::Internal(format!("Không thể mở file video để kiểm tra: {err}")))?;
+    let file_len = file
+        .metadata()
+        .map_err(|err| AppError::Internal(format!("Không thể đọc metadata file video: {err}")))?
+        .len();
+
+    if file_len < 24 {
+        return Err(AppError::BadRequest(
+            "File video không hợp lệ hoặc quá ngắn".to_string(),
+        ));
+    }
+    if file_len > MAX_VIDEO_UPLOAD_BYTES as u64 {
+        return Err(AppError::BadRequest(
+            "Video vượt quá giới hạn dung lượng 100 MB".to_string(),
+        ));
+    }
+
+    let mut head = [0u8; 16];
+    let head_read = file
+        .read(&mut head)
+        .map_err(|err| AppError::Internal(format!("Không thể đọc header file video: {err}")))?;
+    validate_mp4_mov_magic_bytes(&head[..head_read])?;
+
+    let mut offset = 0u64;
+    let mut has_ftyp = false;
+    let mut duration_ms = 0u64;
+    let mut video_dims: Option<(u32, u32)> = None;
+
+    while offset + 8 <= file_len {
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|err| AppError::Internal(format!("Lỗi seek box MP4: {err}")))?;
+        let mut box_hdr = [0u8; 8];
+        if file.read_exact(&mut box_hdr).is_err() {
+            break;
+        }
+        let size32 = u32::from_be_bytes([box_hdr[0], box_hdr[1], box_hdr[2], box_hdr[3]]);
+        let kind = [box_hdr[4], box_hdr[5], box_hdr[6], box_hdr[7]];
+
+        let (header_len, total_len) = match size32 {
+            0 => (8u64, file_len.saturating_sub(offset)),
+            1 => {
+                let mut ext_buf = [0u8; 8];
+                if file.read_exact(&mut ext_buf).is_err() {
+                    break;
+                }
+                (16u64, u64::from_be_bytes(ext_buf))
+            }
+            n => (8u64, u64::from(n)),
+        };
+
+        if total_len < header_len || offset.saturating_add(total_len) > file_len {
+            break;
+        }
+
+        if &kind == b"ftyp" {
+            has_ftyp = true;
+        } else if &kind == b"moov" {
+            let payload_len = usize::try_from(total_len - header_len).map_err(|_| {
+                AppError::BadRequest("Box moov vượt quá kích thước hợp lệ".to_string())
+            })?;
+            if payload_len > MAX_MOOV_BOX_BYTES {
+                return Err(AppError::BadRequest(
+                    "Metadata moov video quá lớn".to_string(),
+                ));
+            }
+            let mut moov_buf = vec![0u8; payload_len];
+            file.read_exact(&mut moov_buf)
+                .map_err(|err| AppError::BadRequest(format!("Không thể đọc metadata moov: {err}")))?;
+            for (mkind, mpayload) in Mp4BoxIter::new(&moov_buf) {
+                if &mkind == b"mvhd" {
+                    if let Some(ms) = parse_mvhd_duration_ms(mpayload) {
+                        duration_ms = ms;
+                    }
+                } else if &mkind == b"trak" && video_dims.is_none() {
+                    video_dims = parse_trak_video_dimensions(mpayload);
+                }
+            }
+        }
+
+        offset = offset.saturating_add(total_len);
+    }
+
+    if !has_ftyp {
+        return Err(AppError::BadRequest(
+            "Định dạng video không được hỗ trợ (chỉ chấp nhận MP4/MOV chuẩn ISO BMFF)".to_string(),
+        ));
+    }
+
+    let Some((width, height)) = video_dims else {
+        return Err(AppError::BadRequest(
+            "Không tìm thấy track video hợp lệ trong file MP4".to_string(),
+        ));
+    };
+
+    if width == 0 || height == 0 {
+        return Err(AppError::BadRequest(
+            "Độ phân giải video không hợp lệ".to_string(),
+        ));
+    }
+
+    let short_side = width.min(height);
+    let long_side = width.max(height);
+    if short_side > MAX_VIDEO_SHORT_SIDE || long_side > MAX_VIDEO_LONG_SIDE {
+        return Err(AppError::BadRequest(format!(
+            "Độ phân giải video ({width}x{height}) vượt quá giới hạn tối đa Full HD+ (1080p)"
+        )));
+    }
+
+    Ok(VideoMetadata {
+        width,
+        height,
+        duration_ms,
+    })
+}
+
 pub fn validate_video_filename(filename: &str) -> Option<&'static str> {
     let (stem, ext) = filename.rsplit_once('.')?;
     if Uuid::parse_str(stem).is_err() {
         return None;
     }
     match ext.to_ascii_lowercase().as_str() {
+        "bin" => Some("application/octet-stream"),
         "mp4" => Some("video/mp4"),
         "mov" => Some("video/quicktime"),
         "mkv" => Some("video/x-matroska"),
@@ -498,22 +667,13 @@ fn parse_single_byte_range(header_val: &str, total_len: u64) -> Result<Option<(u
 }
 
 /// POST /api/v1/media/video & POST /api/v1/posts/upload-video
+/// Ghi trực tiếp luồng upload (hỗ trợ cả `multipart/form-data` qua `field.chunk()` lẫn raw body stream)
+/// xuống `tokio::fs::File` định dạng `.mp4` chuẩn, tuyệt đối không gom toàn bộ file vào RAM.
 pub async fn upload_video(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthenticatedUser>,
-    body: Bytes,
+    req: Request,
 ) -> AppResult<(StatusCode, Json<ApiResponse<UploadedVideoResponse>>)> {
-    if body.is_empty() {
-        return Err(AppError::BadRequest(
-            "File video tải lên bị trống".to_string(),
-        ));
-    }
-
-    let raw_for_parse = body.clone();
-    let meta = tokio::task::spawn_blocking(move || inspect_and_validate_mp4_video(&raw_for_parse))
-        .await
-        .map_err(|err| AppError::Internal(format!("Video inspection task failed: {err}")))??;
-
     let dir = state.config.upload_dir.join("videos");
     tokio::fs::create_dir_all(&dir)
         .await
@@ -522,13 +682,107 @@ pub async fn upload_video(
     let video_uuid = Uuid::now_v7();
     let filename = format!("{video_uuid}.mp4");
     let full_path = dir.join(&filename);
-    let size_bytes = body.len();
 
-    tokio::fs::write(&full_path, &body)
+    let object_key = format!("uploads/videos/{filename}");
+
+    let is_multipart = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("multipart/form-data"));
+
+    let size_bytes: usize = if is_multipart {
+        let mut multipart = Multipart::from_request(req, &state)
+            .await
+            .map_err(|err| AppError::BadRequest(format!("Multipart không hợp lệ: {err}")))?;
+        let mut uploaded_size: Option<u64> = None;
+
+        while let Some(mut field) = multipart
+            .next_field()
+            .await
+            .map_err(|err| AppError::BadRequest(format!("Lỗi đọc multipart field: {err}")))?
+        {
+            let name_matches = matches!(field.name(), Some("video" | "file" | "media"));
+            let is_file_field = name_matches || field.file_name().is_some();
+            if !is_file_field {
+                continue;
+            }
+            let written = state
+                .media_storage
+                .upload_multipart_field(&object_key, &mut field, MAX_VIDEO_UPLOAD_BYTES)
+                .await?;
+            uploaded_size = Some(written);
+            break;
+        }
+
+        let written = uploaded_size.ok_or_else(|| {
+            AppError::BadRequest("File video tải lên bị trống".to_string())
+        })?;
+        usize::try_from(written).unwrap_or(usize::MAX)
+    } else {
+        let write_res: AppResult<usize> = async {
+            let mut out = tokio::fs::File::create(&full_path)
+                .await
+                .map_err(|err| AppError::Internal(format!("Failed to create video file: {err}")))?;
+            let mut total_bytes: usize = 0;
+            use futures_util::StreamExt;
+            let mut body_stream = req.into_body().into_data_stream();
+            while let Some(chunk_res) = body_stream.next().await {
+                let chunk = chunk_res
+                    .map_err(|err| AppError::BadRequest(format!("Lỗi đọc luồng video: {err}")))?;
+                total_bytes = total_bytes
+                    .checked_add(chunk.len())
+                    .filter(|&n| n <= MAX_VIDEO_UPLOAD_BYTES)
+                    .ok_or_else(|| {
+                        AppError::BadRequest(
+                            "Video vượt quá giới hạn dung lượng 100 MB".to_string(),
+                        )
+                    })?;
+                out.write_all(&chunk)
+                    .await
+                    .map_err(|err| AppError::Internal(format!("Failed to write video stream: {err}")))?;
+            }
+            if total_bytes == 0 {
+                return Err(AppError::BadRequest(
+                    "File video tải lên bị trống".to_string(),
+                ));
+            }
+            out.flush()
+                .await
+                .map_err(|err| AppError::Internal(format!("Failed to flush video file: {err}")))?;
+            Ok(total_bytes)
+        }
+        .await;
+
+        match write_res {
+            Ok(n) => n,
+            Err(err) => {
+                let _ = tokio::fs::remove_file(&full_path).await;
+                return Err(err);
+            }
+        }
+    };
+
+    let inspect_path = full_path.clone();
+    let meta_res = tokio::task::spawn_blocking(move || inspect_and_validate_mp4_file(&inspect_path))
         .await
-        .map_err(|err| AppError::Internal(format!("Failed to save video file: {err}")))?;
+        .map_err(|err| AppError::Internal(format!("Video inspection task failed: {err}")));
 
-    let video_url = format!("/api/v1/media/video/{filename}");
+    let meta = match meta_res {
+        Ok(Ok(m)) => m,
+        Ok(Err(err)) => {
+            let _ = tokio::fs::remove_file(&full_path).await;
+            return Err(err);
+        }
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&full_path).await;
+            return Err(err);
+        }
+    };
+
+    let video_url = state
+        .media_storage
+        .sign_url(&object_key, DEFAULT_MEDIA_URL_TTL_SECS);
 
     Ok((
         StatusCode::CREATED,
@@ -854,10 +1108,10 @@ async fn write_video_chunk_internal(
 
     let mut reader = BodyStreamAsyncReader::new(body);
 
-    // Ở chunk 0 (đầu file video), đọc trước tối đa 32 bytes để kiểm tra Magic Bytes MP4/MOV (`ftyp`)
-    // trước khi chạm vào ổ đĩa; nếu payload rỗng hoặc sai magic bytes thì từ chối ngay (400 Bad Request)
-    // và xóa sạch file .part/.json tạm để tuyệt đối không lưu rác ra đĩa.
-    let mut prefix_buf = [0u8; 32];
+    // Ở chunk 0 (đầu file video), đọc trước tối đa 68 bytes (4 bytes `DOZ1` + 64 bytes header XOR)
+    // để kiểm tra Magic Bytes đã ngụy trang hoặc MP4/MOV thô trước khi chạm vào ổ đĩa;
+    // nếu payload rỗng hoặc sai magic bytes thì từ chối ngay (400 Bad Request) và xóa sạch file .part/.json tạm.
+    let mut prefix_buf = [0u8; 68];
     let mut prefix_len = 0usize;
     if chunk_index == 0 {
         let target_prefix = (expected_chunk_len as usize).min(prefix_buf.len());
@@ -871,7 +1125,7 @@ async fn write_video_chunk_internal(
             }
             prefix_len += n;
         }
-        if let Err(err) = validate_supported_media_magic_bytes(&prefix_buf[..prefix_len]) {
+        if let Err(err) = validate_masqueraded_or_raw_media_header(&prefix_buf[..prefix_len]) {
             let lock = upload_meta_lock(upload_id);
             let _guard = lock.lock().await;
             let _ = tokio::fs::remove_file(&part_path).await;
@@ -1042,23 +1296,25 @@ pub async fn complete_chunked_video_upload(
         )));
     }
 
-    // Xác thực lại Magic Bytes MP4/MOV ở đầu file .part trước khi chốt sang uploads/videos/
-    // để đảm bảo file hoàn chỉnh không bị hỏng header hoặc dính mã hóa E2EE làm hỏng moov atom.
-    {
+    // Xác thực lại Magic Bytes (đã ngụy trang `DOZ1` hoặc media thô) ở đầu file .part trước khi chốt sang uploads/videos/
+    let is_masqueraded = {
         let mut part_file = tokio::fs::File::open(&part_path).await.map_err(|err| {
             AppError::Internal(format!("Không thể mở file .part để xác thực header: {err}"))
         })?;
-        let mut header_buf = [0u8; 32];
+        let mut header_buf = [0u8; 68];
         let read_len = part_file
             .read(&mut header_buf)
             .await
             .map_err(|err| AppError::Internal(format!("Không thể đọc header file .part: {err}")))?;
-        if let Err(err) = validate_supported_media_magic_bytes(&header_buf[..read_len]) {
-            let _ = tokio::fs::remove_file(&part_path).await;
-            let _ = tokio::fs::remove_file(&meta_path).await;
-            return Err(err);
+        match validate_masqueraded_or_raw_media_header(&header_buf[..read_len]) {
+            Ok(masked) => masked,
+            Err(err) => {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                let _ = tokio::fs::remove_file(&meta_path).await;
+                return Err(err);
+            }
         }
-    }
+    };
 
     let videos_dir = state.config.upload_dir.join("videos");
     tokio::fs::create_dir_all(&videos_dir)
@@ -1068,11 +1324,51 @@ pub async fn complete_chunked_video_upload(
         })?;
 
     let video_uuid = Uuid::now_v7();
-    let ext = normalized_storage_extension(&meta.mime_type, &meta.file_name);
+    let ext = normalized_storage_extension(&meta.mime_type, &meta.file_name, is_masqueraded);
     let filename = format!("{video_uuid}.{ext}");
     let final_path = videos_dir.join(&filename);
+    let needs_server_mask = !is_masqueraded && ext == "bin";
+    let expected_final_size = if needs_server_mask {
+        meta.total_size + (DOZ_MASK_PREFIX.len() as u64)
+    } else {
+        meta.total_size
+    };
 
-    if let Err(rename_err) = tokio::fs::rename(&part_path, &final_path).await {
+    if needs_server_mask {
+        // Client cũ gửi file thô chưa ngụy trang: stream gắn `DOZ1` + XOR 64 bytes đầu xuống `.bin`
+        let mut src = tokio::fs::File::open(&part_path).await.map_err(|err| {
+            AppError::Internal(format!("Không thể mở file .part để ngụy trang header: {err}"))
+        })?;
+        let mut dst = tokio::fs::File::create(&final_path).await.map_err(|err| {
+            AppError::Internal(format!("Không thể tạo file .bin đích: {err}"))
+        })?;
+        dst.write_all(DOZ_MASK_PREFIX)
+            .await
+            .map_err(|err| AppError::Internal(format!("Lỗi ghi prefix DOZ1: {err}")))?;
+        let mut head = [0u8; 64];
+        let mut head_len = 0usize;
+        while head_len < head.len() {
+            let n = src
+                .read(&mut head[head_len..])
+                .await
+                .map_err(|err| AppError::Internal(format!("Lỗi đọc header .part: {err}")))?;
+            if n == 0 {
+                break;
+            }
+            head_len += n;
+        }
+        xor_mask_head(&mut head[..head_len]);
+        dst.write_all(&head[..head_len])
+            .await
+            .map_err(|err| AppError::Internal(format!("Lỗi ghi header XOR: {err}")))?;
+        tokio::io::copy(&mut src, &mut dst)
+            .await
+            .map_err(|err| AppError::Internal(format!("Lỗi stream payload sang .bin: {err}")))?;
+        dst.flush()
+            .await
+            .map_err(|err| AppError::Internal(format!("Lỗi flush file .bin: {err}")))?;
+        let _ = tokio::fs::remove_file(&part_path).await;
+    } else if let Err(rename_err) = tokio::fs::rename(&part_path, &final_path).await {
         if rename_err.raw_os_error() == Some(18) {
             tokio::fs::copy(&part_path, &final_path)
                 .await
@@ -1094,17 +1390,20 @@ pub async fn complete_chunked_video_upload(
             "Video sau khi gộp chưa tồn tại trong uploads/videos: {err}"
         ))
     })?;
-    if final_meta.len() != meta.total_size {
+    if final_meta.len() != expected_final_size {
         return Err(AppError::Internal(format!(
             "Dung lượng file video sau khi gộp không khớp ({} / {} bytes)",
             final_meta.len(),
-            meta.total_size
+            expected_final_size
         )));
     }
 
     let _ = tokio::fs::remove_file(&meta_path).await;
 
-    let url = format!("/media/videos/{filename}");
+    let object_key = format!("uploads/videos/{filename}");
+    let url = state
+        .media_storage
+        .sign_url(&object_key, DEFAULT_MEDIA_URL_TTL_SECS);
 
     Ok((
         StatusCode::CREATED,
@@ -1115,7 +1414,7 @@ pub async fn complete_chunked_video_upload(
             width: meta.width.unwrap_or(0),
             height: meta.height.unwrap_or(0),
             duration_ms: meta.duration_ms.unwrap_or(0),
-            size_bytes: meta.total_size,
+            size_bytes: expected_final_size,
         })),
     ))
 }
@@ -1195,10 +1494,10 @@ pub async fn ensure_finalized_video_exists(
     upload_dir: &std::path::Path,
     video_url: &str,
 ) -> AppResult<()> {
-    let filename = video_url
-        .strip_prefix("/media/videos/")
-        .or_else(|| video_url.strip_prefix("/api/v1/media/video/"))
-        .or_else(|| video_url.strip_prefix("/uploads/videos/"))
+    let normalized = normalize_object_key(video_url)
+        .ok_or_else(|| AppError::BadRequest("Invalid video_url path".to_string()))?;
+    let filename = normalized
+        .strip_prefix("uploads/videos/")
         .ok_or_else(|| AppError::BadRequest("Invalid video_url path".to_string()))?;
 
     if validate_video_filename(filename).is_none() {
@@ -1599,6 +1898,114 @@ pub async fn serve_chat_file(
         "Không tìm thấy file đính kèm",
     )
     .await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SignedMediaQuery {
+    pub exp: Option<i64>,
+    pub sig: Option<String>,
+}
+
+/// GET /media/{*path}?exp=<unix_timestamp>&sig=<hmac_sha256_hex>
+/// Xác thực chữ ký ngắn hạn & thời hạn `exp` (trả về `403 Forbidden` nếu hết hạn/sai chữ ký),
+/// sau đó stream file với `Content-Type` chuẩn và hỗ trợ đầy đủ HTTP Range (`206 Partial Content`).
+pub async fn serve_signed_media(
+    State(state): State<AppState>,
+    Path(raw_path): Path<String>,
+    Query(query): Query<SignedMediaQuery>,
+    headers: HeaderMap,
+) -> AppResult<impl IntoResponse> {
+    let object_key = normalize_object_key(&raw_path)
+        .ok_or_else(|| AppError::Forbidden("Đường dẫn media không hợp lệ".to_string()))?;
+
+    let exp = query
+        .exp
+        .ok_or_else(|| AppError::Forbidden("Thiếu tham số hết hạn exp".to_string()))?;
+    let sig = query
+        .sig
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| AppError::Forbidden("Thiếu chữ ký xác thực sig".to_string()))?;
+
+    if !state.media_storage.verify_signed_url(&object_key, exp, sig) {
+        return Err(AppError::Forbidden(
+            "Liên kết media đã hết hạn hoặc chữ ký không hợp lệ".to_string(),
+        ));
+    }
+
+    let content_type = content_type_for_object_key(&object_key);
+    let range_header = headers.get(header::RANGE).and_then(|val| val.to_str().ok());
+
+    state
+        .media_storage
+        .serve_range(
+            &object_key,
+            content_type,
+            range_header,
+            "private, max-age=3600",
+        )
+        .await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RefreshSignedUrlQuery {
+    pub key: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RefreshSignedUrlResponse {
+    pub url: String,
+    pub expires_at: i64,
+}
+
+/// GET /api/v1/media/refresh-url?key=<object_key>
+/// Yêu cầu JWT hợp lệ, kiểm tra quyền truy cập cơ bản và cấp lại Signed URL mới kèm `expires_at`.
+pub async fn refresh_signed_url(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    Query(query): Query<RefreshSignedUrlQuery>,
+) -> AppResult<Json<ApiResponse<RefreshSignedUrlResponse>>> {
+    let object_key = normalize_object_key(&query.key)
+        .ok_or_else(|| AppError::BadRequest("Object key không hợp lệ".to_string()))?;
+
+    // Kiểm tra quyền truy cập cơ bản cho media riêng tư của Couple
+    if let Some(rest) = object_key.strip_prefix("uploads/couple/") {
+        let couple_id_str = rest.split('/').next().unwrap_or("");
+        let couple_id = Uuid::parse_str(couple_id_str)
+            .map_err(|_| AppError::Forbidden("Không có quyền truy cập media couple".to_string()))?;
+        let is_member: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                SELECT 1 FROM couples \
+                WHERE id = $1 AND status = 'ACTIVE' \
+                  AND (user_1_id = $2 OR user_2_id = $2) \
+            )",
+        )
+        .bind(couple_id)
+        .bind(auth.user_id)
+        .fetch_one(&state.db.pg_pool)
+        .await?;
+
+        if !is_member {
+            return Err(AppError::Forbidden(
+                "Bạn không có quyền truy cập media couple này".to_string(),
+            ));
+        }
+    }
+
+    if !state.media_storage.exists(&object_key).await? {
+        return Err(AppError::NotFound(
+            "Không tìm thấy tệp media yêu cầu".to_string(),
+        ));
+    }
+
+    let (url, expires_at) = state
+        .media_storage
+        .sign_url_with_expiry(&object_key, DEFAULT_MEDIA_URL_TTL_SECS);
+
+    Ok(Json(ApiResponse::ok(RefreshSignedUrlResponse {
+        url,
+        expires_at,
+    })))
 }
 
 #[cfg(test)]

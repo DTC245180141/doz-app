@@ -12,7 +12,7 @@ use serde::Serialize;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
-use crate::{config::AppConfig, db::DatabasePools};
+use crate::{config::AppConfig, db::DatabasePools, storage::MediaStorage};
 
 pub const MAX_RECENT_API_ERRORS: usize = 200;
 
@@ -44,6 +44,7 @@ pub struct ApiErrorLogEntry {
 pub struct AppState {
     pub config: Arc<AppConfig>,
     pub db: DatabasePools,
+    pub media_storage: Arc<dyn MediaStorage>,
     pub maintenance_mode: Arc<AtomicBool>,
     pub recent_api_errors: Arc<RwLock<VecDeque<ApiErrorLogEntry>>>,
     pub music_library: Arc<RwLock<HashMap<String, IndexedMusicTrack>>>,

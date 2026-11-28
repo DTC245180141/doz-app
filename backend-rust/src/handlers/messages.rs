@@ -39,23 +39,7 @@ pub struct ClearConversationQuery {
 }
 
 fn resolve_upload_disk_path(upload_dir: &std::path::Path, url: &str) -> Option<PathBuf> {
-    if let Some(fname) = url
-        .strip_prefix("/uploads/posts/")
-        .or_else(|| url.strip_prefix("/media/posts/"))
-    {
-        if !fname.is_empty() && !fname.contains('/') && !fname.contains('\\') && !fname.contains("..") {
-            return Some(upload_dir.join("posts").join(fname));
-        }
-    } else if let Some(fname) = url
-        .strip_prefix("/media/videos/")
-        .or_else(|| url.strip_prefix("/api/v1/media/video/"))
-        .or_else(|| url.strip_prefix("/uploads/videos/"))
-    {
-        if !fname.is_empty() && !fname.contains('/') && !fname.contains('\\') && !fname.contains("..") {
-            return Some(upload_dir.join("videos").join(fname));
-        }
-    }
-    None
+    crate::storage::resolve_object_key_disk_path(upload_dir, url)
 }
 
 pub(crate) async fn cleanup_unreferenced_media_url(state: &AppState, media_url: &str) {

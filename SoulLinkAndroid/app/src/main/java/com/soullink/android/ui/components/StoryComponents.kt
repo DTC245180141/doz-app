@@ -133,6 +133,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import com.soullink.android.ui.media.MediaSignedUrlRefresher
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -3131,6 +3132,8 @@ fun StoryViewerDialog(
             return@DisposableEffect onDispose {}
         }
         var audioFallbackAttempted = false
+        var signedUrlRetryCount = 0
+        var activeSignedUrl = videoMediaUri.toString()
         val player = VideoProcessor.createLowRamExoPlayer(
             context = context,
             engine = engine,
@@ -3172,6 +3175,24 @@ fun StoryViewerDialog(
                         savedVideoPosMs = runCatching { currentPosition.coerceAtLeast(0L) }.getOrDefault(savedVideoPosMs)
                         storyVideoErrorMessage = null
                         preferSoftwareStoryDecoder = true
+                        return
+                    }
+                    if (MediaSignedUrlRefresher.isHttp403Error(error) &&
+                        signedUrlRetryCount < MediaSignedUrlRefresher.MAX_SIGNED_URL_RETRIES
+                    ) {
+                        signedUrlRetryCount += 1
+                        storyVideoErrorMessage = null
+                        MediaSignedUrlRefresher.retryPlaybackWithRefreshedSignedUrl(
+                            context = context,
+                            engine = engine,
+                            player = this@apply,
+                            currentUrl = activeSignedUrl,
+                            isStillActive = { videoPlayer === this@apply },
+                            onRefreshed = { newUrl -> activeSignedUrl = newUrl },
+                            onFailed = {
+                                storyVideoErrorMessage = "Liên kết video Story đã hết hạn"
+                            },
+                        )
                         return
                     }
                     if (error.isSessionExpiredError() || error.cause?.isSessionExpiredError() == true) {

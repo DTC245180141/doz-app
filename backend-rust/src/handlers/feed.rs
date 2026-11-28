@@ -33,6 +33,9 @@ use crate::{
     },
     middleware::jwt_auth::AuthenticatedUser,
     state::AppState,
+    storage::{
+        normalize_object_key, sign_media_url_or_passthrough, DEFAULT_MEDIA_URL_TTL_SECS,
+    },
 };
 
 pub const FEED_BROADCAST_CHANNEL: &str = "feed_channel";
@@ -300,21 +303,16 @@ pub async fn upload_post_image(
         ));
     };
 
-    let dir = state.config.upload_dir.join("posts");
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .map_err(|err| AppError::Internal(format!("Failed to prepare upload directory: {err}")))?;
-
     let file_id = Uuid::now_v7();
     let filename = format!("{file_id}.{}", detected.extension());
-    let full_path = dir.join(&filename);
+    let object_key = format!("uploads/posts/{filename}");
     let size_bytes = body.len();
 
-    tokio::fs::write(&full_path, &body)
-        .await
-        .map_err(|err| AppError::Internal(format!("Failed to save post image: {err}")))?;
+    state.media_storage.put_bytes(&object_key, &body).await?;
 
-    let image_url = format!("/uploads/posts/{filename}");
+    let image_url = state
+        .media_storage
+        .sign_url(&object_key, DEFAULT_MEDIA_URL_TTL_SECS);
 
     Ok((
         StatusCode::CREATED,
@@ -411,11 +409,14 @@ pub async fn create_post(
             "A post may include at most 4 images".to_string(),
         ));
     }
+    let mut normalized_image_urls = Vec::with_capacity(image_urls.len());
     for url in &image_urls {
-        let Some(filename) = url
-            .strip_prefix("/uploads/posts/")
-            .or_else(|| url.strip_prefix("/media/posts/"))
-        else {
+        let Some(object_key) = normalize_object_key(url) else {
+            return Err(AppError::BadRequest(
+                "Invalid post image_url path".to_string(),
+            ));
+        };
+        let Some(filename) = object_key.strip_prefix("uploads/posts/") else {
             return Err(AppError::BadRequest(
                 "Invalid post image_url path".to_string(),
             ));
@@ -425,15 +426,26 @@ pub async fn create_post(
                 "Invalid post image filename".to_string(),
             ));
         }
+        normalized_image_urls.push(object_key);
     }
-    if let Some(ref v_url) = video_url {
+    let image_urls = normalized_image_urls;
+
+    let video_url = if let Some(ref v_url) = video_url {
         ensure_finalized_video_exists(&state.config.upload_dir, v_url).await?;
-    }
-    if let Some(ref thumb_url) = video_thumbnail_url {
-        let Some(filename) = thumb_url
-            .strip_prefix("/uploads/posts/")
-            .or_else(|| thumb_url.strip_prefix("/media/posts/"))
-        else {
+        let key = normalize_object_key(v_url)
+            .ok_or_else(|| AppError::BadRequest("Invalid video_url path".to_string()))?;
+        Some(key)
+    } else {
+        None
+    };
+
+    let video_thumbnail_url = if let Some(ref thumb_url) = video_thumbnail_url {
+        let Some(object_key) = normalize_object_key(thumb_url) else {
+            return Err(AppError::BadRequest(
+                "Invalid post video_thumbnail_url path".to_string(),
+            ));
+        };
+        let Some(filename) = object_key.strip_prefix("uploads/posts/") else {
             return Err(AppError::BadRequest(
                 "Invalid post video_thumbnail_url path".to_string(),
             ));
@@ -443,7 +455,10 @@ pub async fn create_post(
                 "Invalid post video_thumbnail_url filename".to_string(),
             ));
         }
-    }
+        Some(object_key)
+    } else {
+        None
+    };
 
     let requested_visibility = payload.visibility.unwrap_or(PostVisibility::Public);
     let visibility = match requested_visibility {
@@ -539,9 +554,13 @@ pub async fn create_post(
             is_verified_real_user: author_row.try_get("is_verified_real_user").unwrap_or(false),
         },
         content,
-        image_urls,
-        video_url,
-        video_thumbnail_url,
+        image_urls: image_urls
+            .into_iter()
+            .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u))
+            .collect(),
+        video_url: video_url.map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u)),
+        video_thumbnail_url: video_thumbnail_url
+            .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u)),
         media_type: media_type.to_string(),
         visibility,
         reactions: ReactionCountsDto::default(),
@@ -1282,9 +1301,18 @@ pub(crate) async fn hydrate_feed_posts_from_rows(
                     is_verified_real_user: row.try_get("is_verified_real_user").unwrap_or(false),
                 },
                 content: row.try_get("content")?,
-                image_urls: image_urls_json.0,
-                video_url,
-                video_thumbnail_url: row.try_get("video_thumbnail_url").ok().flatten(),
+                image_urls: image_urls_json
+                    .0
+                    .into_iter()
+                    .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u))
+                    .collect(),
+                video_url: video_url
+                    .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u)),
+                video_thumbnail_url: row
+                    .try_get::<Option<String>, _>("video_thumbnail_url")
+                    .ok()
+                    .flatten()
+                    .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u)),
                 media_type,
                 visibility: PostVisibility::from_db_str(&vis_raw),
                 reactions: reaction_counts,

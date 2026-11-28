@@ -215,6 +215,7 @@ import com.soullink.android.ui.media.SpeedTier
 import com.soullink.android.ui.media.VideoDownloadEligibility
 import com.soullink.android.ui.media.VideoEditSpec
 import com.soullink.android.ui.media.VideoExportQuality
+import com.soullink.android.ui.media.MediaSignedUrlRefresher
 import com.soullink.android.ui.media.VideoProcessor
 import com.soullink.android.ui.media.rememberFeedCardImageRequest
 import com.soullink.android.ui.media.rememberSizedImageRequest
@@ -582,6 +583,8 @@ fun FeedTabContent(
             }
 
             var audioFallbackAttempted = false
+            var signedUrlRetryCount = 0
+            var activeSignedUrl: String = targetUrl ?: ""
             val listener = object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (activeFeedExoPlayer !== player) return
@@ -629,6 +632,26 @@ fun FeedTabContent(
                             stateViewModel.feedDiagnosticError = null
                         }
                         feedVideoRetryNonce += 1
+                        return
+                    }
+                    if (MediaSignedUrlRefresher.isHttp403Error(error) &&
+                        signedUrlRetryCount < MediaSignedUrlRefresher.MAX_SIGNED_URL_RETRIES
+                    ) {
+                        signedUrlRetryCount += 1
+                        feedVideoErrorMessage = null
+                        isFeedVideoBuffering = true
+                        MediaSignedUrlRefresher.retryPlaybackWithRefreshedSignedUrl(
+                            context = context,
+                            engine = engine,
+                            player = player,
+                            currentUrl = activeSignedUrl,
+                            isStillActive = { activeFeedExoPlayer === player },
+                            onRefreshed = { newUrl -> activeSignedUrl = newUrl },
+                            onFailed = {
+                                isFeedVideoBuffering = false
+                                feedVideoErrorMessage = "Liên kết video đã hết hạn. Bấm để thử lại."
+                            },
+                        )
                         return
                     }
                     if (VideoProcessor.isVideoNotFoundError(error)) {

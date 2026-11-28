@@ -135,6 +135,7 @@ pub struct AppConfig {
     pub media_music_dir: PathBuf,
     pub music_import_dir: PathBuf,
     pub base_media_url: String,
+    pub media_signing_secret: String,
     pub log_filter: String,
     pub turn_urls: Vec<String>,
     pub turn_username: Option<String>,
@@ -408,6 +409,12 @@ impl AppConfig {
             .unwrap_or_else(|_| "https://api.duanlqd.tech".to_string())
             .trim_end_matches('/')
             .to_string();
+        let media_signing_secret = std::env::var("MEDIA_SIGNING_SECRET")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "MEDIA_SIGNING_SECRET"))
+            .unwrap_or_else(|| format!("soullink-media-signing-{}", hmac_secret));
 
         let log_filter = std::env::var("RUST_LOG")
             .unwrap_or_else(|_| "backend_rust=debug,sqlx=warn".to_string());
@@ -577,6 +584,7 @@ impl AppConfig {
             media_music_dir,
             music_import_dir,
             base_media_url,
+            media_signing_secret,
             log_filter,
             turn_urls,
             turn_username,

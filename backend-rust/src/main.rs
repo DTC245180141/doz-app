@@ -29,6 +29,7 @@ use backend_rust::{
         zero_trust::verify_zero_trust,
     },
     state::AppState,
+    storage::LocalStorage,
     ws,
 };
 use shared_types::{ApiResponse, HealthData};
@@ -160,9 +161,16 @@ async fn run() -> AppResult<()> {
         }
     }
 
+    let media_storage = Arc::new(LocalStorage::new(
+        config.upload_dir.clone(),
+        config.base_media_url.clone(),
+        config.media_signing_secret.clone(),
+    ));
+
     let state = AppState {
         config: Arc::clone(&config),
         db,
+        media_storage,
         maintenance_mode: Arc::new(AtomicBool::new(initial_maintenance)),
         recent_api_errors: Arc::new(RwLock::new(VecDeque::new())),
         music_library: Arc::new(RwLock::new(std::collections::HashMap::new())),
@@ -661,6 +669,7 @@ async fn run() -> AppResult<()> {
                 .route("/api/v1/media/files/{filename}", get(media::serve_chat_file))
                 .route("/media/files/{filename}", get(media::serve_chat_file))
                 .route("/uploads/files/{filename}", get(media::serve_chat_file))
+                .route("/api/v1/media/refresh-url", get(media::refresh_signed_url))
                 .layer(DefaultBodyLimit::max(
                     media::MAX_CHAT_FILE_UPLOAD_BYTES + 1024 * 1024,
                 )),
@@ -951,6 +960,7 @@ async fn run() -> AppResult<()> {
         .route("/api/music/library", get(music::list_music_library))
         .route("/api/v1/music/stream/{id}", get(music::stream_music_track))
         .nest_service("/media/music", ServeDir::new(&media_music_dir))
+        .route("/media/{*path}", get(media::serve_signed_media))
         .merge(admin_api_router)
         .merge(api_v1_router)
         .with_state(state);

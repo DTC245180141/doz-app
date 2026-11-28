@@ -15,7 +15,8 @@ pub use crate::domain::geo::{
 pub use crate::domain::pin_policy::{PinAutoLockTimeout, PinSecurityStateRecord};
 pub use crate::domain::qr::{ParsedCccdQr, QrMatrixRecord};
 pub use crate::domain::video_chunker::{
-    VideoChunkPlan, VideoChunkStepMeta, VideoChunkStreamReader, VideoStreamChunkData,
+    DOZ_MASK_PREFIX, DOZ_XOR_KEY, VideoChunkPlan, VideoChunkStepMeta, VideoChunkStreamReader,
+    VideoStreamChunkData, mask_video_file,
 };
 pub use crate::error::{AppError, CoreDiagnosticError, DiagnosticScope, SoulLinkError};
 pub use crate::events::{

@@ -24,23 +24,19 @@ use crate::{
     },
     middleware::jwt_auth::AuthenticatedUser,
     state::AppState,
+    storage::{
+        normalize_object_key, resolve_object_key_disk_path, sign_media_url_or_passthrough,
+        MediaStorage,
+    },
 };
 
 const MAX_STORY_CAPTION_CHARS: usize = 500;
 const MAX_MUSIC_TRACK_ID_CHARS: usize = 64;
 
 fn validate_internal_story_media_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.contains("..") {
-        return None;
-    }
-    if trimmed.starts_with("/uploads/posts/")
-        || trimmed.starts_with("/media/posts/")
-        || trimmed.starts_with("/media/videos/")
-        || trimmed.starts_with("/api/v1/media/video/")
-        || trimmed.starts_with("/uploads/videos/")
-    {
-        Some(trimmed.to_string())
+    let normalized = normalize_object_key(raw)?;
+    if normalized.starts_with("uploads/posts/") || normalized.starts_with("uploads/videos/") {
+        Some(normalized)
     } else {
         None
     }
@@ -49,10 +45,13 @@ fn validate_internal_story_media_url(raw: &str) -> Option<String> {
 fn map_story_row(
     row: &sqlx::postgres::PgRow,
     now: DateTime<Utc>,
+    media_storage: &dyn MediaStorage,
 ) -> Result<StoryDto, sqlx::Error> {
     let media_type_raw: String = row.try_get("media_type")?;
     let created_at: DateTime<Utc> = row.try_get("created_at")?;
     let expires_at: DateTime<Utc> = row.try_get("expires_at")?;
+    let raw_media_url: String = row.try_get("media_url")?;
+    let raw_thumbnail_url: Option<String> = row.try_get("thumbnail_url")?;
     Ok(StoryDto {
         id: row.try_get("id")?,
         author: PostAuthorDto {
@@ -63,8 +62,9 @@ fn map_story_row(
             is_verified_real_user: row.try_get("is_verified_real_user")?,
         },
         media_type: StoryMediaType::from_db_str(&media_type_raw),
-        media_url: row.try_get("media_url")?,
-        thumbnail_url: row.try_get("thumbnail_url")?,
+        media_url: sign_media_url_or_passthrough(media_storage, &raw_media_url),
+        thumbnail_url: raw_thumbnail_url
+            .map(|u| sign_media_url_or_passthrough(media_storage, &u)),
         caption: row.try_get("caption")?,
         caption_color_argb: row.try_get("caption_color_argb")?,
         music_track_id: row.try_get("music_track_id")?,
@@ -79,23 +79,7 @@ fn map_story_row(
 }
 
 fn resolve_upload_disk_path(upload_dir: &std::path::Path, url: &str) -> Option<PathBuf> {
-    if let Some(fname) = url
-        .strip_prefix("/uploads/posts/")
-        .or_else(|| url.strip_prefix("/media/posts/"))
-    {
-        if !fname.is_empty() && !fname.contains('/') && !fname.contains('\\') && !fname.contains("..") {
-            return Some(upload_dir.join("posts").join(fname));
-        }
-    } else if let Some(fname) = url
-        .strip_prefix("/media/videos/")
-        .or_else(|| url.strip_prefix("/api/v1/media/video/"))
-        .or_else(|| url.strip_prefix("/uploads/videos/"))
-    {
-        if !fname.is_empty() && !fname.contains('/') && !fname.contains('\\') && !fname.contains("..") {
-            return Some(upload_dir.join("videos").join(fname));
-        }
-    }
-    None
+    resolve_object_key_disk_path(upload_dir, url)
 }
 
 async fn cleanup_unreferenced_story_media(state: &AppState, media_url: &str) {
@@ -194,6 +178,7 @@ pub async fn create_story(
     })?;
 
     if req.media_type == StoryMediaType::Video
+        || media_url.starts_with("uploads/videos/")
         || media_url.starts_with("/media/videos/")
         || media_url.starts_with("/api/v1/media/video/")
         || media_url.starts_with("/uploads/videos/")
@@ -287,8 +272,9 @@ pub async fn create_story(
             is_verified_real_user: author_row.try_get("is_verified_real_user")?,
         },
         media_type: req.media_type,
-        media_url,
-        thumbnail_url,
+        media_url: sign_media_url_or_passthrough(&*state.media_storage, &media_url),
+        thumbnail_url: thumbnail_url
+            .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u)),
         caption,
         caption_color_argb: req.caption_color_argb,
         music_track_id,
@@ -419,7 +405,7 @@ pub async fn list_stories_feed(
     let mut bucket_order: Vec<Uuid> = Vec::new();
 
     for row in &rows {
-        let dto = map_story_row(row, now)?;
+        let dto = map_story_row(row, now, &*state.media_storage)?;
         let author_id = dto.author.id;
         let is_mine = author_id == auth.user_id;
         let is_unviewed = !dto.is_viewed;
@@ -584,7 +570,7 @@ pub async fn list_archived_stories(
 
     let mut stories = Vec::with_capacity(rows.len());
     for row in &rows {
-        stories.push(map_story_row(row, now)?);
+        stories.push(map_story_row(row, now, &*state.media_storage)?);
     }
     let total_count = stories.len() as i64;
 
@@ -1024,8 +1010,9 @@ pub async fn repost_story(
             is_verified_real_user: existing.try_get("is_verified_real_user")?,
         },
         media_type,
-        media_url,
-        thumbnail_url,
+        media_url: sign_media_url_or_passthrough(&*state.media_storage, &media_url),
+        thumbnail_url: thumbnail_url
+            .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u)),
         caption,
         caption_color_argb,
         music_track_id,
@@ -1154,6 +1141,6 @@ pub async fn get_story_by_id(
     .await?
     .ok_or_else(|| AppError::NotFound("Tin (Story) này không còn khả dụng".to_string()))?;
 
-    let story = map_story_row(&row, now)?;
+    let story = map_story_row(&row, now, &*state.media_storage)?;
     Ok(Json(ApiResponse::ok(story)))
 }

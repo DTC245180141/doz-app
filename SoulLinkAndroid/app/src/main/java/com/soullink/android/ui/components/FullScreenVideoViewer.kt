@@ -144,6 +144,7 @@ import com.soullink.android.ui.media.MediaDownloadManager
 import com.soullink.android.ui.media.NetworkStateMonitor
 import com.soullink.android.ui.media.ProtectedRemoteImageModel
 import com.soullink.android.ui.media.VideoDownloadEligibility
+import com.soullink.android.ui.media.MediaSignedUrlRefresher
 import com.soullink.android.ui.media.VideoProcessor
 import com.soullink.android.ui.media.rememberFeedCardImageRequest
 import com.soullink.android.ui.model.FeedPostUiModel
@@ -268,6 +269,9 @@ fun FullScreenVideoViewer(
 
     DisposableEffect(player, videoUrl) {
         var audioFallbackAttempted = false
+        var signedUrlRetryCount = 0
+        var activeSignedUrl = videoUrl
+        var isDisposed = false
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
@@ -302,6 +306,26 @@ fun FullScreenVideoViewer(
                     preferSoftwareDecoder = true
                     return
                 }
+                if (MediaSignedUrlRefresher.isHttp403Error(error) &&
+                    signedUrlRetryCount < MediaSignedUrlRefresher.MAX_SIGNED_URL_RETRIES
+                ) {
+                    signedUrlRetryCount += 1
+                    playbackError = null
+                    isBuffering = true
+                    MediaSignedUrlRefresher.retryPlaybackWithRefreshedSignedUrl(
+                        context = context,
+                        engine = engine,
+                        player = player,
+                        currentUrl = activeSignedUrl,
+                        isStillActive = { !isDisposed },
+                        onRefreshed = { newUrl -> activeSignedUrl = newUrl },
+                        onFailed = {
+                            isBuffering = false
+                            playbackError = "Liên kết video đã hết hạn. Chạm để thử lại."
+                        },
+                    )
+                    return
+                }
                 if (VideoProcessor.isVideoNotFoundError(error)) {
                     Log.w(FULLSCREEN_VIDEO_TAG, "Video toàn màn hình trả về 404/410 [$videoUrl]: ${error.message}")
                     isBuffering = false
@@ -328,6 +352,7 @@ fun FullScreenVideoViewer(
         player.playWhenReady = true
 
         onDispose {
+            isDisposed = true
             player.removeListener(listener)
             player.stop()
             player.release()
@@ -1206,6 +1231,9 @@ fun VerticalVideoFeedScreen(
         scrubPositionMs = startPosMs
 
         var audioFallbackAttempted = false
+        var signedUrlRetryCount = 0
+        var activeSignedUrl = activeVideoUrl
+        var isDisposed = false
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
@@ -1251,6 +1279,26 @@ fun VerticalVideoFeedScreen(
                     softwareFallbackPostIds = softwareFallbackPostIds + activePost.id
                     return
                 }
+                if (MediaSignedUrlRefresher.isHttp403Error(error) &&
+                    signedUrlRetryCount < MediaSignedUrlRefresher.MAX_SIGNED_URL_RETRIES
+                ) {
+                    signedUrlRetryCount += 1
+                    playbackError = null
+                    isBuffering = true
+                    MediaSignedUrlRefresher.retryPlaybackWithRefreshedSignedUrl(
+                        context = context,
+                        engine = engine,
+                        player = player,
+                        currentUrl = activeSignedUrl,
+                        isStillActive = { !isDisposed },
+                        onRefreshed = { newUrl -> activeSignedUrl = newUrl },
+                        onFailed = {
+                            isBuffering = false
+                            playbackError = "Liên kết video đã hết hạn. Chạm để thử lại."
+                        },
+                    )
+                    return
+                }
                 if (VideoProcessor.isVideoNotFoundError(error)) {
                     isBuffering = false
                     playbackError = "Video này không còn tồn tại hoặc đã bị xóa"
@@ -1272,6 +1320,7 @@ fun VerticalVideoFeedScreen(
         player.playWhenReady = true
 
         onDispose {
+            isDisposed = true
             player.removeListener(listener)
             runCatching { player.stop() }
         }

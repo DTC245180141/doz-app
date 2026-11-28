@@ -6,35 +6,7 @@ use uuid::Uuid;
 use crate::state::AppState;
 
 fn resolve_any_upload_disk_path(upload_dir: &std::path::Path, url: &str) -> Option<PathBuf> {
-    let trimmed = url.trim();
-    let mappings: &[(&str, &str)] = &[
-        ("/uploads/chat/", "chat"),
-        ("/media/chat/", "chat"),
-        ("/uploads/posts/", "posts"),
-        ("/media/posts/", "posts"),
-        ("/uploads/avatars/", "avatars"),
-        ("/media/avatars/", "avatars"),
-        ("/uploads/covers/", "covers"),
-        ("/media/covers/", "covers"),
-        ("/uploads/market/", "market"),
-        ("/media/market/", "market"),
-        ("/media/videos/", "videos"),
-        ("/uploads/videos/", "videos"),
-        ("/api/v1/media/video/", "videos"),
-    ];
-
-    for (prefix, subdir) in mappings {
-        if let Some(fname) = trimmed.strip_prefix(prefix) {
-            if !fname.is_empty()
-                && !fname.contains('/')
-                && !fname.contains('\\')
-                && !fname.contains("..")
-            {
-                return Some(upload_dir.join(subdir).join(fname));
-            }
-        }
-    }
-    None
+    crate::storage::resolve_object_key_disk_path(upload_dir, url)
 }
 
 async fn send_lifecycle_email(

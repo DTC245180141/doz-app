@@ -63,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.soullink.android.ui.media.MediaSignedUrlRefresher
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -549,6 +550,8 @@ fun SoulLinkVideoPlayerCard(
             preferSoftwareDecoders = preferSoftwareDecoder,
         )
         var audioFallbackAttempted = false
+        var signedUrlRetryCount = 0
+        var activeSignedUrl: String = targetUrl
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
@@ -578,6 +581,26 @@ fun SoulLinkVideoPlayerCard(
                     playbackErrorMessage = null
                     isBuffering = true
                     preferSoftwareDecoder = true
+                    return
+                }
+                if (MediaSignedUrlRefresher.isHttp403Error(error) &&
+                    signedUrlRetryCount < MediaSignedUrlRefresher.MAX_SIGNED_URL_RETRIES
+                ) {
+                    signedUrlRetryCount += 1
+                    playbackErrorMessage = null
+                    isBuffering = true
+                    MediaSignedUrlRefresher.retryPlaybackWithRefreshedSignedUrl(
+                        context = context,
+                        engine = engine,
+                        player = player,
+                        currentUrl = activeSignedUrl,
+                        isStillActive = { playerInstance === player },
+                        onRefreshed = { newUrl -> activeSignedUrl = newUrl },
+                        onFailed = {
+                            isBuffering = false
+                            playbackErrorMessage = "Liên kết video đã hết hạn. Bấm để thử lại."
+                        },
+                    )
                     return
                 }
                 if (VideoProcessor.isVideoNotFoundError(error)) {

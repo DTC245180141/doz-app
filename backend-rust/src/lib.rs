@@ -7,4 +7,5 @@ pub mod lifecycle_cron;
 pub mod middleware;
 pub mod spam_guard;
 pub mod state;
+pub mod storage;
 pub mod ws;
