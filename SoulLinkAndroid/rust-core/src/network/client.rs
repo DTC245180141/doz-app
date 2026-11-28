@@ -1,15 +1,17 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
+use futures_util::StreamExt;
 use obfstr::obfstr;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use tokio::io::AsyncWriteExt;
 use shared_types::{
     AppVersionOutdatedResponse, AuthResponse, DeviceTelemetryRequest, DeviceTelemetryResponse,
     HealthData, RefreshTokenRequest,
@@ -1278,8 +1280,10 @@ impl CoreHttpContext {
         Err(err)
     }
 
-    /// Tải dữ liệu media từ đường dẫn bảo vệ của SoulLink hoặc URL công khai bên ngoài.
-    pub async fn fetch_external_or_protected_bytes(&self, url_or_path: &str) -> Result<Vec<u8>, SoulLinkError> {
+    fn resolve_external_or_protected_target(
+        &self,
+        url_or_path: &str,
+    ) -> Result<(reqwest::Url, bool), SoulLinkError> {
         let trimmed = url_or_path.trim();
         if trimmed.is_empty() {
             return Err(SoulLinkError::InvalidInput {
@@ -1320,22 +1324,33 @@ impl CoreHttpContext {
                 reason: format!("URL không hợp lệ ({target_url_str}): {err}"),
             })?;
 
-        if !Self::url_matches_base_origin(&parsed_base, &parsed_target) {
+        let is_protected = Self::url_matches_base_origin(&parsed_base, &parsed_target);
+        Ok((parsed_target, is_protected))
+    }
+
+    async fn send_external_or_protected_get(
+        &self,
+        url_or_path: &str,
+        request_timeout: Duration,
+    ) -> Result<(reqwest::Response, String), SoulLinkError> {
+        let (parsed_target, is_protected) = self.resolve_external_or_protected_target(url_or_path)?;
+
+        if !is_protected {
             // External domain/origin: NEVER attach Bearer token, device ID, access key, or HMAC headers.
-            let target_url = parsed_target.as_str();
+            let target_url = parsed_target.as_str().to_string();
             let max_external_attempts = 3usize;
             for attempt in 0..max_external_attempts {
                 let resp = match self
                     .http
-                    .get(target_url)
-                    .timeout(Duration::from_secs(20))
+                    .get(&target_url)
+                    .timeout(request_timeout)
                     .send()
                     .await
                 {
                     Ok(r) => r,
                     Err(err) => {
                         let mapped = SoulLinkError::Network {
-                            reason: format_reqwest_error(&err, target_url),
+                            reason: format_reqwest_error(&err, &target_url),
                         };
                         if is_retryable_reqwest_error(&err) && attempt + 1 < max_external_attempts {
                             let backoff_ms = if attempt == 0 { 800u64 } else { 1500u64 };
@@ -1357,11 +1372,11 @@ impl CoreHttpContext {
                         detail: format!("Tải tệp thất bại (HTTP {}) từ {target_url}", status.as_u16()),
                     });
                 }
-                let bytes = resp.bytes().await.map_err(|err| SoulLinkError::Network {
-                    reason: format!("Không đọc được dữ liệu tải về từ {target_url}: {err}"),
-                })?;
-                return Ok(bytes.to_vec());
+                return Ok((resp, target_url));
             }
+            return Err(SoulLinkError::Network {
+                reason: format!("Tải tệp thất bại sau nhiều lần thử tại {target_url}"),
+            });
         }
 
         if !self.clock_synced.load(Ordering::Relaxed) {
@@ -1369,7 +1384,7 @@ impl CoreHttpContext {
         }
 
         let sign_path = Self::canonical_sign_path_from_url(&parsed_target);
-        let target_url = parsed_target.as_str();
+        let target_url = parsed_target.as_str().to_string();
         let mut token = self
             .current_bearer_token()
             .ok_or_else(|| self.missing_token_error("Bạn chưa đăng nhập phiên tài khoản hợp lệ"))?;
@@ -1390,8 +1405,8 @@ impl CoreHttpContext {
 
             let resp = match self
                 .http
-                .get(target_url)
-                .timeout(Duration::from_secs(25))
+                .get(&target_url)
+                .timeout(request_timeout)
                 .headers(headers)
                 .send()
                 .await
@@ -1399,7 +1414,7 @@ impl CoreHttpContext {
                 Ok(r) => r,
                 Err(err) => {
                     let mapped = SoulLinkError::Network {
-                        reason: format_reqwest_error(&err, target_url),
+                        reason: format_reqwest_error(&err, &target_url),
                     };
                     if is_retryable_reqwest_error(&err) && attempt + 1 < max_attempts {
                         let backoff_ms = if attempt == 0 { 800u64 } else { 1500u64 };
@@ -1468,16 +1483,119 @@ impl CoreHttpContext {
                     ),
                 });
             }
-            let bytes = resp.bytes().await.map_err(|err| SoulLinkError::Network {
-                reason: format!("Không đọc được tệp tại {target_url}: {err}"),
-            })?;
-            return Ok(bytes.to_vec());
+            return Ok((resp, target_url));
         }
 
         Err(SoulLinkError::Api {
             code: "ERR_UNAUTHORIZED".to_string(),
             detail: "Không thể tải tệp được bảo vệ sau khi làm mới token".to_string(),
         })
+    }
+
+    async fn stream_response_to_file(
+        resp: reqwest::Response,
+        dest_path: &Path,
+        target_url: &str,
+    ) -> Result<u64, SoulLinkError> {
+        if dest_path.as_os_str().is_empty() {
+            return Err(SoulLinkError::InvalidInput {
+                reason: "Đường dẫn đích lưu tệp trống".to_string(),
+            });
+        }
+        let parent_dir = dest_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        tokio::fs::create_dir_all(parent_dir)
+            .await
+            .map_err(|err| SoulLinkError::Storage {
+                reason: format!("Không thể tạo thư mục đích {}: {err}", parent_dir.display()),
+            })?;
+
+        let tmp_name = format!(
+            ".{}.part.{}",
+            dest_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("media"),
+            uuid::Uuid::new_v4().simple()
+        );
+        let tmp_path = parent_dir.join(tmp_name);
+
+        let file = tokio::fs::File::create(&tmp_path)
+            .await
+            .map_err(|err| SoulLinkError::Storage {
+                reason: format!("Không thể tạo tệp tạm {}: {err}", tmp_path.display()),
+            })?;
+        let mut writer = tokio::io::BufWriter::with_capacity(64 * 1024, file);
+        let mut stream = resp.bytes_stream();
+        let mut total_bytes: u64 = 0;
+
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = match chunk_res {
+                Ok(c) => c,
+                Err(err) => {
+                    drop(writer);
+                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                    return Err(SoulLinkError::Network {
+                        reason: format!("Lỗi luồng tải tệp tại {target_url}: {err}"),
+                    });
+                }
+            };
+            if chunk.is_empty() {
+                continue;
+            }
+            if let Err(err) = writer.write_all(&chunk).await {
+                drop(writer);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(SoulLinkError::Storage {
+                    reason: format!("Không thể ghi chunk ra đĩa {}: {err}", tmp_path.display()),
+                });
+            }
+            total_bytes = total_bytes.saturating_add(chunk.len() as u64);
+        }
+
+        if let Err(err) = writer.flush().await {
+            drop(writer);
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(SoulLinkError::Storage {
+                reason: format!("Không thể flush tệp tải về {}: {err}", tmp_path.display()),
+            });
+        }
+        drop(writer);
+
+        if let Err(err) = tokio::fs::rename(&tmp_path, dest_path).await {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(SoulLinkError::Storage {
+                reason: format!("Không thể lưu tệp hoàn chỉnh {}: {err}", dest_path.display()),
+            });
+        }
+
+        Ok(total_bytes)
+    }
+
+    /// Tải dữ liệu media trực tiếp xuống đĩa bằng streaming chunked (`bytes_stream()` + `AsyncWriteExt`),
+    /// không giữ toàn bộ nội dung tệp trong RAM.
+    pub async fn fetch_external_or_protected_to_file(
+        &self,
+        url_or_path: &str,
+        dest_path: &Path,
+    ) -> Result<u64, SoulLinkError> {
+        let (resp, target_url) = self
+            .send_external_or_protected_get(url_or_path, Duration::from_secs(300))
+            .await?;
+        Self::stream_response_to_file(resp, dest_path, &target_url).await
+    }
+
+    /// Tải dữ liệu nhỏ (JSON/API hoặc payload ngắn) từ đường dẫn bảo vệ của SoulLink hoặc URL công khai bên ngoài.
+    pub async fn fetch_external_or_protected_bytes(&self, url_or_path: &str) -> Result<Vec<u8>, SoulLinkError> {
+        let (resp, target_url) = self
+            .send_external_or_protected_get(url_or_path, Duration::from_secs(25))
+            .await?;
+        let bytes = resp.bytes().await.map_err(|err| SoulLinkError::Network {
+            reason: format!("Không đọc được dữ liệu tại {target_url}: {err}"),
+        })?;
+        Ok(bytes.to_vec())
     }
 
     pub async fn submit_device_telemetry(
@@ -1923,6 +2041,71 @@ mod tests {
         assert!(!ext_req.contains("x-timestamp:"));
         assert!(!ext_req.contains("x-device-id:"));
         assert!(!ext_req.contains("x-access-key:"));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn fetch_external_or_protected_to_file_streams_chunks_to_disk() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let payload: Vec<u8> = (0..(256 * 1024)).map(|i| (i % 251) as u8).collect();
+        let payload_srv = payload.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload_srv.len()
+                );
+                let _ = stream.write_all(header.as_bytes()).await;
+                for chunk in payload_srv.chunks(16 * 1024) {
+                    let _ = stream.write_all(chunk).await;
+                }
+            }
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "soullink_stream_file_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let db = LocalCacheDb::open(&tmp_dir).expect("open sqlite");
+        let bus = Arc::new(CoreEventBus::new());
+        let ctx = CoreHttpContext {
+            session_file_path: tmp_dir.join("session.json"),
+            http: reqwest::Client::new(),
+            vault: crate::core_vault::build_vault(),
+            local_cache: db,
+            event_bus: bus,
+            device_id: "dev-stream-1".to_string(),
+            device_fingerprint: Arc::new(RwLock::new(None)),
+            device_model: Arc::new(RwLock::new(String::new())),
+            api_base_url: Arc::new(RwLock::new(format!("http://{addr}"))),
+            session: Arc::new(RwLock::new(PersistedSession {
+                access_token: Some("stream-jwt".to_string()),
+                ..PersistedSession::default()
+            })),
+            server_time_offset_secs: Arc::new(AtomicI64::new(0)),
+            clock_synced: Arc::new(AtomicBool::new(true)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            app_version_code: Arc::new(AtomicI32::new(1)),
+            app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
+            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_cleanup_hook: Arc::new(RwLock::new(None)),
+        };
+
+        let dest = tmp_dir.join("nested").join("video.mp4");
+        let written = ctx
+            .fetch_external_or_protected_to_file("/media/videos/big.mp4", &dest)
+            .await
+            .expect("stream download");
+        assert_eq!(written, payload.len() as u64);
+        assert_eq!(fs::read(&dest).expect("read streamed file"), payload);
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

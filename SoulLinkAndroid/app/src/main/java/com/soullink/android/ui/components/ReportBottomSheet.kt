@@ -67,6 +67,7 @@ import coil3.compose.AsyncImage
 import com.soullink.android.ui.diagnostic.AppDiagnosticError
 import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText
 import com.soullink.android.ui.diagnostic.toDiagnosticError
+import com.soullink.android.ui.theme.IosDivider
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -217,7 +218,7 @@ fun ReportBottomSheet(
             }
 
             Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            IosDivider()
             Spacer(modifier = Modifier.height(12.dp))
 
             Column(

@@ -227,8 +227,13 @@ import com.soullink.android.ui.model.PostCommentUiModel
 import com.soullink.android.ui.model.UserSearchUiModel
 import com.soullink.android.ui.model.isAllowedNotificationType
 import com.soullink.android.ui.model.toUiModel
+import com.soullink.android.ui.theme.ConfigureEdgeToEdgeDialogWindow
+import com.soullink.android.ui.theme.IosDivider
+import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.LocalAppDimens
 import com.soullink.android.ui.theme.LocalCouplePalette
+import com.soullink.android.ui.theme.iosPress
+import com.soullink.android.ui.theme.iosPressEffect
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
 import com.soullink.android.ui.theme.glass.liquidGlassScrollMotion
@@ -1222,7 +1227,6 @@ fun FeedTabContent(
         state = feedListState,
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
             .liquidGlassScrollMotion(feedScrollConnection),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(0.dp),
@@ -2499,10 +2503,13 @@ internal fun FeedPostCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(enabled = post.authorId.isNotBlank()) {
+                        .iosPress(
+                            scaleDown = IosPressScale.BUTTON,
+                            enabled = post.authorId.isNotBlank(),
+                        ) {
                             onAuthorClick(post.authorId)
-                        },
+                        }
+                        .clip(CircleShape),
                 ) {
                     FeedAuthorAvatar(
                         avatarUrl = post.authorAvatarUrl,
@@ -2520,12 +2527,15 @@ internal fun FeedPostCard(
                         Text(
                             text = post.authorDisplayName.ifBlank { post.authorUsername },
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .weight(1f, fill = false)
-                                .clickable(enabled = post.authorId.isNotBlank()) {
+                                .iosPress(
+                                    scaleDown = IosPressScale.BUTTON,
+                                    enabled = post.authorId.isNotBlank(),
+                                ) {
                                     onAuthorClick(post.authorId)
                                 },
                         )
@@ -2542,10 +2552,16 @@ internal fun FeedPostCard(
                 }
 
                 Box(modifier = Modifier.zIndex(10f)) {
+                    val moreInteraction = remember { MutableInteractionSource() }
                     IconButton(
                         onClick = { menuExpanded = true },
+                        interactionSource = moreInteraction,
                         modifier = Modifier
                             .size(48.dp)
+                            .iosPressEffect(
+                                interactionSource = moreInteraction,
+                                scaleDown = IosPressScale.ICON_OR_SMALL,
+                            )
                             .zIndex(10f),
                     ) {
                         Icon(
@@ -2749,8 +2765,11 @@ internal fun FeedPostCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(220.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable(role = Role.Image) { onImageClick(0) },
+                            .iosPress(
+                                scaleDown = IosPressScale.CARD_OR_MEDIA,
+                                role = Role.Image,
+                            ) { onImageClick(0) }
+                            .clip(RoundedCornerShape(16.dp)),
                     ) {
                         AsyncImage(
                             model = imageRequest,
@@ -2785,7 +2804,10 @@ internal fun FeedPostCard(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .clickable(role = Role.Image) { onImageClick(page) },
+                                    .iosPress(
+                                        scaleDown = IosPressScale.CARD_OR_MEDIA,
+                                        role = Role.Image,
+                                    ) { onImageClick(page) },
                             )
                         }
                         Surface(
@@ -2856,8 +2878,12 @@ internal fun FeedPostCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
+                        .iosPress(
+                            scaleDown = IosPressScale.ICON_OR_SMALL,
+                            role = Role.Button,
+                            onClick = onOpenComments,
+                        )
                         .clip(RoundedCornerShape(999.dp))
-                        .clickable(role = Role.Button, onClick = onOpenComments)
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                 ) {
                     Icon(
@@ -2877,8 +2903,10 @@ internal fun FeedPostCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable(role = Role.Button) {
+                        .iosPress(
+                            scaleDown = IosPressScale.ICON_OR_SMALL,
+                            role = Role.Button,
+                        ) {
                             if (onSharePost != null) {
                                 onSharePost()
                             } else {
@@ -2886,6 +2914,7 @@ internal fun FeedPostCard(
                                 showLocalShareSheet = true
                             }
                         }
+                        .clip(RoundedCornerShape(999.dp))
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                 ) {
                     Icon(
@@ -2904,9 +2933,16 @@ internal fun FeedPostCard(
 
                 Spacer(modifier = Modifier.weight(1f))
 
+                val bookmarkInteraction = remember { MutableInteractionSource() }
                 IconButton(
                     onClick = onToggleBookmark,
-                    modifier = Modifier.size(30.dp),
+                    interactionSource = bookmarkInteraction,
+                    modifier = Modifier
+                        .size(30.dp)
+                        .iosPressEffect(
+                            interactionSource = bookmarkInteraction,
+                            scaleDown = IosPressScale.ICON_OR_SMALL,
+                        ),
                 ) {
                     Icon(
                         imageVector = if (post.isBookmarked) {
@@ -2922,10 +2958,7 @@ internal fun FeedPostCard(
             }
             }
             if (showBottomDivider) {
-                HorizontalDivider(
-                    thickness = 0.75.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                )
+                IosDivider()
             }
         }
     }
@@ -3194,6 +3227,7 @@ internal fun FullScreenImageViewerDialog(
             decorFitsSystemWindows = false,
         ),
     ) {
+        ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -3275,6 +3309,7 @@ internal fun FullScreenImageViewerDialog(
                     )
                 }
 
+                val downloadImgInteraction = remember { MutableInteractionSource() }
                 IconButton(
                     onClick = {
                         if (isSaving) return@IconButton
@@ -3299,8 +3334,14 @@ internal fun FullScreenImageViewerDialog(
                         }
                     },
                     enabled = !isSaving,
+                    interactionSource = downloadImgInteraction,
                     modifier = Modifier
                         .size(40.dp)
+                        .iosPressEffect(
+                            interactionSource = downloadImgInteraction,
+                            scaleDown = IosPressScale.ICON_OR_SMALL,
+                            enabled = !isSaving,
+                        )
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.14f)),
                 ) {
@@ -3901,7 +3942,15 @@ internal fun CommentsBottomSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                IconButton(onClick = onDismiss) {
+                val closeCommentsInteraction = remember { MutableInteractionSource() }
+                IconButton(
+                    onClick = onDismiss,
+                    interactionSource = closeCommentsInteraction,
+                    modifier = Modifier.iosPressEffect(
+                        interactionSource = closeCommentsInteraction,
+                        scaleDown = IosPressScale.ICON_OR_SMALL,
+                    ),
+                ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Đóng bình luận",
@@ -3909,7 +3958,7 @@ internal fun CommentsBottomSheet(
                 }
             }
 
-            HorizontalDivider()
+            IosDivider()
 
             Box(
                 modifier = Modifier
@@ -3984,11 +4033,14 @@ internal fun CommentsBottomSheet(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .clip(CircleShape)
-                                            .clickable(enabled = comment.authorId.isNotBlank()) {
+                                            .iosPress(
+                                                scaleDown = IosPressScale.BUTTON,
+                                                enabled = comment.authorId.isNotBlank(),
+                                            ) {
                                                 haptics.onSegmentTick()
                                                 onAuthorClick(comment.authorId)
-                                            },
+                                            }
+                                            .clip(CircleShape),
                                     ) {
                                         FeedAuthorAvatar(
                                             avatarUrl = comment.authorAvatarUrl,
@@ -4002,7 +4054,7 @@ internal fun CommentsBottomSheet(
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Surface(
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
                                             shape = RoundedCornerShape(16.dp),
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
@@ -4016,13 +4068,16 @@ internal fun CommentsBottomSheet(
                                                 ) {
                                                     Text(
                                                         text = comment.authorDisplayName.ifBlank { comment.authorUsername },
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        fontWeight = FontWeight.Bold,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.SemiBold,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
                                                         modifier = Modifier
                                                             .weight(1f, fill = false)
-                                                            .clickable(enabled = comment.authorId.isNotBlank()) {
+                                                            .iosPress(
+                                                                scaleDown = IosPressScale.BUTTON,
+                                                                enabled = comment.authorId.isNotBlank(),
+                                                            ) {
                                                                 haptics.onSegmentTick()
                                                                 onAuthorClick(comment.authorId)
                                                             },
@@ -4090,11 +4145,13 @@ internal fun CommentsBottomSheet(
                                                 fontWeight = FontWeight.Medium,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier
-                                                    .clip(RoundedCornerShape(999.dp))
-                                                    .clickable {
+                                                    .iosPress(
+                                                        scaleDown = IosPressScale.ICON_OR_SMALL,
+                                                    ) {
                                                         haptics.onSegmentTick()
                                                         replyingToComment = comment
                                                     }
+                                                    .clip(RoundedCornerShape(999.dp))
                                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                                             )
 
@@ -4149,7 +4206,7 @@ internal fun CommentsBottomSheet(
                 )
             }
 
-            HorizontalDivider()
+            IosDivider()
 
             AnimatedVisibility(visible = replyingToComment != null) {
                 replyingToComment?.let { target ->
@@ -4314,10 +4371,18 @@ internal fun CommentsBottomSheet(
                         .weight(1f)
                         .contentReceiver(commentReceiveContentListener),
                 )
+                val sendCommentInteraction = remember { MutableInteractionSource() }
                 FilledIconButton(
                     onClick = { submitComment() },
                     enabled = !isSending && commentDraftField.text.isNotBlank(),
-                    modifier = Modifier.size(46.dp),
+                    interactionSource = sendCommentInteraction,
+                    modifier = Modifier
+                        .size(46.dp)
+                        .iosPressEffect(
+                            interactionSource = sendCommentInteraction,
+                            scaleDown = IosPressScale.ICON_OR_SMALL,
+                            enabled = !isSending && commentDraftField.text.isNotBlank(),
+                        ),
                 ) {
                     if (isSending) {
                         CircularProgressIndicator(
@@ -4504,31 +4569,23 @@ private fun QuickActionsHeaderButton(
     onOpenPostCamera: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.90f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium,
-        ),
-        label = "quickActionsHeaderBtnScale",
-    )
     var isQuickActionMenuOpen by remember { mutableStateOf(false) }
 
     Box(
-        modifier = Modifier.graphicsLayer {
-            scaleX = pressScale
-            scaleY = pressScale
-        },
+        modifier = Modifier.iosPressEffect(
+            interactionSource = interactionSource,
+            scaleDown = IosPressScale.ICON_OR_SMALL,
+            alphaDown = IosPressScale.ALPHA_DOWN,
+        ),
     ) {
         Surface(
             onClick = { isQuickActionMenuOpen = true },
             interactionSource = interactionSource,
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+            color = MaterialTheme.colorScheme.surfaceVariant,
             border = BorderStroke(
-                width = 0.8.dp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                width = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
             ),
             modifier = Modifier.size(42.dp),
         ) {
@@ -4613,30 +4670,22 @@ private fun SearchHeaderButton(
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.90f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium,
-        ),
-        label = "searchHeaderBtnScale",
-    )
 
     Box(
-        modifier = Modifier.graphicsLayer {
-            scaleX = pressScale
-            scaleY = pressScale
-        },
+        modifier = Modifier.iosPressEffect(
+            interactionSource = interactionSource,
+            scaleDown = IosPressScale.ICON_OR_SMALL,
+            alphaDown = IosPressScale.ALPHA_DOWN,
+        ),
     ) {
         Surface(
             onClick = onClick,
             interactionSource = interactionSource,
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+            color = MaterialTheme.colorScheme.surfaceVariant,
             border = BorderStroke(
-                width = 0.8.dp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                width = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
             ),
             modifier = Modifier.size(42.dp),
         ) {
@@ -4659,15 +4708,6 @@ private fun ModernMessagesHeaderButton(
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.90f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium,
-        ),
-        label = "msgHeaderBtnScale",
-    )
     val iconTint = MaterialTheme.colorScheme.onSurface
 
     BadgedBox(
@@ -4685,19 +4725,20 @@ private fun ModernMessagesHeaderButton(
                 }
             }
         },
-        modifier = Modifier.graphicsLayer {
-            scaleX = pressScale
-            scaleY = pressScale
-        },
+        modifier = Modifier.iosPressEffect(
+            interactionSource = interactionSource,
+            scaleDown = IosPressScale.ICON_OR_SMALL,
+            alphaDown = IosPressScale.ALPHA_DOWN,
+        ),
     ) {
         Surface(
             onClick = onClick,
             interactionSource = interactionSource,
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+            color = MaterialTheme.colorScheme.surfaceVariant,
             border = BorderStroke(
-                width = 0.8.dp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                width = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
             ),
             modifier = Modifier.size(42.dp),
         ) {
@@ -5088,7 +5129,7 @@ internal fun SharePostToFriendsBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
@@ -5253,6 +5294,7 @@ internal fun SharePostToFriendsBottomSheet(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
+                                        val sendFriendInteraction = remember { MutableInteractionSource() }
                                         Button(
                                             onClick = {
                                                 if (isSendingFriend || isSentFriend) return@Button
@@ -5272,8 +5314,15 @@ internal fun SharePostToFriendsBottomSheet(
                                                 }
                                             },
                                             enabled = !isSendingFriend && !isSentFriend,
+                                            interactionSource = sendFriendInteraction,
                                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                            modifier = Modifier.height(34.dp),
+                                            modifier = Modifier
+                                                .height(34.dp)
+                                                .iosPressEffect(
+                                                    interactionSource = sendFriendInteraction,
+                                                    scaleDown = IosPressScale.BUTTON,
+                                                    enabled = !isSendingFriend && !isSentFriend,
+                                                ),
                                         ) {
                                             if (isSendingFriend) {
                                                 CircularProgressIndicator(

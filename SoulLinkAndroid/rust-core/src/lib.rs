@@ -43,7 +43,6 @@ use std::{
 use aho_corasick::AhoCorasick;
 use chrono::Utc;
 use obfstr::obfstr;
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use shared_types::{
     AcceptFriendRequestInput, AckDeliveredRequest, AckDeliveredResponse, ApiResponse,
@@ -1308,6 +1307,28 @@ impl SoulLinkEngine {
         self.http_ctx
             .fetch_external_or_protected_bytes(&url_or_path)
             .await
+    }
+
+    pub async fn fetch_external_or_protected_to_file(
+        &self,
+        url_or_path: String,
+        dest_path: String,
+    ) -> Result<u64, SoulLinkError> {
+        self.http_ctx
+            .fetch_external_or_protected_to_file(&url_or_path, std::path::Path::new(dest_path.trim()))
+            .await
+    }
+
+    pub fn set_chat_media_cache_dir(&self, cache_dir: String) -> Result<(), AppError> {
+        let trimmed = cache_dir.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "cache_dir không được để trống".to_string(),
+            });
+        }
+        self.chat_service
+            .set_chat_media_dir(PathBuf::from(trimmed).join("chat_media"));
+        Ok(())
     }
 
     pub fn get_core_status(&self) -> CoreStatusDto {
@@ -3341,115 +3362,19 @@ impl SoulLinkEngine {
         &self,
         path_or_url: String,
     ) -> Result<Vec<u8>, AppError> {
-        let mut retried_clock_sync = false;
-        let mut retried_after_refresh = false;
-        loop {
-            let auth = self.get_media_auth_headers(path_or_url.clone())?;
-            let used_token = auth
-                .authorization
-                .strip_prefix("Bearer ")
-                .unwrap_or(&auth.authorization)
-                .to_string();
-            let mut headers = HeaderMap::new();
-            if !auth.authorization.trim().is_empty() {
-                headers.insert(
-                    AUTHORIZATION,
-                    HeaderValue::from_str(&auth.authorization).map_err(|err| {
-                        AppError::InvalidInput {
-                            reason: err.to_string(),
-                        }
-                    })?,
-                );
-            }
-            if !auth.signature.trim().is_empty() {
-                headers.insert(
-                    HeaderName::from_static("x-device-id"),
-                    HeaderValue::from_str(&auth.device_id).map_err(|err| {
-                        AppError::InvalidInput {
-                            reason: err.to_string(),
-                        }
-                    })?,
-                );
-                headers.insert(
-                    HeaderName::from_static("x-timestamp"),
-                    HeaderValue::from_str(&auth.timestamp).map_err(|err| {
-                        AppError::InvalidInput {
-                            reason: err.to_string(),
-                        }
-                    })?,
-                );
-                headers.insert(
-                    HeaderName::from_static("x-nonce"),
-                    HeaderValue::from_str(&auth.nonce).map_err(|err| AppError::InvalidInput {
-                        reason: err.to_string(),
-                    })?,
-                );
-                headers.insert(
-                    HeaderName::from_static("x-signature"),
-                    HeaderValue::from_str(&auth.signature).map_err(|err| {
-                        AppError::InvalidInput {
-                            reason: err.to_string(),
-                        }
-                    })?,
-                );
-            }
+        self.http_ctx
+            .fetch_external_or_protected_bytes(&path_or_url)
+            .await
+    }
 
-            let resp = self
-                .http
-                .get(&auth.full_url)
-                .headers(headers)
-                .send()
-                .await
-                .map_err(|err| AppError::Network {
-                    reason: format_reqwest_error(&err, &auth.full_url),
-                })?;
-
-            self.update_clock_offset_from_headers(resp.headers());
-
-            let status = resp.status();
-            if status == reqwest::StatusCode::UNAUTHORIZED {
-                let err_body = resp.text().await.unwrap_or_default();
-                let is_clock_error = err_body.contains("ERR_TIMESTAMP_EXPIRED")
-                    || err_body.contains("ERR_REQUEST_EXPIRED")
-                    || err_body.contains("Request Expired");
-                if is_clock_error && !retried_clock_sync {
-                    retried_clock_sync = true;
-                    if self.http_ctx.sync_server_time_offset().await.is_ok() {
-                        continue;
-                    }
-                }
-                if !retried_after_refresh && !is_clock_error && !used_token.is_empty() {
-                    retried_after_refresh = true;
-                    self.http_ctx
-                        .try_refresh_access_token(Some(&used_token))
-                        .await?;
-                    continue;
-                }
-                let snippet: String = err_body.trim().chars().take(200).collect();
-                let detail = if snippet.is_empty() {
-                    format!("HTTP {status} tại {}", auth.full_url)
-                } else {
-                    format!("HTTP {status} tại {}: {snippet}", auth.full_url)
-                };
-                return Err(AppError::Network { reason: detail });
-            }
-
-            if !status.is_success() {
-                let err_body = resp.text().await.unwrap_or_default();
-                let snippet: String = err_body.trim().chars().take(200).collect();
-                let detail = if snippet.is_empty() {
-                    format!("HTTP {status} tại {}", auth.full_url)
-                } else {
-                    format!("HTTP {status} tại {}: {snippet}", auth.full_url)
-                };
-                return Err(AppError::Network { reason: detail });
-            }
-
-            let bytes = resp.bytes().await.map_err(|err| AppError::Network {
-                reason: format_reqwest_error(&err, &auth.full_url),
-            })?;
-            return Ok(bytes.to_vec());
-        }
+    pub async fn fetch_protected_media_to_file(
+        &self,
+        path_or_url: String,
+        dest_path: String,
+    ) -> Result<u64, AppError> {
+        self.http_ctx
+            .fetch_external_or_protected_to_file(&path_or_url, std::path::Path::new(dest_path.trim()))
+            .await
     }
 
     pub async fn fetch_feed_posts(&self) -> Result<Vec<FeedPostRecord>, AppError> {
@@ -5092,10 +5017,6 @@ fn percent_encode_query_value(input: &str) -> String {
 }
 
 impl SoulLinkEngine {
-    fn update_clock_offset_from_headers(&self, headers: &HeaderMap) {
-        self.http_ctx.update_clock_offset_from_headers(headers);
-    }
-
     async fn sync_server_time_offset_internal(&self) -> Result<i64, AppError> {
         self.http_ctx.sync_server_time_offset().await
     }

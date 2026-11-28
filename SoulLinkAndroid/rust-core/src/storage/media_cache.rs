@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use chacha20poly1305::{
     ChaCha20Poly1305, Nonce,
     aead::{Aead, KeyInit},
@@ -214,6 +215,118 @@ pub struct CacheRekeyStats {
     pub purged: usize,
 }
 
+fn sanitize_chat_media_stem(raw_id: &str) -> String {
+    let cleaned: String = raw_id
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        hex::encode(&Sha256::digest(raw_id.as_bytes())[..16])
+    } else {
+        cleaned
+    }
+}
+
+fn path_to_file_uri(path: &Path) -> String {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    if normalized.starts_with('/') {
+        format!("file://{normalized}")
+    } else {
+        format!("file:///{normalized}")
+    }
+}
+
+fn is_webp_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
+}
+
+/// If `raw_payload` is an embedded `data:image/...;base64,...` URI, decodes it (converting to WebP
+/// if needed), writes it atomically to `<chat_media_dir>/<msg_id>.webp`, and returns `Some("file://...")`.
+/// Returns `Ok(None)` when `raw_payload` is not a Base64 image data URI.
+pub fn save_data_uri_image_to_chat_cache(
+    chat_media_dir: &Path,
+    msg_id: &str,
+    suffix_idx: Option<usize>,
+    raw_payload: &str,
+) -> Result<Option<String>, AppError> {
+    let trimmed = raw_payload.trim();
+    if trimmed.len() < 18 || !trimmed[..11].eq_ignore_ascii_case("data:image/") {
+        return Ok(None);
+    }
+    let Some(marker_pos) = trimmed.to_ascii_lowercase().find(";base64,") else {
+        return Ok(None);
+    };
+    let b64_raw = &trimmed[marker_pos + 8..];
+
+    let stem = sanitize_chat_media_stem(msg_id);
+    let file_name = match suffix_idx {
+        Some(idx) => format!("{stem}_{idx}.webp"),
+        None => format!("{stem}.webp"),
+    };
+    let target_path = chat_media_dir.join(file_name);
+    if target_path.is_file()
+        && fs::metadata(&target_path)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+    {
+        return Ok(Some(path_to_file_uri(&target_path)));
+    }
+
+    let compact_b64: String = b64_raw
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    let decoded = BASE64_STANDARD
+        .decode(compact_b64.as_bytes())
+        .map_err(|err| AppError::InvalidInput {
+            reason: format!("Invalid base64 image payload: {err}"),
+        })?;
+    if decoded.is_empty() {
+        return Err(AppError::InvalidInput {
+            reason: "Empty base64 image payload".to_string(),
+        });
+    }
+
+    let webp_bytes = if is_webp_bytes(&decoded) {
+        decoded
+    } else {
+        let img = image::load_from_memory(&decoded).map_err(|err| AppError::InvalidInput {
+            reason: format!("Failed to decode embedded chat image: {err}"),
+        })?;
+        drop(decoded);
+        let mut out_cursor = Cursor::new(Vec::with_capacity(32 * 1024));
+        img.write_to(&mut out_cursor, ImageFormat::WebP)
+            .map_err(|err| AppError::InvalidInput {
+                reason: format!("Failed to encode chat image WebP: {err}"),
+            })?;
+        out_cursor.into_inner()
+    };
+
+    fs::create_dir_all(chat_media_dir).map_err(|err| AppError::Storage {
+        reason: format!("Failed to create chat_media cache dir: {err}"),
+    })?;
+    let tmp_path = chat_media_dir.join(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+    if let Err(err) = fs::write(&tmp_path, &webp_bytes) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AppError::Storage {
+            reason: format!("Failed to write chat_media temp file: {err}"),
+        });
+    }
+    if target_path.exists() {
+        let _ = fs::remove_file(&target_path);
+    }
+    if let Err(err) = fs::rename(&tmp_path, &target_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AppError::Storage {
+            reason: format!("Failed to commit chat_media file: {err}"),
+        });
+    }
+
+    Ok(Some(path_to_file_uri(&target_path)))
+}
+
 fn decrypt_envelope(key: &[u8; CHACHA_KEY_LEN], envelope: &[u8]) -> Option<Vec<u8>> {
     if envelope.len() <= CHACHA_NONCE_LEN {
         return None;
@@ -357,5 +470,38 @@ mod tests {
         assert!(thumb_bytes.len() < full_bytes.len());
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn save_data_uri_image_to_chat_cache_writes_webp_file_and_skips_plain_urls() {
+        let dir =
+            std::env::temp_dir().join(format!("soullink_chat_media_test_{}", uuid::Uuid::new_v4()));
+
+        assert_eq!(
+            save_data_uri_image_to_chat_cache(&dir, "m1", None, "/uploads/posts/pic.webp")
+                .expect("plain path"),
+            None
+        );
+
+        let img = RgbaImage::from_pixel(4, 4, Rgba([255, 80, 40, 255]));
+        let mut png_buf = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut png_buf, ImageFormat::Png)
+            .expect("encode png");
+        let data_uri = format!(
+            "data:image/png;base64,{}",
+            BASE64_STANDARD.encode(png_buf.into_inner())
+        );
+
+        let uri = save_data_uri_image_to_chat_cache(&dir, "msg-42", None, &data_uri)
+            .expect("save data uri")
+            .expect("file uri");
+        assert!(uri.starts_with("file://"));
+        let disk_path = dir.join("msg-42.webp");
+        assert!(disk_path.is_file());
+        let saved = fs::read(&disk_path).expect("read webp");
+        assert!(is_webp_bytes(&saved));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

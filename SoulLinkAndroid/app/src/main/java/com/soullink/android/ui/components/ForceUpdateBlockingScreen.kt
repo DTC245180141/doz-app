@@ -33,6 +33,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.soullink.android.BuildConfig
 import com.soullink.android.service.ForceUpdateState
+import com.soullink.android.ui.theme.IosDivider
 
 /**
  * Màn hình khóa cứng toàn bộ giao diện khi phiên bản ứng dụng quá cũ (cách hơn 5 bản cập nhật).
@@ -125,7 +126,7 @@ fun ForceUpdateBlockingScreen(
                             label = "Phiên bản trên máy",
                             value = "${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE})",
                         )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        IosDivider()
                         VersionInfoRow(
                             label = "Phiên bản tối thiểu yêu cầu",
                             value = if (state.minSupportedVersionCode > 0) {
@@ -135,7 +136,7 @@ fun ForceUpdateBlockingScreen(
                             },
                         )
                         if (state.latestVersionCode > 0) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            IosDivider()
                             VersionInfoRow(
                                 label = "Phiên bản mới nhất",
                                 value = "Code ${state.latestVersionCode}",

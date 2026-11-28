@@ -157,6 +157,7 @@ import com.soullink.android.ui.model.GroupFeedEntryUiModel
 import com.soullink.android.ui.model.GroupMemberUiModel
 import com.soullink.android.ui.model.GroupSummaryUiModel
 import com.soullink.android.ui.model.toUiModel
+import com.soullink.android.ui.theme.IosDivider
 import com.soullink.android.ui.theme.LocalCouplePalette
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
@@ -2678,7 +2679,7 @@ internal fun GroupMembersDialog(
                     )
                 }
 
-                HorizontalDivider()
+                IosDivider()
 
                 if (isLoading) {
                     Box(

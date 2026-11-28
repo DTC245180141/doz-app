@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     sync::{
         Arc, RwLock,
         atomic::{AtomicI64, Ordering},
@@ -246,6 +247,7 @@ pub struct ChatDomainService {
     http_ctx: Arc<CoreHttpContext>,
     local_cache: LocalCacheDb,
     event_bus: Arc<CoreEventBus>,
+    chat_media_dir: RwLock<PathBuf>,
     threads: RwLock<HashMap<String, Vec<ChatMessageItem>>>,
     typing: RwLock<HashMap<String, Option<String>>>,
     verified_peer_keys: RwLock<HashSet<String>>,
@@ -259,16 +261,36 @@ impl ChatDomainService {
         local_cache: LocalCacheDb,
         event_bus: Arc<CoreEventBus>,
     ) -> Self {
+        let default_chat_media_dir = http_ctx
+            .session_file_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .join("chat_media");
         Self {
             identity,
             http_ctx,
             local_cache,
             event_bus,
+            chat_media_dir: RwLock::new(default_chat_media_dir),
             threads: RwLock::new(HashMap::new()),
             typing: RwLock::new(HashMap::new()),
             verified_peer_keys: RwLock::new(HashSet::new()),
             unread_messages_count: AtomicI64::new(0),
         }
+    }
+
+    pub fn set_chat_media_dir(&self, dir: PathBuf) {
+        if let Ok(mut guard) = self.chat_media_dir.write() {
+            *guard = dir;
+        }
+    }
+
+    pub fn current_chat_media_dir(&self) -> PathBuf {
+        self.chat_media_dir
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|e| e.into_inner().clone())
     }
 
     pub fn set_unread_messages_count(&self, count: i64) {
@@ -289,6 +311,10 @@ impl ChatDomainService {
         }
         if let Ok(mut guard) = self.verified_peer_keys.write() {
             guard.clear();
+        }
+        let dir = self.current_chat_media_dir();
+        if dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&dir);
         }
         self.unread_messages_count.store(0, Ordering::Relaxed);
     }
@@ -548,8 +574,9 @@ impl ChatDomainService {
         };
 
         if let Some(plain) = decrypted {
+            let chat_media_dir = self.current_chat_media_dir();
             if let Ok(env) = serde_json::from_str::<DirectE2eeEnvelope>(&plain) {
-                let resolved_type = if env.t.trim().is_empty() {
+                let mut resolved_type = if env.t.trim().is_empty() {
                     fallback_type.to_string()
                 } else {
                     env.t
@@ -570,17 +597,60 @@ impl ChatDomainService {
                     .cid
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty());
+
+                let img_count = env.imgs.len();
+                let mut image_media_ids: Vec<String> = Vec::with_capacity(img_count);
+                for (idx, raw_img) in env.imgs.into_iter().enumerate() {
+                    let suffix = if img_count > 1 { Some(idx) } else { None };
+                    match crate::storage::media_cache::save_data_uri_image_to_chat_cache(
+                        &chat_media_dir,
+                        &id,
+                        suffix,
+                        &raw_img,
+                    ) {
+                        Ok(Some(file_uri)) => image_media_ids.push(file_uri),
+                        Ok(None) => image_media_ids.push(raw_img),
+                        Err(err) => {
+                            tracing::warn!(msg_id = %id, error = %err, "Failed to materialize inline chat image data URI");
+                        }
+                    }
+                }
+
+                let content = match crate::storage::media_cache::save_data_uri_image_to_chat_cache(
+                    &chat_media_dir,
+                    &id,
+                    if image_media_ids.is_empty() {
+                        None
+                    } else {
+                        Some(image_media_ids.len())
+                    },
+                    &env.c,
+                ) {
+                    Ok(Some(file_uri)) => {
+                        image_media_ids.push(file_uri);
+                        if resolved_type == "TEXT" {
+                            resolved_type = "IMAGE_GROUP".to_string();
+                        }
+                        String::new()
+                    }
+                    Ok(None) => env.c,
+                    Err(err) => {
+                        tracing::warn!(msg_id = %id, error = %err, "Failed to materialize inline envelope content image data URI");
+                        String::new()
+                    }
+                };
+
                 return (
                     MessageRecord {
                         id,
                         message_type: resolved_type,
                         sender_id,
                         sender_name,
-                        content: env.c,
+                        content,
                         reply_to_id: env.rid,
                         reply_preview: env.rp,
                         reply_to_story_json,
-                        image_media_ids: env.imgs,
+                        image_media_ids,
                         video_url: env.vurl,
                         video_thumbnail_media_id: thumb_id,
                         memory_title: None,
@@ -596,17 +666,38 @@ impl ChatDomainService {
                     client_msg_id,
                 );
             }
+
+            let mut resolved_type = fallback_type.to_string();
+            let mut image_media_ids = Vec::new();
+            let content = match crate::storage::media_cache::save_data_uri_image_to_chat_cache(
+                &chat_media_dir,
+                &id,
+                None,
+                &plain,
+            ) {
+                Ok(Some(file_uri)) => {
+                    resolved_type = "IMAGE_GROUP".to_string();
+                    image_media_ids.push(file_uri);
+                    String::new()
+                }
+                Ok(None) => plain,
+                Err(err) => {
+                    tracing::warn!(msg_id = %id, error = %err, "Failed to decode legacy MessageType::Image data URI");
+                    String::new()
+                }
+            };
+
             return (
                 MessageRecord {
                     id,
-                    message_type: fallback_type.to_string(),
+                    message_type: resolved_type,
                     sender_id,
                     sender_name,
-                    content: plain,
+                    content,
                     reply_to_id: None,
                     reply_preview: None,
                     reply_to_story_json: None,
-                    image_media_ids: Vec::new(),
+                    image_media_ids,
                     video_url: None,
                     video_thumbnail_media_id: None,
                     memory_title: None,
@@ -2678,6 +2769,75 @@ mod tests {
             .expect("final thread");
         assert!(!final_thread.messages.iter().any(|m| m.is_optimistic));
         assert_eq!(final_thread.messages.len(), 2);
+
+        let _ = std::fs::remove_dir_all(dir_alice);
+        let _ = std::fs::remove_dir_all(dir_bob);
+    }
+
+    #[tokio::test]
+    async fn e2ee_image_data_uri_is_written_to_chat_media_file_and_never_stored_as_base64() {
+        use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
+        use image::{ImageFormat, Rgba, RgbaImage};
+        use std::io::Cursor;
+
+        let dir_alice = std::env::temp_dir().join(format!("sl_img_a_{}", Uuid::new_v4()));
+        let dir_bob = std::env::temp_dir().join(format!("sl_img_b_{}", Uuid::new_v4()));
+        let alice_id = Uuid::new_v4();
+        let bob_id = Uuid::new_v4();
+
+        let (alice_keys, alice_db, _bus, alice_chat) = make_test_chat_service(&dir_alice, alice_id);
+        let bob_keys = IdentityKeyPair::load_or_create(&dir_bob).expect("bob keys");
+        alice_db.upsert_friend_public_key(
+            &bob_id.to_string(),
+            "bob",
+            "Bob",
+            &bob_keys.public_key_b64(),
+        );
+
+        let img = RgbaImage::from_pixel(4, 4, Rgba([10, 120, 220, 255]));
+        let mut webp_buf = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut webp_buf, ImageFormat::WebP)
+            .expect("encode webp");
+        let webp_bytes = webp_buf.into_inner();
+        let data_uri = format!(
+            "data:image/webp;base64,{}",
+            BASE64_STANDARD.encode(&webp_bytes)
+        );
+
+        let enc = bob_keys
+            .encrypt_e2ee_text(&alice_keys.public_key_b64(), &data_uri)
+            .expect("encrypt data uri");
+        let msg_id = Uuid::new_v4();
+        alice_chat
+            .on_incoming_direct_message(
+                msg_id,
+                bob_id,
+                alice_id,
+                MessageType::Image,
+                &enc.ciphertext_b64,
+                &enc.nonce_b64,
+                Some(&bob_keys.public_key_b64()),
+                Utc::now().to_rfc3339(),
+            )
+            .await;
+
+        let cached = alice_db
+            .get_cached_messages_for_conversation("DIRECT", &bob_id.to_string())
+            .expect("read sqlite");
+        assert_eq!(cached.len(), 1);
+        assert!(cached[0].content.is_empty());
+        assert_eq!(cached[0].image_media_ids.len(), 1);
+        let file_uri = &cached[0].image_media_ids[0];
+        assert!(file_uri.starts_with("file://"));
+        assert!(!file_uri.contains("base64"));
+
+        let expected_path = dir_alice.join("chat_media").join(format!("{msg_id}.webp"));
+        assert!(expected_path.is_file());
+        assert_eq!(
+            std::fs::read(&expected_path).expect("read cached webp"),
+            webp_bytes
+        );
 
         let _ = std::fs::remove_dir_all(dir_alice);
         let _ = std::fs::remove_dir_all(dir_bob);

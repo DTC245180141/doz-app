@@ -40,6 +40,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -237,7 +238,11 @@ import com.soullink.android.ui.model.MessageDeliveryStatus
 import com.soullink.android.ui.model.MessageUiModel
 import com.soullink.android.ui.model.StoryReplyQuoteUiModel
 import com.soullink.android.ui.theme.CouplePalette
+import com.soullink.android.ui.theme.IosDivider
+import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.LocalCouplePalette
+import com.soullink.android.ui.theme.iosPress
+import com.soullink.android.ui.theme.iosPressEffect
 import com.soullink.android.ui.theme.glass.LiquidBottomSheet
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassContainer
@@ -2050,7 +2055,7 @@ fun MessagesScreen(
     selectedActionMessage?.let { targetMsg ->
         ModalBottomSheet(
             onDismissRequest = { selectedActionMessage = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
             Column(
                 modifier = Modifier
@@ -2077,6 +2082,7 @@ fun MessagesScreen(
                         ) {
                             MESSENGER_QUICK_REACTIONS.forEach { emoji ->
                                 val isSelected = activeEmoji == emoji
+                                val emojiInteraction = remember { MutableInteractionSource() }
                                 Surface(
                                     onClick = {
                                         haptics.onHeartReaction(!isSelected)
@@ -2086,13 +2092,19 @@ fun MessagesScreen(
                                         )
                                         selectedActionMessage = null
                                     },
+                                    interactionSource = emojiInteraction,
                                     shape = CircleShape,
                                     color = if (isSelected) {
                                         MaterialTheme.colorScheme.primaryContainer
                                     } else {
                                         Color.Transparent
                                     },
-                                    modifier = Modifier.size(42.dp),
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .iosPressEffect(
+                                            interactionSource = emojiInteraction,
+                                            scaleDown = IosPressScale.ICON_OR_SMALL,
+                                        ),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Text(
@@ -2122,7 +2134,7 @@ fun MessagesScreen(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                IosDivider()
 
                 if (!targetMsg.isRecalled) {
                     Surface(
@@ -5706,7 +5718,7 @@ private fun SharedPostViewerDialog(
                     }
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                IosDivider()
 
                 Column(
                     modifier = Modifier

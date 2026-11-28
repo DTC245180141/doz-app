@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,6 +61,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import com.soullink.android.ui.theme.IosPressScale
+import com.soullink.android.ui.theme.iosPressEffect
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
@@ -123,6 +128,8 @@ fun ReactionButton(
 ) {
     val hapticFeedback = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val pressScope = rememberCoroutineScope()
+    val pressInteractionSource = remember { MutableInteractionSource() }
 
     var showDock by remember { mutableStateOf(false) }
     var hoveredReaction by remember { mutableStateOf<FeedReaction?>(null) }
@@ -176,6 +183,11 @@ fun ReactionButton(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
+                .iosPressEffect(
+                    interactionSource = pressInteractionSource,
+                    scaleDown = IosPressScale.ICON_OR_SMALL,
+                    alphaDown = IosPressScale.ALPHA_DOWN,
+                )
                 .clip(RoundedCornerShape(999.dp))
                 .background(pillBackground)
                 .onGloballyPositioned { coords ->
@@ -211,6 +223,8 @@ fun ReactionButton(
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val startPos = down.position
+                        val pressInteraction = PressInteraction.Press(startPos)
+                        pressScope.launch { pressInteractionSource.emit(pressInteraction) }
                         var releasedQuickly = false
                         var cancelledByMove = false
 
@@ -232,10 +246,12 @@ fun ReactionButton(
                         }
 
                         if (cancelledByMove) {
+                            pressScope.launch { pressInteractionSource.emit(PressInteraction.Cancel(pressInteraction)) }
                             return@awaitEachGesture
                         }
 
                         if (releasedQuickly) {
+                            pressScope.launch { pressInteractionSource.emit(PressInteraction.Release(pressInteraction)) }
                             latestOnQuickTap()
                             return@awaitEachGesture
                         }
@@ -267,6 +283,7 @@ fun ReactionButton(
                             }
                         }
 
+                        pressScope.launch { pressInteractionSource.emit(PressInteraction.Release(pressInteraction)) }
                         val selected = hoveredReaction
                         hoveredReaction = null
                         if (selected != null) {

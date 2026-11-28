@@ -198,9 +198,13 @@ import com.soullink.android.ui.model.UserProfileUiModel
 import com.soullink.android.ui.model.toUiModel
 import com.soullink.android.ui.preferences.SoulLinkPreferences
 import com.soullink.android.ui.theme.CompactScaledFontScope
+import com.soullink.android.ui.theme.IosDivider
+import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.LocalAppDimens
 import com.soullink.android.ui.theme.LocalCouplePalette
 import com.soullink.android.ui.theme.ThemeModePreference
+import com.soullink.android.ui.theme.iosPress
+import com.soullink.android.ui.theme.iosPressEffect
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
 import com.soullink.android.ui.theme.glass.LiquidTopAppBar
@@ -3012,7 +3016,7 @@ private fun ProfileSettingsSubScreen(
                         Text("Lưu thông tin liên hệ")
                     }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    IosDivider()
 
                     // Xác thực Người dùng thực (QR CCCD)
                     Surface(
@@ -3243,7 +3247,7 @@ private fun ProfileSettingsSubScreen(
                         }
                     }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    IosDivider()
 
                     // Đổi mật khẩu
                     SecurityActionRow(
@@ -3262,7 +3266,7 @@ private fun ProfileSettingsSubScreen(
                         },
                     )
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    IosDivider()
 
                     // Mã PIN khóa ứng dụng
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3470,7 +3474,7 @@ private fun ProfileSettingsSubScreen(
                                             },
                                         )
                                     }
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                                    IosDivider()
                                 }
 
                                 Row(
@@ -3611,7 +3615,7 @@ private fun ProfileSettingsSubScreen(
                         }
                     }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    IosDivider()
 
                     // Khóa bảo mật tin nhắn
                     SecurityActionRow(
@@ -3624,7 +3628,7 @@ private fun ProfileSettingsSubScreen(
                         },
                     )
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    IosDivider()
 
                     // Sao lưu tin nhắn lên Cloud
                     SecurityActionRow(
@@ -3698,7 +3702,7 @@ private fun ProfileSettingsSubScreen(
                         }
                     }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    IosDivider()
 
                     SecurityActionRow(
                         icon = Icons.Default.Tune,
@@ -3710,7 +3714,7 @@ private fun ProfileSettingsSubScreen(
                         },
                     )
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    IosDivider()
 
                     SecurityActionRow(
                         icon = Icons.Default.Phone,
@@ -3722,7 +3726,7 @@ private fun ProfileSettingsSubScreen(
                         },
                     )
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    IosDivider()
 
                     SecurityActionRow(
                         icon = Icons.Default.BatteryChargingFull,
@@ -3744,7 +3748,7 @@ private fun ProfileSettingsSubScreen(
                         },
                     )
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    IosDivider()
 
                     // Bộ nhớ đệm + Dọn cache (1 dòng gọn)
                     Surface(
@@ -3838,7 +3842,7 @@ private fun ProfileSettingsSubScreen(
                         }
                     }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    IosDivider()
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -4760,7 +4764,11 @@ private fun SecurityActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
+            .iosPress(
+                scaleDown = IosPressScale.BUTTON,
+                enabled = enabled,
+                onClick = onClick,
+            )
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -5396,7 +5404,7 @@ private fun DataQualityPreferenceDialog(
                     }
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                IosDivider()
 
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),

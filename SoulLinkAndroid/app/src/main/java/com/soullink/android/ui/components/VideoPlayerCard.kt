@@ -85,6 +85,9 @@ import com.soullink.android.ui.media.NetworkStateMonitor
 import com.soullink.android.ui.media.ProtectedRemoteImageModel
 import com.soullink.android.ui.media.VideoProcessor
 import com.soullink.android.ui.media.rememberFeedCardImageRequest
+import com.soullink.android.ui.theme.IosPressScale
+import com.soullink.android.ui.theme.iosPress
+import com.soullink.android.ui.theme.iosPressEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -157,15 +160,19 @@ fun FeedAutoPlayVideoCard(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(aspectRatio.coerceIn(0.6f, 1.85f))
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF000000))
-            .clickable(enabled = !videoUrl.isNullOrBlank()) {
+            .iosPress(
+                scaleDown = IosPressScale.CARD_OR_MEDIA,
+                alphaDown = IosPressScale.ALPHA_DOWN,
+                enabled = !videoUrl.isNullOrBlank(),
+            ) {
                 haptics.onSegmentTick()
                 when {
                     playbackErrorMessage != null -> onRetry()
                     else -> onOpenFullScreen()
                 }
-            },
+            }
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF000000)),
         contentAlignment = Alignment.Center,
     ) {
         if (activePlayer != null) {
@@ -344,12 +351,15 @@ private fun BoxScope.ActiveFeedVideoControllerOverlay(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(56.dp)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.60f))
-                .clickable {
+                .iosPress(
+                    scaleDown = IosPressScale.ICON_OR_SMALL,
+                    alphaDown = IosPressScale.ALPHA_DOWN,
+                ) {
                     haptics.onSegmentTick()
                     onTogglePlayPause()
-                },
+                }
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.60f)),
         ) {
             Icon(
                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -422,12 +432,19 @@ private fun BoxScope.ActiveFeedVideoControllerOverlay(
                     color = Color.White,
                 )
 
+                val fullscreenInteraction = remember { MutableInteractionSource() }
                 IconButton(
                     onClick = {
                         haptics.onSegmentTick()
                         onOpenFullScreen()
                     },
-                    modifier = Modifier.size(36.dp),
+                    interactionSource = fullscreenInteraction,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .iosPressEffect(
+                            interactionSource = fullscreenInteraction,
+                            scaleDown = IosPressScale.ICON_OR_SMALL,
+                        ),
                 ) {
                     Icon(
                         imageVector = Icons.Default.Fullscreen,
@@ -905,8 +922,12 @@ private fun BoxScope.VideoMuteToggleButton(
             .zIndex(2f)
             .padding(4.dp)
             .size(48.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onToggle),
+            .iosPress(
+                scaleDown = IosPressScale.ICON_OR_SMALL,
+                alphaDown = IosPressScale.ALPHA_DOWN,
+                onClick = onToggle,
+            )
+            .clip(CircleShape),
     ) {
         Box(
             contentAlignment = Alignment.Center,

@@ -1,10 +1,15 @@
 package com.soullink.android.ui.theme
 
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -135,71 +140,104 @@ val LocalCouplePalette = staticCompositionLocalOf {
     )
 }
 
-// Material 3 Standard Solid Surface & Container tokens (High-Contrast, 100% Opaque)
-val SoulLinkDarkBackground = Color(0xFF0F1115)
-val SoulLinkDarkSurface = Color(0xFF1A1D24)
-val SoulLinkDarkSurfaceVariant = Color(0xFF232730)
+// iOS Minimalist Solid Surface & Container tokens (High-Contrast, 100% Opaque, OLED Dark)
+val SoulLinkDarkBackground = IosDarkBackground
+val SoulLinkDarkSurface = IosDarkSurface
+val SoulLinkDarkSurfaceVariant = IosDarkSurfaceSecondary
 
-val SoulLinkLightBackground = Color(0xFFF7F8FA)
-val SoulLinkLightSurface = Color(0xFFFFFFFF)
-val SoulLinkLightSurfaceVariant = Color(0xFFECEEF2)
+val SoulLinkLightBackground = IosLightBackground
+val SoulLinkLightSurface = IosLightSurface
+val SoulLinkLightSurfaceVariant = IosLightSurfaceSecondary
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private val SoulLinkMotionScheme = object : MotionScheme {
+    override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> = spring(
+        dampingRatio = 0.85f,
+        stiffness = Spring.StiffnessLow,
+    )
+
+    override fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> = spring(
+        dampingRatio = 0.7f,
+        stiffness = Spring.StiffnessMedium,
+    )
+
+    override fun <T> slowSpatialSpec(): FiniteAnimationSpec<T> = spring(
+        dampingRatio = 0.85f,
+        stiffness = Spring.StiffnessLow,
+    )
+
+    override fun <T> defaultEffectsSpec(): FiniteAnimationSpec<T> = spring(
+        dampingRatio = 0.85f,
+        stiffness = Spring.StiffnessLow,
+    )
+
+    override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> = spring(
+        dampingRatio = 0.85f,
+        stiffness = Spring.StiffnessMediumLow,
+    )
+
+    override fun <T> slowEffectsSpec(): FiniteAnimationSpec<T> = spring(
+        dampingRatio = 0.85f,
+        stiffness = Spring.StiffnessLow,
+    )
+}
 
 private fun fallbackDarkScheme(accent: CoupleThemeAccent): ColorScheme = darkColorScheme(
     primary = accent.darkPrimary,
     onPrimary = Color(0xFF000000),
     primaryContainer = accent.darkPrimaryContainer,
-    onPrimaryContainer = Color(0xFFF8FAFC),
+    onPrimaryContainer = IosDarkTextPrimary,
     secondary = accent.darkSecondary,
     onSecondary = Color(0xFF000000),
     tertiary = Color(0xFF34D399),
-    background = SoulLinkDarkBackground,
-    onBackground = Color(0xFFF8FAFC),
-    surface = SoulLinkDarkSurface,
-    onSurface = Color(0xFFF8FAFC),
-    surfaceVariant = SoulLinkDarkSurfaceVariant,
-    onSurfaceVariant = Color(0xFFB4B8C4),
-    surfaceDim = Color(0xFF0F1115),
-    surfaceBright = Color(0xFF262A34),
-    surfaceContainerLowest = Color(0xFF0F1115),
-    surfaceContainerLow = Color(0xFF1A1D24),
-    surfaceContainer = Color(0xFF1A1D24),
-    surfaceContainerHigh = Color(0xFF21252E),
-    surfaceContainerHighest = Color(0xFF2A2E37),
-    outline = Color(0xFF2A2E37),
-    outlineVariant = Color(0xFF2A2E37),
+    background = IosDarkBackground,
+    onBackground = IosDarkTextPrimary,
+    surface = IosDarkSurface,
+    onSurface = IosDarkTextPrimary,
+    surfaceVariant = IosDarkSurfaceSecondary,
+    onSurfaceVariant = IosTextSecondary,
+    surfaceDim = IosDarkBackground,
+    surfaceBright = IosDarkSurfaceSecondary,
+    surfaceContainerLowest = IosDarkBackground,
+    surfaceContainerLow = IosDarkSurface,
+    surfaceContainer = IosDarkSurface,
+    surfaceContainerHigh = IosDarkSurface,
+    surfaceContainerHighest = IosDarkSurfaceSecondary,
+    outline = IosDarkDivider,
+    outlineVariant = IosDarkDivider,
 )
 
 private fun fallbackLightScheme(accent: CoupleThemeAccent): ColorScheme = lightColorScheme(
     primary = accent.lightPrimary,
     onPrimary = Color.White,
     primaryContainer = accent.lightPrimaryContainer,
-    onPrimaryContainer = Color(0xFF0F172A),
+    onPrimaryContainer = IosLightTextPrimary,
     secondary = accent.lightSecondary,
     onSecondary = Color.White,
     tertiary = Color(0xFF059669),
-    background = SoulLinkLightBackground,
-    onBackground = Color(0xFF0F172A),
-    surface = SoulLinkLightSurface,
-    onSurface = Color(0xFF0F172A),
-    surfaceVariant = SoulLinkLightSurfaceVariant,
-    onSurfaceVariant = Color(0xFF475569),
-    surfaceDim = Color(0xFFECEEF2),
-    surfaceBright = Color(0xFFFFFFFF),
-    surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFFFFFFF),
-    surfaceContainer = Color(0xFFFFFFFF),
-    surfaceContainerHigh = Color(0xFFFFFFFF),
-    surfaceContainerHighest = Color(0xFFF1F3F6),
-    outline = Color(0xFFE6E8EC),
-    outlineVariant = Color(0xFFE6E8EC),
+    background = IosLightBackground,
+    onBackground = IosLightTextPrimary,
+    surface = IosLightSurface,
+    onSurface = IosLightTextPrimary,
+    surfaceVariant = IosLightSurfaceSecondary,
+    onSurfaceVariant = IosTextSecondary,
+    surfaceDim = IosLightSurfaceSecondary,
+    surfaceBright = IosLightSurface,
+    surfaceContainerLowest = IosLightBackground,
+    surfaceContainerLow = IosLightSurface,
+    surfaceContainer = IosLightSurface,
+    surfaceContainerHigh = IosLightSurface,
+    surfaceContainerHighest = IosLightSurfaceSecondary,
+    outline = IosLightDivider,
+    outlineVariant = IosLightDivider,
 )
 
 /**
- * Material 3 Standard Solid Surface Theme for SoulLink:
- * - Light mode: Clean `#F7F8FA` canvas with pure `#FFFFFF` cards/bars and crisp `1.dp` `#E6E8EC` borders.
- * - Dark mode: Deep `#0F1115` canvas with solid `#1A1D24` cards/bars and crisp `1.dp` `#2A2E37` borders.
+ * iOS Minimalist Solid Surface Theme for SoulLink (Zero Blur):
+ * - Light mode: `#F2F2F7` canvas, `#FFFFFF` cards/sheets, `#E5E5EA` inputs/secondary, `0.5.dp` `#000000` (8%) hairlines.
+ * - Dark mode (OLED): `#000000` canvas, `#1C1C1E` cards/sheets, `#2C2C2E` inputs/secondary, `0.5.dp` `#FFFFFF` (8%) hairlines.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SoulLinkTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -220,46 +258,46 @@ fun SoulLinkTheme(
                     primary = coupleAccent.darkPrimary,
                     onPrimary = Color(0xFF000000),
                     primaryContainer = coupleAccent.darkPrimaryContainer,
-                    onPrimaryContainer = Color(0xFFF8FAFC),
+                    onPrimaryContainer = IosDarkTextPrimary,
                     secondary = coupleAccent.darkSecondary,
                     onSecondary = Color(0xFF000000),
-                    background = SoulLinkDarkBackground,
-                    onBackground = Color(0xFFF8FAFC),
-                    surface = SoulLinkDarkSurface,
-                    onSurface = Color(0xFFF8FAFC),
-                    surfaceVariant = SoulLinkDarkSurfaceVariant,
-                    onSurfaceVariant = Color(0xFFB4B4C0),
-                    surfaceDim = Color(0xFF0F1115),
-                    surfaceBright = Color(0xFF262A34),
-                    surfaceContainerLowest = Color(0xFF0F1115),
-                    surfaceContainerLow = Color(0xFF1A1D24),
-                    surfaceContainer = Color(0xFF1A1D24),
-                    surfaceContainerHigh = Color(0xFF21252E),
-                    surfaceContainerHighest = Color(0xFF2A2E37),
-                    outline = Color(0xFF2A2E37),
-                    outlineVariant = Color(0xFF2A2E37),
+                    background = IosDarkBackground,
+                    onBackground = IosDarkTextPrimary,
+                    surface = IosDarkSurface,
+                    onSurface = IosDarkTextPrimary,
+                    surfaceVariant = IosDarkSurfaceSecondary,
+                    onSurfaceVariant = IosTextSecondary,
+                    surfaceDim = IosDarkBackground,
+                    surfaceBright = IosDarkSurfaceSecondary,
+                    surfaceContainerLowest = IosDarkBackground,
+                    surfaceContainerLow = IosDarkSurface,
+                    surfaceContainer = IosDarkSurface,
+                    surfaceContainerHigh = IosDarkSurface,
+                    surfaceContainerHighest = IosDarkSurfaceSecondary,
+                    outline = IosDarkDivider,
+                    outlineVariant = IosDarkDivider,
                 )
             } else {
                 baseDynamic.copy(
                     primary = coupleAccent.lightPrimary,
                     primaryContainer = coupleAccent.lightPrimaryContainer,
-                    onPrimaryContainer = Color(0xFF0F172A),
+                    onPrimaryContainer = IosLightTextPrimary,
                     secondary = coupleAccent.lightSecondary,
-                    background = SoulLinkLightBackground,
-                    onBackground = Color(0xFF0F172A),
-                    surface = SoulLinkLightSurface,
-                    onSurface = Color(0xFF0F172A),
-                    surfaceVariant = SoulLinkLightSurfaceVariant,
-                    onSurfaceVariant = Color(0xFF475569),
-                    surfaceDim = Color(0xFFECEEF2),
-                    surfaceBright = Color(0xFFFFFFFF),
-                    surfaceContainerLowest = Color(0xFFFFFFFF),
-                    surfaceContainerLow = Color(0xFFFFFFFF),
-                    surfaceContainer = Color(0xFFFFFFFF),
-                    surfaceContainerHigh = Color(0xFFFFFFFF),
-                    surfaceContainerHighest = Color(0xFFF1F3F6),
-                    outline = Color(0xFFE6E8EC),
-                    outlineVariant = Color(0xFFE6E8EC),
+                    background = IosLightBackground,
+                    onBackground = IosLightTextPrimary,
+                    surface = IosLightSurface,
+                    onSurface = IosLightTextPrimary,
+                    surfaceVariant = IosLightSurfaceSecondary,
+                    onSurfaceVariant = IosTextSecondary,
+                    surfaceDim = IosLightSurfaceSecondary,
+                    surfaceBright = IosLightSurface,
+                    surfaceContainerLowest = IosLightBackground,
+                    surfaceContainerLow = IosLightSurface,
+                    surfaceContainer = IosLightSurface,
+                    surfaceContainerHigh = IosLightSurface,
+                    surfaceContainerHighest = IosLightSurfaceSecondary,
+                    outline = IosLightDivider,
+                    outlineVariant = IosLightDivider,
                 )
             }
         } else {
@@ -276,8 +314,6 @@ fun SoulLinkTheme(
         )
     }
 
-    val activeRippleConfig = if (darkTheme) null else LocalRippleConfiguration.current
-
     val hardwareProfile = rememberDeviceHardwareProfile()
     val glassTokens = remember(darkTheme) {
         liquidGlassTokens(isDark = darkTheme)
@@ -289,10 +325,12 @@ fun SoulLinkTheme(
             LocalCouplePalette provides couplePalette,
             LocalLiquidGlassDarkTheme provides darkTheme,
             LocalLiquidGlassTokens provides glassTokens,
-            LocalRippleConfiguration provides activeRippleConfig,
+            LocalRippleConfiguration provides null,
         ) {
             MaterialTheme(
                 colorScheme = colorScheme,
+                motionScheme = SoulLinkMotionScheme,
+                typography = SoulLinkTypography,
                 content = content,
             )
         }

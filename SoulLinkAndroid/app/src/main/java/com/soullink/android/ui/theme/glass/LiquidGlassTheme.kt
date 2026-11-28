@@ -12,6 +12,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
+import com.soullink.android.ui.theme.IosDarkDivider
+import com.soullink.android.ui.theme.IosDarkSurface
+import com.soullink.android.ui.theme.IosDarkTextPrimary
+import com.soullink.android.ui.theme.IosLightDivider
+import com.soullink.android.ui.theme.IosLightSurface
+import com.soullink.android.ui.theme.IosLightTextPrimary
+import com.soullink.android.ui.theme.IosTextSecondary
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -83,38 +90,36 @@ data class LiquidGlassTokens(
 
 fun liquidGlassTokens(isDark: Boolean): LiquidGlassTokens {
     return if (isDark) {
-        val border = Color(0xFF2A2E37)
         LiquidGlassTokens(
             isDark = true,
-            fillTint = Color(0xFF1A1D24),
-            fillTintElevated = Color(0xFF1A1D24),
+            fillTint = IosDarkSurface,
+            fillTintElevated = IosDarkSurface,
             standardBlurDp = 0.dp,
             elevatedBlurDp = 0.dp,
-            borderWidth = 1.dp,
-            borderTopLeftColor = border,
-            borderMidColor = border,
-            borderBottomRightColor = border,
+            borderWidth = 0.5.dp,
+            borderTopLeftColor = IosDarkDivider,
+            borderMidColor = IosDarkDivider,
+            borderBottomRightColor = IosDarkDivider,
             ambientShadowElevation = 0.dp,
             ambientShadowAlpha = 0f,
-            contentColor = Color(0xFFF8FAFC),
-            secondaryContentColor = Color(0xFFB4B8C4),
+            contentColor = IosDarkTextPrimary,
+            secondaryContentColor = IosTextSecondary,
         )
     } else {
-        val border = Color(0xFFE6E8EC)
         LiquidGlassTokens(
             isDark = false,
-            fillTint = Color(0xFFFFFFFF),
-            fillTintElevated = Color(0xFFFFFFFF),
+            fillTint = IosLightSurface,
+            fillTintElevated = IosLightSurface,
             standardBlurDp = 0.dp,
             elevatedBlurDp = 0.dp,
-            borderWidth = 1.dp,
-            borderTopLeftColor = border,
-            borderMidColor = border,
-            borderBottomRightColor = border,
-            ambientShadowElevation = 1.5.dp,
-            ambientShadowAlpha = 0.05f,
-            contentColor = Color(0xFF0F172A),
-            secondaryContentColor = Color(0xFF475569),
+            borderWidth = 0.5.dp,
+            borderTopLeftColor = IosLightDivider,
+            borderMidColor = IosLightDivider,
+            borderBottomRightColor = IosLightDivider,
+            ambientShadowElevation = 1.dp,
+            ambientShadowAlpha = 0.04f,
+            contentColor = IosLightTextPrimary,
+            secondaryContentColor = IosTextSecondary,
         )
     }
 }

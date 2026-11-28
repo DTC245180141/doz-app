@@ -65,7 +65,10 @@ import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import com.soullink.android.ui.model.GroupSummaryUiModel
 import com.soullink.android.ui.model.UserSearchUiModel
 import com.soullink.android.ui.model.toUiModel
+import com.soullink.android.ui.theme.IosDivider
+import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.LocalCouplePalette
+import com.soullink.android.ui.theme.iosPress
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
 import kotlinx.collections.immutable.ImmutableList
@@ -338,9 +341,7 @@ fun UnifiedSearchBarCard(
                         } else {
                             peopleResults.forEachIndexed { idx, user ->
                                 if (idx > 0) {
-                                    HorizontalDivider(
-                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
-                                    )
+                                    IosDivider()
                                 }
                                 SearchUserResultRow(
                                     user = user,
@@ -406,9 +407,7 @@ fun UnifiedSearchBarCard(
                         } else {
                             groupResults.take(6).forEachIndexed { idx, group ->
                                 if (idx > 0) {
-                                    HorizontalDivider(
-                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
-                                    )
+                                    IosDivider()
                                 }
                                 SearchCommunityGroupRow(
                                     group = group,

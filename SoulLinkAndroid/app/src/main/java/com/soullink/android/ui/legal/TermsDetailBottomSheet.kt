@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import com.soullink.android.ui.theme.IosDivider
 import androidx.compose.ui.unit.dp
 
 /**
@@ -82,7 +83,7 @@ fun TermsDetailBottomSheet(
             }
 
             Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            IosDivider()
             Spacer(modifier = Modifier.height(12.dp))
 
             Column(

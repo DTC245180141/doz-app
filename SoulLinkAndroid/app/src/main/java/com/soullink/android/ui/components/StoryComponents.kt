@@ -29,6 +29,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -199,7 +200,12 @@ import com.soullink.android.ui.media.TextOverlayRenderer
 import com.soullink.android.ui.media.TextOverlayStyle
 import com.soullink.android.ui.media.VideoEditSpec
 import com.soullink.android.ui.media.VideoProcessor
+import com.soullink.android.ui.theme.ConfigureEdgeToEdgeDialogWindow
+import com.soullink.android.ui.theme.IosDivider
+import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.LocalCouplePalette
+import com.soullink.android.ui.theme.iosPress
+import com.soullink.android.ui.theme.iosPressEffect
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
 import com.soullink.android.ui.theme.glass.LiquidTopAppBar
@@ -834,8 +840,10 @@ fun StoryHorizontalStrip(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .width(62.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
+                            .iosPress(
+                                scaleDown = IosPressScale.ICON_OR_SMALL,
+                                alphaDown = IosPressScale.ALPHA_DOWN,
+                            ) {
                                 haptics.onSegmentTick()
                                 if (isUploadingStory) {
                                     showUploadActionMenu = true
@@ -843,6 +851,7 @@ fun StoryHorizontalStrip(
                                     onCreateStoryClick()
                                 }
                             }
+                            .clip(RoundedCornerShape(12.dp))
                             .padding(vertical = 2.dp),
                     ) {
                         Box(
@@ -972,11 +981,14 @@ fun StoryHorizontalStrip(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .width(62.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
+                            .iosPress(
+                                scaleDown = IosPressScale.ICON_OR_SMALL,
+                                alphaDown = IosPressScale.ALPHA_DOWN,
+                            ) {
                                 haptics.onSegmentTick()
                                 if (bucketIndex >= 0) onOpenBucket(bucketIndex)
                             }
+                            .clip(RoundedCornerShape(12.dp))
                             .padding(vertical = 2.dp),
                     ) {
                         Box(modifier = Modifier.size(54.dp)) {
@@ -1616,9 +1628,10 @@ fun StoryCreatorDialog(
         onDismissRequest = { if (!isPublishing) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = Color(0xFF0C0E14),
+            color = Color(0xFF000000),
         ) {
             Column(
                 modifier = Modifier
@@ -3277,6 +3290,7 @@ fun StoryViewerDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -3412,8 +3426,8 @@ fun StoryViewerDialog(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(
+                            .iosPress(
+                                scaleDown = IosPressScale.BUTTON,
                                 enabled = !activeStory.isMine &&
                                     onAuthorClick != null &&
                                     activeBucket.authorId.isNotBlank(),
@@ -3421,7 +3435,8 @@ fun StoryViewerDialog(
                                 haptics.onSegmentTick()
                                 onDismiss()
                                 onAuthorClick?.invoke(activeBucket.authorId)
-                            },
+                            }
+                            .clip(RoundedCornerShape(10.dp)),
                     ) {
                         FeedAuthorAvatar(
                             avatarUrl = activeBucket.authorAvatarUrl,
@@ -3451,11 +3466,17 @@ fun StoryViewerDialog(
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (attachedTrack != null || activeStory.mediaType == StoryMediaType.VIDEO) {
+                            val muteInteraction = remember { MutableInteractionSource() }
                             IconButton(
                                 onClick = {
                                     haptics.onSegmentTick()
                                     isMuted = !isMuted
                                 },
+                                interactionSource = muteInteraction,
+                                modifier = Modifier.iosPressEffect(
+                                    interactionSource = muteInteraction,
+                                    scaleDown = IosPressScale.ICON_OR_SMALL,
+                                ),
                             ) {
                                 Icon(
                                     imageVector = if (isMuted) {
@@ -3470,11 +3491,17 @@ fun StoryViewerDialog(
                         }
 
                         if (activeStory.isMine && !archiveMode) {
+                            val deleteInteraction = remember { MutableInteractionSource() }
                             IconButton(
                                 onClick = {
                                     haptics.onSegmentTick()
                                     confirmDeleteStoryId = activeStory.id
                                 },
+                                interactionSource = deleteInteraction,
+                                modifier = Modifier.iosPressEffect(
+                                    interactionSource = deleteInteraction,
+                                    scaleDown = IosPressScale.ICON_OR_SMALL,
+                                ),
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.DeleteOutline,
@@ -3484,7 +3511,15 @@ fun StoryViewerDialog(
                             }
                         }
 
-                        IconButton(onClick = onDismiss) {
+                        val closeInteraction = remember { MutableInteractionSource() }
+                        IconButton(
+                            onClick = onDismiss,
+                            interactionSource = closeInteraction,
+                            modifier = Modifier.iosPressEffect(
+                                interactionSource = closeInteraction,
+                                scaleDown = IosPressScale.ICON_OR_SMALL,
+                            ),
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Đóng Story",
@@ -4215,7 +4250,7 @@ private fun StoryViewersBottomSheet(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            IosDivider()
 
             if (state.error != null && !state.error.isSessionExpiredBanner()) {
                 InlineErrorDiagnosticText(

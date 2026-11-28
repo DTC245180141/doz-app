@@ -8,9 +8,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,7 +61,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,9 +68,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.soullink.android.ui.theme.CompactScaledFontScope
+import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.LocalAppDimens
+import com.soullink.android.ui.theme.iosPressEffect
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.coroutines.launch
 
 @Composable
 private fun resolveSolidSurfaceColor(
@@ -145,15 +142,15 @@ fun LiquidGlassContainer(
                 .liquidGlassShadow(shape = shape, tokens = tokens)
                 .clip(shape)
                 .background(color = solidBg, shape = shape)
-                .border(border = BorderStroke(1.dp, borderColor), shape = shape),
+                .border(border = BorderStroke(tokens.borderWidth, borderColor), shape = shape),
             content = content,
         )
     }
 }
 
 /**
- * Thẻ nội dung đặc chuẩn Material 3 cho Feed Cards, Story Card, Profile Card và Cài đặt.
- * Sử dụng nền đặc `surfaceContainerLow` tách bạch rõ ràng với `background`, viền mỏng `1.dp`.
+ * Thẻ nội dung đặc chuẩn iOS cho Feed Cards, Story Card, Profile Card và Cài đặt.
+ * Sử dụng nền đặc `surfaceContainerLow` tách bạch rõ ràng với `background`, viền siêu mảnh `0.5.dp`.
  */
 @Composable
 fun LiquidGlassCard(
@@ -173,38 +170,17 @@ fun LiquidGlassCard(
     onLongClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
     val tokens = LiquidGlassTheme.tokens
     val solidBg = resolveSolidSurfaceColor(surfaceTier, tintColor, tokens)
     val borderColor = resolveSolidBorderColor(tokens)
-    val pressAnim = remember { Animatable(1f) }
     val interactionSource = remember { MutableInteractionSource() }
 
     val pressModifier = if (pressScaleEnabled && onClick != null) {
-        Modifier.pointerInput(Unit) {
-            awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false)
-                scope.launch {
-                    pressAnim.animateTo(
-                        targetValue = 0.98f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessHigh,
-                        ),
-                    )
-                }
-                waitForUpOrCancellation()
-                scope.launch {
-                    pressAnim.animateTo(
-                        targetValue = 1f,
-                        animationSpec = spring(
-                            dampingRatio = 0.65f,
-                            stiffness = Spring.StiffnessMedium,
-                        ),
-                    )
-                }
-            }
-        }
+        Modifier.iosPressEffect(
+            interactionSource = interactionSource,
+            scaleDown = IosPressScale.CARD_OR_MEDIA,
+            alphaDown = IosPressScale.ALPHA_DOWN,
+        )
     } else {
         Modifier
     }
@@ -233,17 +209,12 @@ fun LiquidGlassCard(
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
         Column(
             modifier = modifier
-                .graphicsLayer {
-                    val s = pressAnim.value
-                    scaleX = s
-                    scaleY = s
-                }
                 .then(pressModifier)
                 .then(clickModifier)
                 .liquidGlassShadow(shape = shape, tokens = tokens)
                 .clip(shape)
                 .background(color = solidBg, shape = shape)
-                .border(border = BorderStroke(1.dp, borderColor), shape = shape),
+                .border(border = BorderStroke(tokens.borderWidth, borderColor), shape = shape),
             content = content,
         )
     }
@@ -319,7 +290,7 @@ fun LiquidFloatingNavBar(
                 shape = pillShape,
                 color = navSurfaceColor,
                 contentColor = scheme.onSurface,
-                border = BorderStroke(1.dp, borderColor),
+                border = BorderStroke(tokens.borderWidth, borderColor),
                 shadowElevation = if (isDark) 0.dp else 2.dp,
                 tonalElevation = 0.dp,
                 modifier = Modifier
@@ -358,15 +329,21 @@ fun LiquidFloatingNavBar(
                             } else {
                                 scheme.onSurfaceVariant
                             }
+                            val tabInteractionSource = remember { MutableInteractionSource() }
 
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(52.dp)
+                                    .iosPressEffect(
+                                        interactionSource = tabInteractionSource,
+                                        scaleDown = IosPressScale.ICON_OR_SMALL,
+                                        alphaDown = IosPressScale.ALPHA_DOWN,
+                                    )
                                     .clip(RoundedCornerShape(999.dp))
                                     .selectable(
                                         selected = selected,
-                                        interactionSource = remember { MutableInteractionSource() },
+                                        interactionSource = tabInteractionSource,
                                         indication = null,
                                         role = Role.Tab,
                                         onClick = { onSelectTab(index) },
@@ -466,7 +443,7 @@ fun LiquidTopAppBar(
         shape = shape,
         color = barBg,
         contentColor = scheme.onSurface,
-        border = BorderStroke(1.dp, scheme.outlineVariant),
+        border = BorderStroke(tokens.borderWidth, scheme.outlineVariant),
         shadowElevation = if (tokens.isDark) 0.dp else 1.5.dp,
         tonalElevation = 0.dp,
         modifier = modifier.fillMaxWidth(),
@@ -544,7 +521,7 @@ fun LiquidBottomSheet(
             shape = shape,
             color = sheetBg,
             contentColor = scheme.onSurface,
-            border = BorderStroke(1.dp, scheme.outlineVariant),
+            border = BorderStroke(0.5.dp, scheme.outlineVariant),
             tonalElevation = 0.dp,
             modifier = Modifier.fillMaxWidth(),
         ) {

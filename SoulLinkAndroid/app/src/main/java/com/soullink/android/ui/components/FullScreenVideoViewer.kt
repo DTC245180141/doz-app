@@ -41,6 +41,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
@@ -148,6 +150,10 @@ import com.soullink.android.ui.media.MediaSignedUrlRefresher
 import com.soullink.android.ui.media.VideoProcessor
 import com.soullink.android.ui.media.rememberFeedCardImageRequest
 import com.soullink.android.ui.model.FeedPostUiModel
+import com.soullink.android.ui.theme.ConfigureEdgeToEdgeDialogWindow
+import com.soullink.android.ui.theme.IosPressScale
+import com.soullink.android.ui.theme.iosPress
+import com.soullink.android.ui.theme.iosPressEffect
 import com.soullink.android.ui.theme.glass.LiquidGlassContainer
 import com.soullink.android.ui.theme.glass.LiquidGlassSurfaceTier
 import com.soullink.android.ui.theme.glass.LocalLiquidGlassDarkTheme
@@ -416,6 +422,7 @@ fun FullScreenVideoViewer(
             decorFitsSystemWindows = false,
         ),
     ) {
+        ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
         val viewerMotionState = rememberLiquidGlassMotionState()
         val darkViewerTokens = remember { liquidGlassTokens(isDark = true) }
         CompositionLocalProvider(
@@ -1395,6 +1402,7 @@ fun VerticalVideoFeedScreen(
             decorFitsSystemWindows = false,
         ),
     ) {
+        ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
         val viewerMotionState = rememberLiquidGlassMotionState()
         val darkViewerTokens = remember { liquidGlassTokens(isDark = true) }
 
@@ -1596,6 +1604,7 @@ fun VerticalVideoFeedScreen(
                         }
 
                         if (isOwnActivePost) {
+                            val deleteReelInteraction = remember { MutableInteractionSource() }
                             IconButton(
                                 onClick = {
                                     haptics.onSegmentTick()
@@ -1603,7 +1612,13 @@ fun VerticalVideoFeedScreen(
                                     deleteErrorMessage = null
                                     showDeleteConfirmForPost = activePost
                                 },
-                                modifier = Modifier.size(42.dp),
+                                interactionSource = deleteReelInteraction,
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .iosPressEffect(
+                                        interactionSource = deleteReelInteraction,
+                                        scaleDown = IosPressScale.ICON_OR_SMALL,
+                                    ),
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
@@ -1622,12 +1637,19 @@ fun VerticalVideoFeedScreen(
                             }
                         }
 
+                        val closeReelInteraction = remember { MutableInteractionSource() }
                         IconButton(
                             onClick = {
                                 haptics.onSegmentTick()
                                 dismissAndSyncPosition()
                             },
-                            modifier = Modifier.size(42.dp),
+                            interactionSource = closeReelInteraction,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .iosPressEffect(
+                                    interactionSource = closeReelInteraction,
+                                    scaleDown = IosPressScale.ICON_OR_SMALL,
+                                ),
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -1699,7 +1721,10 @@ fun VerticalVideoFeedScreen(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(9.dp),
-                                modifier = Modifier.clickable(enabled = activePost.authorId.isNotBlank()) {
+                                modifier = Modifier.iosPress(
+                                    scaleDown = IosPressScale.BUTTON,
+                                    enabled = activePost.authorId.isNotBlank(),
+                                ) {
                                     haptics.onSegmentTick()
                                     onAuthorClick(activePost.authorId)
                                 },
@@ -2090,11 +2115,18 @@ private fun ReelsRightActionColumn(
         modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
     ) {
         // 1. Nút 6 icon cảm xúc (Chạm nhanh thả tim kèm animation nảy, Nhấn giữ + kéo thả chọn 6 cảm xúc)
+        val likePressScope = rememberCoroutineScope()
+        val likeInteractionSource = remember { MutableInteractionSource() }
         Box(contentAlignment = Alignment.Center) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier
+                    .iosPressEffect(
+                        interactionSource = likeInteractionSource,
+                        scaleDown = IosPressScale.ICON_OR_SMALL,
+                        alphaDown = IosPressScale.ALPHA_DOWN,
+                    )
                     .onGloballyPositioned { coords ->
                         buttonWindowOffset = coords.positionInWindow()
                     }
@@ -2128,6 +2160,8 @@ private fun ReelsRightActionColumn(
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val startPos = down.position
+                            val press = PressInteraction.Press(startPos)
+                            likePressScope.launch { likeInteractionSource.emit(press) }
                             var releasedQuickly = false
                             var cancelledByMove = false
 
@@ -2148,8 +2182,12 @@ private fun ReelsRightActionColumn(
                                 }
                             }
 
-                            if (cancelledByMove) return@awaitEachGesture
+                            if (cancelledByMove) {
+                                likePressScope.launch { likeInteractionSource.emit(PressInteraction.Cancel(press)) }
+                                return@awaitEachGesture
+                            }
                             if (releasedQuickly) {
+                                likePressScope.launch { likeInteractionSource.emit(PressInteraction.Release(press)) }
                                 triggerLikeBounce()
                                 latestOnQuickLike()
                                 return@awaitEachGesture
@@ -2182,6 +2220,7 @@ private fun ReelsRightActionColumn(
                                 }
                             }
 
+                            likePressScope.launch { likeInteractionSource.emit(PressInteraction.Release(press)) }
                             val selected = hoveredReaction
                             hoveredReaction = null
                             if (selected != null) {
@@ -2252,7 +2291,10 @@ private fun ReelsRightActionColumn(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier
-                .clickable(onClick = onOpenComments)
+                .iosPress(
+                    scaleDown = IosPressScale.ICON_OR_SMALL,
+                    onClick = onOpenComments,
+                )
                 .padding(horizontal = 4.dp, vertical = 2.dp),
         ) {
             ShadowedWhiteIcon(
@@ -2273,7 +2315,10 @@ private fun ReelsRightActionColumn(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier
-                .clickable(onClick = onToggleBookmark)
+                .iosPress(
+                    scaleDown = IosPressScale.ICON_OR_SMALL,
+                    onClick = onToggleBookmark,
+                )
                 .padding(horizontal = 4.dp, vertical = 2.dp),
         ) {
             ShadowedWhiteIcon(
@@ -2312,7 +2357,10 @@ private fun ReelsRightActionColumn(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .clickable(onClick = onToggleMute)
+                .iosPress(
+                    scaleDown = IosPressScale.ICON_OR_SMALL,
+                    onClick = onToggleMute,
+                )
                 .padding(horizontal = 6.dp, vertical = 4.dp),
         ) {
             ShadowedWhiteIcon(
@@ -2550,10 +2598,18 @@ private fun VideoDownloadActionButton(
     val eligibility = MediaDownloadManager.evaluatePostVideoDownload(post)
     if (eligibility == VideoDownloadEligibility.BLOCKED_SYSTEM_MUSIC) return
     val isAllowed = eligibility == VideoDownloadEligibility.ALLOWED
+    val downloadInteraction = remember { MutableInteractionSource() }
     IconButton(
         onClick = onClick,
         enabled = !isDownloading,
-        modifier = Modifier.size(buttonSizeDp.dp),
+        interactionSource = downloadInteraction,
+        modifier = Modifier
+            .size(buttonSizeDp.dp)
+            .iosPressEffect(
+                interactionSource = downloadInteraction,
+                scaleDown = IosPressScale.ICON_OR_SMALL,
+                enabled = !isDownloading,
+            ),
     ) {
         Box(
             contentAlignment = Alignment.Center,

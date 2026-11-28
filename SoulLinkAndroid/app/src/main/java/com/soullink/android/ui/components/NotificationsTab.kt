@@ -61,8 +61,11 @@ import com.soullink.android.ui.model.isAllowedNotificationType
 import com.soullink.android.ui.model.isInteractionNotificationType
 import com.soullink.android.ui.model.toUiModel
 import com.soullink.android.ui.theme.CompactScaledFontScope
+import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.LocalAppDimens
 import com.soullink.android.ui.theme.LocalCouplePalette
+import com.soullink.android.ui.theme.iosPress
+import com.soullink.android.ui.theme.iosPressEffect
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.liquidGlassScrollMotion
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassMotionState
@@ -123,7 +126,6 @@ fun NotificationsTabContent(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
             .liquidGlassScrollMotion(scrollConnection),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(dimens.itemSpacing),
@@ -421,15 +423,18 @@ private fun NotificationTabRow(
 
     Surface(
         color = if (notification.isRead) {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)
+            MaterialTheme.colorScheme.surface
         } else {
-            heartColor.copy(alpha = 0.11f)
+            heartColor.copy(alpha = 0.10f)
         },
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick),
+            .iosPress(
+                scaleDown = IosPressScale.CARD_OR_MEDIA,
+                onClick = onClick,
+            )
+            .clip(RoundedCornerShape(18.dp)),
     ) {
         Row(
             modifier = Modifier

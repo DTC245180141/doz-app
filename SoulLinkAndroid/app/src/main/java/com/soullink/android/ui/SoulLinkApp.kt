@@ -193,6 +193,7 @@ import com.soullink.android.ui.model.toUiState
 import com.soullink.android.ui.preferences.SoulLinkPreferences
 import uniffi.soullink_core.PinAutoLockTimeout
 import com.soullink.android.ui.theme.CoupleThemeAccent
+import com.soullink.android.ui.theme.IosDivider
 import com.soullink.android.ui.theme.ThemeModePreference
 import com.soullink.android.ui.theme.glass.LiquidFloatingNavBar
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
@@ -1788,7 +1789,7 @@ private fun ForgotPasswordDialog(
                             }
                         }
                     }
-                    HorizontalDivider()
+                    IosDivider()
                 }
 
                 Text(
@@ -2656,11 +2657,18 @@ private fun MainHomeScreen(
         top = statusTopPadding,
         bottom = navBottomPadding + 96.dp,
     )
-    // Used by tabs that already have Modifier.statusBarsPadding() on their LazyColumn/Grid container
+    // Used by tabs with top bar outside LazyColumn (MarketScreen)
     val contentPadding = PaddingValues(
         start = 16.dp,
         end = 16.dp,
         top = 12.dp,
+        bottom = navBottomPadding + 116.dp,
+    )
+    // Edge-to-Edge contentPadding for full-bleed scrollable lists (Feed, Notifications)
+    val feedEdgeToEdgePadding = PaddingValues(
+        start = 16.dp,
+        end = 16.dp,
+        top = statusTopPadding + 12.dp,
         bottom = navBottomPadding + 116.dp,
     )
 
@@ -3258,7 +3266,7 @@ private fun MainHomeScreen(
                         0 -> FeedTabContent(
                             stateViewModel = stateViewModel,
                             engine = engine,
-                            contentPadding = contentPadding,
+                            contentPadding = feedEdgeToEdgePadding,
                             currentUserId = profile.id,
                             currentUserName = profile.displayName,
                             currentUserUsername = profile.username,
@@ -3310,7 +3318,7 @@ private fun MainHomeScreen(
                         1 -> NotificationsTabContent(
                             stateViewModel = stateViewModel,
                             engine = engine,
-                            contentPadding = contentPadding,
+                            contentPadding = feedEdgeToEdgePadding,
                             onRefreshNotifications = { refreshNotificationsAndUnread() },
                             onOpenFriendsTab = {
                                 stateViewModel.selectTab(3)
