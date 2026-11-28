@@ -203,6 +203,7 @@ class SoulLinkStateViewModel(
         restoreMediaDraft(KEY_FEED_SELECTED_MEDIA_URI, KEY_FEED_SELECTED_MEDIA_IS_VIDEO)
     )
     var feedSelectedImages by mutableStateOf<List<MediaFilterDraft.Photo>>(emptyList())
+    var feedDraftPostKind by mutableStateOf("post")
         private set
 
     var feedEditingMedia by mutableStateOf<MediaFilterDraft?>(
@@ -1136,44 +1137,49 @@ class SoulLinkStateViewModel(
         isLoadingMoreFeed = true
         feedLoadMoreError = null
         val currentUserId = profile.id
-        val res = withContext(Dispatchers.IO) {
-            runCatching {
-                val querySuffix = buildModeQuerySuffix(
-                    mode = mode,
-                    lat = lat,
-                    lng = lng,
-                    province = province,
-                    limit = 10,
-                    beforeTs = cursorTs,
-                    beforeId = cursorId,
-                )
-                val rawBytes = engine.fetchProtectedMediaBytes("/api/v1/posts/feed?$querySuffix")
-                val root = JSONObject(rawBytes.toString(Charsets.UTF_8))
-                if (!root.optBoolean("success", false)) {
-                    val msg = root.optString("message").ifBlank { "Không thể tải thêm bài viết" }
-                    throw IllegalStateException(msg)
+        try {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val querySuffix = buildModeQuerySuffix(
+                        mode = mode,
+                        lat = lat,
+                        lng = lng,
+                        province = province,
+                        limit = 10,
+                        beforeTs = cursorTs,
+                        beforeId = cursorId,
+                    )
+                    val rawBytes = engine.fetchProtectedMediaBytes("/api/v1/posts/feed?$querySuffix")
+                    val root = JSONObject(rawBytes.toString(Charsets.UTF_8))
+                    if (!root.optBoolean("success", false)) {
+                        val msg = root.optString("message").ifBlank { "Không thể tải thêm bài viết" }
+                        throw IllegalStateException(msg)
+                    }
+                    val data = root.optJSONObject("data") ?: JSONObject()
+                    val mapped = parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId)
+                    val hasMore = data.optBoolean("has_more", mapped.size >= 10)
+                    val nextTs = data.optNullableString("next_before_ts") ?: mapped.lastOrNull()?.createdAt
+                    val nextId = data.optNullableString("next_before_id") ?: mapped.lastOrNull()?.id
+                    Triple(mapped, hasMore, nextTs to nextId)
                 }
-                val data = root.optJSONObject("data") ?: JSONObject()
-                val mapped = parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId)
-                val hasMore = data.optBoolean("has_more", mapped.size >= 10)
-                val nextTs = data.optNullableString("next_before_ts") ?: mapped.lastOrNull()?.createdAt
-                val nextId = data.optNullableString("next_before_id") ?: mapped.lastOrNull()?.id
-                Triple(mapped, hasMore, nextTs to nextId)
             }
+            res.onSuccess { (incoming, hasMore, nextCursor) ->
+                val existingIds = feedPosts.asSequence().map { it.id }.toHashSet()
+                val appended = incoming.filterNot { it.id in existingIds }
+                feedPosts = (feedPosts + appended).toImmutableList()
+                val cursorAdvanced = (nextCursor.first != null && nextCursor.first != cursorTs) ||
+                    (nextCursor.second != null && nextCursor.second != cursorId)
+                hasMoreFeedPosts = hasMore && incoming.isNotEmpty() && (appended.isNotEmpty() || cursorAdvanced)
+                feedNextBeforeTs = nextCursor.first ?: feedNextBeforeTs
+                feedNextBeforeId = nextCursor.second ?: feedNextBeforeId
+                feedLoadMoreError = null
+            }.onFailure { err ->
+                feedLoadMoreError = err.message ?: "Không thể tải thêm bài viết"
+            }
+            return res.map { Unit }
+        } finally {
+            isLoadingMoreFeed = false
         }
-        res.onSuccess { (incoming, hasMore, nextCursor) ->
-            val existingIds = feedPosts.asSequence().map { it.id }.toHashSet()
-            val appended = incoming.filterNot { it.id in existingIds }
-            feedPosts = (feedPosts + appended).toImmutableList()
-            hasMoreFeedPosts = hasMore && (appended.isNotEmpty() || incoming.isNotEmpty())
-            feedNextBeforeTs = nextCursor.first ?: feedNextBeforeTs
-            feedNextBeforeId = nextCursor.second ?: feedNextBeforeId
-            feedLoadMoreError = null
-        }.onFailure { err ->
-            feedLoadMoreError = err.message ?: "Không thể tải thêm bài viết"
-        }
-        isLoadingMoreFeed = false
-        return res.map { Unit }
     }
 
     suspend fun searchPostsBilingual(
@@ -2845,8 +2851,13 @@ class SoulLinkStateViewModel(
                 setFeedMusicTrackId(result.musicTrackId)
                 feedExportedVideoThumbBytes = result.thumbnailBytes
                 setFeedIsPreExported(!result.isDeferredBackgroundExport && nextPath != null)
+                feedDraftPostKind = result.postKind
             }
         }
+    }
+
+    fun updateFeedDraftPostKind(kind: String) {
+        feedDraftPostKind = if (kind.equals("clip", ignoreCase = true)) "clip" else "post"
     }
 
     fun clearFeedMediaDraft(deleteCachedTempFile: Boolean = true) {
@@ -2867,6 +2878,7 @@ class SoulLinkStateViewModel(
         feedLastVideoSpec = null
         setFeedMusicTrackId(null)
         feedExportedVideoThumbBytes = null
+        feedDraftPostKind = "post"
         setFeedSelectedVideoQuality(NetworkStateMonitor.currentDefaultVideoExportQuality(), isManualOverride = false)
     }
 
@@ -2940,7 +2952,7 @@ class SoulLinkStateViewModel(
      * kết hợp `WorkManager` và `Mutex` chống kích hoạt trùng khi UI recompose hoặc xoay màn hình.
      */
     fun publishFeedPost(
-        postKind: String = "post",
+        postKind: String = feedDraftPostKind,
         onSyncLocationForNearby: suspend () -> Unit = {},
         onCompletedHaptic: () -> Unit = {},
         onFailedHaptic: () -> Unit = {},

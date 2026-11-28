@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -240,6 +241,7 @@ sealed interface MediaEditorResult {
         val musicTrackId: String?,
         val isDeferredBackgroundExport: Boolean = false,
         val allowDownload: Boolean = true,
+        val postKind: String = "post",
     ) : MediaEditorResult
 }
 
@@ -339,6 +341,7 @@ fun MediaEditorOverlay(
     initialVideoSpec: VideoEditSpec? = null,
     initialMusicTrackId: String? = null,
     initialAllowDownload: Boolean = true,
+    initialPostKind: String = "post",
     initialCaption: String = "",
     onCaptionChange: (String) -> Unit = {},
     confirmLabel: String = when (editorContext) {
@@ -899,6 +902,7 @@ fun MediaEditorOverlay(
                         musicTrackId = track?.id,
                         isDeferredBackgroundExport = true,
                         allowDownload = effectiveAllowDownload,
+                        postKind = initialPostKind,
                     )
                 )
             } else {
@@ -2883,6 +2887,7 @@ private fun VideoEditorPreviewStage(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VideoEditorControlsPanel(
     engine: SoulLinkEngine,
@@ -2953,22 +2958,24 @@ private fun VideoEditorControlsPanel(
                 enabled = enabled,
                 placeholder = {
                     Text(
-                        text = "Nhập nội dung / caption cho video...",
-                        color = Color.White.copy(alpha = 0.6f),
+                        text = "Viết nội dung hoặc mô tả...",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 },
                 maxLines = 3,
                 singleLine = false,
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White,
+                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = Color.White.copy(alpha = 0.28f),
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
                     cursorColor = MaterialTheme.colorScheme.primary,
-                    focusedContainerColor = Color.White.copy(alpha = 0.08f),
-                    unfocusedContainerColor = Color.White.copy(alpha = 0.06f),
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
                 ),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -3029,28 +3036,90 @@ private fun VideoEditorControlsPanel(
                 )
             }
 
-            RangeSlider(
-                value = trimStartMs.toFloat()..trimEndMs.coerceAtLeast(trimStartMs).toFloat(),
-                onValueChange = { range ->
-                    var nextStart = range.start.toLong().coerceIn(0L, (safeDurationMs - minClipMs).coerceAtLeast(0L))
-                    var nextEnd = range.endInclusive.toLong().coerceIn(nextStart + minClipMs, safeDurationMs)
-                    if (nextEnd - nextStart > maxClipMs) {
-                        if (kotlin.math.abs(nextStart - trimStartMs) > kotlin.math.abs(nextEnd - trimEndMs)) {
-                            nextEnd = (nextStart + maxClipMs).coerceAtMost(safeDurationMs)
-                        } else {
-                            nextStart = (nextEnd - maxClipMs).coerceAtLeast(0L)
-                        }
-                    }
-                    onTrimChanged(nextStart, nextEnd)
-                },
-                valueRange = 0f..safeDurationMs.toFloat(),
-                enabled = enabled && durationMs > minClipMs,
-                colors = SliderDefaults.colors(
-                    thumbColor = MaterialTheme.colorScheme.primary,
-                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.22f),
-                ),
-            )
+            val trimAccentColor = Color(0xFFE53935)
+            val currentTrimStart by rememberUpdatedState(trimStartMs)
+            val currentTrimEnd by rememberUpdatedState(trimEndMs)
+            val trimEnabled = enabled && durationMs > minClipMs
+            var draggingStartHandle by remember { mutableStateOf(true) }
+
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(30.dp)
+                    .pointerInput(trimEnabled, safeDurationMs, minClipMs, maxClipMs) {
+                        if (!trimEnabled) return@pointerInput
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                                val startX = (currentTrimStart.toFloat() / safeDurationMs.toFloat()) * widthPx
+                                val endX = (currentTrimEnd.toFloat() / safeDurationMs.toFloat()) * widthPx
+                                draggingStartHandle = kotlin.math.abs(offset.x - startX) <= kotlin.math.abs(offset.x - endX)
+                            },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                                val frac = (change.position.x / widthPx).coerceIn(0f, 1f)
+                                val targetMs = (frac * safeDurationMs.toFloat()).toLong()
+                                if (draggingStartHandle) {
+                                    val nextStart = targetMs.coerceIn(0L, (currentTrimEnd - minClipMs).coerceAtLeast(0L))
+                                    val nextEnd = if (currentTrimEnd - nextStart > maxClipMs) {
+                                        (nextStart + maxClipMs).coerceAtMost(safeDurationMs)
+                                    } else {
+                                        currentTrimEnd
+                                    }
+                                    onTrimChanged(nextStart, nextEnd)
+                                } else {
+                                    val nextEnd = targetMs.coerceIn((currentTrimStart + minClipMs).coerceAtMost(safeDurationMs), safeDurationMs)
+                                    val nextStart = if (nextEnd - currentTrimStart > maxClipMs) {
+                                        (nextEnd - maxClipMs).coerceAtLeast(0L)
+                                    } else {
+                                        currentTrimStart
+                                    }
+                                    onTrimChanged(nextStart, nextEnd)
+                                }
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                val startFrac = (trimStartMs.toFloat() / safeDurationMs.toFloat()).coerceIn(0f, 1f)
+                val endFrac = (trimEndMs.coerceAtLeast(trimStartMs).toFloat() / safeDurationMs.toFloat()).coerceIn(startFrac, 1f)
+                val startOffsetDp = maxWidth * startFrac
+                val activeWidthDp = (maxWidth * (endFrac - startFrac)).coerceAtLeast(6.dp)
+                val endOffsetDp = (maxWidth * endFrac - 3.dp).coerceIn(0.dp, (maxWidth - 3.dp).coerceAtLeast(0.dp))
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                )
+                Box(
+                    modifier = Modifier
+                        .padding(start = startOffsetDp)
+                        .width(activeWidthDp)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(trimAccentColor),
+                )
+                Box(
+                    modifier = Modifier
+                        .padding(start = startOffsetDp.coerceIn(0.dp, (maxWidth - 3.dp).coerceAtLeast(0.dp)))
+                        .width(3.dp)
+                        .height(24.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(trimAccentColor),
+                )
+                Box(
+                    modifier = Modifier
+                        .padding(start = endOffsetDp)
+                        .width(3.dp)
+                        .height(24.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(trimAccentColor),
+                )
+            }
         }
 
         // 2. Mute Original Audio + Quick Filters row

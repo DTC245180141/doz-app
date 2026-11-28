@@ -129,6 +129,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -985,6 +986,7 @@ fun FeedTabContent(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10),
     ) { uris ->
         if (uris.isNotEmpty()) {
+            stateViewModel.updateFeedDraftPostKind("post")
             stateViewModel.addFeedImages(uris)
             isComposerDialogOpen = true
         }
@@ -994,12 +996,21 @@ fun FeedTabContent(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
+            if (isComposerDialogOpen || stateViewModel.feedSelectedImages.isNotEmpty()) {
+                stateViewModel.updateFeedDraftPostKind("post")
+            }
             handleFeedVideoSelected(uri)
         }
     }
 
     fun publishPost() {
+        val effectivePostKind = if (stateViewModel.feedSelectedImages.isNotEmpty()) {
+            "post"
+        } else {
+            stateViewModel.feedDraftPostKind
+        }
         stateViewModel.publishFeedPost(
+            postKind = effectivePostKind,
             onSyncLocationForNearby = { syncCoordinatesForNearby() },
             onCompletedHaptic = { haptics.onPinUnlockSuccess() },
             onFailedHaptic = { haptics.onPinUnlockError() },
@@ -1345,16 +1356,19 @@ fun FeedTabContent(
                     QuickActionsHeaderButton(
                         onOpenTextComposer = {
                             haptics.onSegmentTick()
+                            stateViewModel.updateFeedDraftPostKind("post")
                             isComposerDialogOpen = true
                         },
                         onPickPostImage = {
                             haptics.onSegmentTick()
+                            stateViewModel.updateFeedDraftPostKind("post")
                             imagePickerLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
                         },
                         onPickPostVideo = {
                             haptics.onSegmentTick()
+                            stateViewModel.updateFeedDraftPostKind("clip")
                             videoPickerLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                             )
@@ -1854,6 +1868,7 @@ fun FeedTabContent(
             initialPhotoSpec = stateViewModel.feedLastPhotoSpec,
             initialVideoSpec = stateViewModel.feedLastVideoSpec,
             initialMusicTrackId = stateViewModel.feedSelectedMusicTrackId,
+            initialPostKind = stateViewModel.feedDraftPostKind,
             initialCaption = draftContent,
             onCaptionChange = { stateViewModel.updateFeedDraft(it) },
             confirmLabel = "Xong",
@@ -1917,10 +1932,25 @@ fun FeedTabContent(
                                 stateViewModel.networkError = null
                             }
                         },
-                        placeholder = { Text("Chia sẻ khoảnh khắc hôm nay...") },
+                        placeholder = {
+                            Text(
+                                text = "Viết nội dung hoặc mô tả...",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
                         minLines = 3,
                         maxLines = 6,
-                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        ),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
 
