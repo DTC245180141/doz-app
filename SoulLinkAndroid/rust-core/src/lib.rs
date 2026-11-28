@@ -454,6 +454,7 @@ pub struct FeedPostRecord {
     pub video_thumbnail_url: Option<String>,
     pub video_thumbnail_media_id: Option<String>,
     pub media_type: String,
+    pub post_kind: String,
     pub visibility: String,
     pub likes_count: i64,
     pub comments_count: i64,
@@ -3422,7 +3423,12 @@ impl SoulLinkEngine {
         image_urls: Vec<String>,
         video_url: Option<String>,
         video_thumbnail_url: Option<String>,
+        post_kind: Option<String>,
     ) -> Result<FeedPostRecord, AppError> {
+        let normalized_kind = match post_kind.as_deref().map(str::trim) {
+            Some("clip") | Some("clips") | Some("reel") | Some("reels") => "clip".to_string(),
+            _ => "post".to_string(),
+        };
         let media_type = if video_url.is_some() {
             "video".to_string()
         } else if !image_urls.is_empty() {
@@ -3436,6 +3442,7 @@ impl SoulLinkEngine {
             video_url,
             video_thumbnail_url,
             media_type,
+            post_kind: normalized_kind,
             visibility: PostVisibility::Public,
             allow_download: true,
             music_id: None,
@@ -4916,6 +4923,7 @@ fn feed_dto_to_record(dto: FeedPostDto) -> FeedPostRecord {
         video_thumbnail_url: dto.video_thumbnail_url,
         video_thumbnail_media_id: thumb_media_id,
         media_type: dto.media_type,
+        post_kind: dto.post_kind,
         visibility: dto.visibility.as_db_str().to_string(),
         likes_count: dto.reactions.total,
         comments_count: dto.comments_count,

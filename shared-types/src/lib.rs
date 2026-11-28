@@ -1169,6 +1169,10 @@ impl ReactionCountsDto {
     }
 }
 
+fn default_post_kind() -> String {
+    "post".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FeedPostDto {
     pub id: Uuid,
@@ -1181,6 +1185,8 @@ pub struct FeedPostDto {
     pub video_thumbnail_url: Option<String>,
     #[serde(default = "default_post_media_type")]
     pub media_type: String,
+    #[serde(default = "default_post_kind")]
+    pub post_kind: String,
     pub visibility: PostVisibility,
     pub reactions: ReactionCountsDto,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1229,6 +1235,8 @@ pub struct CreatePostRequest {
     pub video_thumbnail_url: Option<String>,
     #[serde(default = "default_post_media_type")]
     pub media_type: String,
+    #[serde(default = "default_post_kind")]
+    pub post_kind: String,
     pub visibility: PostVisibility,
     #[serde(default = "default_true")]
     pub allow_download: bool,

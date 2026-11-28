@@ -93,7 +93,9 @@ import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Group
@@ -338,20 +340,21 @@ fun FeedTabContent(
     }
     val displayedPosts = remember(posts, filterFriendsOnly, friendIds) {
         posts.filter { post ->
-            val isTextOrImageOnly = resolvePostVideoPath(post).isNullOrBlank()
+            val isHomePost = !post.postKind.equals("clip", ignoreCase = true)
             val matchesFriends = !filterFriendsOnly ||
                 post.authorId.trim().lowercase() in friendIds ||
                 post.visibility.equals("FRIENDS", ignoreCase = true)
-            isTextOrImageOnly && matchesFriends
+            isHomePost && matchesFriends
         }
     }
     val videoPosts = remember(posts, filterFriendsOnly, friendIds) {
         posts.filter { post ->
             val hasVideo = !resolvePostVideoPath(post).isNullOrBlank()
+            val isClip = post.postKind.equals("clip", ignoreCase = true)
             val matchesFriends = !filterFriendsOnly ||
                 post.authorId.trim().lowercase() in friendIds ||
                 post.visibility.equals("FRIENDS", ignoreCase = true)
-            hasVideo && matchesFriends
+            hasVideo && isClip && matchesFriends
         }
     }
     var isReelsTabOpen by rememberSaveable { mutableStateOf(false) }
@@ -360,6 +363,7 @@ fun FeedTabContent(
     val draftContent = stateViewModel.feedDraftContent
     val editingMedia = stateViewModel.feedEditingMedia
     val rawPickedDraft = stateViewModel.feedRawPickedDraft
+    val selectedImages = stateViewModel.feedSelectedImages
     val selectedMedia = stateViewModel.feedSelectedMedia
     val selectedFilter = stateViewModel.feedSelectedFilter
     val cachedMediaFilePath = stateViewModel.feedCachedMediaFilePath
@@ -379,6 +383,7 @@ fun FeedTabContent(
     var postPendingDelete by remember { mutableStateOf<FeedPostUiModel?>(null) }
     var isDeletingPost by rememberSaveable { mutableStateOf(false) }
     var isSearchSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var isPeopleSearchSheetOpen by rememberSaveable { mutableStateOf(false) }
     var isComposerDialogOpen by rememberSaveable { mutableStateOf(false) }
     var viewingStoryBucketIndex by rememberSaveable { mutableStateOf<Int?>(null) }
     var reactingPostIds by remember { mutableStateOf(emptySet<String>()) }
@@ -977,10 +982,11 @@ fun FeedTabContent(
 
     // Tách riêng 2 launcher độc lập cho Ảnh và Video -> mở ngay MediaEditorOverlay để chỉnh sửa trước khi đăng bài
     val imagePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri != null) {
-            handleFeedImageSelected(uri)
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            stateViewModel.addFeedImages(uris)
+            isComposerDialogOpen = true
         }
     }
 
@@ -2203,6 +2209,67 @@ fun FeedTabContent(
                         )
                     }
 
+                    val hasVideoDraft = selectedMedia is MediaFilterDraft.Video || selectedMediaType == "video"
+                    val totalPhotoCount = (selectedImages.size + if (selectedMedia is MediaFilterDraft.Photo && selectedImages.none { it.uri == selectedMedia.uri }) 1 else 0).coerceAtMost(10)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "${if (hasVideoDraft) 1 else 0}/1 Video · $totalPhotoCount/10 Ảnh",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+
+                    if (selectedImages.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            selectedImages.forEach { photoDraft ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                                ) {
+                                    AsyncImage(
+                                        model = photoDraft.uri,
+                                        imageLoader = imageLoader,
+                                        contentDescription = "Ảnh đã chọn",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(3.dp)
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.65f))
+                                            .clickable(enabled = !isPublishing) {
+                                                stateViewModel.removeFeedImage(photoDraft.uri)
+                                            },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Xóa ảnh",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2215,7 +2282,7 @@ fun FeedTabContent(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                             },
-                            enabled = !isPublishing,
+                            enabled = !isPublishing && totalPhotoCount < 10,
                             contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp),
                         ) {
                             Icon(
@@ -2224,7 +2291,7 @@ fun FeedTabContent(
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Ảnh", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            Text("Ảnh ($totalPhotoCount/10)", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
 
                         OutlinedButton(
@@ -2234,7 +2301,7 @@ fun FeedTabContent(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                                 )
                             },
-                            enabled = !isPublishing,
+                            enabled = !isPublishing && !hasVideoDraft,
                             contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp),
                         ) {
                             Icon(
@@ -2268,12 +2335,13 @@ fun FeedTabContent(
                                 publishPost()
                                 if (!stateViewModel.isPublishingFeedPost &&
                                     stateViewModel.feedDraftContent.isBlank() &&
-                                    stateViewModel.feedSelectedMedia == null
+                                    stateViewModel.feedSelectedMedia == null &&
+                                    stateViewModel.feedSelectedImages.isEmpty()
                                 ) {
                                     isComposerDialogOpen = false
                                 }
                             },
-                            enabled = !isPublishing && (draftContent.isNotBlank() || selectedMedia != null),
+                            enabled = !isPublishing && (draftContent.isNotBlank() || selectedMedia != null || selectedImages.isNotEmpty()),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f),
                         ) {
@@ -2320,16 +2388,8 @@ fun FeedTabContent(
     }
 
     fullScreenVideoTarget?.let { target ->
-        val feedVideoPosts = remember(posts, target.post) {
-            val filtered = posts.filter { !resolvePostVideoPath(it).isNullOrBlank() }
-            if (filtered.any { it.id == target.post.id }) {
-                filtered.toImmutableList()
-            } else {
-                (listOf(target.post) + filtered).toImmutableList()
-            }
-        }
         VerticalVideoFeedScreen(
-            videoPosts = feedVideoPosts,
+            videoPosts = persistentListOf(target.post),
             initialPostId = target.post.id,
             initialPositionMs = target.initialPositionMs,
             currentUserId = currentUserId,
@@ -2344,17 +2404,22 @@ fun FeedTabContent(
                 haptics.onSegmentTick()
                 commentingPost = postItem
             },
+            onSharePost = { postItem ->
+                haptics.onSegmentTick()
+                sharingPost = postItem
+            },
             onAuthorClick = { uid ->
                 fullScreenVideoTarget = null
                 onOpenUserProfile(uid)
             },
             onDeletePost = { postItem ->
                 val res = deletePost(postItem)
-                if (res.isSuccess && stateViewModel.feedPosts.none { !resolvePostVideoPath(it).isNullOrBlank() }) {
+                if (res.isSuccess) {
                     fullScreenVideoTarget = null
                 }
                 res
             },
+            singlePostMode = true,
             onDismiss = { lastPostId, lastPositionMs ->
                 val safePos = lastPositionMs.coerceAtLeast(0L)
                 pendingRestoreVideoPosition = lastPostId to safePos
@@ -2439,12 +2504,18 @@ fun FeedTabContent(
 
     sharingPost?.let { targetPost ->
         val sharePreview = buildPostShareSummaryLine(targetPost)
+        val shareActionItems = rememberPostShareActionItems(
+            post = targetPost,
+            engine = engine,
+            onDismiss = { sharingPost = null },
+        )
         SharePostToFriendsBottomSheet(
-            titleText = "Chia sẻ qua tin nhắn",
+            titleText = "Chia sẻ",
             previewLabel = sharePreview,
             engine = engine,
             imageLoader = imageLoader,
             cachedFriends = stateViewModel.cachedFriends,
+            actionItems = shareActionItems,
             onSendToFriend = { friend ->
                 withContext(Dispatchers.IO) {
                     runCatching {
@@ -2535,12 +2606,41 @@ fun FeedTabContent(
     }
 
     if (isSearchSheetOpen) {
+        PostSearchBottomSheet(
+            stateViewModel = stateViewModel,
+            engine = engine,
+            imageLoader = imageLoader,
+            initialTab = PostSearchTab.POST,
+            onOpenVideo = { videoPost, _ ->
+                isSearchSheetOpen = false
+                val rawPath = resolvePostVideoPath(videoPost).orEmpty()
+                if (rawPath.isNotBlank()) {
+                    fullScreenVideoTarget = FeedVideoViewerTarget(
+                        post = videoPost,
+                        videoUrl = engine.resolveServerUrl(rawPath),
+                        initialPositionMs = 0L,
+                    )
+                }
+            },
+            onOpenPost = { postItem ->
+                isSearchSheetOpen = false
+                commentingPost = postItem
+            },
+            onOpenPeopleSearch = {
+                isSearchSheetOpen = false
+                isPeopleSearchSheetOpen = true
+            },
+            onDismiss = { isSearchSheetOpen = false },
+        )
+    }
+
+    if (isPeopleSearchSheetOpen) {
         val searchSheetState = rememberBottomSheetState(
             SheetValue.Hidden,
             setOf(SheetValue.Hidden, SheetValue.Expanded),
         )
         ModalBottomSheet(
-            onDismissRequest = { isSearchSheetOpen = false },
+            onDismissRequest = { isPeopleSearchSheetOpen = false },
             sheetState = searchSheetState,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -2577,7 +2677,7 @@ fun FeedTabContent(
                             fontWeight = FontWeight.Bold,
                         )
                     }
-                    IconButton(onClick = { isSearchSheetOpen = false }) {
+                    IconButton(onClick = { isPeopleSearchSheetOpen = false }) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Đóng tìm kiếm",
@@ -2590,22 +2690,22 @@ fun FeedTabContent(
                     imageLoader = imageLoader,
                     motionState = feedMotionState,
                     onOpenCommunityGroup = { group ->
-                        isSearchSheetOpen = false
+                        isPeopleSearchSheetOpen = false
                         onOpenCommunityGroup(group)
                     },
                     onUserQuickMessage = onUserQuickMessage?.let { callback ->
                         { user ->
-                            isSearchSheetOpen = false
+                            isPeopleSearchSheetOpen = false
                             callback(user)
                         }
                     },
                     onOpenUserProfile = { uid ->
-                        isSearchSheetOpen = false
+                        isPeopleSearchSheetOpen = false
                         onOpenUserProfile(uid)
                     },
                     onOpenQrOrLinkScanner = onOpenQrOrLinkScanner?.let { callback ->
                         {
-                            isSearchSheetOpen = false
+                            isPeopleSearchSheetOpen = false
                             callback()
                         }
                     },
@@ -3273,11 +3373,17 @@ internal fun FeedPostCard(
     }
 
     if (showLocalShareSheet) {
+        val localShareActions = rememberPostShareActionItems(
+            post = post,
+            engine = engine,
+            onDismiss = { showLocalShareSheet = false },
+        )
         SharePostToFriendsBottomSheet(
-            titleText = "Chia sẻ qua tin nhắn",
+            titleText = "Chia sẻ",
             previewLabel = buildPostShareSummaryLine(post),
             engine = engine,
             imageLoader = imageLoader,
+            actionItems = localShareActions,
             onSendToFriend = { friend ->
                 withContext(Dispatchers.IO) {
                     runCatching {
@@ -5303,6 +5409,124 @@ internal fun buildPostShareMessagePayload(
     return "$prefix\n$POST_SHARE_MARKER$json"
 }
 
+@Composable
+internal fun rememberPostShareActionItems(
+    post: FeedPostUiModel,
+    engine: SoulLinkEngine,
+    onDismiss: () -> Unit,
+): List<ShareActionItem> {
+    val context = LocalContext.current
+    val haptics = LocalSoulLinkHaptics.current
+    val scope = rememberCoroutineScope()
+    var isDownloading by remember(post.id) { mutableStateOf(false) }
+
+    val videoPath = remember(post.id, post.videoUrl) { resolvePostVideoPath(post) }
+    val showDownloadAction = !videoPath.isNullOrBlank() &&
+        !com.soullink.android.ui.media.MediaDownloadManager.isSystemMusicBlocked(post)
+    val downloadEligibility = remember(post.id, post.allowDownload, post.hasMusic, post.musicId) {
+        com.soullink.android.ui.media.MediaDownloadManager.evaluatePostVideoDownload(post)
+    }
+
+    return buildList {
+        if (showDownloadAction && videoPath != null) {
+            val isAllowed = downloadEligibility == com.soullink.android.ui.media.VideoDownloadEligibility.ALLOWED
+            add(
+                ShareActionItem(
+                    id = "download_video",
+                    label = if (isAllowed) "Tải xuống" else "Tải xuống (Đã tắt)",
+                    icon = Icons.Rounded.Download,
+                    enabled = isAllowed && !isDownloading,
+                    isLoading = isDownloading,
+                    subtitle = if (isAllowed) "Lưu video" else "Tác giả đã tắt",
+                    onClick = {
+                        if (!isAllowed || isDownloading) return@ShareActionItem
+                        haptics.onSegmentTick()
+                        isDownloading = true
+                        scope.launch {
+                            val res = runCatching {
+                                com.soullink.android.ui.media.MediaDownloadManager.downloadPostVideoToGallery(
+                                    context = context,
+                                    engine = engine,
+                                    rawVideoPath = engine.resolveServerUrl(videoPath),
+                                    post = post,
+                                    onProgress = {},
+                                )
+                            }
+                            isDownloading = false
+                            res.onSuccess {
+                                haptics.onPinUnlockSuccess()
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Đã lưu video vào Movies/DoffZuck",
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                                onDismiss()
+                            }.onFailure { err ->
+                                haptics.onPinUnlockError()
+                                android.widget.Toast.makeText(
+                                    context,
+                                    err.message ?: "Không thể tải video",
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    },
+                )
+            )
+        }
+
+        add(
+            ShareActionItem(
+                id = "system_share",
+                label = "Ứng dụng khác",
+                icon = Icons.Default.Share,
+                onClick = {
+                    haptics.onSegmentTick()
+                    val shareBody = buildString {
+                        append(post.authorDisplayName.ifBlank { post.authorUsername })
+                        if (post.content.isNotBlank()) {
+                            append(": ")
+                            append(post.content.take(220))
+                        }
+                        append("\nhttps://api.duanlqd.tech/posts/${post.id}")
+                    }
+                    val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(android.content.Intent.EXTRA_TEXT, shareBody)
+                    }
+                    context.startActivity(
+                        android.content.Intent.createChooser(sendIntent, "Chia sẻ qua ứng dụng khác")
+                    )
+                    onDismiss()
+                },
+            )
+        )
+
+        add(
+            ShareActionItem(
+                id = "copy_link",
+                label = "Sao chép",
+                icon = Icons.Rounded.ContentCopy,
+                onClick = {
+                    haptics.onSegmentTick()
+                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                        as? android.content.ClipboardManager
+                    val textToCopy = post.content.ifBlank { "https://api.duanlqd.tech/posts/${post.id}" }
+                    clipboard?.setPrimaryClip(
+                        android.content.ClipData.newPlainText("DoffZuck Post", textToCopy)
+                    )
+                    android.widget.Toast.makeText(
+                        context,
+                        "Đã sao chép nội dung",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                    onDismiss()
+                },
+            )
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SharePostToFriendsBottomSheet(
@@ -5311,6 +5535,7 @@ internal fun SharePostToFriendsBottomSheet(
     engine: SoulLinkEngine,
     imageLoader: ImageLoader,
     cachedFriends: List<FriendLocationUiModel> = emptyList(),
+    actionItems: List<ShareActionItem> = emptyList(),
     onSendToFriend: suspend (FriendLocationUiModel) -> Result<Unit>,
     onDismiss: () -> Unit,
 ) {
@@ -5570,6 +5795,76 @@ internal fun SharePostToFriendsBottomSheet(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            if (actionItems.isNotEmpty()) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    actionItems.forEach { action ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .width(84.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(enabled = action.enabled && !action.isLoading) {
+                                    action.onClick()
+                                }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (action.enabled) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
+                                },
+                                modifier = Modifier.size(46.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (action.isLoading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = action.icon,
+                                            contentDescription = action.label,
+                                            tint = if (action.enabled) {
+                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                            },
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = action.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (action.enabled) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
                         }
                     }
                 }

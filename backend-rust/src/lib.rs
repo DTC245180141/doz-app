@@ -5,6 +5,7 @@ pub mod handlers;
 pub mod jwt;
 pub mod lifecycle_cron;
 pub mod middleware;
+pub mod search_normalizer;
 pub mod spam_guard;
 pub mod state;
 pub mod storage;

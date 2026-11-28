@@ -32,6 +32,9 @@ use crate::{
         telemetry::{extract_client_ip, record_audit_log},
     },
     middleware::jwt_auth::AuthenticatedUser,
+    search_normalizer::{
+        compute_keyword_affinity_boost, compute_post_relevance_score, normalize_for_search,
+    },
     state::AppState,
     storage::{
         normalize_object_key, sign_media_url_or_passthrough, DEFAULT_MEDIA_URL_TTL_SECS,
@@ -41,7 +44,7 @@ use crate::{
 pub const FEED_BROADCAST_CHANNEL: &str = "feed_channel";
 
 const MAX_POST_UPLOAD_BYTES: usize = 500 * 1024;
-const MAX_POST_IMAGES: usize = 4;
+const MAX_POST_IMAGES: usize = 10;
 const DEFAULT_FEED_LIMIT: i64 = 10;
 const MAX_FEED_LIMIT: i64 = 50;
 const MAX_POST_CONTENT_CHARS: usize = 4000;
@@ -69,6 +72,12 @@ pub struct FeedQuery {
     pub lng: Option<f64>,
     #[serde(default)]
     pub province: Option<String>,
+    #[serde(default, alias = "type", alias = "media_type")]
+    pub content_type: Option<String>,
+    #[serde(default, alias = "q")]
+    pub keyword: Option<String>,
+    #[serde(default, alias = "post_kind")]
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -83,6 +92,8 @@ pub struct CreatePostBody {
     #[serde(default)]
     #[allow(dead_code)]
     pub media_type: Option<String>,
+    #[serde(default, alias = "kind")]
+    pub post_kind: Option<String>,
     #[serde(default)]
     pub visibility: Option<PostVisibility>,
     #[serde(default)]
@@ -405,9 +416,35 @@ pub async fn create_post(
         ));
     }
     if image_urls.len() > MAX_POST_IMAGES {
-        return Err(AppError::BadRequest(
-            "A post may include at most 4 images".to_string(),
-        ));
+        return Err(AppError::BadRequest(format!(
+            "A post may include at most {MAX_POST_IMAGES} images"
+        )));
+    }
+    let post_kind = match payload
+        .post_kind
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("clip") | Some("clips") | Some("reel") | Some("reels") => "clip",
+        Some("post") | Some("") | None => "post",
+        Some(other) => {
+            return Err(AppError::BadRequest(format!(
+                "Invalid post_kind '{other}': expected 'post' or 'clip'"
+            )));
+        }
+    };
+    if post_kind == "clip" {
+        if video_url.is_none() {
+            return Err(AppError::BadRequest(
+                "A clip post must include a video".to_string(),
+            ));
+        }
+        if !image_urls.is_empty() {
+            return Err(AppError::BadRequest(
+                "A standalone clip cannot include image_urls; use post_kind='post' for mixed media".to_string(),
+            ));
+        }
     }
     let mut normalized_image_urls = Vec::with_capacity(image_urls.len());
     for url in &image_urls {
@@ -514,8 +551,8 @@ pub async fn create_post(
 
     let post_id = Uuid::now_v7();
     let inserted = sqlx::query(
-        "INSERT INTO posts (id, author_id, content, image_urls, video_url, video_thumbnail_url, media_type, visibility, latitude, longitude, province, allow_download, music_id, has_music) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
+        "INSERT INTO posts (id, author_id, content, image_urls, video_url, video_thumbnail_url, media_type, post_kind, visibility, latitude, longitude, province, allow_download, music_id, has_music) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
          RETURNING created_at",
     )
     .bind(post_id)
@@ -525,6 +562,7 @@ pub async fn create_post(
     .bind(&video_url)
     .bind(&video_thumbnail_url)
     .bind(media_type)
+    .bind(post_kind)
     .bind(visibility.as_db_str())
     .bind(post_lat)
     .bind(post_lng)
@@ -562,6 +600,7 @@ pub async fn create_post(
         video_thumbnail_url: video_thumbnail_url
             .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u)),
         media_type: media_type.to_string(),
+        post_kind: post_kind.to_string(),
         visibility,
         reactions: ReactionCountsDto::default(),
         my_reaction: None,
@@ -612,6 +651,18 @@ pub async fn create_post(
     ))
 }
 
+/// GET /api/v1/posts/clips (và /api/posts/clips, /api/v1/clips)
+/// Trả về luồng Video ngắn độc lập (`post_kind = 'clip'`), không trộn bài viết Trang chủ (`post_kind = 'post'`).
+pub async fn get_clips(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    Query(mut query): Query<FeedQuery>,
+) -> AppResult<(StatusCode, Json<ApiResponse<FeedPageWithLocationResponse>>)> {
+    query.kind = Some("clip".to_string());
+    query.content_type = Some("video".to_string());
+    get_feed(State(state), Extension(auth), Query(query)).await
+}
+
 pub async fn get_feed(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedUser>,
@@ -628,6 +679,39 @@ pub async fn get_feed(
     let requested_tab = query.tab.as_deref().or(query.mode.as_deref());
     let is_nearby = requested_tab.is_some_and(|m| m.trim().eq_ignore_ascii_case("nearby"));
     let normalized_mode = if is_nearby { "nearby" } else { "recommended" };
+    let normalized_content_type = normalize_post_type_filter(query.content_type.as_deref());
+    let post_kind_filter: Option<&str> = match query
+        .kind
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("clip") | Some("clips") | Some("reel") | Some("reels") => Some("clip"),
+        Some("all") => None,
+        Some("post") | Some("posts") => Some("post"),
+        _ => {
+            if query.author_id.is_some() {
+                None
+            } else {
+                Some("post")
+            }
+        }
+    };
+
+    let mut recent_search_keywords = if !is_nearby && query.author_id.is_none() {
+        load_user_search_keywords(&state, auth.user_id).await
+    } else {
+        Vec::new()
+    };
+    if let Some(explicit_kw) = query.keyword.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let norm_kw = normalize_for_search(explicit_kw);
+        if norm_kw.chars().count() >= 2 {
+            record_user_search_keyword(&state, auth.user_id, explicit_kw).await;
+            if !recent_search_keywords.iter().any(|k| k == &norm_kw) {
+                recent_search_keywords.insert(0, norm_kw);
+            }
+        }
+    }
 
     let active_partner_id = find_active_partner_id(&state, auth.user_id).await?;
     let (ref_lat, ref_lng, ref_province_token) = if is_nearby || (query.lat.is_some() && query.lng.is_some()) {
@@ -647,7 +731,7 @@ pub async fn get_feed(
         let rows = if let (Some(before_ts), Some(before_id)) = (query.before_ts, query.before_id) {
             sqlx::query(
                 "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
-                        COALESCE(p.media_type, 'text') AS media_type, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
+                        COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                         u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
                         COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
                         CASE \
@@ -675,6 +759,7 @@ pub async fn get_feed(
                  ) \
                  AND ($3::uuid IS NULL OR p.author_id = $3) \
                  AND COALESCE(p.is_hidden, FALSE) = FALSE \
+                 AND ($10::TEXT IS NULL OR COALESCE(p.post_kind, 'post') = $10) \
                  AND ($3::uuid IS NOT NULL OR p.created_at >= NOW() - MAKE_INTERVAL(days => $9)) \
                  AND (p.created_at, p.id) < ($4, $5) \
                  ORDER BY p.created_at DESC, p.id DESC \
@@ -689,12 +774,13 @@ pub async fn get_feed(
             .bind(ref_lng)
             .bind(fetch_limit)
             .bind(feed_max_age_days)
+            .bind(post_kind_filter)
             .fetch_all(&state.db.pg_pool)
             .await?
         } else {
             sqlx::query(
                 "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
-                        COALESCE(p.media_type, 'text') AS media_type, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
+                        COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                         u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
                         COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
                         CASE \
@@ -722,6 +808,7 @@ pub async fn get_feed(
                  ) \
                  AND ($3::uuid IS NULL OR p.author_id = $3) \
                  AND COALESCE(p.is_hidden, FALSE) = FALSE \
+                 AND ($9::TEXT IS NULL OR COALESCE(p.post_kind, 'post') = $9) \
                  AND ($3::uuid IS NOT NULL OR p.created_at >= NOW() - MAKE_INTERVAL(days => $8)) \
                  ORDER BY \
                      CASE \
@@ -756,6 +843,7 @@ pub async fn get_feed(
             .bind(ref_province_token.as_deref())
             .bind(fetch_limit)
             .bind(feed_max_age_days)
+            .bind(post_kind_filter)
             .fetch_all(&state.db.pg_pool)
             .await?
         };
@@ -766,7 +854,7 @@ pub async fn get_feed(
         let rows = if let (Some(before_ts), Some(before_id)) = (query.before_ts, query.before_id) {
             sqlx::query(
                 "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
-                        COALESCE(p.media_type, 'text') AS media_type, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
+                        COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                         u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
                         COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
                         NULL::DOUBLE PRECISION AS distance_km \
@@ -799,7 +887,7 @@ pub async fn get_feed(
         } else {
             sqlx::query(
                 "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
-                        COALESCE(p.media_type, 'text') AS media_type, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
+                        COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                         u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
                         COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
                         NULL::DOUBLE PRECISION AS distance_km \
@@ -876,7 +964,7 @@ pub async fn get_feed(
         let friend_rows = if let (Some(before_ts), Some(before_id)) = (query.before_ts, query.before_id) {
             sqlx::query(
                 "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
-                        COALESCE(p.media_type, 'text') AS media_type, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
+                        COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                         u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
                         COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
                         NULL::DOUBLE PRECISION AS distance_km \
@@ -903,6 +991,7 @@ pub async fn get_feed(
                         OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
                  ) \
                  AND COALESCE(p.is_hidden, FALSE) = FALSE \
+                 AND ($7::TEXT IS NULL OR COALESCE(p.post_kind, 'post') = $7) \
                  AND p.created_at >= NOW() - MAKE_INTERVAL(days => $6) \
                  AND (p.created_at, p.id) < ($3, $4) \
                  ORDER BY p.created_at DESC, p.id DESC \
@@ -914,12 +1003,13 @@ pub async fn get_feed(
             .bind(before_id)
             .bind(fetch_limit)
             .bind(feed_max_age_days)
+            .bind(post_kind_filter)
             .fetch_all(&state.db.pg_pool)
             .await?
         } else {
             sqlx::query(
                 "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
-                        COALESCE(p.media_type, 'text') AS media_type, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
+                        COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                         u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
                         COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
                         NULL::DOUBLE PRECISION AS distance_km \
@@ -946,6 +1036,7 @@ pub async fn get_feed(
                         OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
                  ) \
                  AND COALESCE(p.is_hidden, FALSE) = FALSE \
+                 AND ($6::TEXT IS NULL OR COALESCE(p.post_kind, 'post') = $6) \
                  AND p.created_at >= NOW() - MAKE_INTERVAL(days => $5) \
                  ORDER BY p.created_at DESC, p.id DESC \
                  LIMIT $3 OFFSET $4",
@@ -955,13 +1046,25 @@ pub async fn get_feed(
             .bind(fetch_limit)
             .bind(friend_offset)
             .bind(feed_max_age_days)
+            .bind(post_kind_filter)
             .fetch_all(&state.db.pg_pool)
             .await?
         };
 
-        let discover_rows = sqlx::query(
+        let discover_candidate_limit = if recent_search_keywords.is_empty() {
+            fetch_limit
+        } else {
+            (fetch_limit * 4).clamp(40, 120)
+        };
+        let content_type_param: Option<&str> = match normalized_content_type {
+            "video" => Some("video"),
+            "post" => Some("post"),
+            _ => None,
+        };
+
+        let mut discover_rows = sqlx::query(
             "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
-                    COALESCE(p.media_type, 'text') AS media_type, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
+                    COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                     u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
                     COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
                     NULL::DOUBLE PRECISION AS distance_km, \
@@ -1004,7 +1107,13 @@ pub async fn get_feed(
                ) \
                AND NOT (p.id = ANY($3)) \
                AND COALESCE(p.is_hidden, FALSE) = FALSE \
+               AND ($8::TEXT IS NULL OR COALESCE(p.post_kind, 'post') = $8) \
                AND p.created_at >= NOW() - MAKE_INTERVAL(days => $6) \
+               AND ( \
+                   $7::TEXT IS NULL \
+                   OR ($7 = 'video' AND (NULLIF(TRIM(p.video_url), '') IS NOT NULL OR LOWER(COALESCE(p.media_type, '')) = 'video')) \
+                   OR ($7 = 'post' AND NULLIF(TRIM(p.video_url), '') IS NULL AND LOWER(COALESCE(p.media_type, 'text')) <> 'video') \
+               ) \
              ORDER BY \
                  has_interacted ASC, \
                  is_recent_72h DESC, \
@@ -1016,11 +1125,52 @@ pub async fn get_feed(
         .bind(auth.user_id)
         .bind(active_partner_id)
         .bind(&seen_discover_ids)
-        .bind(fetch_limit)
+        .bind(discover_candidate_limit)
         .bind(discover_offset)
         .bind(feed_max_age_days)
+        .bind(content_type_param)
+        .bind(post_kind_filter)
         .fetch_all(&state.db.pg_pool)
         .await?;
+
+        if !recent_search_keywords.is_empty() && !discover_rows.is_empty() {
+            let mut scored_rows: Vec<(bool, f64, i32, DateTime<Utc>, PgRow)> = discover_rows
+                .into_iter()
+                .map(|row| {
+                    let has_interacted = row.try_get::<bool, _>("has_interacted").unwrap_or(false);
+                    let is_recent_72h = row.try_get::<i32, _>("is_recent_72h").unwrap_or(0);
+                    let base_score = row.try_get::<f64, _>("discover_score").unwrap_or(0.0);
+                    let created_at = row
+                        .try_get::<DateTime<Utc>, _>("created_at")
+                        .unwrap_or_else(|_| Utc::now());
+                    let content = row.try_get::<String, _>("content").unwrap_or_default();
+                    let display_name = row.try_get::<String, _>("display_name").unwrap_or_default();
+                    let username = row.try_get::<String, _>("username").unwrap_or_default();
+
+                    let kw_boost = compute_keyword_affinity_boost(
+                        &recent_search_keywords,
+                        &content,
+                        &display_name,
+                        &username,
+                    );
+                    let combined_score = base_score + (kw_boost * 1.25);
+                    (has_interacted, combined_score, is_recent_72h, created_at, row)
+                })
+                .collect();
+
+            scored_rows.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
+                    .then_with(|| b.2.cmp(&a.2))
+                    .then_with(|| b.3.cmp(&a.3))
+            });
+
+            discover_rows = scored_rows
+                .into_iter()
+                .take(usize::try_from(fetch_limit).unwrap_or(11))
+                .map(|(_, _, _, _, r)| r)
+                .collect();
+        }
 
         let mut friend_iter = friend_rows.into_iter();
         let mut discover_iter = discover_rows.into_iter();
@@ -1157,7 +1307,7 @@ pub async fn get_post_detail(
 ) -> AppResult<(StatusCode, Json<ApiResponse<FeedPostDto>>)> {
     let row = sqlx::query(
         "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
-                COALESCE(p.media_type, 'text') AS media_type, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
+                COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                 u.username, u.display_name, u.avatar_url, u.is_verified_real_user \
          FROM posts p \
          INNER JOIN users u ON u.id = p.author_id \
@@ -1332,6 +1482,11 @@ pub(crate) async fn hydrate_feed_posts_from_rows(
                     .flatten()
                     .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u)),
                 media_type,
+                post_kind: row
+                    .try_get::<String, _>("post_kind")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "post".to_string()),
                 visibility: PostVisibility::from_db_str(&vis_raw),
                 reactions: reaction_counts,
                 my_reaction: my_react,
@@ -1400,7 +1555,7 @@ pub async fn get_my_bookmarks(
 
     let rows = sqlx::query(
         "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
-                COALESCE(p.media_type, 'text') AS media_type, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
+                COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                 u.username, u.display_name, u.avatar_url, u.is_verified_real_user \
          FROM post_bookmarks pb \
          INNER JOIN posts p ON p.id = pb.post_id \
@@ -1432,7 +1587,7 @@ pub async fn get_my_likes(
 
     let rows = sqlx::query(
         "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
-                COALESCE(p.media_type, 'text') AS media_type, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
+                COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                 u.username, u.display_name, u.avatar_url, u.is_verified_real_user \
          FROM post_reactions pr \
          INNER JOIN posts p ON p.id = pr.post_id \
@@ -2168,6 +2323,349 @@ pub async fn delete_post(
         Json(ApiResponse::ok(DeletePostResponse {
             deleted: true,
             post_id,
+        })),
+    ))
+}
+
+
+const SEARCH_HISTORY_MAX_ITEMS: isize = 15;
+const SEARCH_HISTORY_TTL_SECS: i64 = 30 * 24 * 3600;
+const SEARCH_CANDIDATE_POOL_LIMIT: i64 = 500;
+
+fn normalize_post_type_filter(raw: Option<&str>) -> &'static str {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("video") | Some("videos") | Some("clip") | Some("clips") => "video",
+        Some("post") | Some("posts") | Some("feed") | Some("text") | Some("image") => "post",
+        _ => "all",
+    }
+}
+
+fn search_history_redis_key(user_id: Uuid) -> String {
+    format!("user_search_keywords:{user_id}")
+}
+
+async fn record_user_search_keyword(state: &AppState, user_id: Uuid, raw_query: &str) {
+    let normalized = normalize_for_search(raw_query);
+    if normalized.chars().count() < 2 {
+        return;
+    }
+    let key = search_history_redis_key(user_id);
+    let now_ms = Utc::now().timestamp_millis() as f64;
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    {
+        let _: Result<i64, _> = redis::cmd("ZADD")
+            .arg(&key)
+            .arg(now_ms)
+            .arg(&normalized)
+            .query_async(&mut conn)
+            .await;
+        let _: Result<i64, _> = redis::cmd("ZREMRANGEBYRANK")
+            .arg(&key)
+            .arg(0)
+            .arg(-(SEARCH_HISTORY_MAX_ITEMS + 1))
+            .query_async(&mut conn)
+            .await;
+        let _: Result<i64, _> = redis::cmd("EXPIRE")
+            .arg(&key)
+            .arg(SEARCH_HISTORY_TTL_SECS)
+            .query_async(&mut conn)
+            .await;
+    }
+}
+
+async fn load_user_search_keywords(state: &AppState, user_id: Uuid) -> Vec<String> {
+    let key = search_history_redis_key(user_id);
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    {
+        if let Ok(items) = redis::cmd("ZREVRANGE")
+            .arg(&key)
+            .arg(0)
+            .arg(9)
+            .query_async::<Vec<String>>(&mut conn)
+            .await
+        {
+            return items;
+        }
+    }
+    Vec::new()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearchPostsQuery {
+    #[serde(default, alias = "query", alias = "keyword")]
+    pub q: Option<String>,
+    #[serde(default, rename = "type", alias = "media_type")]
+    pub post_type: Option<String>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+    #[serde(default)]
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchPostItemDto {
+    #[serde(flatten)]
+    pub post: FeedPostWithLocationDto,
+    pub content_kind: String,
+    pub relevance_score: f64,
+    pub matched_fields: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchPostsResponse {
+    pub query: String,
+    pub normalized_query: String,
+    #[serde(rename = "type")]
+    pub post_type: String,
+    pub total: usize,
+    pub has_more: bool,
+    pub posts: Vec<SearchPostItemDto>,
+    #[serde(default)]
+    pub videos: Vec<SearchPostItemDto>,
+    #[serde(default)]
+    pub regular_posts: Vec<SearchPostItemDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchHistoryResponse {
+    pub keywords: Vec<String>,
+}
+
+/// GET /api/v1/posts/search?q=...&type=all|video|post&limit=20&offset=0
+/// Tìm kiếm sâu song ngữ Việt (có dấu & không dấu) - Anh cho cả Video (Clips) và Bài viết (Feed),
+/// chấm điểm độ khớp đa trường (caption, hashtag, tên hiển thị, @username) và lưu lịch sử từ khóa.
+pub async fn search_posts(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    Query(query): Query<SearchPostsQuery>,
+) -> AppResult<(StatusCode, Json<ApiResponse<SearchPostsResponse>>)> {
+    let raw_q = query.q.as_deref().unwrap_or("").trim();
+    let normalized_query = normalize_for_search(raw_q);
+    let post_type = normalize_post_type_filter(query.post_type.as_deref());
+    let limit = usize::try_from(query.limit.unwrap_or(20).clamp(1, 50)).unwrap_or(20);
+    let offset = usize::try_from(query.offset.unwrap_or(0).max(0)).unwrap_or(0);
+
+    if normalized_query.is_empty() {
+        return Ok((
+            StatusCode::OK,
+            Json(ApiResponse::ok(SearchPostsResponse {
+                query: raw_q.to_string(),
+                normalized_query,
+                post_type: post_type.to_string(),
+                total: 0,
+                has_more: false,
+                posts: Vec::new(),
+                videos: Vec::new(),
+                regular_posts: Vec::new(),
+            })),
+        ));
+    }
+
+    record_user_search_keyword(&state, auth.user_id, raw_q).await;
+    let active_partner_id = find_active_partner_id(&state, auth.user_id).await?;
+    let type_filter_param: Option<&str> = match post_type {
+        "video" => Some("video"),
+        "post" => Some("post"),
+        _ => None,
+    };
+
+    let candidate_rows = sqlx::query(
+        "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
+                COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
+                u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
+                COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
+                NULL::DOUBLE PRECISION AS distance_km, \
+                COALESCE(rc.cnt, 0)::BIGINT AS likes_count_raw, \
+                COALESCE(cc.cnt, 0)::BIGINT AS comments_count_raw \
+         FROM posts p \
+         INNER JOIN users u ON u.id = p.author_id \
+         LEFT JOIN user_locations ul ON ul.user_id = p.author_id \
+         LEFT JOIN ( \
+             SELECT post_id, COUNT(*)::BIGINT AS cnt FROM post_reactions GROUP BY post_id \
+         ) rc ON rc.post_id = p.id \
+         LEFT JOIN ( \
+             SELECT post_id, COUNT(*)::BIGINT AS cnt FROM post_comments GROUP BY post_id \
+         ) cc ON cc.post_id = p.id \
+         WHERE ( \
+             p.visibility = 'PUBLIC' \
+             OR (p.visibility = 'COUPLE' AND (p.author_id = $1 OR p.author_id = $2)) \
+         ) \
+         AND NOT EXISTS ( \
+             SELECT 1 FROM user_blocks b \
+             WHERE (b.blocker_id = $1 AND b.blocked_id = p.author_id) \
+                OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
+         ) \
+         AND COALESCE(p.is_hidden, FALSE) = FALSE \
+         AND ( \
+             $3::TEXT IS NULL \
+             OR ($3 = 'video' AND (NULLIF(TRIM(p.video_url), '') IS NOT NULL OR LOWER(COALESCE(p.media_type, '')) = 'video')) \
+             OR ($3 = 'post' AND NULLIF(TRIM(p.video_url), '') IS NULL AND LOWER(COALESCE(p.media_type, 'text')) <> 'video') \
+         ) \
+         ORDER BY p.created_at DESC, p.id DESC \
+         LIMIT $4",
+    )
+    .bind(auth.user_id)
+    .bind(active_partner_id)
+    .bind(type_filter_param)
+    .bind(SEARCH_CANDIDATE_POOL_LIMIT)
+    .fetch_all(&state.db.pg_pool)
+    .await?;
+
+    let now = Utc::now();
+    let mut scored_matches: Vec<(f64, DateTime<Utc>, Vec<String>, PgRow)> = Vec::new();
+
+    for row in candidate_rows {
+        let content = row.try_get::<String, _>("content").unwrap_or_default();
+        let display_name = row.try_get::<String, _>("display_name").unwrap_or_default();
+        let username = row.try_get::<String, _>("username").unwrap_or_default();
+        let likes_count = row.try_get::<i64, _>("likes_count_raw").unwrap_or(0);
+        let comments_count = row.try_get::<i64, _>("comments_count_raw").unwrap_or(0);
+        let created_at = row.try_get::<DateTime<Utc>, _>("created_at").unwrap_or(now);
+        let age_hours = ((now - created_at).num_minutes().max(0) as f64) / 60.0;
+
+        let rel = compute_post_relevance_score(
+            raw_q,
+            &content,
+            &display_name,
+            &username,
+            likes_count,
+            comments_count,
+            age_hours,
+        );
+        if rel.matched {
+            let fields = rel.matched_fields.into_iter().map(str::to_string).collect();
+            scored_matches.push((rel.score, created_at, fields, row));
+        }
+    }
+
+    scored_matches.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.1.cmp(&a.1))
+    });
+
+    let total = scored_matches.len();
+    let has_more = offset.saturating_add(limit) < total;
+
+    let mut page_rows: Vec<PgRow> = Vec::with_capacity(limit);
+    let mut page_meta: Vec<(f64, Vec<String>, Option<String>)> = Vec::with_capacity(limit);
+    for (score, _, fields, row) in scored_matches.into_iter().skip(offset).take(limit) {
+        let province: Option<String> = row.try_get("eff_province").ok().flatten();
+        page_meta.push((score, fields, province));
+        page_rows.push(row);
+    }
+
+    let hydrated_posts = hydrate_feed_posts_from_rows(&state, auth.user_id, &page_rows).await?;
+    let mut posts = Vec::with_capacity(hydrated_posts.len());
+    let mut videos = Vec::new();
+    let mut regular_posts = Vec::new();
+
+    for (post, (relevance_score, matched_fields, province)) in
+        hydrated_posts.into_iter().zip(page_meta.into_iter())
+    {
+        let is_video = post.video_url.is_some() || post.media_type.eq_ignore_ascii_case("video");
+        let content_kind = if is_video {
+            "video".to_string()
+        } else {
+            "post".to_string()
+        };
+        let wrapped = FeedPostWithLocationDto {
+            post,
+            province: province.clone(),
+            region_name: province,
+            distance_km: None,
+            distance_label: None,
+        };
+        if is_video {
+            videos.push(SearchPostItemDto {
+                post: FeedPostWithLocationDto {
+                    post: wrapped.post.clone(),
+                    province: wrapped.province.clone(),
+                    region_name: wrapped.region_name.clone(),
+                    distance_km: None,
+                    distance_label: None,
+                },
+                content_kind: content_kind.clone(),
+                relevance_score,
+                matched_fields: matched_fields.clone(),
+            });
+        } else {
+            regular_posts.push(SearchPostItemDto {
+                post: FeedPostWithLocationDto {
+                    post: wrapped.post.clone(),
+                    province: wrapped.province.clone(),
+                    region_name: wrapped.region_name.clone(),
+                    distance_km: None,
+                    distance_label: None,
+                },
+                content_kind: content_kind.clone(),
+                relevance_score,
+                matched_fields: matched_fields.clone(),
+            });
+        }
+        posts.push(SearchPostItemDto {
+            post: wrapped,
+            content_kind,
+            relevance_score,
+            matched_fields,
+        });
+    }
+
+    Ok((
+        StatusCode::OK,
+        Json(ApiResponse::ok(SearchPostsResponse {
+            query: raw_q.to_string(),
+            normalized_query,
+            post_type: post_type.to_string(),
+            total,
+            has_more,
+            posts,
+            videos,
+            regular_posts,
+        })),
+    ))
+}
+
+/// GET /api/v1/posts/search/history
+/// Trả về danh sách từ khóa tìm kiếm gần đây của người dùng (dùng cho gợi ý & đề xuất).
+pub async fn get_search_history(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+) -> AppResult<(StatusCode, Json<ApiResponse<SearchHistoryResponse>>)> {
+    let keywords = load_user_search_keywords(&state, auth.user_id).await;
+    Ok((
+        StatusCode::OK,
+        Json(ApiResponse::ok(SearchHistoryResponse { keywords })),
+    ))
+}
+
+/// DELETE /api/v1/posts/search/history
+/// Xóa lịch sử từ khóa tìm kiếm gần đây của người dùng.
+pub async fn clear_search_history(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+) -> AppResult<(StatusCode, Json<ApiResponse<SearchHistoryResponse>>)> {
+    let key = search_history_redis_key(auth.user_id);
+    if let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    {
+        let _: Result<i64, _> = redis::cmd("DEL").arg(&key).query_async(&mut conn).await;
+    }
+    Ok((
+        StatusCode::OK,
+        Json(ApiResponse::ok(SearchHistoryResponse {
+            keywords: Vec::new(),
         })),
     ))
 }

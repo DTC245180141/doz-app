@@ -65,7 +65,10 @@ fun ReelsTabContent(
 
     val videoPosts = remember(stateViewModel.feedPosts) {
         stateViewModel.feedPosts
-            .filter { !resolvePostVideoPath(it).isNullOrBlank() }
+            .filter {
+                !resolvePostVideoPath(it).isNullOrBlank() &&
+                    it.postKind.equals("clip", ignoreCase = true)
+            }
             .toImmutableList()
     }
 
@@ -73,6 +76,8 @@ fun ReelsTabContent(
     var isDeletingPost by remember { mutableStateOf(false) }
     var commentingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
     var sharingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var isSearchSheetOpen by remember { mutableStateOf(false) }
+    var searchVideoTarget by remember { mutableStateOf<Pair<FeedPostUiModel, List<FeedPostUiModel>>?>(null) }
 
     fun toggleLike(post: FeedPostUiModel) {
         if (post.id in reactingPostIds) return
@@ -225,6 +230,10 @@ fun ReelsTabContent(
             sharingPost = postItem
         },
         onAuthorClick = onOpenUserProfile,
+        onOpenSearch = {
+            haptics.onSegmentTick()
+            isSearchSheetOpen = true
+        },
         onDeletePost = ::deletePost,
         onDismiss = {},
         embeddedInTab = true,
@@ -271,12 +280,18 @@ fun ReelsTabContent(
 
     sharingPost?.let { targetPost ->
         val sharePreview = buildPostShareSummaryLine(targetPost)
+        val shareActionItems = rememberPostShareActionItems(
+            post = targetPost,
+            engine = engine,
+            onDismiss = { sharingPost = null },
+        )
         SharePostToFriendsBottomSheet(
-            titleText = "Chia sẻ qua tin nhắn",
+            titleText = "Chia sẻ",
             previewLabel = sharePreview,
             engine = engine,
             imageLoader = imageLoader,
             cachedFriends = stateViewModel.cachedFriends,
+            actionItems = shareActionItems,
             onSendToFriend = { friend ->
                 withContext(Dispatchers.IO) {
                     runCatching {
@@ -296,6 +311,59 @@ fun ReelsTabContent(
                 }
             },
             onDismiss = { sharingPost = null },
+        )
+    }
+
+    if (isSearchSheetOpen) {
+        PostSearchBottomSheet(
+            stateViewModel = stateViewModel,
+            engine = engine,
+            imageLoader = imageLoader,
+            initialTab = PostSearchTab.VIDEO,
+            onOpenVideo = { videoPost, allVideos ->
+                isSearchSheetOpen = false
+                searchVideoTarget = videoPost to allVideos.ifEmpty { listOf(videoPost) }
+            },
+            onOpenPost = { postItem ->
+                isSearchSheetOpen = false
+                commentingPost = postItem
+            },
+            onDismiss = { isSearchSheetOpen = false },
+        )
+    }
+
+    searchVideoTarget?.let { (targetPost, allVideos) ->
+        VerticalVideoFeedScreen(
+            videoPosts = allVideos.toImmutableList(),
+            initialPostId = targetPost.id,
+            initialPositionMs = 0L,
+            currentUserId = currentUserId,
+            currentUserUsername = currentUserUsername,
+            isDeletingPost = isDeletingPost,
+            engine = engine,
+            imageLoader = imageLoader,
+            onToggleLike = ::toggleLike,
+            onSelectReaction = ::selectReaction,
+            onToggleBookmark = ::toggleBookmark,
+            onOpenComments = { postItem ->
+                haptics.onSegmentTick()
+                commentingPost = postItem
+            },
+            onSharePost = { postItem ->
+                haptics.onSegmentTick()
+                sharingPost = postItem
+            },
+            onAuthorClick = { uid ->
+                searchVideoTarget = null
+                onOpenUserProfile(uid)
+            },
+            onOpenSearch = {
+                searchVideoTarget = null
+                isSearchSheetOpen = true
+            },
+            onDeletePost = ::deletePost,
+            onDismiss = { _, _ -> searchVideoTarget = null },
+            embeddedInTab = false,
         )
     }
 }
@@ -320,6 +388,7 @@ fun ReelsTabScreen(
     onOpenComments: (FeedPostUiModel) -> Unit,
     onSharePost: (FeedPostUiModel) -> Unit,
     onAuthorClick: (String) -> Unit,
+    onOpenSearch: (() -> Unit)? = null,
     onDeletePost: suspend (FeedPostUiModel) -> Result<Unit>,
     onDismiss: () -> Unit,
     embeddedInTab: Boolean = false,
@@ -415,6 +484,7 @@ fun ReelsTabScreen(
         onOpenComments = onOpenComments,
         onSharePost = onSharePost,
         onAuthorClick = onAuthorClick,
+        onOpenSearch = onOpenSearch,
         onDeletePost = onDeletePost,
         onDismiss = { _, _ -> onDismiss() },
         embeddedInTab = embeddedInTab,

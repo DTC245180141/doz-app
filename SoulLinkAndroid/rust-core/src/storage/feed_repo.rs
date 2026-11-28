@@ -161,6 +161,7 @@ impl LocalCacheDb {
                     video_thumbnail_url: row.get(9)?,
                     video_thumbnail_media_id: row.get(10)?,
                     media_type: row.get(11)?,
+                    post_kind: "post".to_string(),
                     visibility: row.get(12)?,
                     likes_count: row.get(13)?,
                     comments_count: row.get(14)?,

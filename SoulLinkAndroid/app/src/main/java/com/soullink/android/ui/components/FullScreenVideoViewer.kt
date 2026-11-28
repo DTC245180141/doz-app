@@ -62,6 +62,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -681,69 +682,6 @@ fun FullScreenVideoViewer(
                             )
                         }
 
-                        if (!MediaDownloadManager.isSystemMusicBlocked(post)) {
-                            VideoDownloadActionButton(
-                                post = post,
-                                isDownloading = isDownloadingVideo,
-                                progress = downloadProgress,
-                                onClick = {
-                                    if (isDownloadingVideo) return@VideoDownloadActionButton
-                                    haptics.onSegmentTick()
-                                    when (val eligibility = MediaDownloadManager.evaluatePostVideoDownload(post)) {
-                                        VideoDownloadEligibility.BLOCKED_SYSTEM_MUSIC -> {
-                                            haptics.onPinUnlockError()
-                                            downloadDiagnosticError = diagnosticError(
-                                                featureName = "Feed_Video_Download",
-                                                reason = "Bản quyền âm thanh",
-                                                endpointOrSource = "post:${post.id}",
-                                                rawDetail = eligibility.blockMessage,
-                                            )
-                                        }
-                                        VideoDownloadEligibility.BLOCKED_AUTHOR_DISABLED -> {
-                                            haptics.onPinUnlockError()
-                                            downloadDiagnosticError = diagnosticError(
-                                                featureName = "Feed_Video_Download",
-                                                reason = "Tải xuống bị tắt",
-                                                endpointOrSource = "post:${post.id}",
-                                                rawDetail = eligibility.blockMessage,
-                                            )
-                                        }
-                                        VideoDownloadEligibility.ALLOWED -> {
-                                            isDownloadingVideo = true
-                                            downloadProgress = null
-                                            scope.launch {
-                                                val res = runCatching {
-                                                    MediaDownloadManager.downloadPostVideoToGallery(
-                                                        context = context,
-                                                        engine = engine,
-                                                        rawVideoPath = videoUrl,
-                                                        post = post,
-                                                        onProgress = { downloadProgress = it },
-                                                    )
-                                                }
-                                                isDownloadingVideo = false
-                                                downloadProgress = null
-                                                res.onSuccess {
-                                                    haptics.onPinUnlockSuccess()
-                                                    Toast.makeText(
-                                                        context,
-                                                        "Đã lưu video vào Movies/DoffZuck",
-                                                        Toast.LENGTH_SHORT,
-                                                    ).show()
-                                                }.onFailure { err ->
-                                                    haptics.onPinUnlockError()
-                                                    downloadDiagnosticError = err.toDiagnosticError(
-                                                        featureName = "Feed_Video_Download",
-                                                        endpointOrSource = "MediaStore.Video.Media",
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                },
-                            )
-                        }
-
                         if (isOwnPost) {
                             IconButton(
                                 onClick = {
@@ -1073,9 +1011,11 @@ fun VerticalVideoFeedScreen(
     onOpenComments: (FeedPostUiModel) -> Unit,
     onSharePost: ((FeedPostUiModel) -> Unit)? = null,
     onAuthorClick: (String) -> Unit = {},
+    onOpenSearch: (() -> Unit)? = null,
     onDeletePost: suspend (FeedPostUiModel) -> Result<Unit>,
     onDismiss: (lastPostId: String, lastPositionMs: Long) -> Unit,
     embeddedInTab: Boolean = false,
+    singlePostMode: Boolean = false,
     bottomBarClearance: Dp = 0.dp,
 ) {
     if (videoPosts.isEmpty()) {
@@ -1386,35 +1326,47 @@ fun VerticalVideoFeedScreen(
                     .background(Color.Black)
                     .onSizeChanged { containerSize = it },
             ) {
-                VerticalPager(
-                    state = pagerState,
-                    beyondViewportPageCount = 1,
-                    key = { page -> videoPosts[page].id },
-                    modifier = Modifier.fillMaxSize(),
-                ) { pageIndex ->
-                    val pagePost = videoPosts[pageIndex]
-                    val isCurrentSettledPage = pageIndex == activePageIndex
-                    val pageVideoUrl = videoUrlsByPostId[pagePost.id].orEmpty()
-
-                    ReelsVerticalVideoPage(
-                        post = pagePost,
-                        isSettledActivePage = isCurrentSettledPage,
-                        player = if (isCurrentSettledPage) player else null,
-                        engine = engine,
-                        imageLoader = imageLoader,
-                        isPlaying = if (isCurrentSettledPage) isPlaying else false,
-                        isBuffering = if (isCurrentSettledPage) isBuffering else false,
-                        isFirstFrameRendered = if (isCurrentSettledPage) isFirstFrameRendered else false,
-                        isManuallyPaused = if (isCurrentSettledPage) isManuallyPaused else false,
-                        playbackError = if (isCurrentSettledPage) playbackError else null,
-                        durationMs = if (isCurrentSettledPage) durationMs else 0L,
-                        onSeekPositionUpdated = { pos ->
-                            if (isCurrentSettledPage && !isScrubbing) {
-                                currentPositionMs = pos
-                            }
-                        },
-                        onTogglePlayPause = {
-                            if (isCurrentSettledPage) {
+                if (singlePostMode) {
+                    val singlePost = activePost
+                    val pageVideoUrl = videoUrlsByPostId[singlePost.id].orEmpty()
+                    var verticalDragTotal by remember { mutableFloatStateOf(0f) }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(singlePost.id) {
+                                detectVerticalDragGestures(
+                                    onDragStart = { verticalDragTotal = 0f },
+                                    onDragCancel = { verticalDragTotal = 0f },
+                                    onDragEnd = {
+                                        if (kotlin.math.abs(verticalDragTotal) > 140f) {
+                                            dismissAndSyncPosition()
+                                        }
+                                        verticalDragTotal = 0f
+                                    },
+                                    onVerticalDrag = { _, dragAmount ->
+                                        verticalDragTotal += dragAmount
+                                    },
+                                )
+                            },
+                    ) {
+                        ReelsVerticalVideoPage(
+                            post = singlePost,
+                            isSettledActivePage = true,
+                            player = player,
+                            engine = engine,
+                            imageLoader = imageLoader,
+                            isPlaying = isPlaying,
+                            isBuffering = isBuffering,
+                            isFirstFrameRendered = isFirstFrameRendered,
+                            isManuallyPaused = isManuallyPaused,
+                            playbackError = playbackError,
+                            durationMs = durationMs,
+                            onSeekPositionUpdated = { pos ->
+                                if (!isScrubbing) {
+                                    currentPositionMs = pos
+                                }
+                            },
+                            onTogglePlayPause = {
                                 haptics.onSegmentTick()
                                 showSeekbarOverlay = true
                                 seekInteractionSeq += 1
@@ -1426,26 +1378,88 @@ fun VerticalVideoFeedScreen(
                                     player.playWhenReady = true
                                     player.play()
                                 }
-                            }
-                        },
-                        onDoubleTapLike = {
-                            if (!pagePost.isLiked) {
-                                onToggleLike(pagePost)
-                            } else {
-                                haptics.onHeartReaction(true)
-                            }
-                        },
-                        onRetry = {
-                            if (isCurrentSettledPage && pageVideoUrl.isNotBlank()) {
-                                playbackError = null
-                                isBuffering = true
-                                player.stop()
-                                player.setMediaItem(MediaItem.fromUri(pageVideoUrl))
-                                player.prepare()
-                                player.playWhenReady = true
-                            }
-                        },
-                    )
+                            },
+                            onDoubleTapLike = {
+                                if (!singlePost.isLiked) {
+                                    onToggleLike(singlePost)
+                                } else {
+                                    haptics.onHeartReaction(true)
+                                }
+                            },
+                            onRetry = {
+                                if (pageVideoUrl.isNotBlank()) {
+                                    playbackError = null
+                                    isBuffering = true
+                                    player.stop()
+                                    player.setMediaItem(MediaItem.fromUri(pageVideoUrl))
+                                    player.prepare()
+                                    player.playWhenReady = true
+                                }
+                            },
+                        )
+                    }
+                } else {
+                    VerticalPager(
+                        state = pagerState,
+                        beyondViewportPageCount = 1,
+                        key = { page -> videoPosts[page].id },
+                        modifier = Modifier.fillMaxSize(),
+                    ) { pageIndex ->
+                        val pagePost = videoPosts[pageIndex]
+                        val isCurrentSettledPage = pageIndex == activePageIndex
+                        val pageVideoUrl = videoUrlsByPostId[pagePost.id].orEmpty()
+
+                        ReelsVerticalVideoPage(
+                            post = pagePost,
+                            isSettledActivePage = isCurrentSettledPage,
+                            player = if (isCurrentSettledPage) player else null,
+                            engine = engine,
+                            imageLoader = imageLoader,
+                            isPlaying = if (isCurrentSettledPage) isPlaying else false,
+                            isBuffering = if (isCurrentSettledPage) isBuffering else false,
+                            isFirstFrameRendered = if (isCurrentSettledPage) isFirstFrameRendered else false,
+                            isManuallyPaused = if (isCurrentSettledPage) isManuallyPaused else false,
+                            playbackError = if (isCurrentSettledPage) playbackError else null,
+                            durationMs = if (isCurrentSettledPage) durationMs else 0L,
+                            onSeekPositionUpdated = { pos ->
+                                if (isCurrentSettledPage && !isScrubbing) {
+                                    currentPositionMs = pos
+                                }
+                            },
+                            onTogglePlayPause = {
+                                if (isCurrentSettledPage) {
+                                    haptics.onSegmentTick()
+                                    showSeekbarOverlay = true
+                                    seekInteractionSeq += 1
+                                    if (player.isPlaying) {
+                                        isManuallyPaused = true
+                                        player.pause()
+                                    } else {
+                                        isManuallyPaused = false
+                                        player.playWhenReady = true
+                                        player.play()
+                                    }
+                                }
+                            },
+                            onDoubleTapLike = {
+                                if (!pagePost.isLiked) {
+                                    onToggleLike(pagePost)
+                                } else {
+                                    haptics.onHeartReaction(true)
+                                }
+                            },
+                            onRetry = {
+                                if (isCurrentSettledPage && pageVideoUrl.isNotBlank()) {
+                                    playbackError = null
+                                    isBuffering = true
+                                    player.stop()
+                                    player.setMediaItem(MediaItem.fromUri(pageVideoUrl))
+                                    player.prepare()
+                                    player.playWhenReady = true
+                                }
+                            },
+                        )
+                    }
                 }
 
                 // Top Bar Liquid Glass: Huy hiệu Reels HD 720p + Nút Xóa (nếu bài của mình) + Nút Đóng
@@ -1478,105 +1492,49 @@ fun VerticalVideoFeedScreen(
                         useBackdropBlur = true,
                         contentColor = Color.White,
                     ) {
-                        val activeQualityBadge by NetworkStateMonitor.lastExportedVideoQualityBadge.collectAsState()
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = "Reels · $activeQualityBadge",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                            )
-                            if (videoPosts.size > 1) {
-                                Text(
-                                    text = "${activePageIndex + 1}/${videoPosts.size}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.78f),
-                                )
-                            }
-                        }
+                        Text(
+                            text = "Clips",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
                     }
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        var isDownloadingReel by remember(activePost.id) { mutableStateOf(false) }
-                        var reelDownloadProgress by remember(activePost.id) { mutableStateOf<Float?>(null) }
-                        var reelDownloadError by remember(activePost.id) { mutableStateOf<AppDiagnosticError?>(null) }
-
-                        InlineErrorDiagnosticText(
-                            error = reelDownloadError,
-                            onDismiss = { reelDownloadError = null },
-                        )
-
-                        if (!MediaDownloadManager.isSystemMusicBlocked(activePost)) {
-                            VideoDownloadActionButton(
-                                post = activePost,
-                                isDownloading = isDownloadingReel,
-                                progress = reelDownloadProgress,
-                                buttonSizeDp = 42,
-                                circleSizeDp = 38,
-                                iconSizeDp = 20,
+                        if (onOpenSearch != null) {
+                            val searchReelInteraction = remember { MutableInteractionSource() }
+                            IconButton(
                                 onClick = {
-                                    if (isDownloadingReel) return@VideoDownloadActionButton
                                     haptics.onSegmentTick()
-                                    when (val eligibility = MediaDownloadManager.evaluatePostVideoDownload(activePost)) {
-                                        VideoDownloadEligibility.BLOCKED_SYSTEM_MUSIC -> {
-                                            haptics.onPinUnlockError()
-                                            reelDownloadError = diagnosticError(
-                                                featureName = "Feed_Video_Download",
-                                                reason = "Bản quyền âm thanh",
-                                                endpointOrSource = "post:${activePost.id}",
-                                                rawDetail = eligibility.blockMessage,
-                                            )
-                                        }
-                                        VideoDownloadEligibility.BLOCKED_AUTHOR_DISABLED -> {
-                                            haptics.onPinUnlockError()
-                                            reelDownloadError = diagnosticError(
-                                                featureName = "Feed_Video_Download",
-                                                reason = "Tải xuống bị tắt",
-                                                endpointOrSource = "post:${activePost.id}",
-                                                rawDetail = eligibility.blockMessage,
-                                            )
-                                        }
-                                        VideoDownloadEligibility.ALLOWED -> {
-                                            isDownloadingReel = true
-                                            reelDownloadProgress = null
-                                            scope.launch {
-                                                val res = runCatching {
-                                                    MediaDownloadManager.downloadPostVideoToGallery(
-                                                        context = context,
-                                                        engine = engine,
-                                                        rawVideoPath = activeVideoUrl,
-                                                        post = activePost,
-                                                        onProgress = { reelDownloadProgress = it },
-                                                    )
-                                                }
-                                                isDownloadingReel = false
-                                                reelDownloadProgress = null
-                                                res.onSuccess {
-                                                    haptics.onPinUnlockSuccess()
-                                                    Toast.makeText(
-                                                        context,
-                                                        "Đã lưu video vào Movies/DoffZuck",
-                                                        Toast.LENGTH_SHORT,
-                                                    ).show()
-                                                }.onFailure { err ->
-                                                    haptics.onPinUnlockError()
-                                                    reelDownloadError = err.toDiagnosticError(
-                                                        featureName = "Feed_Video_Download",
-                                                        endpointOrSource = "MediaStore.Video.Media",
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
+                                    onOpenSearch()
                                 },
-                            )
+                                interactionSource = searchReelInteraction,
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .iosPressEffect(
+                                        interactionSource = searchReelInteraction,
+                                        scaleDown = IosPressScale.ICON_OR_SMALL,
+                                    ),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.52f)),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = "Tìm kiếm",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
                         }
 
                         if (isOwnActivePost) {

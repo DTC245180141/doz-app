@@ -202,6 +202,7 @@ class SoulLinkStateViewModel(
     var feedSelectedMedia by mutableStateOf<MediaFilterDraft?>(
         restoreMediaDraft(KEY_FEED_SELECTED_MEDIA_URI, KEY_FEED_SELECTED_MEDIA_IS_VIDEO)
     )
+    var feedSelectedImages by mutableStateOf<List<MediaFilterDraft.Photo>>(emptyList())
         private set
 
     var feedEditingMedia by mutableStateOf<MediaFilterDraft?>(
@@ -1056,6 +1057,7 @@ class SoulLinkStateViewModel(
                         videoThumbnailUrl = videoThumbUrl,
                         videoThumbnailMediaId = thumbMediaId,
                         mediaType = obj.optNullableString("media_type") ?: "text",
+                        postKind = obj.optNullableString("post_kind") ?: "post",
                         visibility = obj.optNullableString("visibility") ?: "PUBLIC",
                         likesCount = likesCount,
                         commentsCount = obj.optLong("comments_count", 0L),
@@ -1172,6 +1174,48 @@ class SoulLinkStateViewModel(
         }
         isLoadingMoreFeed = false
         return res.map { Unit }
+    }
+
+    suspend fun searchPostsBilingual(
+        query: String,
+        type: String = "all",
+        limit: Int = 30,
+    ): Result<List<FeedPostUiModel>> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext Result.success(emptyList())
+        val currentUserId = profile.id
+        runCatching {
+            val encodedQ = URLEncoder.encode(trimmed, Charsets.UTF_8.name())
+            val encodedType = URLEncoder.encode(type, Charsets.UTF_8.name())
+            val rawBytes = engine.fetchProtectedMediaBytes(
+                "/api/v1/posts/search?q=$encodedQ&type=$encodedType&limit=$limit",
+            )
+            val root = JSONObject(rawBytes.toString(Charsets.UTF_8))
+            if (!root.optBoolean("success", false)) {
+                val msg = root.optString("message").ifBlank { "Không thể tìm kiếm bài viết" }
+                throw IllegalStateException(msg)
+            }
+            val data = root.optJSONObject("data") ?: JSONObject()
+            parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId)
+        }
+    }
+
+    suspend fun fetchPostSearchHistory(): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawBytes = engine.fetchProtectedMediaBytes("/api/v1/posts/search/history")
+            val root = JSONObject(rawBytes.toString(Charsets.UTF_8))
+            if (!root.optBoolean("success", false)) {
+                return@runCatching emptyList()
+            }
+            val data = root.optJSONObject("data") ?: JSONObject()
+            val arr = data.optJSONArray("keywords") ?: return@runCatching emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val kw = arr.optString(i).trim()
+                    if (kw.isNotEmpty()) add(kw)
+                }
+            }
+        }
     }
 
     suspend fun refreshStoryBuckets(
@@ -2864,19 +2908,49 @@ class SoulLinkStateViewModel(
         feedDiagnosticError = null
     }
 
+    fun addFeedImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val existingUris = feedSelectedImages.asSequence().map { it.uri }.toHashSet()
+        val remainingSlots = (10 - feedSelectedImages.size).coerceAtLeast(0)
+        if (remainingSlots <= 0) return
+        val added = uris.asSequence()
+            .filter { it !in existingUris }
+            .take(remainingSlots)
+            .map { MediaFilterDraft.Photo(uri = it) }
+            .toList()
+        if (added.isNotEmpty()) {
+            feedSelectedImages = feedSelectedImages + added
+        }
+    }
+
+    fun removeFeedImage(uri: Uri) {
+        feedSelectedImages = feedSelectedImages.filterNot { it.uri == uri }
+        if (feedSelectedMedia is MediaFilterDraft.Photo && feedSelectedMedia?.uri == uri) {
+            assignFeedSelectedMedia(null)
+            assignFeedSelectedMediaType(null)
+        }
+    }
+
+    fun clearFeedImages() {
+        feedSelectedImages = emptyList()
+    }
+
     /**
      * Thực thi nén & upload bài viết (ảnh/video) trên `CoroutineScope` cấp `Application` (`SupervisorJob()`)
      * kết hợp `WorkManager` và `Mutex` chống kích hoạt trùng khi UI recompose hoặc xoay màn hình.
      */
     fun publishFeedPost(
+        postKind: String = "post",
         onSyncLocationForNearby: suspend () -> Unit = {},
         onCompletedHaptic: () -> Unit = {},
         onFailedHaptic: () -> Unit = {},
     ) {
         val text = feedDraftContent.trim()
         val media = feedSelectedMedia
-        if (text.isEmpty() && media == null) return
+        val extraPhotos = feedSelectedImages.toList()
+        if (text.isEmpty() && media == null && extraPhotos.isEmpty()) return
 
+        val normalizedPostKind = if (postKind.equals("clip", ignoreCase = true)) "clip" else "post"
         val filterSnapshot = feedSelectedFilter
         val preExportedSnapshot = feedIsMediaPreExported
         val cachedPathSnapshot = feedCachedMediaFilePath
@@ -2898,7 +2972,7 @@ class SoulLinkStateViewModel(
                 ?: myLocationState.cityDistrict.takeIf { it.isNotBlank() }
             val distanceSnapshot = if (homeFeedMode == HomeFeedMode.NEARBY && homeLocationCoords != null) 0.0 else null
             val shouldSyncLoc = homeLocationCoords == null && myLocationState.isSharingEnabled
-            val dedupKey = "feed|${media.uri}|${text.hashCode()}|${videoSpecSnapshot?.hashCode() ?: 0}|${filterSnapshot.id}|${videoQualitySnapshot.name}"
+            val dedupKey = "feed|${media.uri}|${extraPhotos.size}|${text.hashCode()}|${videoSpecSnapshot?.hashCode() ?: 0}|${filterSnapshot.id}|${videoQualitySnapshot.name}"
             val taskId = java.util.UUID.randomUUID().toString()
             val enqueued = MediaTaskCoordinator.enqueueBackgroundVideoJob(
                 context = appContext,
@@ -2926,11 +3000,14 @@ class SoulLinkStateViewModel(
                     distanceKm = distanceSnapshot,
                     shouldSyncLocation = shouldSyncLoc,
                     onSyncLocation = onSyncLocationForNearby,
+                    extraImageUris = if (normalizedPostKind == "clip") emptyList() else extraPhotos.map { it.uri },
+                    postKind = normalizedPostKind,
                 ),
             )
             if (enqueued) {
                 updateFeedDraft("")
                 clearFeedMediaDraft(deleteCachedTempFile = false)
+                clearFeedImages()
                 feedPublishStatusMessage = null
                 feedDiagnosticError = null
                 onCompletedHaptic()
@@ -2941,7 +3018,7 @@ class SoulLinkStateViewModel(
             return
         }
 
-        val publishKey = "${media?.uri ?: "text"}|${text.hashCode()}"
+        val publishKey = "${media?.uri ?: "text"}|${extraPhotos.size}|${text.hashCode()}"
 
         val appMediaScope = SoulLinkApplication.getMediaScope(appContext)
         appMediaScope.launch {
@@ -2965,34 +3042,42 @@ class SoulLinkStateViewModel(
                     var uploadedVideoUrl: String? = null
                     var uploadedThumbUrl: String? = null
 
-                    when (media) {
-                        is MediaFilterDraft.Photo -> {
-                            feedPublishStatusMessage = if (preExportedSnapshot) {
-                                "Đang chuẩn bị ảnh đã chỉnh sửa..."
-                            } else if (filterSnapshot == SoulLinkFilterPreset.ORIGINAL) {
-                                "Đang nén ảnh WebP..."
-                            } else {
-                                "Đang áp bộ lọc \"${filterSnapshot.label}\" vào ảnh..."
+                    val photosToUpload = buildList {
+                        if (media is MediaFilterDraft.Photo) {
+                            add(media)
+                        }
+                        extraPhotos.forEach { extra ->
+                            if (none { it.uri == extra.uri }) {
+                                add(extra)
                             }
-                            feedPublishButtonLabel = "Đang nén ảnh..."
-                            val preExportedBytes = if (preExportedSnapshot && media.uri.scheme == "file") {
-                                media.uri.path?.let { File(it) }?.takeIf { it.exists() }?.readBytes()
+                        }
+                    }.take(10)
+
+                    if (photosToUpload.isNotEmpty()) {
+                        photosToUpload.forEachIndexed { idx, photoItem ->
+                            feedPublishStatusMessage = "Đang tải ảnh ${idx + 1}/${photosToUpload.size}..."
+                            feedPublishButtonLabel = "Đang tải ảnh (${idx + 1}/${photosToUpload.size})..."
+                            val isPrimaryEdited = media is MediaFilterDraft.Photo && photoItem.uri == media.uri
+                            val preExportedBytes = if (isPrimaryEdited && preExportedSnapshot && photoItem.uri.scheme == "file") {
+                                photoItem.uri.path?.let { File(it) }?.takeIf { it.exists() }?.readBytes()
                             } else {
                                 null
                             }
                             val webpBytes = preExportedBytes ?: ImageFilterProcessor.renderEditedPhotoWebpBytes(
                                 context = appContext,
-                                uri = media.uri,
-                                editSpec = photoSpecSnapshot ?: PhotoEditSpec(filter = filterSnapshot),
+                                uri = photoItem.uri,
+                                editSpec = if (isPrimaryEdited) {
+                                    photoSpecSnapshot ?: PhotoEditSpec(filter = filterSnapshot)
+                                } else {
+                                    PhotoEditSpec(filter = SoulLinkFilterPreset.ORIGINAL)
+                                },
                             )
-                            feedPublishStatusMessage = "Đang tải ảnh lên máy chủ..."
-                            feedPublishButtonLabel = "Đang tải lên..."
                             val url = withContext(Dispatchers.IO) {
                                 engine.uploadPostImageBytes(webpBytes)
                             }
                             uploadedImages.add(url)
                         }
-                        is MediaFilterDraft.Video -> {
+                    } else if (media is MediaFilterDraft.Video) {
                             val preExportedPath = if (preExportedSnapshot) {
                                 cachedPathSnapshot?.takeIf { File(it).exists() }
                             } else {
@@ -3030,8 +3115,6 @@ class SoulLinkStateViewModel(
                             uploadedVideoUrl = uploaded.videoUrl
                             uploadedThumbUrl = uploaded.thumbnailUrl
                         }
-                        null -> Unit
-                    }
 
                     feedPublishProgress = null
                     feedPublishButtonLabel = "Đang đăng bài..."
@@ -3048,6 +3131,7 @@ class SoulLinkStateViewModel(
                             imageUrls = uploadedImages,
                             videoUrl = uploadedVideoUrl,
                             videoThumbnailUrl = uploadedThumbUrl,
+                            postKind = normalizedPostKind,
                         ).toUiModel().copy(
                             isMine = true,
                             province = homeLocationAreaLabel
@@ -3058,6 +3142,7 @@ class SoulLinkStateViewModel(
                     feedPosts = (listOf(created) + feedPosts).toImmutableList()
                     updateFeedDraft("")
                     clearFeedMediaDraft(deleteCachedTempFile = true)
+                    clearFeedImages()
                     feedPublishStatusMessage = null
                     feedDiagnosticError = null
                     onCompletedHaptic()

@@ -432,8 +432,18 @@ async fn run() -> AppResult<()> {
         )
         .route("/api/v1/couple/reunite", post(couple::reunite_couple))
         .route("/api/couple/reunite", post(couple::reunite_couple))
-        // Social Feed
+        // Social Feed & Bilingual Search
         .route("/api/v1/posts/upload-image", post(feed::upload_post_image))
+        .route("/api/v1/posts/search", get(feed::search_posts))
+        .route("/api/posts/search", get(feed::search_posts))
+        .route(
+            "/api/v1/posts/search/history",
+            get(feed::get_search_history).delete(feed::clear_search_history),
+        )
+        .route(
+            "/api/posts/search/history",
+            get(feed::get_search_history).delete(feed::clear_search_history),
+        )
         .route(
             "/api/v1/posts",
             get(feed::get_feed).post(feed::create_post),
@@ -443,6 +453,9 @@ async fn run() -> AppResult<()> {
             get(feed::get_feed).post(feed::create_post),
         )
         .route("/api/v1/posts/feed", get(feed::get_feed))
+        .route("/api/v1/posts/clips", get(feed::get_clips))
+        .route("/api/posts/clips", get(feed::get_clips))
+        .route("/api/v1/clips", get(feed::get_clips))
         .route("/api/v1/feed", get(feed::get_feed))
         .route("/api/feed", get(feed::get_feed))
         .route(
