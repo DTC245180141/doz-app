@@ -1460,22 +1460,34 @@ impl CoreHttpContext {
         &self,
         input: DeviceTelemetryInput,
     ) -> Result<DeviceTelemetrySubmitResult, SoulLinkError> {
-        let path = obfstr!("/api/telemetry/device").to_string();
+        let bearer = self.current_bearer_token();
+        let is_authenticated = bearer.is_some();
+        let path = if is_authenticated {
+            obfstr!("/api/v1/telemetry/device").to_string()
+        } else {
+            obfstr!("/api/telemetry/device/anonymous").to_string()
+        };
         let endpoint = self.full_endpoint_url(&path);
-        let session_uid = {
+        let session_uid = if is_authenticated {
             let uid = self.current_user_id();
             if uid.trim().is_empty() {
                 None
             } else {
                 Some(uid)
             }
+        } else {
+            None
         };
         let payload = DeviceTelemetryRequest {
             device_id: self.effective_device_id(),
-            user_id: input
-                .user_id
-                .filter(|u| !u.trim().is_empty())
-                .or(session_uid),
+            user_id: if is_authenticated {
+                input
+                    .user_id
+                    .filter(|u| !u.trim().is_empty())
+                    .or(session_uid)
+            } else {
+                None
+            },
             manufacturer: input.manufacturer,
             model: input.model,
             brand: input.brand,
@@ -1493,7 +1505,6 @@ impl CoreHttpContext {
             emulator_score: input.emulator_score,
         };
 
-        let bearer = self.current_bearer_token();
         let outcome = match self
             .send_signed::<DeviceTelemetryRequest, DeviceTelemetryResponse>(
                 reqwest::Method::POST,

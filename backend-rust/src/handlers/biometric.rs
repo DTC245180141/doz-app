@@ -323,8 +323,9 @@ pub async fn biometric_login(
     .execute(&state.db.pg_pool)
     .await;
 
+    // Chỉ thiết lập public_key_x25519 khi tài khoản chưa có khóa trên server.
     let updated_row = match payload.public_key_x25519.as_deref().map(str::trim) {
-        Some(new_pk) if !new_pk.is_empty() && new_pk != current_x25519 => {
+        Some(new_pk) if current_x25519.trim().is_empty() && !new_pk.is_empty() => {
             sqlx::query(
                 "UPDATE users \
                  SET public_key_x25519 = $1, last_seen_at = NOW(), \

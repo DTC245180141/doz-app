@@ -135,11 +135,22 @@ pub fn validate_safe_object_key(object_key: &str) -> bool {
     }
 
     let mut count = 1usize;
+    let mut second_segment: Option<&str> = None;
     for seg in segments {
         if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
             return false;
         }
+        if second_segment.is_none() {
+            second_segment = Some(seg);
+        }
         count += 1;
+    }
+
+    // Chặn tuyệt đối các namespace nội bộ/admin-only không bao giờ được cấp Signed URL công khai
+    if let Some(category) = second_segment
+        && (category.eq_ignore_ascii_case("reports") || category.eq_ignore_ascii_case("tmp"))
+    {
+        return false;
     }
 
     // Ít nhất `uploads/<category>/<filename>` hoặc `uploads/<filename>`

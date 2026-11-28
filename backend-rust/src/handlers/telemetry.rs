@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::{
     error::{AppError, AppResult},
     jwt::authenticate_access_request,
-    middleware::zero_trust::VerifiedDevice,
+    middleware::{jwt_auth::AuthenticatedUser, zero_trust::VerifiedDevice},
     state::AppState,
 };
 
@@ -105,15 +105,76 @@ pub async fn record_audit_log(
     }
 }
 
-/// Handler `POST /api/telemetry/device`:
-/// Tiếp nhận gói thông số phần cứng + kết quả phát hiện giả lập chạy ngầm từ Android
-/// và thực hiện upsert (thêm mới hoặc cập nhật) vào bảng `user_devices`.
+/// Handler ẩn danh trước đăng nhập `POST /api/telemetry/device/anonymous`:
+/// Chỉ cập nhật thông số phần cứng & cờ giả lập cho `device_id` đã ký HMAC,
+/// TUYỆT ĐỐI không nhận hoặc ghi đè `user_devices.user_id` từ payload client.
+pub async fn upsert_anonymous_device_telemetry(
+    State(state): State<AppState>,
+    Extension(verified_device): Extension<VerifiedDevice>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Json(payload): Json<DeviceTelemetryRequest>,
+) -> AppResult<(StatusCode, Json<ApiResponse<DeviceTelemetryResponse>>)> {
+    upsert_device_telemetry_inner(state, verified_device, None, connect_info, headers, payload).await
+}
+
+/// Handler đã xác thực JWT `POST /api/v1/telemetry/device`:
+/// Chỉ cập nhật `user_devices.user_id` từ `AuthenticatedUser.user_id` đã xác thực qua middleware JWT.
+pub async fn upsert_authenticated_device_telemetry(
+    State(state): State<AppState>,
+    Extension(verified_device): Extension<VerifiedDevice>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Json(payload): Json<DeviceTelemetryRequest>,
+) -> AppResult<(StatusCode, Json<ApiResponse<DeviceTelemetryResponse>>)> {
+    upsert_device_telemetry_inner(
+        state,
+        verified_device,
+        Some(auth.user_id),
+        connect_info,
+        headers,
+        payload,
+    )
+    .await
+}
+
+/// Handler tương thích ngược `POST /api/telemetry/device`:
+/// Tiếp nhận gói thông số phần cứng từ Android; nếu có Access JWT hợp lệ mới gắn `user_id`
+/// từ JWT claims (`claims.sub`), TUYỆT ĐỐI bỏ qua `payload.user_id` để chống giả mạo.
 pub async fn upsert_device_telemetry(
     State(state): State<AppState>,
     Extension(verified_device): Extension<VerifiedDevice>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Json(payload): Json<DeviceTelemetryRequest>,
+) -> AppResult<(StatusCode, Json<ApiResponse<DeviceTelemetryResponse>>)> {
+    let jwt_user_id = authenticate_access_request(
+        &headers,
+        &state.config.jwt_secret,
+        &verified_device.device_id,
+    )
+    .ok()
+    .map(|claims| claims.sub);
+
+    upsert_device_telemetry_inner(
+        state,
+        verified_device,
+        jwt_user_id,
+        connect_info,
+        headers,
+        payload,
+    )
+    .await
+}
+
+async fn upsert_device_telemetry_inner(
+    state: AppState,
+    verified_device: VerifiedDevice,
+    resolved_user_id: Option<Uuid>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    payload: DeviceTelemetryRequest,
 ) -> AppResult<(StatusCode, Json<ApiResponse<DeviceTelemetryResponse>>)> {
     // 1. Đối chiếu device_id trong payload với device_id đã được ký HMAC trong Zero-Trust middleware
     let payload_device_id = payload.device_id.trim();
@@ -123,32 +184,6 @@ pub async fn upsert_device_telemetry(
         ));
     }
     let device_id = verified_device.device_id.clone();
-
-    // 2. Xác định user_id: ưu tiên lấy từ Bearer Access JWT hợp lệ để chống giả mạo user_id.
-    //    Nếu chưa có JWT (hoặc gọi ngay sau login), kiểm tra UUID từ payload có tồn tại trong bảng users.
-    let jwt_user_id = authenticate_access_request(
-        &headers,
-        &state.config.jwt_secret,
-        &device_id,
-    )
-    .ok()
-    .map(|claims| claims.sub);
-
-    let resolved_user_id: Option<Uuid> = if let Some(uid) = jwt_user_id {
-        Some(uid)
-    } else if let Some(raw_uid) = payload.user_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
-    {
-        if let Ok(parsed_uid) = Uuid::parse_str(raw_uid) {
-            sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE id = $1 LIMIT 1")
-                .bind(parsed_uid)
-                .fetch_optional(&state.db.pg_pool)
-                .await?
-        } else {
-            None
-        }
-    } else {
-        None
-    };
 
     // 3. Trích xuất IP thật của thiết bị (ưu tiên CF-Connecting-IP từ Cloudflare Tunnel)
     let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));

@@ -38,7 +38,9 @@ impl RealtimeCoordinator {
         local_cache: LocalCacheDb,
         event_bus: Arc<CoreEventBus>,
     ) -> Self {
-        let ws_client = Arc::new(WsClient::new(Arc::clone(&event_bus)));
+        let tls_config =
+            crate::network::tls_pinning::build_pinned_rustls_config(&*http_ctx.vault).ok();
+        let ws_client = Arc::new(WsClient::new_with_tls(Arc::clone(&event_bus), tls_config));
         let call_machine = Arc::new(CallStateMachine::new());
         let pipeline_deps = Arc::new(EventPipelineDeps {
             chat_service,

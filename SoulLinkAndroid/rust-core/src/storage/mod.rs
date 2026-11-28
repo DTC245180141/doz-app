@@ -440,4 +440,108 @@ mod tests {
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn sqlite_upsert_preserves_valid_plaintext_and_recovers_from_raw_ciphertext() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("soullink_e2ee_preserve_{}", Uuid::new_v4()));
+        let db = LocalCacheDb::open(&tmp_dir).expect("open local sqlite");
+        let peer_id = Uuid::new_v4().to_string();
+
+        let valid_msg = MessageRecord {
+            id: "msg-valid".to_string(),
+            message_type: "TEXT".to_string(),
+            sender_id: peer_id.clone(),
+            sender_name: "Lan".to_string(),
+            content: "Nội dung đã giải mã hợp lệ".to_string(),
+            reply_to_id: None,
+            reply_preview: None,
+            reply_to_story_json: None,
+            image_media_ids: Vec::new(),
+            video_url: None,
+            video_thumbnail_media_id: None,
+            memory_title: None,
+            memory_date: None,
+            is_mine: false,
+            is_liked: false,
+            is_recalled: false,
+            sent_at: "2026-11-29T01:00:00Z".to_string(),
+            is_encrypted: true,
+            decrypt_error: None,
+            delivery_status: "SENT".to_string(),
+        };
+
+        db.upsert_messages_with_raw(
+            "DIRECT",
+            &peer_id,
+            &[(
+                valid_msg.clone(),
+                Some(messages_repo::RawCiphertextMeta {
+                    raw_ciphertext: Some("ct1".to_string()),
+                    raw_nonce: Some("n1".to_string()),
+                    raw_sender_pub_key: Some("pk1".to_string()),
+                }),
+            )],
+        )
+        .expect("insert valid msg");
+
+        // Now simulate a failed re-sync returning LEGACY_E2EE_UNDECRYPTABLE_TEXT
+        let undecryptable_overwrite = MessageRecord {
+            content: crate::domain::chat::LEGACY_E2EE_UNDECRYPTABLE_TEXT.to_string(),
+            decrypt_error: Some("LEGACY_E2EE_UNDECRYPTABLE".to_string()),
+            delivery_status: "READ".to_string(),
+            ..valid_msg.clone()
+        };
+
+        let visible = db
+            .upsert_messages_with_raw(
+                "DIRECT",
+                &peer_id,
+                &[(undecryptable_overwrite, None)],
+            )
+            .expect("upsert undecryptable over valid");
+
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].content, "Nội dung đã giải mã hợp lệ");
+        assert!(visible[0].decrypt_error.is_none());
+        assert_eq!(visible[0].delivery_status, "READ");
+
+        // Insert a locked message with raw_ciphertext and verify list + recovery
+        let locked_msg = MessageRecord {
+            id: "msg-locked".to_string(),
+            content: crate::domain::chat::LEGACY_E2EE_UNDECRYPTABLE_TEXT.to_string(),
+            decrypt_error: Some("LEGACY_E2EE_UNDECRYPTABLE".to_string()),
+            ..valid_msg.clone()
+        };
+        db.upsert_messages_with_raw(
+            "DIRECT",
+            &peer_id,
+            &[(
+                locked_msg,
+                Some(messages_repo::RawCiphertextMeta {
+                    raw_ciphertext: Some("ct-locked".to_string()),
+                    raw_nonce: Some("nonce-locked".to_string()),
+                    raw_sender_pub_key: Some("pk-peer".to_string()),
+                }),
+            )],
+        )
+        .expect("insert locked");
+
+        let locked_rows = db.list_undecryptable_messages().expect("list locked");
+        assert_eq!(locked_rows.len(), 1);
+        assert_eq!(locked_rows[0].id, "msg-locked");
+        assert_eq!(locked_rows[0].raw_ciphertext, "ct-locked");
+
+        let recovered_msg = MessageRecord {
+            id: "msg-locked".to_string(),
+            content: "Đã giải mã thành công sau Key Backup".to_string(),
+            decrypt_error: None,
+            ..valid_msg
+        };
+        db.mark_message_redecrypted(&recovered_msg)
+            .expect("mark redecrypted");
+        assert!(db.list_undecryptable_messages().expect("after recover").is_empty());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
 }

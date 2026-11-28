@@ -74,11 +74,6 @@ async fn run() -> AppResult<()> {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    if config.using_default_hmac_secret {
-        tracing::warn!(
-            "SOULLINK_HMAC_SECRET is unset; using shared development default. Set SOULLINK_HMAC_SECRET in production!"
-        );
-    }
     if config.admin_master_key_was_generated {
         println!("========================================================================");
         println!(" [ADMIN] Da tu dong sinh ADMIN_MASTER_KEY moi va ghi vao file .env:");
@@ -718,6 +713,10 @@ async fn run() -> AppResult<()> {
         .route("/api/v1/chat/backup/export", get(cloud::export_chat_backup))
         .route("/api/v1/chat/ack-delivered", post(cloud::ack_delivered))
         .route("/api/v1/users/me/reactivate", post(cloud::reactivate_account))
+        .route(
+            "/api/v1/telemetry/device",
+            post(telemetry::upsert_authenticated_device_telemetry),
+        )
         .route_layer(axum_middleware::from_fn_with_state(
             state.clone(),
             track_activity_and_enforce_grace_period,
@@ -729,11 +728,15 @@ async fn run() -> AppResult<()> {
 
     let api_v1_router = Router::new()
         .route(
-            "/api/telemetry/device",
-            post(telemetry::upsert_device_telemetry),
+            "/api/telemetry/device/anonymous",
+            post(telemetry::upsert_anonymous_device_telemetry),
         )
         .route(
-            "/api/v1/telemetry/device",
+            "/api/v1/telemetry/device/anonymous",
+            post(telemetry::upsert_anonymous_device_telemetry),
+        )
+        .route(
+            "/api/telemetry/device",
             post(telemetry::upsert_device_telemetry),
         )
         .route("/api/v1/auth/register", post(auth::register))
@@ -851,6 +854,8 @@ async fn run() -> AppResult<()> {
 
     // Nhóm API quản trị /api/admin/* được bảo vệ bởi middleware require_admin_auth (ADMIN_MASTER_KEY)
     let admin_api_router = Router::new()
+        .route("/admin", get(admin::serve_admin_dashboard))
+        .route("/api/v1/admin/devices", get(admin::list_devices))
         // Tab 1: Tổng quan & Thiết bị
         .route("/api/admin/overview", get(admin::get_admin_overview))
         .route("/api/admin/devices", get(admin::list_admin_devices))
@@ -977,8 +982,6 @@ async fn run() -> AppResult<()> {
             "/api/v1/app/version-policy",
             get(app_version::get_version_policy),
         )
-        .route("/admin", get(admin::serve_admin_dashboard))
-        .route("/api/v1/admin/devices", get(admin::list_devices))
         .route("/api/v1/music", get(music::list_music))
         .route("/api/music", get(music::list_music))
         .route("/api/v1/music/library", get(music::list_music_library))

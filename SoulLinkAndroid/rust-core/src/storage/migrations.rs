@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::AppError;
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 6;
+pub const CURRENT_SCHEMA_VERSION: i32 = 7;
 
 /// Applies WAL pragmas and idempotent `PRAGMA user_version` schema migrations.
 pub fn configure_and_migrate(conn: &Connection) -> Result<(), AppError> {
@@ -66,9 +66,17 @@ pub fn configure_and_migrate(conn: &Connection) -> Result<(), AppError> {
 
     if current_version < 6 {
         migrate_to_v6(conn)?;
-        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
+        conn.pragma_update(None, "user_version", 6)
             .map_err(|err| AppError::Storage {
                 reason: format!("Failed to set SQLite user_version=6: {err}"),
+            })?;
+    }
+
+    if current_version < 7 {
+        migrate_to_v7(conn)?;
+        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to set SQLite user_version=7: {err}"),
             })?;
     }
 
@@ -334,6 +342,12 @@ fn migrate_to_v6(conn: &Connection) -> Result<(), AppError> {
         "has_music",
         "INTEGER NOT NULL DEFAULT 0",
     )
+}
+
+fn migrate_to_v7(conn: &Connection) -> Result<(), AppError> {
+    ensure_column_exists(conn, "messages", "raw_ciphertext", "TEXT NULL")?;
+    ensure_column_exists(conn, "messages", "raw_nonce", "TEXT NULL")?;
+    ensure_column_exists(conn, "messages", "raw_sender_pub_key", "TEXT NULL")
 }
 
 fn ensure_column_exists(

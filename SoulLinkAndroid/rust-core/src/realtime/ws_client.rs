@@ -14,7 +14,7 @@ use rand::Rng;
 use shared_types::{ApiResponse, WsEvent};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::{
-    connect_async,
+    Connector, connect_async_tls_with_config,
     tungstenite::{
         Error as WsError, Message as WsMessage,
         client::IntoClientRequest,
@@ -222,11 +222,23 @@ pub struct WsClient {
     wake_backoff_notify: Arc<tokio::sync::Notify>,
     force_reconnect_notify: Arc<tokio::sync::Notify>,
     force_reconnect_epoch: Arc<AtomicU64>,
+    tls_config: Option<Arc<rustls::ClientConfig>>,
     event_bus: Arc<CoreEventBus>,
 }
 
 impl WsClient {
     pub fn new(event_bus: Arc<CoreEventBus>) -> Self {
+        let default_tls = crate::network::tls_pinning::build_pinned_rustls_config(
+            &crate::core_vault::DevMockVault,
+        )
+        .ok();
+        Self::new_with_tls(event_bus, default_tls)
+    }
+
+    pub fn new_with_tls(
+        event_bus: Arc<CoreEventBus>,
+        tls_config: Option<Arc<rustls::ClientConfig>>,
+    ) -> Self {
         let initial_state = WsConnectionState::Disconnected {
             endpoint: "/api/v1/ws/chat".to_string(),
             reason: String::new(),
@@ -244,6 +256,7 @@ impl WsClient {
             wake_backoff_notify: Arc::new(tokio::sync::Notify::new()),
             force_reconnect_notify: Arc::new(tokio::sync::Notify::new()),
             force_reconnect_epoch: Arc::new(AtomicU64::new(0)),
+            tls_config,
             event_bus,
         }
     }
@@ -339,6 +352,7 @@ impl WsClient {
         let wake_backoff_notify = Arc::clone(&self.wake_backoff_notify);
         let force_reconnect_notify = Arc::clone(&self.force_reconnect_notify);
         let force_reconnect_epoch = Arc::clone(&self.force_reconnect_epoch);
+        let tls_config = self.tls_config.clone();
         let event_bus = Arc::clone(&self.event_bus);
         let refresh_auth = hooks.refresh_auth;
         let sync_clock = hooks.sync_clock;
@@ -467,7 +481,15 @@ impl WsClient {
                     }
                 };
 
-                let ws_stream = match connect_async(ws_req).await {
+                let tls_connector = tls_config.as_ref().map(|cfg| Connector::Rustls(Arc::clone(cfg)));
+                let ws_stream = match connect_async_tls_with_config(
+                    ws_req,
+                    None,
+                    false,
+                    tls_connector,
+                )
+                .await
+                {
                     Ok((mut stream, _)) => {
                         if force_reconnect_epoch.load(Ordering::Acquire) != connect_epoch {
                             let _ = stream.close(None).await;

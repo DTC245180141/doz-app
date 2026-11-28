@@ -9,6 +9,9 @@ pub trait VaultProvider: Send + Sync {
     fn hmac_secret(&self) -> String;
     fn api_base_url(&self) -> String;
     fn ssl_pin_sha256(&self) -> String;
+    fn ssl_pins_sha256(&self) -> Vec<String> {
+        vec![self.ssl_pin_sha256()]
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -49,7 +52,20 @@ impl VaultProvider for DevMockVault {
     }
 
     fn ssl_pin_sha256(&self) -> String {
-        obfstr!("sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").to_string()
+        obfstr!("sha256/WfbtOtNis8IOJS1OWOODAnqYC2+/mjl10psbAPqoNB8=").to_string()
+    }
+
+    fn ssl_pins_sha256(&self) -> Vec<String> {
+        vec![
+            // Primary pin: Leaf certificate CN=duanlqd.tech
+            obfstr!("sha256/WfbtOtNis8IOJS1OWOODAnqYC2+/mjl10psbAPqoNB8=").to_string(),
+            // Backup pin 1: Intermediate Let's Encrypt YE1
+            obfstr!("sha256/brzvtCELCIZUo4sD/qPX0ccRtPsd3DY6RfmxpOU9oB4=").to_string(),
+            // Backup pin 2: ISRG Root YE
+            obfstr!("sha256/sCkq5UWXjg+7mKu9lMhhYF5bGLsy7VI/UNW3tccdR7w=").to_string(),
+            // Backup pin 3: ISRG Root X2
+            obfstr!("sha256/diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI=").to_string(),
+        ]
     }
 }
 

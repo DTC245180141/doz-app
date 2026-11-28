@@ -7,6 +7,29 @@ use crate::{
     storage::LocalCacheDb,
 };
 
+#[derive(Debug, Clone, Default)]
+pub struct RawCiphertextMeta {
+    pub raw_ciphertext: Option<String>,
+    pub raw_nonce: Option<String>,
+    pub raw_sender_pub_key: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UndecryptableMessageRow {
+    pub id: String,
+    pub conv_type: String,
+    pub target_id: String,
+    pub message_type: String,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub raw_ciphertext: String,
+    pub raw_nonce: String,
+    pub raw_sender_pub_key: Option<String>,
+    pub is_mine: bool,
+    pub sent_at: String,
+    pub delivery_status: String,
+}
+
 impl LocalCacheDb {
     pub fn make_conv_id(conv_type: &str, target_id: &str) -> String {
         format!(
@@ -242,6 +265,17 @@ impl LocalCacheDb {
         target_id: &str,
         messages: &[MessageRecord],
     ) -> Result<Vec<MessageRecord>, AppError> {
+        let wrapped: Vec<(MessageRecord, Option<RawCiphertextMeta>)> =
+            messages.iter().cloned().map(|m| (m, None)).collect();
+        self.upsert_messages_with_raw(conv_type, target_id, &wrapped)
+    }
+
+    pub fn upsert_messages_with_raw(
+        &self,
+        conv_type: &str,
+        target_id: &str,
+        items: &[(MessageRecord, Option<RawCiphertextMeta>)],
+    ) -> Result<Vec<MessageRecord>, AppError> {
         let norm_type = conv_type.trim().to_uppercase();
         let norm_target = target_id.trim().to_string();
         let conv_id = Self::make_conv_id(&norm_type, &norm_target);
@@ -252,8 +286,9 @@ impl LocalCacheDb {
             reason: format!("SQLite transaction error: {err}"),
         })?;
 
-        let mut visible = Vec::with_capacity(messages.len());
-        for m in messages {
+        let legacy_err_text = crate::domain::chat::LEGACY_E2EE_UNDECRYPTABLE_TEXT;
+        let mut visible = Vec::with_capacity(items.len());
+        for (m, raw_meta) in items {
             let is_tombstoned: bool = tx
                 .query_row(
                     "SELECT 1 FROM deleted_message_tombstones WHERE message_id = ?1 LIMIT 1",
@@ -286,7 +321,23 @@ impl LocalCacheDb {
             };
             let is_undecryptable = !m.is_recalled
                 && (m.decrypt_error.is_some()
-                    || m.content == crate::domain::chat::LEGACY_E2EE_UNDECRYPTABLE_TEXT);
+                    || m.content == legacy_err_text);
+
+            let raw_ct = raw_meta
+                .as_ref()
+                .and_then(|r| r.raw_ciphertext.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let raw_nonce = raw_meta
+                .as_ref()
+                .and_then(|r| r.raw_nonce.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let raw_sender_pk = raw_meta
+                .as_ref()
+                .and_then(|r| r.raw_sender_pub_key.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
 
             tx.execute(
                 "INSERT INTO messages (
@@ -294,25 +345,109 @@ impl LocalCacheDb {
                      content, content_lower, reply_to_id, reply_preview, reply_to_story_json,
                      image_media_ids_json, video_url, video_thumbnail_media_id, is_mine, is_liked,
                      is_recalled, is_encrypted, sent_at, created_at_iso, delivery_status,
-                     is_undecryptable
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+                     is_undecryptable, raw_ciphertext, raw_nonce, raw_sender_pub_key
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
                  ON CONFLICT(id) DO UPDATE SET
-                     message_type = excluded.message_type,
+                     message_type = CASE
+                         WHEN excluded.is_recalled = 1 THEN 'TEXT'
+                         WHEN excluded.is_undecryptable = 1
+                              AND COALESCE(messages.is_undecryptable, 0) = 0
+                              AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
+                                   OR messages.image_media_ids_json <> '[]'
+                                   OR messages.video_url IS NOT NULL)
+                         THEN messages.message_type
+                         ELSE excluded.message_type
+                     END,
                      sender_name = CASE WHEN excluded.sender_name <> '' THEN excluded.sender_name ELSE messages.sender_name END,
-                     content = CASE WHEN excluded.is_recalled = 1 THEN 'Tin nhắn đã bị thu hồi' ELSE excluded.content END,
-                     content_lower = CASE WHEN excluded.is_recalled = 1 THEN '' ELSE excluded.content_lower END,
-                     reply_to_id = CASE WHEN excluded.is_recalled = 1 THEN NULL ELSE excluded.reply_to_id END,
-                     reply_preview = CASE WHEN excluded.is_recalled = 1 THEN NULL ELSE excluded.reply_preview END,
-                     reply_to_story_json = CASE WHEN excluded.is_recalled = 1 THEN NULL ELSE COALESCE(excluded.reply_to_story_json, messages.reply_to_story_json) END,
-                     image_media_ids_json = CASE WHEN excluded.is_recalled = 1 THEN '[]' ELSE excluded.image_media_ids_json END,
-                     video_url = CASE WHEN excluded.is_recalled = 1 THEN NULL ELSE excluded.video_url END,
-                     video_thumbnail_media_id = CASE WHEN excluded.is_recalled = 1 THEN NULL ELSE excluded.video_thumbnail_media_id END,
+                     content = CASE
+                         WHEN excluded.is_recalled = 1 THEN 'Tin nhắn đã bị thu hồi'
+                         WHEN excluded.is_undecryptable = 1
+                              AND COALESCE(messages.is_undecryptable, 0) = 0
+                              AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
+                                   OR messages.image_media_ids_json <> '[]'
+                                   OR messages.video_url IS NOT NULL)
+                         THEN messages.content
+                         ELSE excluded.content
+                     END,
+                     content_lower = CASE
+                         WHEN excluded.is_recalled = 1 THEN ''
+                         WHEN excluded.is_undecryptable = 1
+                              AND COALESCE(messages.is_undecryptable, 0) = 0
+                              AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
+                                   OR messages.image_media_ids_json <> '[]'
+                                   OR messages.video_url IS NOT NULL)
+                         THEN messages.content_lower
+                         ELSE excluded.content_lower
+                     END,
+                     reply_to_id = CASE
+                         WHEN excluded.is_recalled = 1 THEN NULL
+                         WHEN excluded.is_undecryptable = 1
+                              AND COALESCE(messages.is_undecryptable, 0) = 0
+                              AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
+                                   OR messages.image_media_ids_json <> '[]'
+                                   OR messages.video_url IS NOT NULL)
+                         THEN messages.reply_to_id
+                         ELSE excluded.reply_to_id
+                     END,
+                     reply_preview = CASE
+                         WHEN excluded.is_recalled = 1 THEN NULL
+                         WHEN excluded.is_undecryptable = 1
+                              AND COALESCE(messages.is_undecryptable, 0) = 0
+                              AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
+                                   OR messages.image_media_ids_json <> '[]'
+                                   OR messages.video_url IS NOT NULL)
+                         THEN messages.reply_preview
+                         ELSE excluded.reply_preview
+                     END,
+                     reply_to_story_json = CASE
+                         WHEN excluded.is_recalled = 1 THEN NULL
+                         ELSE COALESCE(excluded.reply_to_story_json, messages.reply_to_story_json)
+                     END,
+                     image_media_ids_json = CASE
+                         WHEN excluded.is_recalled = 1 THEN '[]'
+                         WHEN excluded.is_undecryptable = 1
+                              AND COALESCE(messages.is_undecryptable, 0) = 0
+                              AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
+                                   OR messages.image_media_ids_json <> '[]'
+                                   OR messages.video_url IS NOT NULL)
+                         THEN messages.image_media_ids_json
+                         ELSE excluded.image_media_ids_json
+                     END,
+                     video_url = CASE
+                         WHEN excluded.is_recalled = 1 THEN NULL
+                         WHEN excluded.is_undecryptable = 1
+                              AND COALESCE(messages.is_undecryptable, 0) = 0
+                              AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
+                                   OR messages.image_media_ids_json <> '[]'
+                                   OR messages.video_url IS NOT NULL)
+                         THEN messages.video_url
+                         ELSE excluded.video_url
+                     END,
+                     video_thumbnail_media_id = CASE
+                         WHEN excluded.is_recalled = 1 THEN NULL
+                         WHEN excluded.is_undecryptable = 1
+                              AND COALESCE(messages.is_undecryptable, 0) = 0
+                              AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
+                                   OR messages.image_media_ids_json <> '[]'
+                                   OR messages.video_url IS NOT NULL)
+                         THEN messages.video_thumbnail_media_id
+                         ELSE excluded.video_thumbnail_media_id
+                     END,
                      is_recalled = CASE WHEN excluded.is_recalled = 1 THEN 1 ELSE messages.is_recalled END,
                      sent_at = excluded.sent_at,
                      is_undecryptable = CASE
                          WHEN excluded.is_recalled = 1 THEN 0
-                         ELSE MAX(COALESCE(messages.is_undecryptable, 0), excluded.is_undecryptable)
+                         WHEN excluded.is_undecryptable = 0 THEN 0
+                         WHEN COALESCE(messages.is_undecryptable, 0) = 0
+                              AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
+                                   OR messages.image_media_ids_json <> '[]'
+                                   OR messages.video_url IS NOT NULL)
+                         THEN 0
+                         ELSE 1
                      END,
+                     raw_ciphertext = COALESCE(excluded.raw_ciphertext, messages.raw_ciphertext),
+                     raw_nonce = COALESCE(excluded.raw_nonce, messages.raw_nonce),
+                     raw_sender_pub_key = COALESCE(excluded.raw_sender_pub_key, messages.raw_sender_pub_key),
                      delivery_status = CASE
                          WHEN messages.delivery_status = 'READ' OR excluded.delivery_status = 'READ' THEN 'READ'
                          WHEN messages.delivery_status = 'DELIVERED' OR excluded.delivery_status = 'DELIVERED' THEN 'DELIVERED'
@@ -343,18 +478,133 @@ impl LocalCacheDb {
                     m.sent_at,
                     delivery_status,
                     i32::from(is_undecryptable),
+                    raw_ct,
+                    raw_nonce,
+                    raw_sender_pk,
+                    legacy_err_text,
                 ],
             )
             .map_err(|err| AppError::Storage {
                 reason: format!("Failed to cache message locally: {err}"),
             })?;
-            visible.push(m.clone());
+
+            // If incoming message was undecryptable, read back from SQLite in case valid local
+            // plaintext was preserved by ON CONFLICT DO UPDATE.
+            if is_undecryptable {
+                let stored = tx
+                    .query_row(
+                        "SELECT id, message_type, sender_id, sender_name, content,
+                                reply_to_id, reply_preview, image_media_ids_json,
+                                video_url, video_thumbnail_media_id, is_mine, is_liked,
+                                is_recalled, sent_at, is_encrypted,
+                                COALESCE(delivery_status, 'SENT') AS delivery_status,
+                                reply_to_story_json,
+                                COALESCE(is_undecryptable, 0) AS is_undecryptable
+                         FROM messages WHERE id = ?1 LIMIT 1",
+                        params![m.id],
+                        Self::decode_message_row,
+                    )
+                    .optional()
+                    .map_err(|err| AppError::Storage {
+                        reason: format!("Failed to reload preserved message row: {err}"),
+                    })?;
+                visible.push(stored.unwrap_or_else(|| m.clone()));
+            } else {
+                visible.push(m.clone());
+            }
         }
 
         tx.commit().map_err(|err| AppError::Storage {
             reason: format!("Failed to commit cached messages: {err}"),
         })?;
         Ok(visible)
+    }
+
+    pub fn list_undecryptable_messages(&self) -> Result<Vec<UndecryptableMessageRow>, AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, conv_type, target_id, message_type, sender_id, sender_name,
+                        raw_ciphertext, raw_nonce, raw_sender_pub_key, is_mine, sent_at,
+                        COALESCE(delivery_status, 'SENT') AS delivery_status
+                 FROM messages
+                 WHERE COALESCE(is_undecryptable, 0) = 1
+                   AND COALESCE(is_recalled, 0) = 0
+                   AND COALESCE(raw_ciphertext, '') <> ''
+                   AND COALESCE(raw_nonce, '') <> ''",
+            )
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to prepare undecryptable messages query: {err}"),
+            })?;
+        let rows = stmt
+            .query_map([], |row| {
+                let is_mine: i32 = row.get(9)?;
+                Ok(UndecryptableMessageRow {
+                    id: row.get(0)?,
+                    conv_type: row.get(1)?,
+                    target_id: row.get(2)?,
+                    message_type: row.get(3)?,
+                    sender_id: row.get(4)?,
+                    sender_name: row.get(5)?,
+                    raw_ciphertext: row.get(6)?,
+                    raw_nonce: row.get(7)?,
+                    raw_sender_pub_key: row.get(8)?,
+                    is_mine: is_mine != 0,
+                    sent_at: row.get(10)?,
+                    delivery_status: row.get(11)?,
+                })
+            })
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to query undecryptable messages: {err}"),
+            })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|err| AppError::Storage {
+                reason: format!("Failed to read undecryptable message row: {err}"),
+            })?);
+        }
+        Ok(out)
+    }
+
+    pub fn mark_message_redecrypted(&self, m: &MessageRecord) -> Result<(), AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        let images_json =
+            serde_json::to_string(&m.image_media_ids).unwrap_or_else(|_| "[]".to_string());
+        let content_lower = m.content.to_lowercase();
+        conn.execute(
+            "UPDATE messages
+             SET message_type = ?2,
+                 content = ?3,
+                 content_lower = ?4,
+                 reply_to_id = ?5,
+                 reply_preview = ?6,
+                 reply_to_story_json = COALESCE(?7, reply_to_story_json),
+                 image_media_ids_json = ?8,
+                 video_url = ?9,
+                 video_thumbnail_media_id = ?10,
+                 is_undecryptable = 0
+             WHERE id = ?1",
+            params![
+                m.id,
+                m.message_type,
+                m.content,
+                content_lower,
+                m.reply_to_id,
+                m.reply_preview,
+                m.reply_to_story_json,
+                images_json,
+                m.video_url,
+                m.video_thumbnail_media_id,
+            ],
+        )
+        .map_err(|err| AppError::Storage {
+            reason: format!("Failed to update re-decrypted message: {err}"),
+        })?;
+        Ok(())
     }
 
     pub fn get_undecryptable_message_ids(

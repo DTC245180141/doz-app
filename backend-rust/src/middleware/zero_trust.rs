@@ -332,7 +332,7 @@ async fn verify_zero_trust_inner(state: AppState, request: Request) -> AppResult
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::DEFAULT_DEV_HMAC_SECRET;
+    const TEST_HMAC_SECRET: &str = "unit-test-hmac-secret-do-not-use-in-prod";
 
     #[test]
     fn zero_trust_hmac_sign_and_verify_roundtrip() {
@@ -343,13 +343,13 @@ mod tests {
         let body = br#"{"access_key":"DEMO-SOULLINK-01","device_id":"dev-1"}"#;
 
         let sig =
-            compute_zero_trust_signature(DEFAULT_DEV_HMAC_SECRET, method, path, ts, nonce, body);
+            compute_zero_trust_signature(TEST_HMAC_SECRET, method, path, ts, nonce, body);
         assert!(sig.is_ok());
 
         if let Ok(signature_hex) = sig {
             assert_eq!(signature_hex.len(), 64);
             let verified = verify_zero_trust_signature(
-                DEFAULT_DEV_HMAC_SECRET,
+                TEST_HMAC_SECRET,
                 method,
                 path,
                 ts,
@@ -361,7 +361,7 @@ mod tests {
 
             // Tampered body must fail with InvalidSignature
             let tampered = verify_zero_trust_signature(
-                DEFAULT_DEV_HMAC_SECRET,
+                TEST_HMAC_SECRET,
                 method,
                 path,
                 ts,
@@ -387,7 +387,7 @@ mod tests {
         // GET with query string must include full path_and_query in canonical signature
         let query_path = "/api/v1/messages/01a1fbe2-edd9-7369-be5d-a54759631d7b?limit=60";
         let query_sig = compute_zero_trust_signature(
-            DEFAULT_DEV_HMAC_SECRET,
+            TEST_HMAC_SECRET,
             "GET",
             query_path,
             ts,
@@ -396,7 +396,7 @@ mod tests {
         )
         .expect("query signature");
         assert!(verify_zero_trust_signature(
-            DEFAULT_DEV_HMAC_SECRET,
+            TEST_HMAC_SECRET,
             "GET",
             query_path,
             ts,
@@ -407,7 +407,7 @@ mod tests {
         .is_ok());
         assert!(matches!(
             verify_zero_trust_signature(
-                DEFAULT_DEV_HMAC_SECRET,
+                TEST_HMAC_SECRET,
                 "GET",
                 "/api/v1/messages/01a1fbe2-edd9-7369-be5d-a54759631d7b",
                 ts,

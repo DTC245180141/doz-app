@@ -12,9 +12,6 @@ use shared_types::AppVersionPolicyResponse;
 
 use crate::error::{AppError, AppResult};
 
-/// Unified development HMAC default synchronized 1:1 with `client-tauri/src-tauri/src/core_vault/mod.rs`.
-/// Production deployments MUST override `SOULLINK_HMAC_SECRET` via environment or secret vault.
-pub const DEFAULT_DEV_HMAC_SECRET: &str = "dev-mock-hmac-secret-do-not-use-in-prod";
 pub const DEFAULT_LATEST_APP_VERSION_CODE: i32 = 56;
 pub const DEFAULT_MAX_VERSION_LAG: i32 = 0;
 pub const DEFAULT_MIN_SUPPORTED_VERSION_IOS: i32 = 35;
@@ -125,7 +122,6 @@ pub struct AppConfig {
     pub redis_url: String,
     pub db_max_connections: u32,
     pub hmac_secret: String,
-    pub using_default_hmac_secret: bool,
     pub jwt_secret: String,
     pub admin_secret: Option<String>,
     /// Khóa quản trị chính dùng cho nhóm API `/api/admin/*` và Web Dashboard `/admin`
@@ -376,13 +372,21 @@ impl AppConfig {
             Err(_) => 16,
         };
 
-        let (hmac_secret, using_default_hmac_secret) = std::env::var("SOULLINK_HMAC_SECRET")
+        let hmac_secret = std::env::var("SOULLINK_HMAC_SECRET")
             .or_else(|_| std::env::var("HMAC_SECRET"))
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .map(|s| (s, false))
-            .unwrap_or_else(|| (DEFAULT_DEV_HMAC_SECRET.to_string(), true));
+            .ok_or_else(|| {
+                AppError::Config(
+                    "SOULLINK_HMAC_SECRET must be set and non-empty".to_string(),
+                )
+            })?;
+        if hmac_secret == "dev-mock-hmac-secret-do-not-use-in-prod" {
+            return Err(AppError::Config(
+                "SOULLINK_HMAC_SECRET must not use the insecure development mock secret".to_string(),
+            ));
+        }
 
         let jwt_secret = std::env::var("JWT_SECRET")
             .map_err(|_| AppError::Config("JWT_SECRET must be set".to_string()))?;
@@ -585,7 +589,6 @@ impl AppConfig {
             redis_url,
             db_max_connections,
             hmac_secret,
-            using_default_hmac_secret,
             jwt_secret,
             admin_secret,
             admin_master_key,

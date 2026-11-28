@@ -1,7 +1,10 @@
 use std::{
     fs,
-    path::Path,
-    sync::{PoisonError, RwLock, RwLockReadGuard},
+    path::{Path, PathBuf},
+    sync::{
+        PoisonError, RwLock, RwLockReadGuard,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
@@ -40,6 +43,8 @@ pub fn is_valid_x25519_public_key_b64(public_key_b64: &str) -> bool {
 struct PersistedIdentity {
     device_id: String,
     private_key_b64: String,
+    #[serde(default)]
+    previous_private_keys_b64: Vec<String>,
 }
 
 /// Wire JSON envelope encrypted inside ChaCha20-Poly1305 for Direct E2EE messages.
@@ -64,27 +69,67 @@ pub struct DirectE2eeEnvelope {
     pub cid: Option<String>,
 }
 
-/// Device-bound X25519 identity keypair + ChaCha20-Poly1305 E2EE crypto primitives.
+/// Device-bound X25519 identity keypair + per-account key ring + ChaCha20-Poly1305 E2EE primitives.
 ///
-/// The keypair lives behind an `RwLock` so `import_key_backup` can hot-swap it in RAM: every
-/// holder of the shared `Arc<IdentityKeyPair>` (engine, `ChatDomainService`, ...) immediately
-/// encrypts/decrypts with the restored key in the current session, without an app restart.
+/// The keypair lives behind an `RwLock` so `import_key_backup` and account switches can hot-swap
+/// it in RAM: every holder of the shared `Arc<IdentityKeyPair>` immediately encrypts/decrypts with
+/// the restored key and historical key ring in the current session, without an app restart.
 pub struct IdentityKeyPair {
     pub device_id: String,
+    active_user_id: RwLock<Option<String>>,
+    needs_key_backup: AtomicBool,
     keys: RwLock<IdentityKeys>,
 }
 
 struct IdentityKeys {
     secret_key: StaticSecret,
     public_key_b64: String,
+    previous_secrets: Vec<StaticSecret>,
 }
 
 impl IdentityKeys {
-    fn from_secret(secret_key: StaticSecret) -> Self {
+    fn from_secret_and_history(
+        secret_key: StaticSecret,
+        previous_secrets: Vec<StaticSecret>,
+    ) -> Self {
         let public_key = PublicKey::from(&secret_key);
         Self {
             secret_key,
             public_key_b64: BASE64_STANDARD.encode(public_key.as_bytes()),
+            previous_secrets,
+        }
+    }
+
+    fn from_secret(secret_key: StaticSecret) -> Self {
+        Self::from_secret_and_history(secret_key, Vec::new())
+    }
+
+    fn contains_public_key(&self, target_pub_b64: &str) -> bool {
+        let target = target_pub_b64.trim();
+        if target.is_empty() {
+            return false;
+        }
+        if self.public_key_b64 == target {
+            return true;
+        }
+        self.previous_secrets
+            .iter()
+            .any(|sec| BASE64_STANDARD.encode(PublicKey::from(sec).as_bytes()) == target)
+    }
+
+    fn to_persisted(&self, device_id: &str) -> PersistedIdentity {
+        let active_b64 = BASE64_STANDARD.encode(self.secret_key.to_bytes());
+        let mut previous_private_keys_b64 = Vec::new();
+        for sec in &self.previous_secrets {
+            let b64 = BASE64_STANDARD.encode(sec.to_bytes());
+            if b64 != active_b64 && !previous_private_keys_b64.contains(&b64) {
+                previous_private_keys_b64.push(b64);
+            }
+        }
+        PersistedIdentity {
+            device_id: device_id.to_string(),
+            private_key_b64: active_b64,
+            previous_private_keys_b64,
         }
     }
 }
@@ -96,21 +141,98 @@ pub(crate) struct ImportedIdentity {
     pub new_secret: [u8; X25519_KEY_LEN],
 }
 
-/// Writes `identity.json` atomically (temp file + rename) so a crash mid-write can never leave
-/// a truncated identity file that would brick E2EE on the next launch.
-fn persist_identity_atomic(data_dir: &Path, persisted: &PersistedIdentity) -> Result<(), AppError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReconcileIdentityStatus {
+    Matched,
+    MigratedFromLegacy,
+    ServerMissingKey,
+    NeedsKeyBackup,
+}
+
+pub(crate) struct ReconcileIdentityOutcome {
+    pub status: ReconcileIdentityStatus,
+    pub previous_secret: [u8; X25519_KEY_LEN],
+    pub new_secret: [u8; X25519_KEY_LEN],
+}
+
+fn sanitize_user_id_for_filename(user_id: &str) -> Option<String> {
+    let trimmed = user_id.trim().to_ascii_lowercase();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    Some(trimmed)
+}
+
+fn identity_file_path(data_dir: &Path, user_id: Option<&str>) -> PathBuf {
+    if let Some(clean_uid) = user_id.and_then(sanitize_user_id_for_filename) {
+        data_dir.join(format!("identity_{clean_uid}.json"))
+    } else {
+        data_dir.join("identity.json")
+    }
+}
+
+fn decode_x25519_secret_b64(raw_b64: &str) -> Result<[u8; X25519_KEY_LEN], AppError> {
+    let key_bytes = BASE64_STANDARD
+        .decode(raw_b64.trim())
+        .map_err(|err| AppError::Crypto {
+            reason: format!("Invalid stored X25519 key: {err}"),
+        })?;
+    key_bytes.try_into().map_err(|_| AppError::Crypto {
+        reason: "Stored X25519 key must be 32 bytes".to_string(),
+    })
+}
+
+fn read_persisted_identity_file(path: &Path) -> Result<(String, IdentityKeys), AppError> {
+    let raw = fs::read_to_string(path).map_err(|err| AppError::Storage {
+        reason: format!("Failed to read identity file: {err}"),
+    })?;
+    let persisted: PersistedIdentity =
+        serde_json::from_str(&raw).map_err(|err| AppError::Storage {
+            reason: format!("Corrupted identity file: {err}"),
+        })?;
+    let active_arr = decode_x25519_secret_b64(&persisted.private_key_b64)?;
+    let mut previous_secrets = Vec::new();
+    for prev_b64 in &persisted.previous_private_keys_b64 {
+        if let Ok(prev_arr) = decode_x25519_secret_b64(prev_b64)
+            && prev_arr != active_arr
+            && !previous_secrets
+                .iter()
+                .any(|s: &StaticSecret| s.to_bytes() == prev_arr)
+        {
+            previous_secrets.push(StaticSecret::from(prev_arr));
+        }
+    }
+    Ok((
+        persisted.device_id,
+        IdentityKeys::from_secret_and_history(StaticSecret::from(active_arr), previous_secrets),
+    ))
+}
+
+/// Writes an identity JSON file atomically (temp file + rename) so a crash mid-write can never
+/// leave a truncated identity file that would brick E2EE on the next launch.
+fn persist_identity_atomic_to(
+    final_path: &Path,
+    persisted: &PersistedIdentity,
+) -> Result<(), AppError> {
     let encoded = serde_json::to_string_pretty(persisted).map_err(|err| AppError::Storage {
         reason: format!("Không thể đóng gói khóa E2EE: {err}"),
     })?;
-    let final_path = data_dir.join("identity.json");
-    let tmp_path = data_dir.join(format!("identity.json.{}.tmp", Uuid::new_v4().simple()));
+    let file_name = final_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("identity.json");
+    let tmp_path = final_path.with_file_name(format!("{file_name}.{}.tmp", Uuid::new_v4().simple()));
     if let Err(err) = fs::write(&tmp_path, encoded) {
         let _ = fs::remove_file(&tmp_path);
         return Err(AppError::Storage {
             reason: format!("Không thể lưu khóa E2EE: {err}"),
         });
     }
-    if let Err(err) = fs::rename(&tmp_path, &final_path) {
+    if let Err(err) = fs::rename(&tmp_path, final_path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(AppError::Storage {
             reason: format!("Không thể thay thế khóa E2EE: {err}"),
@@ -119,63 +241,138 @@ fn persist_identity_atomic(data_dir: &Path, persisted: &PersistedIdentity) -> Re
     Ok(())
 }
 
+fn generate_random_secret_bytes() -> [u8; X25519_KEY_LEN] {
+    let mut key_bytes = [0_u8; X25519_KEY_LEN];
+    OsRng.fill_bytes(&mut key_bytes);
+    key_bytes
+}
+
+fn append_unique_secret(
+    ring: &mut Vec<StaticSecret>,
+    candidate: [u8; X25519_KEY_LEN],
+    active: &[u8; X25519_KEY_LEN],
+) {
+    if candidate != *active && !ring.iter().any(|s| s.to_bytes() == candidate) {
+        ring.push(StaticSecret::from(candidate));
+    }
+}
+
+fn promote_matching_secret_if_present(keys: &mut IdentityKeys, target_pub_b64: &str) -> bool {
+    let target = target_pub_b64.trim();
+    if target.is_empty() || keys.public_key_b64 == target {
+        return keys.public_key_b64 == target;
+    }
+    if let Some(pos) = keys
+        .previous_secrets
+        .iter()
+        .position(|sec| BASE64_STANDARD.encode(PublicKey::from(sec).as_bytes()) == target)
+    {
+        let matched = keys.previous_secrets.remove(pos);
+        let old_active = keys.secret_key.to_bytes();
+        let matched_bytes = matched.to_bytes();
+        append_unique_secret(&mut keys.previous_secrets, old_active, &matched_bytes);
+        keys.secret_key = matched;
+        keys.public_key_b64 = target.to_string();
+        return true;
+    }
+    false
+}
+
 impl IdentityKeyPair {
     pub fn load_or_create(data_dir: &Path) -> Result<Self, AppError> {
+        Self::load_or_create_for_user(data_dir, None)
+    }
+
+    pub fn load_or_create_for_user(
+        data_dir: &Path,
+        user_id: Option<&str>,
+    ) -> Result<Self, AppError> {
         fs::create_dir_all(data_dir).map_err(|err| AppError::Storage {
             reason: format!("Failed to create data directory: {err}"),
         })?;
 
-        let path = data_dir.join("identity.json");
-        if path.exists() {
-            let raw = fs::read_to_string(&path).map_err(|err| AppError::Storage {
-                reason: format!("Failed to read identity file: {err}"),
-            })?;
-            let persisted: PersistedIdentity =
-                serde_json::from_str(&raw).map_err(|err| AppError::Storage {
-                    reason: format!("Corrupted identity file: {err}"),
-                })?;
-            let key_bytes = BASE64_STANDARD
-                .decode(persisted.private_key_b64.trim())
-                .map_err(|err| AppError::Crypto {
-                    reason: format!("Invalid stored X25519 key: {err}"),
-                })?;
-            let key_arr: [u8; X25519_KEY_LEN] =
-                key_bytes.try_into().map_err(|_| AppError::Crypto {
-                    reason: "Stored X25519 key must be 32 bytes".to_string(),
-                })?;
+        let legacy_path = identity_file_path(data_dir, None);
+        let legacy_loaded = if legacy_path.exists() {
+            Some(read_persisted_identity_file(&legacy_path)?)
+        } else {
+            None
+        };
+
+        let clean_uid = user_id.and_then(sanitize_user_id_for_filename);
+        if let Some(ref uid) = clean_uid {
+            let user_path = identity_file_path(data_dir, Some(uid));
+            if user_path.exists() {
+                let (user_dev_id, keys) = read_persisted_identity_file(&user_path)?;
+                let device_id = legacy_loaded
+                    .as_ref()
+                    .map(|(d, _)| d.clone())
+                    .unwrap_or(user_dev_id);
+                return Ok(Self {
+                    device_id,
+                    active_user_id: RwLock::new(Some(uid.clone())),
+                    needs_key_backup: AtomicBool::new(false),
+                    keys: RwLock::new(keys),
+                });
+            }
+
+            // Automatic migration from legacy shared `identity.json` when booting into an active
+            // persisted user session that hasn't migrated to `identity_{user_id}.json` yet.
+            if let Some((legacy_dev_id, legacy_keys)) = legacy_loaded {
+                let persisted = legacy_keys.to_persisted(&legacy_dev_id);
+                persist_identity_atomic_to(&user_path, &persisted)?;
+                return Ok(Self {
+                    device_id: legacy_dev_id,
+                    active_user_id: RwLock::new(Some(uid.clone())),
+                    needs_key_backup: AtomicBool::new(false),
+                    keys: RwLock::new(legacy_keys),
+                });
+            }
+        }
+
+        if let Some((device_id, keys)) = legacy_loaded {
             return Ok(Self {
-                device_id: persisted.device_id,
-                keys: RwLock::new(IdentityKeys::from_secret(StaticSecret::from(key_arr))),
+                device_id,
+                active_user_id: RwLock::new(clean_uid),
+                needs_key_backup: AtomicBool::new(false),
+                keys: RwLock::new(keys),
             });
         }
 
-        let mut key_bytes = [0_u8; X25519_KEY_LEN];
-        OsRng.fill_bytes(&mut key_bytes);
-        let secret_key = StaticSecret::from(key_bytes);
+        let secret_key = StaticSecret::from(generate_random_secret_bytes());
         let device_id = format!("android-{}", Uuid::new_v4());
-
-        let persisted = PersistedIdentity {
-            device_id: device_id.clone(),
-            private_key_b64: BASE64_STANDARD.encode(secret_key.to_bytes()),
-        };
-        let encoded =
-            serde_json::to_string_pretty(&persisted).map_err(|err| AppError::Storage {
-                reason: format!("Failed to serialize identity: {err}"),
-            })?;
-        fs::write(&path, encoded).map_err(|err| AppError::Storage {
-            reason: format!("Failed to persist identity: {err}"),
-        })?;
+        let keys = IdentityKeys::from_secret(secret_key);
+        let persisted = keys.to_persisted(&device_id);
+        persist_identity_atomic_to(&legacy_path, &persisted)?;
+        if let Some(ref uid) = clean_uid {
+            let user_path = identity_file_path(data_dir, Some(uid));
+            persist_identity_atomic_to(&user_path, &persisted)?;
+        }
 
         Ok(Self {
             device_id,
-            keys: RwLock::new(IdentityKeys::from_secret(secret_key)),
+            active_user_id: RwLock::new(clean_uid),
+            needs_key_backup: AtomicBool::new(false),
+            keys: RwLock::new(keys),
         })
     }
 
     fn read_keys(&self) -> RwLockReadGuard<'_, IdentityKeys> {
-        // A poisoned lock only means a panic happened while another thread held it; the key
-        // material itself is always fully written (swap is a single assignment), so recover.
         self.keys.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn active_user_id(&self) -> Option<String> {
+        self.active_user_id
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn needs_key_backup(&self) -> bool {
+        self.needs_key_backup.load(Ordering::Acquire)
+    }
+
+    pub fn set_needs_key_backup(&self, value: bool) {
+        self.needs_key_backup.store(value, Ordering::Release);
     }
 
     /// Current X25519 public key (Base64). Reflects an imported backup immediately.
@@ -188,8 +385,165 @@ impl IdentityKeyPair {
         self.read_keys().secret_key.to_bytes()
     }
 
-    pub fn derive_shared_key(
+    pub fn contains_public_key(&self, target_pub_b64: &str) -> bool {
+        self.read_keys().contains_public_key(target_pub_b64)
+    }
+
+    pub fn generate_pending_keypair(&self) -> ([u8; X25519_KEY_LEN], String) {
+        let bytes = generate_random_secret_bytes();
+        let secret = StaticSecret::from(bytes);
+        let pub_b64 = BASE64_STANDARD.encode(PublicKey::from(&secret).as_bytes());
+        (bytes, pub_b64)
+    }
+
+    pub(crate) fn install_registered_key_for_user(
         &self,
+        data_dir: &Path,
+        user_id: &str,
+        secret_bytes: [u8; X25519_KEY_LEN],
+    ) -> Result<([u8; X25519_KEY_LEN], [u8; X25519_KEY_LEN]), AppError> {
+        let clean_uid =
+            sanitize_user_id_for_filename(user_id).ok_or_else(|| AppError::InvalidInput {
+                reason: "user_id không hợp lệ để lưu khóa E2EE".to_string(),
+            })?;
+        let user_path = identity_file_path(data_dir, Some(&clean_uid));
+        let new_keys = IdentityKeys::from_secret(StaticSecret::from(secret_bytes));
+        let persisted = new_keys.to_persisted(&self.device_id);
+        persist_identity_atomic_to(&user_path, &persisted)?;
+
+        let mut guard = self.keys.write().unwrap_or_else(PoisonError::into_inner);
+        let previous_secret = guard.secret_key.to_bytes();
+        *guard = new_keys;
+        drop(guard);
+
+        *self
+            .active_user_id
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(clean_uid);
+        self.needs_key_backup.store(false, Ordering::Release);
+        Ok((previous_secret, secret_bytes))
+    }
+
+    /// Switches to `identity_{user_id}.json` (migrating from legacy `identity.json` if it matches
+    /// the server's public key) without EVER generating a new key to overwrite an existing server key.
+    pub(crate) fn switch_or_reconcile_for_user(
+        &self,
+        data_dir: &Path,
+        user_id: &str,
+        server_public_key_b64: &str,
+    ) -> Result<ReconcileIdentityOutcome, AppError> {
+        let clean_uid =
+            sanitize_user_id_for_filename(user_id).ok_or_else(|| AppError::InvalidInput {
+                reason: "user_id không hợp lệ để đồng bộ khóa E2EE".to_string(),
+            })?;
+        let user_path = identity_file_path(data_dir, Some(&clean_uid));
+        let legacy_path = identity_file_path(data_dir, None);
+        let clean_server_pk = server_public_key_b64.trim();
+        let server_has_valid_pk = is_valid_x25519_public_key_b64(clean_server_pk);
+
+        let legacy_keys_opt = if legacy_path.exists() {
+            read_persisted_identity_file(&legacy_path)
+                .ok()
+                .map(|(_, k)| k)
+        } else {
+            None
+        };
+
+        let (mut next_keys, status) = if user_path.exists() {
+            let (_, mut user_keys) = read_persisted_identity_file(&user_path)?;
+            if !server_has_valid_pk {
+                (user_keys, ReconcileIdentityStatus::ServerMissingKey)
+            } else if promote_matching_secret_if_present(&mut user_keys, clean_server_pk) {
+                let persisted = user_keys.to_persisted(&self.device_id);
+                persist_identity_atomic_to(&user_path, &persisted)?;
+                (user_keys, ReconcileIdentityStatus::Matched)
+            } else if let Some(mut leg) = legacy_keys_opt
+                && promote_matching_secret_if_present(&mut leg, clean_server_pk)
+            {
+                let old_active = user_keys.secret_key.to_bytes();
+                let new_active = leg.secret_key.to_bytes();
+                let mut combined_ring = user_keys.previous_secrets;
+                append_unique_secret(&mut combined_ring, old_active, &new_active);
+                for s in leg.previous_secrets {
+                    append_unique_secret(&mut combined_ring, s.to_bytes(), &new_active);
+                }
+                let merged = IdentityKeys::from_secret_and_history(
+                    StaticSecret::from(new_active),
+                    combined_ring,
+                );
+                persist_identity_atomic_to(&user_path, &merged.to_persisted(&self.device_id))?;
+                (merged, ReconcileIdentityStatus::MigratedFromLegacy)
+            } else {
+                (user_keys, ReconcileIdentityStatus::NeedsKeyBackup)
+            }
+        } else if let Some(mut leg) = legacy_keys_opt
+            && (!server_has_valid_pk || promote_matching_secret_if_present(&mut leg, clean_server_pk))
+        {
+            let persisted = leg.to_persisted(&self.device_id);
+            persist_identity_atomic_to(&user_path, &persisted)?;
+            let st = if server_has_valid_pk {
+                ReconcileIdentityStatus::MigratedFromLegacy
+            } else {
+                ReconcileIdentityStatus::ServerMissingKey
+            };
+            (leg, st)
+        } else {
+            let fresh_keys =
+                IdentityKeys::from_secret(StaticSecret::from(generate_random_secret_bytes()));
+            persist_identity_atomic_to(&user_path, &fresh_keys.to_persisted(&self.device_id))?;
+            let st = if server_has_valid_pk {
+                ReconcileIdentityStatus::NeedsKeyBackup
+            } else {
+                ReconcileIdentityStatus::ServerMissingKey
+            };
+            (fresh_keys, st)
+        };
+
+        let needs_backup = status == ReconcileIdentityStatus::NeedsKeyBackup;
+        let new_secret = next_keys.secret_key.to_bytes();
+        let same_user_active = self
+            .active_user_id
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_deref()
+            == Some(clean_uid.as_str());
+        let mut guard = self.keys.write().unwrap_or_else(PoisonError::into_inner);
+        let previous_secret = guard.secret_key.to_bytes();
+        if same_user_active && previous_secret != new_secret {
+            append_unique_secret(&mut next_keys.previous_secrets, previous_secret, &new_secret);
+            let _ = persist_identity_atomic_to(&user_path, &next_keys.to_persisted(&self.device_id));
+        }
+        *guard = next_keys;
+        drop(guard);
+
+        *self
+            .active_user_id
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(clean_uid);
+        self.needs_key_backup.store(needs_backup, Ordering::Release);
+
+        Ok(ReconcileIdentityOutcome {
+            status,
+            previous_secret,
+            new_secret,
+        })
+    }
+
+    pub fn reset_to_device_identity(&self, data_dir: &Path) {
+        *self
+            .active_user_id
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        self.needs_key_backup.store(false, Ordering::Release);
+        let legacy_path = identity_file_path(data_dir, None);
+        if let Ok((_, keys)) = read_persisted_identity_file(&legacy_path) {
+            let mut guard = self.keys.write().unwrap_or_else(PoisonError::into_inner);
+            *guard = keys;
+        }
+    }
+
+    pub fn derive_shared_key_with_secret(
+        secret_key: &StaticSecret,
         peer_public_key_b64: &str,
     ) -> Result<[u8; CHACHA_KEY_LEN], AppError> {
         let peer_bytes = BASE64_STANDARD
@@ -203,7 +557,7 @@ impl IdentityKeyPair {
             })?;
 
         let peer_pub = PublicKey::from(peer_arr);
-        let shared = self.read_keys().secret_key.diffie_hellman(&peer_pub);
+        let shared = secret_key.diffie_hellman(&peer_pub);
         let hkdf = Hkdf::<Sha256>::new(Some(HKDF_SALT), shared.as_bytes());
         let mut derived = [0_u8; CHACHA_KEY_LEN];
         hkdf.expand(HKDF_INFO, &mut derived)
@@ -211,6 +565,14 @@ impl IdentityKeyPair {
                 reason: "HKDF-SHA256 expansion failed".to_string(),
             })?;
         Ok(derived)
+    }
+
+    pub fn derive_shared_key(
+        &self,
+        peer_public_key_b64: &str,
+    ) -> Result<[u8; CHACHA_KEY_LEN], AppError> {
+        let guard = self.read_keys();
+        Self::derive_shared_key_with_secret(&guard.secret_key, peer_public_key_b64)
     }
 
     pub fn encrypt_e2ee_text(
@@ -243,7 +605,6 @@ impl IdentityKeyPair {
         ciphertext_b64: &str,
         nonce_b64: &str,
     ) -> Result<String, AppError> {
-        let shared_key = self.derive_shared_key(peer_public_key_b64)?;
         let ciphertext = BASE64_STANDARD
             .decode(ciphertext_b64.trim())
             .map_err(|err| AppError::Crypto {
@@ -259,30 +620,43 @@ impl IdentityKeyPair {
                 reason: "Nonce must be 12 bytes".to_string(),
             })?;
 
-        let cipher = ChaCha20Poly1305::new((&shared_key).into());
-        let plaintext = cipher
-            .decrypt(Nonce::from_slice(&nonce_arr), ciphertext.as_ref())
-            .map_err(|_| {
-                let my_pk = self.public_key_b64();
-                let my_pk_prefix: String = my_pk.chars().take(10).collect();
-                let peer_pk_prefix: String = peer_public_key_b64.trim().chars().take(10).collect();
-                tracing::warn!(
-                    my_pk_prefix = %my_pk_prefix,
-                    peer_pk_prefix = %peer_pk_prefix,
-                    ciphertext_len = ciphertext.len(),
-                    nonce_len = CHACHA_NONCE_LEN,
-                    "ChaCha20-Poly1305 authentication failed during E2EE decrypt"
-                );
-                AppError::Crypto {
-                    reason: format!(
-                        "ChaCha20-Poly1305 authentication failed (my_pk={my_pk_prefix}..., peer_pk={peer_pk_prefix}..., ct_len={})",
-                        ciphertext.len()
-                    ),
-                }
-            })?;
+        let (active_secret, prev_secrets, my_pk) = {
+            let guard = self.read_keys();
+            let active = StaticSecret::from(guard.secret_key.to_bytes());
+            let prev: Vec<StaticSecret> = guard
+                .previous_secrets
+                .iter()
+                .map(|s| StaticSecret::from(s.to_bytes()))
+                .collect();
+            (active, prev, guard.public_key_b64.clone())
+        };
 
-        String::from_utf8(plaintext).map_err(|_| AppError::Crypto {
-            reason: "Decrypted payload is not valid UTF-8".to_string(),
+        let nonce = Nonce::from_slice(&nonce_arr);
+        for secret in std::iter::once(&active_secret).chain(prev_secrets.iter()) {
+            let shared_key = Self::derive_shared_key_with_secret(secret, peer_public_key_b64)?;
+            let cipher = ChaCha20Poly1305::new((&shared_key).into());
+            if let Ok(plaintext) = cipher.decrypt(nonce, ciphertext.as_ref()) {
+                return String::from_utf8(plaintext).map_err(|_| AppError::Crypto {
+                    reason: "Decrypted payload is not valid UTF-8".to_string(),
+                });
+            }
+        }
+
+        let my_pk_prefix: String = my_pk.chars().take(10).collect();
+        let peer_pk_prefix: String = peer_public_key_b64.trim().chars().take(10).collect();
+        tracing::warn!(
+            my_pk_prefix = %my_pk_prefix,
+            peer_pk_prefix = %peer_pk_prefix,
+            ring_len = prev_secrets.len(),
+            ciphertext_len = ciphertext.len(),
+            nonce_len = CHACHA_NONCE_LEN,
+            "ChaCha20-Poly1305 authentication failed during E2EE decrypt"
+        );
+        Err(AppError::Crypto {
+            reason: format!(
+                "ChaCha20-Poly1305 authentication failed (my_pk={my_pk_prefix}..., peer_pk={peer_pk_prefix}..., ct_len={})",
+                ciphertext.len()
+            ),
         })
     }
 
@@ -299,18 +673,30 @@ impl IdentityKeyPair {
     }
 
     pub fn export_key_backup(&self, data_dir: &Path) -> Result<String, AppError> {
-        let path = data_dir.join("identity.json");
-        let raw = fs::read_to_string(&path).map_err(|err| AppError::Storage {
-            reason: format!("Không thể đọc khóa E2EE trên thiết bị: {err}"),
-        })?;
+        let active_uid = self.active_user_id();
+        let user_path = identity_file_path(data_dir, active_uid.as_deref());
+        let target_path = if user_path.exists() {
+            user_path
+        } else {
+            identity_file_path(data_dir, None)
+        };
+        let raw = if target_path.exists() {
+            fs::read_to_string(&target_path).map_err(|err| AppError::Storage {
+                reason: format!("Không thể đọc khóa E2EE trên thiết bị: {err}"),
+            })?
+        } else {
+            let persisted = self.read_keys().to_persisted(&self.device_id);
+            serde_json::to_string_pretty(&persisted).map_err(|err| AppError::Storage {
+                reason: format!("Không thể đóng gói khóa E2EE: {err}"),
+            })?
+        };
         Ok(BASE64_STANDARD.encode(raw.as_bytes()))
     }
 
-    /// Restores an X25519 identity from a backup, persists it atomically to `identity.json`
-    /// and hot-swaps the in-RAM keypair in the same critical section (disk and RAM never diverge).
-    ///
-    /// The current `device_id` is always kept: it is bound to the gate/access/refresh JWTs, so
-    /// adopting the backup's `device_id` would trigger `ERR_DEVICE_MISMATCH` after a restart.
+    /// Restores an X25519 identity from a backup, persists it atomically to the active account's
+    /// `identity_{user_id}.json` (or `identity.json` if unauthenticated) while preserving previous
+    /// keys in `previous_private_keys_b64`, and hot-swaps the in-RAM keypair in the same critical
+    /// section.
     pub(crate) fn import_key_backup(
         &self,
         data_dir: &Path,
@@ -323,41 +709,48 @@ impl IdentityKeyPair {
                 reason: format!("Chuỗi sao lưu Base64 không hợp lệ: {err}"),
             })?;
 
-        let private_key_b64 = if decoded_bytes.len() == X25519_KEY_LEN {
-            BASE64_STANDARD.encode(&decoded_bytes)
+        let (private_key_b64, backup_prev_b64s) = if decoded_bytes.len() == X25519_KEY_LEN {
+            (BASE64_STANDARD.encode(&decoded_bytes), Vec::new())
         } else {
             let json_str = String::from_utf8(decoded_bytes).map_err(|_| AppError::Crypto {
                 reason: "Bản sao lưu khóa E2EE không đúng định dạng".to_string(),
             })?;
-            serde_json::from_str::<PersistedIdentity>(&json_str)
-                .map_err(|err| AppError::Crypto {
+            let parsed = serde_json::from_str::<PersistedIdentity>(&json_str).map_err(|err| {
+                AppError::Crypto {
                     reason: format!("Cấu trúc bản sao lưu khóa không hợp lệ: {err}"),
-                })?
-                .private_key_b64
+                }
+            })?;
+            (parsed.private_key_b64, parsed.previous_private_keys_b64)
         };
 
-        let key_bytes = BASE64_STANDARD
-            .decode(private_key_b64.trim())
-            .map_err(|err| AppError::Crypto {
-                reason: format!("Khóa bí mật X25519 trong bản sao lưu lỗi: {err}"),
-            })?;
-        let key_arr: [u8; X25519_KEY_LEN] =
-            key_bytes.try_into().map_err(|_| AppError::Crypto {
-                reason: "Khóa X25519 phải có độ dài đúng 32 bytes".to_string(),
-            })?;
-        let new_keys = IdentityKeys::from_secret(StaticSecret::from(key_arr));
-        let public_key_b64 = new_keys.public_key_b64.clone();
+        let key_arr = decode_x25519_secret_b64(&private_key_b64)?;
 
-        let persisted = PersistedIdentity {
-            device_id: self.device_id.clone(),
-            private_key_b64: BASE64_STANDARD.encode(key_arr),
-        };
+        let active_uid = self.active_user_id();
+        let target_path = identity_file_path(data_dir, active_uid.as_deref());
 
         let mut guard = self.keys.write().unwrap_or_else(PoisonError::into_inner);
         let previous_secret = guard.secret_key.to_bytes();
-        persist_identity_atomic(data_dir, &persisted)?;
+
+        let mut new_ring = Vec::new();
+        append_unique_secret(&mut new_ring, previous_secret, &key_arr);
+        for s in &guard.previous_secrets {
+            append_unique_secret(&mut new_ring, s.to_bytes(), &key_arr);
+        }
+        for prev_b64 in &backup_prev_b64s {
+            if let Ok(prev_arr) = decode_x25519_secret_b64(prev_b64) {
+                append_unique_secret(&mut new_ring, prev_arr, &key_arr);
+            }
+        }
+
+        let new_keys = IdentityKeys::from_secret_and_history(StaticSecret::from(key_arr), new_ring);
+        let public_key_b64 = new_keys.public_key_b64.clone();
+        let persisted = new_keys.to_persisted(&self.device_id);
+
+        persist_identity_atomic_to(&target_path, &persisted)?;
         *guard = new_keys;
         drop(guard);
+
+        self.needs_key_backup.store(false, Ordering::Release);
 
         Ok(ImportedIdentity {
             public_key_b64,
@@ -412,11 +805,17 @@ mod tests {
         let target = IdentityKeyPair::load_or_create(&dir_b).expect("target identity");
         let peer = IdentityKeyPair::load_or_create(&dir_peer).expect("peer identity");
         let target_device = target.device_id.clone();
+        let target_old_pub = target.public_key_b64();
+
+        // Encrypt a message to target's old key before backup import
+        let enc_old = peer
+            .encrypt_e2ee_text(&target_old_pub, "tin cũ trước khi import")
+            .expect("peer encrypt old");
 
         let backup = source.export_key_backup(&dir_a).expect("export");
         let outcome = target.import_key_backup(&dir_b, &backup).expect("import");
 
-        // RAM updated immediately (no restart): same public key, can decrypt for the source key
+        // RAM updated immediately (no restart): same public key, can decrypt for both source key and old key via ring
         assert_eq!(outcome.public_key_b64, source.public_key_b64());
         assert_eq!(target.public_key_b64(), source.public_key_b64());
         assert_eq!(outcome.new_secret, source.secret_key_bytes());
@@ -429,6 +828,15 @@ mod tests {
             .expect("decrypt with hot-swapped key");
         assert_eq!(plain, "sau khi khôi phục");
 
+        let plain_old = target
+            .decrypt_e2ee_text(
+                &peer.public_key_b64(),
+                &enc_old.ciphertext_b64,
+                &enc_old.nonce_b64,
+            )
+            .expect("decrypt old message via key ring");
+        assert_eq!(plain_old, "tin cũ trước khi import");
+
         // Disk persisted: reload == restart; device_id of the target device is preserved
         let reloaded = IdentityKeyPair::load_or_create(&dir_b).expect("reload");
         assert_eq!(reloaded.public_key_b64(), source.public_key_b64());
@@ -437,5 +845,38 @@ mod tests {
         let _ = fs::remove_dir_all(dir_a);
         let _ = fs::remove_dir_all(dir_b);
         let _ = fs::remove_dir_all(dir_peer);
+    }
+
+    #[test]
+    fn per_user_identity_isolation_and_needs_backup_flag() {
+        let dir = std::env::temp_dir().join(format!("sl_per_user_{}", Uuid::new_v4()));
+        let uid_a = Uuid::new_v4().to_string();
+        let uid_b = Uuid::new_v4().to_string();
+
+        let id = IdentityKeyPair::load_or_create(&dir).expect("init");
+        let legacy_pk = id.public_key_b64();
+
+        // User A matches legacy key -> migrates cleanly to identity_{uid_a}.json
+        let res_a = id
+            .switch_or_reconcile_for_user(&dir, &uid_a, &legacy_pk)
+            .expect("reconcile A");
+        assert_eq!(res_a.status, ReconcileIdentityStatus::MigratedFromLegacy);
+        assert!(!id.needs_key_backup());
+        assert!(dir.join(format!("identity_{uid_a}.json")).exists());
+
+        // User B logs in on the same device with an existing server key that local doesn't have
+        let dir_remote = std::env::temp_dir().join(format!("sl_remote_b_{}", Uuid::new_v4()));
+        let remote_b = IdentityKeyPair::load_or_create(&dir_remote).expect("remote B");
+        let res_b = id
+            .switch_or_reconcile_for_user(&dir, &uid_b, &remote_b.public_key_b64())
+            .expect("reconcile B");
+        assert_eq!(res_b.status, ReconcileIdentityStatus::NeedsKeyBackup);
+        assert!(id.needs_key_backup());
+        assert!(dir.join(format!("identity_{uid_b}.json")).exists());
+        // User A's identity file remains untouched
+        assert!(dir.join(format!("identity_{uid_a}.json")).exists());
+
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dir_remote);
     }
 }

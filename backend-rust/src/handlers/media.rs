@@ -1915,6 +1915,12 @@ pub async fn serve_signed_media(
     let object_key = normalize_object_key(&raw_path)
         .ok_or_else(|| AppError::Forbidden("Đường dẫn media không hợp lệ".to_string()))?;
 
+    if object_key.starts_with("uploads/reports/") || object_key.starts_with("uploads/tmp/") {
+        return Err(AppError::Forbidden(
+            "Không được phép truy cập trực tiếp media nội bộ qua Signed URL".to_string(),
+        ));
+    }
+
     let exp = query
         .exp
         .ok_or_else(|| AppError::Forbidden("Thiếu tham số hết hạn exp".to_string()))?;
@@ -1956,16 +1962,46 @@ pub struct RefreshSignedUrlResponse {
 }
 
 /// GET /api/v1/media/refresh-url?key=<object_key>
-/// Yêu cầu JWT hợp lệ, kiểm tra quyền truy cập cơ bản và cấp lại Signed URL mới kèm `expires_at`.
+/// Yêu cầu JWT hợp lệ, kiểm tra quyền truy cập bắt buộc theo từng namespace và cấp lại Signed URL mới kèm `expires_at`.
 pub async fn refresh_signed_url(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
     Query(query): Query<RefreshSignedUrlQuery>,
 ) -> AppResult<Json<ApiResponse<RefreshSignedUrlResponse>>> {
+    let raw_key_lower = query.key.trim().to_ascii_lowercase();
+    if raw_key_lower.contains("uploads/reports/")
+        || raw_key_lower.starts_with("/media/reports/")
+        || raw_key_lower.starts_with("media/reports/")
+        || raw_key_lower.starts_with("reports/")
+    {
+        let is_admin = crate::middleware::admin_auth::extract_admin_key_from_headers(&headers)
+            .is_some_and(|provided| {
+                crate::middleware::admin_auth::constant_time_admin_key_matches(
+                    state.config.admin_master_key.trim(),
+                    provided,
+                )
+            });
+        if !is_admin {
+            return Err(AppError::Forbidden(
+                "Bạn không có quyền truy cập tệp báo cáo quản trị".to_string(),
+            ));
+        }
+        return Err(AppError::Forbidden(
+            "Tệp báo cáo chỉ được phục vụ qua endpoint quản trị riêng".to_string(),
+        ));
+    }
+
     let object_key = normalize_object_key(&query.key)
         .ok_or_else(|| AppError::BadRequest("Object key không hợp lệ".to_string()))?;
 
-    // Kiểm tra quyền truy cập cơ bản cho media riêng tư của Couple
+    if object_key.starts_with("uploads/reports/") || object_key.starts_with("uploads/tmp/") {
+        return Err(AppError::Forbidden(
+            "Không có quyền truy cập namespace media nội bộ này".to_string(),
+        ));
+    }
+
+    // Kiểm tra quyền truy cập bắt buộc cho media riêng tư của Couple
     if let Some(rest) = object_key.strip_prefix("uploads/couple/") {
         let couple_id_str = rest.split('/').next().unwrap_or("");
         let couple_id = Uuid::parse_str(couple_id_str)
@@ -1973,7 +2009,7 @@ pub async fn refresh_signed_url(
         let is_member: bool = sqlx::query_scalar(
             "SELECT EXISTS ( \
                 SELECT 1 FROM couples \
-                WHERE id = $1 AND status = 'ACTIVE' \
+                WHERE id = $1 AND status IN ('ACTIVE', 'MARRIED', 'BREAKUP_PENDING') \
                   AND (user_1_id = $2 OR user_2_id = $2) \
             )",
         )
@@ -1985,6 +2021,79 @@ pub async fn refresh_signed_url(
         if !is_member {
             return Err(AppError::Forbidden(
                 "Bạn không có quyền truy cập media couple này".to_string(),
+            ));
+        }
+    } else if let Some(rest) = object_key.strip_prefix("uploads/files/") {
+        let filename = rest.trim();
+        if filename.is_empty()
+            || filename.contains('/')
+            || filename.contains('%')
+            || filename.contains('_')
+        {
+            return Err(AppError::Forbidden(
+                "Không có quyền truy cập tệp đính kèm này".to_string(),
+            ));
+        }
+        let api_url = format!("/api/v1/media/files/{filename}");
+        let media_url = format!("/media/files/{filename}");
+        let uploads_url = format!("/uploads/files/{filename}");
+        let suffix_pattern = format!("%/files/{filename}");
+        let group_img_pattern = format!("%/files/{filename}%");
+
+        let has_access: bool = sqlx::query_scalar(
+            "SELECT (
+                EXISTS (
+                    SELECT 1 FROM messages
+                    WHERE (sender_id = $1 OR receiver_id = $1)
+                      AND COALESCE(is_recalled, FALSE) = FALSE
+                      AND file_url IS NOT NULL
+                      AND (
+                          file_url = $2
+                          OR file_url = $3
+                          OR file_url = $4
+                          OR file_url = $5
+                          OR file_url LIKE $6
+                      )
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM group_messages_or_posts gmp
+                    INNER JOIN group_members gm ON gm.group_id = gmp.group_id
+                    WHERE gm.user_id = $1
+                      AND COALESCE(gmp.is_recalled, FALSE) = FALSE
+                      AND (
+                          (gmp.file_url IS NOT NULL AND (
+                              gmp.file_url = $2
+                              OR gmp.file_url = $3
+                              OR gmp.file_url = $4
+                              OR gmp.file_url = $5
+                              OR gmp.file_url LIKE $6
+                          ))
+                          OR (gmp.video_url IS NOT NULL AND (
+                              gmp.video_url = $2
+                              OR gmp.video_url = $3
+                              OR gmp.video_url = $4
+                              OR gmp.video_url = $5
+                              OR gmp.video_url LIKE $6
+                          ))
+                          OR gmp.image_urls::text LIKE $7
+                      )
+                )
+            )",
+        )
+        .bind(auth.user_id)
+        .bind(&api_url)
+        .bind(&media_url)
+        .bind(&uploads_url)
+        .bind(&object_key)
+        .bind(&suffix_pattern)
+        .bind(&group_img_pattern)
+        .fetch_one(&state.db.pg_pool)
+        .await?;
+
+        if !has_access {
+            return Err(AppError::Forbidden(
+                "Bạn không phải thành viên của cuộc hội thoại sở hữu tệp này".to_string(),
             ));
         }
     }

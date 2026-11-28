@@ -26,7 +26,7 @@ use crate::{
     error::{AppError, CoreDiagnosticError, DiagnosticScope},
     events::{CoreEvent, CoreEventBus},
     network::client::CoreHttpContext,
-    storage::LocalCacheDb,
+    storage::{LocalCacheDb, messages_repo::RawCiphertextMeta},
 };
 
 /// Pre-computed chat message item ready for direct rendering in Kotlin Compose / SwiftUI.
@@ -320,6 +320,82 @@ impl ChatDomainService {
             let _ = std::fs::remove_dir_all(&dir);
         }
         self.unread_messages_count.store(0, Ordering::Relaxed);
+    }
+
+    pub fn clear_threads_cache(&self) {
+        if let Ok(mut guard) = self.threads.write() {
+            guard.clear();
+        }
+    }
+
+    /// Re-decrypts all cached SQLite messages currently marked `is_undecryptable = 1` using the
+    /// active identity + key ring, clears `threads` RAM cache, and emits updated thread states.
+    pub fn redecrypt_undecryptable_messages(&self) -> usize {
+        let rows = match self.local_cache.list_undecryptable_messages() {
+            Ok(list) => list,
+            Err(err) => {
+                tracing::warn!(error = %err, "Failed to list undecryptable messages for re-decryption");
+                return 0;
+            }
+        };
+
+        let mut recovered = 0usize;
+        let mut affected_threads: HashSet<(String, String)> = HashSet::new();
+
+        for row in rows {
+            let msg_type = match row.message_type.trim().to_ascii_uppercase().as_str() {
+                "IMAGE" | "IMAGE_GROUP" => MessageType::Image,
+                "VIDEO" => MessageType::Video,
+                "SYSTEM_NOTICE" | "SYSTEM" => MessageType::System,
+                "CALL_LOG" => MessageType::CallLog,
+                "FILE" => MessageType::File,
+                _ => MessageType::Text,
+            };
+
+            let mut candidate_keys: Vec<String> = Vec::new();
+            if let Some(ref raw_pk) = row.raw_sender_pub_key {
+                let clean = raw_pk.trim();
+                if is_valid_x25519_public_key_b64(clean) {
+                    candidate_keys.push(clean.to_string());
+                }
+            }
+            if let Some((_, cached_pk)) = self.local_cache.get_friend_contact(&row.target_id) {
+                let clean = cached_pk.trim();
+                if is_valid_x25519_public_key_b64(clean) && !candidate_keys.iter().any(|k| k == clean)
+                {
+                    candidate_keys.push(clean.to_string());
+                }
+            }
+
+            for peer_pk in candidate_keys {
+                let mut decoded = self.decode_direct_message_record(
+                    row.id.clone(),
+                    row.sender_id.clone(),
+                    row.sender_name.clone(),
+                    msg_type,
+                    &row.raw_ciphertext,
+                    &row.raw_nonce,
+                    &peer_pk,
+                    row.is_mine,
+                    false,
+                    row.sent_at.clone(),
+                );
+                if decoded.decrypt_error.is_none() {
+                    decoded.delivery_status = row.delivery_status.clone();
+                    if self.local_cache.mark_message_redecrypted(&decoded).is_ok() {
+                        recovered += 1;
+                        affected_threads.insert((row.conv_type.clone(), row.target_id.clone()));
+                    }
+                    break;
+                }
+            }
+        }
+
+        self.clear_threads_cache();
+        for (conv_type, target_id) in affected_threads {
+            self.emit_thread_state(&conv_type, &target_id);
+        }
+        recovered
     }
 
     pub fn encrypt_message(
@@ -877,12 +953,8 @@ impl ChatDomainService {
             )
             .await?;
 
-        let undecryptable_ids = self
-            .local_cache
-            .get_undecryptable_message_ids("DIRECT", &peer_str)
-            .unwrap_or_default();
-
         let mut records = Vec::with_capacity(resp.messages.len());
+        let mut used_peer_keys = Vec::with_capacity(resp.messages.len());
         for dto in &resp.messages {
             let is_mine = dto.sender_id.to_string().eq_ignore_ascii_case(&my_id);
             let sender_name = if is_mine {
@@ -891,57 +963,25 @@ impl ChatDomainService {
                 peer_contact.display_name.clone()
             };
             let msg_id_str = dto.id.to_string();
-            let mut record = if !dto.is_recalled && undecryptable_ids.contains(&msg_id_str) {
-                MessageRecord {
-                    id: msg_id_str,
-                    message_type: match dto.msg_type {
-                        MessageType::Image => "IMAGE_GROUP",
-                        MessageType::Video => "VIDEO",
-                        MessageType::System => "SYSTEM_NOTICE",
-                        MessageType::CallLog => "CALL_LOG",
-                        MessageType::Text => "TEXT",
-                        MessageType::File => "FILE",
-                    }
-                    .to_string(),
-                    sender_id: dto.sender_id.to_string(),
-                    sender_name,
-                    content: LEGACY_E2EE_UNDECRYPTABLE_TEXT.to_string(),
-                    reply_to_id: None,
-                    reply_preview: None,
-                    reply_to_story_json: None,
-                    image_media_ids: Vec::new(),
-                    video_url: None,
-                    video_thumbnail_media_id: None,
-                    memory_title: None,
-                    memory_date: None,
-                    is_mine,
-                    is_liked: false,
-                    is_recalled: false,
-                    sent_at: dto.created_at.to_rfc3339(),
-                    is_encrypted: true,
-                    decrypt_error: Some("LEGACY_E2EE_UNDECRYPTABLE".to_string()),
-                    delivery_status: "SENT".to_string(),
-                }
-            } else {
-                self.decode_direct_message_record(
-                    msg_id_str,
-                    dto.sender_id.to_string(),
-                    sender_name,
-                    dto.msg_type,
-                    &dto.ciphertext,
-                    &dto.nonce,
-                    &peer_contact.public_key_x25519,
-                    is_mine,
-                    dto.is_recalled,
-                    dto.created_at.to_rfc3339(),
-                )
-            };
+            let mut record = self.decode_direct_message_record(
+                msg_id_str,
+                dto.sender_id.to_string(),
+                sender_name,
+                dto.msg_type,
+                &dto.ciphertext,
+                &dto.nonce,
+                &peer_contact.public_key_x25519,
+                is_mine,
+                dto.is_recalled,
+                dto.created_at.to_rfc3339(),
+            );
             record.delivery_status = if dto.is_read {
                 "READ".to_string()
             } else {
                 "SENT".to_string()
             };
             records.push(record);
+            used_peer_keys.push(peer_contact.public_key_x25519.clone());
         }
 
         // If any message failed decryption against a cached public key, the peer may have
@@ -978,6 +1018,7 @@ impl ChatDomainService {
                 if retried.decrypt_error.is_none() {
                     retried.delivery_status = records[idx].delivery_status.clone();
                     records[idx] = retried;
+                    used_peer_keys[idx] = fresh_contact.public_key_x25519.clone();
                 }
             }
             peer_contact = fresh_contact;
@@ -996,9 +1037,24 @@ impl ChatDomainService {
         let failed_count = records.iter().filter(|r| r.decrypt_error.is_some()).count();
         let total_count = records.len();
 
+        let upsert_items: Vec<(MessageRecord, Option<RawCiphertextMeta>)> = records
+            .iter()
+            .zip(resp.messages.iter().zip(used_peer_keys.iter()))
+            .map(|(rec, (dto, pk))| {
+                let meta = (!dto.is_recalled && !dto.ciphertext.trim().is_empty()).then(|| {
+                    RawCiphertextMeta {
+                        raw_ciphertext: Some(dto.ciphertext.clone()),
+                        raw_nonce: Some(dto.nonce.clone()),
+                        raw_sender_pub_key: (!pk.trim().is_empty()).then(|| pk.clone()),
+                    }
+                });
+                (rec.clone(), meta)
+            })
+            .collect();
+
         let visible = self
             .local_cache
-            .upsert_messages("DIRECT", &peer_str, &records)
+            .upsert_messages_with_raw("DIRECT", &peer_str, &upsert_items)
             .unwrap_or(records);
 
         if let Some(latest) = visible.first() {
@@ -1454,14 +1510,25 @@ impl ChatDomainService {
         self.ensure_thread_hydrated("DIRECT", &peer_str);
 
         // SQLite-First atomic persistence before emitting to UI
+        let effective_pk = if !primary_pk.trim().is_empty() {
+            Some(primary_pk.to_string())
+        } else {
+            None
+        };
+        let raw_meta = (!ciphertext.trim().is_empty()).then(|| RawCiphertextMeta {
+            raw_ciphertext: Some(ciphertext.to_string()),
+            raw_nonce: Some(nonce.to_string()),
+            raw_sender_pub_key: effective_pk,
+        });
         let visible = self
             .local_cache
-            .upsert_messages("DIRECT", &peer_str, std::slice::from_ref(&msg_record))
+            .upsert_messages_with_raw("DIRECT", &peer_str, &[(msg_record.clone(), raw_meta)])
             .unwrap_or_else(|_| vec![msg_record.clone()]);
         if visible.is_empty() {
             // Locally deleted tombstone — ignore silently
             return;
         }
+        let msg_record = visible.into_iter().next().unwrap_or(msg_record);
 
         let preview = build_message_preview(
             &msg_record.message_type,

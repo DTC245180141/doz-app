@@ -731,7 +731,19 @@ impl SoulLinkEngine {
         let _ = runtime::core_runtime()?;
         let dir = PathBuf::from(data_dir.trim());
         let media_cache_dir = dir.join("media_cache");
-        let identity = Arc::new(IdentityKeyPair::load_or_create(&dir)?);
+        let session_path = dir.join("session.json");
+        let session = if session_path.exists() {
+            fs::read_to_string(&session_path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<PersistedSession>(&raw).ok())
+                .unwrap_or_default()
+        } else {
+            PersistedSession::default()
+        };
+        let identity = Arc::new(IdentityKeyPair::load_or_create_for_user(
+            &dir,
+            session.user_id.as_deref(),
+        )?);
         let local_cache = local_cache::LocalCacheDb::open(&dir)?;
         let disk_cache_key = Arc::new(RwLock::new(media_cache::derive_disk_cache_key(
             &identity.secret_key_bytes(),
@@ -743,17 +755,9 @@ impl SoulLinkEngine {
             api_base_url.trim().trim_end_matches('/').to_string()
         };
 
-        let session_path = dir.join("session.json");
-        let session = if session_path.exists() {
-            fs::read_to_string(&session_path)
-                .ok()
-                .and_then(|raw| serde_json::from_str::<PersistedSession>(&raw).ok())
-                .unwrap_or_default()
-        } else {
-            PersistedSession::default()
-        };
-
+        let tls_config = network::tls_pinning::build_pinned_rustls_config(&*vault)?;
         let http = reqwest::Client::builder()
+            .use_preconfigured_tls((*tls_config).clone())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(30))
             .tcp_keepalive(Duration::from_secs(30))
@@ -1455,19 +1459,8 @@ impl SoulLinkEngine {
         })?;
         self.realtime.notify_network_changed();
 
-        let local_pk = self.identity.public_key_b64();
-        if auth.user.public_key_x25519.trim() != local_pk {
-            let server_pk_prefix: String = auth.user.public_key_x25519.trim().chars().take(10).collect();
-            let local_pk_prefix: String = local_pk.chars().take(10).collect();
-            tracing::warn!(
-                server_pk_prefix = %server_pk_prefix,
-                local_pk_prefix = %local_pk_prefix,
-                "E2EE public_key_x25519 mismatch detected on auth session; syncing local key to server"
-            );
-            if let Err(err) = self.sync_e2ee_public_key_to_server().await {
-                tracing::warn!(error = %err, "Failed to sync local E2EE public key after auth");
-            }
-        }
+        self.reconcile_identity_after_auth(&auth.user.id.to_string(), &auth.user.public_key_x25519)
+            .await;
 
         Ok(AuthSessionDto {
             user_id: auth.user.id.to_string(),
@@ -1517,11 +1510,12 @@ impl SoulLinkEngine {
         password: String,
         accepted_terms_version: Option<String>,
     ) -> Result<AuthSessionDto, AppError> {
+        let (pending_secret, pending_pub_b64) = self.identity.generate_pending_keypair();
         let payload = RegisterRequest {
             username: username.trim().to_string(),
             display_name: display_name.trim().to_string(),
             password,
-            public_key_x25519: self.identity.public_key_b64(),
+            public_key_x25519: pending_pub_b64,
             accepted_terms_version: accepted_terms_version
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty()),
@@ -1546,19 +1540,14 @@ impl SoulLinkEngine {
         })?;
         self.realtime.notify_network_changed();
 
-        let local_pk = self.identity.public_key_b64();
-        if auth.user.public_key_x25519.trim() != local_pk {
-            let server_pk_prefix: String = auth.user.public_key_x25519.trim().chars().take(10).collect();
-            let local_pk_prefix: String = local_pk.chars().take(10).collect();
-            tracing::warn!(
-                server_pk_prefix = %server_pk_prefix,
-                local_pk_prefix = %local_pk_prefix,
-                "E2EE public_key_x25519 mismatch detected on auth session; syncing local key to server"
-            );
-            if let Err(err) = self.sync_e2ee_public_key_to_server().await {
-                tracing::warn!(error = %err, "Failed to sync local E2EE public key after auth");
-            }
+        if let Ok((old_secret, new_secret)) = self.identity.install_registered_key_for_user(
+            &self.data_dir,
+            &auth.user.id.to_string(),
+            pending_secret,
+        ) {
+            self.rekey_media_cache_if_needed(old_secret, new_secret);
         }
+        let _ = self.local_cache.remove_app_setting("e2ee.needs_key_backup");
 
         Ok(AuthSessionDto {
             user_id: auth.user.id.to_string(),
@@ -1613,19 +1602,8 @@ impl SoulLinkEngine {
         })?;
         self.realtime.notify_network_changed();
 
-        let local_pk = self.identity.public_key_b64();
-        if auth.user.public_key_x25519.trim() != local_pk {
-            let server_pk_prefix: String = auth.user.public_key_x25519.trim().chars().take(10).collect();
-            let local_pk_prefix: String = local_pk.chars().take(10).collect();
-            tracing::warn!(
-                server_pk_prefix = %server_pk_prefix,
-                local_pk_prefix = %local_pk_prefix,
-                "E2EE public_key_x25519 mismatch detected on auth session; syncing local key to server"
-            );
-            if let Err(err) = self.sync_e2ee_public_key_to_server().await {
-                tracing::warn!(error = %err, "Failed to sync local E2EE public key after auth");
-            }
-        }
+        self.reconcile_identity_after_auth(&auth.user.id.to_string(), &auth.user.public_key_x25519)
+            .await;
 
         Ok(AuthSessionDto {
             user_id: auth.user.id.to_string(),
@@ -1644,6 +1622,8 @@ impl SoulLinkEngine {
         self.chat_service.reset_on_logout();
         self.feed_store.reset_on_logout();
         let _ = self.local_cache.clear_user_cache_on_logout();
+        let _ = self.local_cache.remove_app_setting("e2ee.needs_key_backup");
+        self.identity.reset_to_device_identity(&self.data_dir);
         self.event_bus.clear_all_diagnostics();
         self.update_session(|s| {
             s.access_token = None;
@@ -1781,19 +1761,8 @@ impl SoulLinkEngine {
         })?;
         self.realtime.notify_network_changed();
 
-        let local_pk = self.identity.public_key_b64();
-        if auth.user.public_key_x25519.trim() != local_pk {
-            let server_pk_prefix: String = auth.user.public_key_x25519.trim().chars().take(10).collect();
-            let local_pk_prefix: String = local_pk.chars().take(10).collect();
-            tracing::warn!(
-                server_pk_prefix = %server_pk_prefix,
-                local_pk_prefix = %local_pk_prefix,
-                "E2EE public_key_x25519 mismatch detected on auth session; syncing local key to server"
-            );
-            if let Err(err) = self.sync_e2ee_public_key_to_server().await {
-                tracing::warn!(error = %err, "Failed to sync local E2EE public key after auth");
-            }
-        }
+        self.reconcile_identity_after_auth(&auth.user.id.to_string(), &auth.user.public_key_x25519)
+            .await;
 
         Ok(AuthSessionDto {
             user_id: auth.user.id.to_string(),
@@ -2002,19 +1971,8 @@ impl SoulLinkEngine {
             s.display_name = Some(profile.display_name.clone());
         });
 
-        let local_pk = self.identity.public_key_b64();
-        if profile.public_key_x25519.trim() != local_pk {
-            let server_pk_prefix: String = profile.public_key_x25519.trim().chars().take(10).collect();
-            let local_pk_prefix: String = local_pk.chars().take(10).collect();
-            tracing::warn!(
-                server_pk_prefix = %server_pk_prefix,
-                local_pk_prefix = %local_pk_prefix,
-                "E2EE public_key_x25519 mismatch detected on fetch_my_profile; syncing local key to server"
-            );
-            if let Err(err) = self.sync_e2ee_public_key_to_server().await {
-                tracing::warn!(error = %err, "Failed to sync local E2EE public key on fetch_my_profile");
-            }
-        }
+        self.reconcile_identity_after_auth(&profile.id.to_string(), &profile.public_key_x25519)
+            .await;
 
         Ok(UserProfileRecord {
             id: profile.id.to_string(),
@@ -2182,10 +2140,21 @@ impl SoulLinkEngine {
         self.identity.export_key_backup(&self.data_dir)
     }
 
+    pub fn needs_e2ee_key_backup(&self) -> bool {
+        if self.identity.needs_key_backup() {
+            return true;
+        }
+        self.local_cache
+            .get_app_setting("e2ee.needs_key_backup")
+            .ok()
+            .flatten()
+            .is_some_and(|v| v == "1")
+    }
+
     pub fn import_e2ee_key_backup(&self, backup_b64: String) -> Result<String, AppError> {
         // Hold the cache-key write lock for the whole import: no media blob can be written or
-        // read with a stale key while identity.json, the RAM keypair and media_cache/*.enc are
-        // being switched over. Readers simply wait for the (rare, user-initiated) import.
+        // read with a stale key while identity_{user_id}.json, the RAM keypair and media_cache/*.enc
+        // are being switched over. Readers simply wait for the (rare, user-initiated) import.
         let mut cache_key_guard = self
             .disk_cache_key
             .write()
@@ -2206,8 +2175,17 @@ impl SoulLinkEngine {
         *cache_key_guard = new_cache_key;
         drop(cache_key_guard);
 
-        // If the user is currently logged in, also publish the restored X25519 public key to the
-        // server in the background so peers stop encrypting against the old key.
+        let _ = self.local_cache.remove_app_setting("e2ee.needs_key_backup");
+
+        // Re-decrypt all cached messages previously marked is_undecryptable = 1 from raw_ciphertext,
+        // reset is_undecryptable = 0, and clear chat_service.threads cache.
+        let recovered = self.chat_service.redecrypt_undecryptable_messages();
+        if recovered > 0 {
+            tracing::info!(recovered, "Re-decrypted previously locked E2EE messages after Key Backup import");
+        }
+
+        // If the user is currently logged in, await publishing the restored X25519 public key
+        // to the server so peers immediately stop encrypting against any old key.
         let has_session = self
             .session
             .read()
@@ -2217,7 +2195,7 @@ impl SoulLinkEngine {
         if has_session && let Ok(rt) = runtime::core_runtime() {
             let http_ctx = self.http_ctx.clone();
             let new_pub = imported.public_key_b64.clone();
-            rt.spawn(async move {
+            let sync_future = async move {
                 let payload = UpdateProfileRequest {
                     display_name: None,
                     bio: None,
@@ -2231,19 +2209,32 @@ impl SoulLinkEngine {
                     public_key_x25519: Some(new_pub),
                 };
                 let path = obfstr!("/api/v1/users/profile").to_string();
-                if let Err(err) = http_ctx
+                http_ctx
                     .authenticated_request::<UpdateProfileRequest, UserProfile>(
                         reqwest::Method::PATCH,
                         &path,
                         Some(&payload),
                     )
                     .await
-                {
-                    tracing::warn!(error = %err, "Failed to publish imported E2EE public key to server");
-                } else {
-                    tracing::info!("Published imported E2EE public key to server");
-                }
-            });
+            };
+
+            let sync_result = if tokio::runtime::Handle::try_current().is_ok() {
+                std::thread::spawn(move || rt.block_on(sync_future))
+                    .join()
+                    .unwrap_or_else(|_| {
+                        Err(AppError::Network {
+                            reason: "Luồng đồng bộ khóa E2EE gặp sự cố".to_string(),
+                        })
+                    })
+            } else {
+                rt.block_on(sync_future)
+            };
+
+            if let Err(err) = sync_result {
+                tracing::warn!(error = %err, "Failed to publish imported E2EE public key to server");
+            } else {
+                tracing::info!("Published imported E2EE public key to server");
+            }
         }
 
         Ok(imported.public_key_b64)
@@ -4573,6 +4564,75 @@ fn user_search_dto_to_record(u: UserSearchResultDto) -> UserSearchRecord {
 }
 
 impl SoulLinkEngine {
+    fn rekey_media_cache_if_needed(&self, old_secret: [u8; 32], new_secret: [u8; 32]) {
+        if old_secret == new_secret {
+            return;
+        }
+        let Ok(old_cache_key) = media_cache::derive_disk_cache_key(&old_secret) else {
+            return;
+        };
+        let Ok(new_cache_key) = media_cache::derive_disk_cache_key(&new_secret) else {
+            return;
+        };
+        if old_cache_key != new_cache_key {
+            let mut guard = self
+                .disk_cache_key
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = media_cache::reencrypt_cache_dir(
+                &self.media_cache_dir,
+                &old_cache_key,
+                &new_cache_key,
+            );
+            *guard = new_cache_key;
+        }
+    }
+
+    async fn reconcile_identity_after_auth(&self, user_id: &str, server_public_key_x25519: &str) {
+        use crate::domain::crypto::ReconcileIdentityStatus;
+        match self.identity.switch_or_reconcile_for_user(
+            &self.data_dir,
+            user_id,
+            server_public_key_x25519,
+        ) {
+            Ok(outcome) => {
+                self.rekey_media_cache_if_needed(outcome.previous_secret, outcome.new_secret);
+                match outcome.status {
+                    ReconcileIdentityStatus::Matched
+                    | ReconcileIdentityStatus::MigratedFromLegacy => {
+                        let _ = self.local_cache.remove_app_setting("e2ee.needs_key_backup");
+                        let recovered = self.chat_service.redecrypt_undecryptable_messages();
+                        if recovered > 0 {
+                            tracing::info!(recovered, "Re-decrypted cached E2EE messages after identity reconciliation");
+                        }
+                    }
+                    ReconcileIdentityStatus::ServerMissingKey => {
+                        let _ = self.local_cache.remove_app_setting("e2ee.needs_key_backup");
+                        if let Err(err) = self.sync_e2ee_public_key_to_server().await {
+                            tracing::warn!(error = %err, "Failed to sync initial E2EE public key to server");
+                        }
+                    }
+                    ReconcileIdentityStatus::NeedsKeyBackup => {
+                        let _ = self.local_cache.set_app_setting("e2ee.needs_key_backup", "1");
+                        let server_pk_prefix: String =
+                            server_public_key_x25519.trim().chars().take(10).collect();
+                        let local_pk_prefix: String =
+                            self.identity.public_key_b64().chars().take(10).collect();
+                        tracing::warn!(
+                            user_id = %user_id,
+                            server_pk_prefix = %server_pk_prefix,
+                            local_pk_prefix = %local_pk_prefix,
+                            "E2EE server key mismatch: preserving server key and marking account as needing Key Backup import"
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(user_id = %user_id, error = %err, "Failed to reconcile per-user E2EE identity");
+            }
+        }
+    }
+
     async fn build_couple_dashboard_from_status(
         &self,
         status: CoupleStatusResponse,
