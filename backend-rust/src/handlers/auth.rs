@@ -1,16 +1,16 @@
 use std::net::SocketAddr;
 
 use argon2::{
-    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Algorithm, Argon2, Params, Version,
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng},
 };
 use axum::{
+    Json,
     extract::{ConnectInfo, Extension, Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    Json,
 };
-use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -29,8 +29,8 @@ use crate::{
         upsert_user_session,
     },
     jwt::{
-        extract_bearer_token, issue_auth_tokens, verify_gate_token, verify_refresh_token,
-        GateClaims, REFRESH_TOKEN_TTL_SECS,
+        GateClaims, REFRESH_TOKEN_TTL_SECS, extract_bearer_token, issue_auth_tokens,
+        verify_gate_token, verify_refresh_token,
     },
     middleware::{
         app_version::detect_client_platform, jwt_auth::AuthenticatedUser,
@@ -395,13 +395,14 @@ pub(crate) struct ActiveDeviceCache {
 }
 
 fn format_kicked_reason(device_model: Option<&str>, login_at_iso: Option<&str>) -> String {
-    let model = device_model
-        .map(str::trim)
-        .filter(|m| !m.is_empty());
+    let model = device_model.map(str::trim).filter(|m| !m.is_empty());
     let time_hint = login_at_iso
         .and_then(|iso| chrono::DateTime::parse_from_rfc3339(iso).ok())
         .map(|dt| {
-            let vn = dt.with_timezone(&chrono::FixedOffset::east_opt(7 * 3600).unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap()));
+            let vn = dt.with_timezone(
+                &chrono::FixedOffset::east_opt(7 * 3600)
+                    .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap()),
+            );
             vn.format("%H:%M %d/%m/%Y").to_string()
         });
     match (model, time_hint) {
@@ -427,14 +428,13 @@ pub(crate) async fn activate_single_device_session(
     new_device_id: &str,
     new_device_model: &str,
 ) {
-    let prev_active: Option<String> = sqlx::query_scalar(
-        "SELECT active_device_id FROM users WHERE id = $1 LIMIT 1",
-    )
-    .bind(user_id)
-    .fetch_optional(&state.db.pg_pool)
-    .await
-    .ok()
-    .flatten();
+    let prev_active: Option<String> =
+        sqlx::query_scalar("SELECT active_device_id FROM users WHERE id = $1 LIMIT 1")
+            .bind(user_id)
+            .fetch_optional(&state.db.pg_pool)
+            .await
+            .ok()
+            .flatten();
 
     let _ = sqlx::query("UPDATE users SET active_device_id = $2 WHERE id = $1")
         .bind(user_id)
@@ -565,14 +565,13 @@ pub(crate) async fn check_active_device_or_kicked(
         }
     }
 
-    let db_active: Option<String> = sqlx::query_scalar(
-        "SELECT active_device_id FROM users WHERE id = $1 LIMIT 1",
-    )
-    .bind(user_id)
-    .fetch_optional(&state.db.pg_pool)
-    .await
-    .ok()
-    .flatten();
+    let db_active: Option<String> =
+        sqlx::query_scalar("SELECT active_device_id FROM users WHERE id = $1 LIMIT 1")
+            .bind(user_id)
+            .fetch_optional(&state.db.pg_pool)
+            .await
+            .ok()
+            .flatten();
 
     if let Some(active_dev) = db_active.filter(|s| !s.trim().is_empty())
         && active_dev != device_id
@@ -763,7 +762,8 @@ pub async fn register(
     )
     .await;
 
-    activate_single_device_session(&state, user.id, &verified_device.device_id, &device_model).await;
+    activate_single_device_session(&state, user.id, &verified_device.device_id, &device_model)
+        .await;
     store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
 
     upsert_device_activity(
@@ -1091,7 +1091,8 @@ pub async fn login(
     )
     .await;
 
-    activate_single_device_session(&state, user.id, &verified_device.device_id, &device_model).await;
+    activate_single_device_session(&state, user.id, &verified_device.device_id, &device_model)
+        .await;
     store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
 
     upsert_device_activity(
@@ -1286,7 +1287,8 @@ pub async fn refresh(
     )
     .await;
 
-    activate_single_device_session(&state, user.id, &verified_device.device_id, &device_model).await;
+    activate_single_device_session(&state, user.id, &verified_device.device_id, &device_model)
+        .await;
     store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
 
     upsert_device_activity(
@@ -1577,8 +1579,8 @@ async fn send_forgot_password_otp_email(
     otp_code: &str,
 ) -> Result<(), String> {
     use lettre::{
-        message::Mailbox, transport::smtp::authentication::Credentials, AsyncSmtpTransport,
-        AsyncTransport, Message, Tokio1Executor,
+        AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor, message::Mailbox,
+        transport::smtp::authentication::Credentials,
     };
 
     if config.smtp_user.trim().is_empty() || config.smtp_pass.trim().is_empty() {
@@ -2177,7 +2179,6 @@ pub async fn submit_appeal(
         })),
     ))
 }
-
 
 #[cfg(test)]
 mod tests {
