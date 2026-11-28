@@ -543,7 +543,8 @@ fun FullScreenVideoViewer(
             }
 
             // Trạng thái đang tải đệm hoặc lỗi nguồn phát
-            if (playbackError != null) {
+            val currentPlaybackError = playbackError
+            if (currentPlaybackError != null) {
                 Surface(
                     color = Color.Black.copy(alpha = 0.78f),
                     shape = RoundedCornerShape(16.dp),
@@ -557,7 +558,7 @@ fun FullScreenVideoViewer(
                         modifier = Modifier.padding(18.dp),
                     ) {
                         Text(
-                            text = playbackError!!,
+                            text = currentPlaybackError,
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color.White,
                         )
@@ -931,9 +932,9 @@ fun FullScreenVideoViewer(
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Bạn có chắc muốn xóa video này không? Hành động này không thể hoàn tác.")
-                            if (!deleteErrorMessage.isNullOrBlank()) {
+                            deleteErrorMessage?.takeIf { it.isNotBlank() }?.let { errMsg ->
                                 Text(
-                                    text = deleteErrorMessage!!,
+                                    text = errMsg,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.error,
                                 )
@@ -1021,9 +1022,12 @@ fun VerticalVideoFeedScreen(
     embeddedInTab: Boolean = false,
     singlePostMode: Boolean = false,
     bottomBarClearance: Dp = 0.dp,
+    isPlaybackPausedByHost: Boolean = false,
 ) {
     if (videoPosts.isEmpty()) {
-        onDismiss(initialPostId, initialPositionMs)
+        LaunchedEffect(initialPostId, initialPositionMs) {
+            onDismiss(initialPostId, initialPositionMs)
+        }
         return
     }
 
@@ -1252,7 +1256,7 @@ fun VerticalVideoFeedScreen(
         }
         player.volume = if (isMuted) 0f else 1f
         player.prepare()
-        player.playWhenReady = true
+        player.playWhenReady = !isPlaybackPausedByHost
 
         onDispose {
             isDisposed = true
@@ -1295,6 +1299,17 @@ fun VerticalVideoFeedScreen(
 
     LaunchedEffect(player, isMuted) {
         player.volume = if (isMuted) 0f else 1f
+    }
+
+    LaunchedEffect(player, isPlaybackPausedByHost) {
+        if (isPlaybackPausedByHost) {
+            runCatching { player.pause() }
+        } else if (!isManuallyPaused && playbackError == null) {
+            runCatching {
+                player.playWhenReady = true
+                player.play()
+            }
+        }
     }
 
     LaunchedEffect(player, isPlaying, isScrubbing, activePost.id) {
@@ -1812,9 +1827,9 @@ fun VerticalVideoFeedScreen(
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("Bạn có chắc muốn xóa video này không? Hành động này không thể hoàn tác.")
-                                if (!deleteErrorMessage.isNullOrBlank()) {
+                                deleteErrorMessage?.takeIf { it.isNotBlank() }?.let { errMsg ->
                                     Text(
-                                        text = deleteErrorMessage!!,
+                                        text = errMsg,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.error,
                                     )

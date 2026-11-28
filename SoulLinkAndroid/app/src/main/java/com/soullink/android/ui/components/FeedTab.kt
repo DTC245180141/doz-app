@@ -3884,13 +3884,13 @@ internal fun FullScreenImageViewerDialog(
                     .navigationBarsPadding()
                     .padding(bottom = 20.dp, start = 16.dp, end = 16.dp),
             ) {
-                if (!saveFeedback.isNullOrBlank()) {
+                saveFeedback?.takeIf { it.isNotBlank() }?.let { msg ->
                     Surface(
                         color = Color.White.copy(alpha = 0.18f),
                         shape = RoundedCornerShape(999.dp),
                     ) {
                         Text(
-                            text = saveFeedback!!,
+                            text = msg,
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
@@ -4325,7 +4325,12 @@ internal fun CommentsBottomSheet(
     val displayItems = remember(comments) {
         val result = mutableListOf<Pair<PostCommentUiModel, Int>>()
         val rootComments = comments.filter { it.parentId.isNullOrBlank() || comments.none { c -> c.id == it.parentId } }
-        val childCommentsByParent = comments.filter { !it.parentId.isNullOrBlank() }.groupBy { it.parentId!! }
+        val childCommentsByParent = comments
+            .mapNotNull { comment ->
+                val pid = comment.parentId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                pid to comment
+            }
+            .groupBy({ it.first }, { it.second })
 
         fun addChildren(parentId: String, currentDepth: Int) {
             val children = childCommentsByParent[parentId] ?: return
@@ -4783,9 +4788,10 @@ internal fun CommentsBottomSheet(
                     value = commentDraftField,
                     onValueChange = { commentDraftField = it },
                     placeholder = {
+                        val replyTarget = replyingToComment
                         Text(
-                            if (replyingToComment != null) {
-                                "Trả lời @${replyingToComment!!.authorDisplayName.ifBlank { replyingToComment!!.authorUsername }}..."
+                            if (replyTarget != null) {
+                                "Trả lời @${replyTarget.authorDisplayName.ifBlank { replyTarget.authorUsername }}..."
                             } else {
                                 "Viết bình luận... (gõ @ để nhắc bạn bè)"
                             }
@@ -5724,9 +5730,9 @@ internal fun SharePostToFriendsBottomSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            if (!sendError.isNullOrBlank()) {
+            sendError?.takeIf { it.isNotBlank() }?.let { err ->
                 Text(
-                    text = sendError!!,
+                    text = err,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error,
                 )

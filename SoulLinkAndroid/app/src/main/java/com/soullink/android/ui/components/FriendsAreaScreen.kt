@@ -555,7 +555,7 @@ fun FriendsAreaScreen(
         }
 
         // Optional status / error feedback banner
-        if (statusBanner != null) {
+        statusBanner?.let { banner ->
             item(key = "status-banner", contentType = "banner") {
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
@@ -568,7 +568,7 @@ fun FriendsAreaScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = statusBanner!!,
+                            text = banner,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.weight(1f),

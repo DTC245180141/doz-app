@@ -409,16 +409,16 @@ fun GroupsTabContent(
             }
         }
 
-        if (diagnosticError != null && !diagnosticError!!.isSessionExpiredBanner()) {
+        diagnosticError?.takeIf { !it.isSessionExpiredBanner() }?.let { activeDiagErr ->
             item(key = "groups_diagnostic_error", contentType = "diagnostic_error") {
                 InlineErrorDiagnosticText(
-                    error = diagnosticError,
+                    error = activeDiagErr,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
 
-        if (!statusBanner.isNullOrBlank()) {
+        statusBanner?.takeIf { it.isNotBlank() }?.let { banner ->
             item(key = "groups_banner", contentType = "banner") {
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
@@ -431,7 +431,7 @@ fun GroupsTabContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = statusBanner!!,
+                            text = banner,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.weight(1f),
@@ -2407,9 +2407,10 @@ private fun ShareGroupInviteBottomSheet(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (qrBitmap != null) {
+                    val resolvedQrBitmap = qrBitmap
+                    if (resolvedQrBitmap != null) {
                         Image(
-                            bitmap = qrBitmap!!.asImageBitmap(),
+                            bitmap = resolvedQrBitmap.asImageBitmap(),
                             contentDescription = "QR mời nhóm ${group.name}",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(200.dp),
@@ -2541,9 +2542,9 @@ private fun ShareGroupInviteBottomSheet(
                 }
             }
 
-            if (!feedback.isNullOrBlank()) {
+            feedback?.takeIf { it.isNotBlank() }?.let { msg ->
                 Text(
-                    text = feedback!!,
+                    text = msg,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                     textAlign = TextAlign.Center,
@@ -2671,9 +2672,9 @@ internal fun GroupMembersDialog(
                     }
                 }
 
-                if (!feedback.isNullOrBlank()) {
+                feedback?.takeIf { it.isNotBlank() }?.let { msg ->
                     Text(
-                        text = feedback!!,
+                        text = msg,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )

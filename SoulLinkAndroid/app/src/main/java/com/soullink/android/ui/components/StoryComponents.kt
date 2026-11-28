@@ -310,21 +310,8 @@ internal suspend fun fetchMusicLibraryFromServer(
         }
         "/api/v1/music/library?q=$encoded"
     }
-    val jsonStr = try {
-        val bytes = engine.fetchProtectedMediaBytes(endpoint)
-        String(bytes, Charsets.UTF_8)
-    } catch (_: Throwable) {
-        withContext(Dispatchers.IO) {
-            val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl }
-                .getOrDefault("https://api.duanlqd.tech")
-                .trimEnd('/')
-            val url = URL("$baseUrl$endpoint")
-            val conn = url.openConnection() as HttpURLConnection
-            conn.connectTimeout = 6000
-            conn.readTimeout = 6000
-            conn.inputStream.bufferedReader().use { it.readText() }
-        }
-    }
+    val bytes = engine.fetchProtectedMediaBytes(endpoint)
+    val jsonStr = String(bytes, Charsets.UTF_8)
     val root = JSONObject(jsonStr)
     val dataArray = root.optJSONArray("data") ?: return emptyList()
     val parsed = buildList {
@@ -664,19 +651,23 @@ private suspend fun reactToStoryRemote(
         setRequestProperty("Content-Type", "application/json; charset=utf-8")
         setRequestProperty("Accept", "application/json")
     }
-    conn.outputStream.use { os -> os.write(body.toByteArray(Charsets.UTF_8)) }
-    val statusCode = conn.responseCode
-    val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
-    val respText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-    if (statusCode !in 200..299) {
-        val msg = runCatching { JSONObject(respText).optString("message") }.getOrNull()
-            ?: "HTTP $statusCode: $respText"
-        throw IllegalStateException(msg)
+    try {
+        conn.outputStream.use { os -> os.write(body.toByteArray(Charsets.UTF_8)) }
+        val statusCode = conn.responseCode
+        val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
+        val respText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        if (statusCode !in 200..299) {
+            val msg = runCatching { JSONObject(respText).optString("message") }.getOrNull()
+                ?: "HTTP $statusCode: $respText"
+            throw IllegalStateException(msg)
+        }
+        val data = JSONObject(respText).optJSONObject("data") ?: JSONObject()
+        val savedReaction = data.optString("user_reaction", reactionType).ifBlank { reactionType }
+        val totalReactions = data.optLong("total_reactions", 1L)
+        savedReaction to totalReactions
+    } finally {
+        conn.disconnect()
     }
-    val data = JSONObject(respText).optJSONObject("data") ?: JSONObject()
-    val savedReaction = data.optString("user_reaction", reactionType).ifBlank { reactionType }
-    val totalReactions = data.optLong("total_reactions", 1L)
-    savedReaction to totalReactions
 }
 
 fun StoryRecord.toUiModel(): StoryItemUiModel = StoryItemUiModel(
@@ -3694,13 +3685,13 @@ fun StoryViewerDialog(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            if (!replyStatusFeedback.isNullOrBlank()) {
+                            replyStatusFeedback?.takeIf { it.isNotBlank() }?.let { statusMsg ->
                                 Surface(
                                     color = Color.Black.copy(alpha = 0.65f),
                                     shape = RoundedCornerShape(999.dp),
                                 ) {
                                     Text(
-                                        text = replyStatusFeedback!!,
+                                        text = statusMsg,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -4485,17 +4476,17 @@ fun StoryArchiveSubScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
-            if (diagnosticError != null && !diagnosticError!!.isSessionExpiredBanner()) {
+            diagnosticError?.takeIf { !it.isSessionExpiredBanner() }?.let { activeDiagErr ->
                 item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(3) }) {
                     InlineErrorDiagnosticText(
-                        error = diagnosticError,
+                        error = activeDiagErr,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 4.dp),
                     )
                 }
             }
-            if (feedbackMsg != null) {
+            feedbackMsg?.let { activeFeedbackMsg ->
                 item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(3) }) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
@@ -4505,7 +4496,7 @@ fun StoryArchiveSubScreen(
                             .padding(bottom = 4.dp),
                     ) {
                         Text(
-                            text = feedbackMsg!!,
+                            text = activeFeedbackMsg,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),

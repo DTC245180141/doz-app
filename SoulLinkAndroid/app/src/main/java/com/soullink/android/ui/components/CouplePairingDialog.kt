@@ -399,9 +399,9 @@ fun CouplePairingDialog(
                     )
                 }
 
-                if (!feedbackMessage.isNullOrBlank()) {
+                feedbackMessage?.takeIf { it.isNotBlank() }?.let { msg ->
                     Text(
-                        text = feedbackMessage!!,
+                        text = msg,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )

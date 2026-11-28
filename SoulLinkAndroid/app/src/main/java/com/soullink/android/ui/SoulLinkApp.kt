@@ -898,9 +898,9 @@ private fun AuthScreen(
                                 }
                             }
                         }
-                        if (!quickLoginNotice.isNullOrBlank()) {
+                        quickLoginNotice?.takeIf { it.isNotBlank() }?.let { notice ->
                             Text(
-                                text = quickLoginNotice!!,
+                                text = notice,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.error,
                             )
@@ -914,20 +914,22 @@ private fun AuthScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = Modifier.height(12.dp))
-            } else if (!isRegister && !quickLoginNotice.isNullOrBlank()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = quickLoginNotice!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
+            } else if (!isRegister) {
+                quickLoginNotice?.takeIf { it.isNotBlank() }?.let { notice ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
-                Spacer(modifier = Modifier.height(12.dp))
             }
 
             if (!isRegister && savedBiometricAccounts.isNotEmpty()) {
@@ -1018,9 +1020,9 @@ private fun AuthScreen(
                                 }
                             }
                         }
-                        if (!biometricNotice.isNullOrBlank()) {
+                        biometricNotice?.takeIf { it.isNotBlank() }?.let { notice ->
                             Text(
-                                text = biometricNotice!!,
+                                text = notice,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.error,
                             )
@@ -1092,10 +1094,10 @@ private fun AuthScreen(
                 )
             }
 
-            if (diagnosticError != null && !diagnosticError!!.isSessionExpiredBanner()) {
+            diagnosticError?.takeIf { !it.isSessionExpiredBanner() }?.let { activeDiagErr ->
                 Spacer(modifier = Modifier.height(10.dp))
                 InlineErrorDiagnosticText(
-                    error = diagnosticError,
+                    error = activeDiagErr,
                     modifier = Modifier.fillMaxWidth(),
                     forceVisible = true,
                 )
@@ -1612,9 +1614,9 @@ private fun ForgotPasswordDialog(
                     Text("Gửi OTP qua Email")
                 }
 
-                if (!feedbackMessage.isNullOrBlank()) {
+                feedbackMessage?.takeIf { it.isNotBlank() }?.let { msg ->
                     Text(
-                        text = feedbackMessage!!,
+                        text = msg,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                     )
@@ -3917,9 +3919,9 @@ private fun ViolationLockAppealDialog(
                         maxLines = 5,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (!submitError.isNullOrBlank()) {
+                    submitError?.takeIf { it.isNotBlank() }?.let { err ->
                         Text(
-                            text = submitError!!,
+                            text = err,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error,
                         )

@@ -260,9 +260,9 @@ fun MediaFilterEditorDialog(
                     },
                 )
 
-                if (!videoInspectError.isNullOrBlank()) {
+                videoInspectError?.takeIf { it.isNotBlank() }?.let { err ->
                     Text(
-                        text = videoInspectError!!,
+                        text = err,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),

@@ -377,15 +377,8 @@ fun NotificationsTabContent(
                 onOpenUserProfile(uid)
             },
             onCommentAdded = {
-                stateViewModel.feedPosts = stateViewModel.feedPosts.map { item ->
-                    if (item.id == activePost.id) {
-                        val updated = item.copy(commentsCount = item.commentsCount + 1)
-                        commentingPost = updated
-                        updated
-                    } else {
-                        item
-                    }
-                }.toImmutableList()
+                val updated = stateViewModel.incrementPostCommentCount(activePost.id)
+                commentingPost = updated ?: activePost.copy(commentsCount = activePost.commentsCount + 1)
             },
         )
     }

@@ -368,19 +368,30 @@ val LocalDeviceProfile = LocalDeviceHardwareProfile
 fun rememberDeviceHardwareProfile(): DeviceHardwareProfile {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    val baseProfile = remember(context) {
+        DeviceHardwareProfile.detect(context)
+    }
     return remember(
-        context,
+        baseProfile,
         configuration.screenWidthDp,
         configuration.screenHeightDp,
         configuration.densityDpi,
         configuration.fontScale,
     ) {
-        DeviceHardwareProfile.buildProfile(
-            context = context,
-            screenWidthDpOverride = configuration.screenWidthDp,
-            screenHeightDpOverride = configuration.screenHeightDp,
-            densityDpiOverride = configuration.densityDpi,
-            fontScaleOverride = configuration.fontScale,
-        )
+        if (
+            baseProfile.screenWidthDp == configuration.screenWidthDp &&
+            baseProfile.screenHeightDp == configuration.screenHeightDp &&
+            baseProfile.densityDpi == configuration.densityDpi &&
+            baseProfile.fontScale == configuration.fontScale
+        ) {
+            baseProfile
+        } else {
+            baseProfile.copy(
+                screenWidthDp = configuration.screenWidthDp,
+                screenHeightDp = configuration.screenHeightDp,
+                densityDpi = configuration.densityDpi,
+                fontScale = configuration.fontScale,
+            )
+        }
     }
 }

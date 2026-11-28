@@ -40,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -131,8 +132,10 @@ fun ArchivedMessagesScreen(
                 val cachedRes = runCatching {
                     engine.getCachedConversationMessages(conv.conversationType, conv.targetId)
                 }
-                if (cachedRes.isFailure && firstErr == null) {
-                    firstErr = "SQLite.getCachedConversationMessages(${conv.conversationType}:${conv.targetId})" to cachedRes.exceptionOrNull()!!
+                cachedRes.exceptionOrNull()?.let { err ->
+                    if (firstErr == null) {
+                        firstErr = "SQLite.getCachedConversationMessages(${conv.conversationType}:${conv.targetId})" to err
+                    }
                 }
                 val cached = cachedRes.getOrDefault(emptyList())
                 if (cached.isEmpty()) {
@@ -141,14 +144,16 @@ fun ArchivedMessagesScreen(
                     } else {
                         runCatching { engine.fetchGroupFeed(conv.targetId) }
                     }
-                    if (remoteRes.isFailure && firstErr == null) {
-                        val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
-                        val ep = if (conv.isDirect) {
-                            "$baseUrl/api/v1/messages/${conv.targetId}"
-                        } else {
-                            "$baseUrl/api/v1/groups/${conv.targetId}/feed"
+                    remoteRes.exceptionOrNull()?.let { err ->
+                        if (firstErr == null) {
+                            val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                            val ep = if (conv.isDirect) {
+                                "$baseUrl/api/v1/messages/${conv.targetId}"
+                            } else {
+                                "$baseUrl/api/v1/groups/${conv.targetId}/feed"
+                            }
+                            firstErr = ep to err
                         }
-                        firstErr = ep to remoteRes.exceptionOrNull()!!
                     }
                 }
             }
@@ -638,7 +643,9 @@ private fun SwipeToUnarchiveRow(
     val scope = rememberCoroutineScope()
     val maxSwipePx = remember(density) { with(density) { 104.dp.toPx() } }
     val thresholdPx = remember(density) { with(density) { 68.dp.toPx() } }
-    val dragOffset = remember(itemKey) { Animatable(0f) }
+    var isDragging by remember(itemKey) { mutableStateOf(false) }
+    val rawDragOffset = remember(itemKey) { mutableFloatStateOf(0f) }
+    val dragAnimatable = remember(itemKey) { Animatable(0f) }
     val latestOnUnarchive by rememberUpdatedState(onSwipeUnarchive)
 
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -647,7 +654,8 @@ private fun SwipeToUnarchiveRow(
                 .align(Alignment.CenterEnd)
                 .padding(end = 16.dp)
                 .graphicsLayer {
-                    val progress = (-dragOffset.value / thresholdPx).coerceIn(0f, 1f)
+                    val currentOffset = if (isDragging) rawDragOffset.floatValue else dragAnimatable.value
+                    val progress = (-currentOffset / thresholdPx).coerceIn(0f, 1f)
                     alpha = progress
                     val s = 0.8f + 0.2f * progress
                     scaleX = s
@@ -673,33 +681,47 @@ private fun SwipeToUnarchiveRow(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { translationX = dragOffset.value }
+                .graphicsLayer {
+                    translationX = if (isDragging) rawDragOffset.floatValue else dragAnimatable.value
+                }
                 .pointerInput(itemKey) {
                     var triggered = false
                     detectHorizontalDragGestures(
-                        onDragStart = { triggered = false },
+                        onDragStart = {
+                            triggered = false
+                            rawDragOffset.floatValue = dragAnimatable.value
+                            isDragging = true
+                        },
                         onHorizontalDrag = { _, dragAmount ->
-                            val next = (dragOffset.value + dragAmount).coerceIn(-maxSwipePx, 0f)
-                            scope.launch { dragOffset.snapTo(next) }
+                            val next = (rawDragOffset.floatValue + dragAmount).coerceIn(-maxSwipePx, 0f)
+                            rawDragOffset.floatValue = next
                             if (!triggered && next <= -thresholdPx) {
                                 triggered = true
                                 haptics.onSwipeReplyThresholdReached()
                             }
                         },
                         onDragEnd = {
-                            if (dragOffset.value <= -thresholdPx) {
+                            val endOffset = rawDragOffset.floatValue
+                            if (endOffset <= -thresholdPx) {
                                 haptics.onSwipeReplyCommitted()
                                 latestOnUnarchive()
                             }
                             scope.launch {
-                                dragOffset.animateTo(
+                                dragAnimatable.snapTo(endOffset)
+                                isDragging = false
+                                dragAnimatable.animateTo(
                                     0f,
                                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                 )
                             }
                         },
                         onDragCancel = {
-                            scope.launch { dragOffset.animateTo(0f) }
+                            val endOffset = rawDragOffset.floatValue
+                            scope.launch {
+                                dragAnimatable.snapTo(endOffset)
+                                isDragging = false
+                                dragAnimatable.animateTo(0f)
+                            }
                         },
                     )
                 },

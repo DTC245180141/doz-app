@@ -1035,10 +1035,11 @@ fun MessagesScreen(
                         .liquidGlassBackdropSource(chatBackdropState)
                         .background(baseBgColor),
                 ) {
+                    val selectedNotificationFolder = activeNotificationFolder
                     when {
-                        validActiveTarget == null && activeNotificationFolder != null -> {
+                        validActiveTarget == null && selectedNotificationFolder != null -> {
                             InboxNotificationsFolderScreen(
-                                folder = activeNotificationFolder!!,
+                                folder = selectedNotificationFolder,
                                 stateViewModel = stateViewModel,
                                 engine = engine,
                                 imageLoader = imageLoader,
@@ -3899,9 +3900,9 @@ private fun CreateGroupChatDialog(
                     }
                 }
 
-                if (!errorMsg.isNullOrBlank()) {
+                errorMsg?.takeIf { it.isNotBlank() }?.let { msg ->
                     Text(
-                        text = errorMsg!!,
+                        text = msg,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.error,
                     )

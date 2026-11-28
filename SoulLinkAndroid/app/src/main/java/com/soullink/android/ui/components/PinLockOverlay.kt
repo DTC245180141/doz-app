@@ -422,15 +422,16 @@ fun AppPinLockOverlay(
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(modifier = Modifier.height(6.dp))
+                val currentErrorMessage = errorMessage
                 Text(
                     text = when {
                         isLockedOut -> "Tạm khóa nhập mã PIN để bảo vệ tài khoản"
-                        errorMessage != null -> errorMessage!!
+                        currentErrorMessage != null -> currentErrorMessage
                         canUseBiometric -> "Quét Khuôn mặt / Vân tay hoặc nhập mã PIN 4 chữ số"
                         else -> "Nhập mã PIN 4 chữ số để tiếp tục"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (isLockedOut || errorMessage != null) {
+                    color = if (isLockedOut || currentErrorMessage != null) {
                         MaterialTheme.colorScheme.error
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -786,7 +787,7 @@ fun VerifyOwnerResetPinBottomSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            if (!errorMessage.isNullOrBlank()) {
+            errorMessage?.takeIf { it.isNotBlank() }?.let { errMsg ->
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -794,7 +795,7 @@ fun VerifyOwnerResetPinBottomSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = errorMessage!!,
+                        text = errMsg,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     )
@@ -1124,15 +1125,16 @@ fun PinSetupDialog(
 
                     Spacer(modifier = Modifier.height(8.dp))
 
+                    val currentVerifyError = errorMsg
                     Text(
                         text = when {
                             isCurrentVerifyLockedOut ->
                                 "Đã nhập sai 5 lần liên tiếp. Thử lại sau ${remainingLockoutSecs}s"
-                            errorMsg != null -> errorMsg!!
+                            currentVerifyError != null -> currentVerifyError
                             else -> stepSubtitle
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (isCurrentVerifyLockedOut || errorMsg != null) {
+                        color = if (isCurrentVerifyLockedOut || currentVerifyError != null) {
                             MaterialTheme.colorScheme.error
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant

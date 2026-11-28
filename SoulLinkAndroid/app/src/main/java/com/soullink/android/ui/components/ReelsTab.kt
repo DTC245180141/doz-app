@@ -311,6 +311,7 @@ fun ReelsTabContent(
         onDismiss = {},
         embeddedInTab = true,
         bottomBarClearance = bottomBarClearance,
+        isPlaybackPausedByHost = editingClipDraft != null || searchVideoTarget != null,
     )
 
     commentingPost?.let { activePost ->
@@ -325,15 +326,14 @@ fun ReelsTabContent(
                 onOpenUserProfile(uid)
             },
             onCommentAdded = {
-                stateViewModel.feedPosts = stateViewModel.feedPosts.map { item ->
-                    if (item.id == activePost.id) {
-                        val updated = item.copy(commentsCount = item.commentsCount + 1)
-                        commentingPost = updated
-                        updated
-                    } else {
-                        item
-                    }
-                }.toImmutableList()
+                val updated = stateViewModel.incrementPostCommentCount(activePost.id)
+                val nextActive = updated ?: activePost.copy(commentsCount = activePost.commentsCount + 1)
+                commentingPost = nextActive
+                searchVideoTarget = searchVideoTarget?.let { (target, list) ->
+                    val nextTarget = if (target.id == activePost.id) nextActive else target
+                    val nextList = list.map { if (it.id == activePost.id) nextActive else it }
+                    nextTarget to nextList
+                }
             },
             onFetchComments = {
                 stateViewModel.fetchCommentsDetailed(activePost.id)
@@ -521,6 +521,7 @@ fun ReelsTabScreen(
     onDismiss: () -> Unit,
     embeddedInTab: Boolean = false,
     bottomBarClearance: Dp = 0.dp,
+    isPlaybackPausedByHost: Boolean = false,
 ) {
     val firstPost = videoPosts.firstOrNull()
     if (firstPost == null) {
@@ -697,5 +698,6 @@ fun ReelsTabScreen(
         onDismiss = { _, _ -> onDismiss() },
         embeddedInTab = embeddedInTab,
         bottomBarClearance = bottomBarClearance,
+        isPlaybackPausedByHost = isPlaybackPausedByHost,
     )
 }

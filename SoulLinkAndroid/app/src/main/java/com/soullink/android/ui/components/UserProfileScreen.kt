@@ -182,23 +182,127 @@ fun UserProfileScreen(
         )
     }
 
+    fun applyOptimisticPostReaction(
+        post: FeedPostUiModel,
+        nextLiked: Boolean,
+        nextLikesCount: Long,
+        nextUserReaction: String?,
+        nextReactionsCount: Map<String, Long>,
+    ) {
+        updateProfilePost(post.id) {
+            it.copy(
+                isLiked = nextLiked,
+                likesCount = nextLikesCount,
+                userReaction = nextUserReaction,
+                reactionsCount = nextReactionsCount,
+            )
+        }
+        stateViewModel.applyPostLikeState(
+            post = post,
+            nextLiked = nextLiked,
+            nextLikesCount = nextLikesCount,
+            nextUserReaction = nextUserReaction,
+            nextReactionsCount = nextReactionsCount,
+        )
+    }
+
+    fun selectPostReaction(post: FeedPostUiModel, reaction: FeedReaction) {
+        val prevLiked = post.isLiked
+        val prevLikesCount = post.likesCount
+        val prevUserReaction = post.userReaction
+        val prevReactionsCount = post.reactionsCount
+
+        val isSameReaction = prevLiked && (FeedReaction.fromKey(prevUserReaction) == reaction)
+        val nextLiked = !isSameReaction
+        val nextCount = when {
+            isSameReaction -> (prevLikesCount - 1).coerceAtLeast(0L)
+            prevLiked -> prevLikesCount
+            else -> prevLikesCount + 1
+        }
+        val nextUserReaction = if (isSameReaction) null else reaction.key
+        val prevKey = if (prevLiked) (prevUserReaction ?: "heart") else null
+        val nextMap = prevReactionsCount.toMutableMap()
+        if (!prevKey.isNullOrBlank()) {
+            val c = (nextMap[prevKey] ?: 0L) - 1L
+            if (c <= 0L) nextMap.remove(prevKey) else nextMap[prevKey] = c
+        }
+        if (!nextUserReaction.isNullOrBlank()) {
+            nextMap[nextUserReaction] = (nextMap[nextUserReaction] ?: 0L) + 1L
+        }
+
+        haptics.onHeartReaction(nextLiked)
+        applyOptimisticPostReaction(
+            post = post,
+            nextLiked = nextLiked,
+            nextLikesCount = nextCount,
+            nextUserReaction = nextUserReaction,
+            nextReactionsCount = nextMap,
+        )
+        scope.launch {
+            stateViewModel.reactToPost(post, nextUserReaction).onSuccess { authoritative ->
+                applyOptimisticPostReaction(
+                    post = post,
+                    nextLiked = authoritative.isLiked,
+                    nextLikesCount = authoritative.likesCount,
+                    nextUserReaction = authoritative.userReaction,
+                    nextReactionsCount = authoritative.reactionsCount,
+                )
+            }.onFailure {
+                applyOptimisticPostReaction(
+                    post = post,
+                    nextLiked = prevLiked,
+                    nextLikesCount = prevLikesCount,
+                    nextUserReaction = prevUserReaction,
+                    nextReactionsCount = prevReactionsCount,
+                )
+            }
+        }
+    }
+
     fun togglePostLike(post: FeedPostUiModel) {
         val prevLiked = post.isLiked
-        val prevCount = post.likesCount
+        val prevLikesCount = post.likesCount
+        val prevUserReaction = post.userReaction
+        val prevReactionsCount = post.reactionsCount
+
         val nextLiked = !prevLiked
-        val nextCount = if (nextLiked) prevCount + 1 else (prevCount - 1).coerceAtLeast(0L)
+        val nextCount = if (prevLiked) (prevLikesCount - 1).coerceAtLeast(0L) else prevLikesCount + 1
+        val nextUserReaction = if (nextLiked) "heart" else null
+        val prevKey = if (prevLiked) (prevUserReaction ?: "heart") else null
+        val nextMap = prevReactionsCount.toMutableMap()
+        if (!prevKey.isNullOrBlank()) {
+            val c = (nextMap[prevKey] ?: 0L) - 1L
+            if (c <= 0L) nextMap.remove(prevKey) else nextMap[prevKey] = c
+        }
+        if (!nextUserReaction.isNullOrBlank()) {
+            nextMap[nextUserReaction] = (nextMap[nextUserReaction] ?: 0L) + 1L
+        }
+
         haptics.onHeartReaction(nextLiked)
-        updateProfilePost(post.id) { it.copy(isLiked = nextLiked, likesCount = nextCount) }
-        stateViewModel.applyPostLikeState(post, nextLiked, nextCount)
-        scope.launch(Dispatchers.IO) {
-            val res = runCatching {
-                engine.togglePostLike(post.id, prevLiked)
-            }
-            res.onFailure {
-                withContext(Dispatchers.Main) {
-                    updateProfilePost(post.id) { it.copy(isLiked = prevLiked, likesCount = prevCount) }
-                    stateViewModel.applyPostLikeState(post, prevLiked, prevCount)
-                }
+        applyOptimisticPostReaction(
+            post = post,
+            nextLiked = nextLiked,
+            nextLikesCount = nextCount,
+            nextUserReaction = nextUserReaction,
+            nextReactionsCount = nextMap,
+        )
+        scope.launch {
+            stateViewModel.reactToPost(post, nextUserReaction).onSuccess { authoritative ->
+                applyOptimisticPostReaction(
+                    post = post,
+                    nextLiked = authoritative.isLiked,
+                    nextLikesCount = authoritative.likesCount,
+                    nextUserReaction = authoritative.userReaction,
+                    nextReactionsCount = authoritative.reactionsCount,
+                )
+            }.onFailure {
+                applyOptimisticPostReaction(
+                    post = post,
+                    nextLiked = prevLiked,
+                    nextLikesCount = prevLikesCount,
+                    nextUserReaction = prevUserReaction,
+                    nextReactionsCount = prevReactionsCount,
+                )
             }
         }
     }
@@ -393,6 +497,7 @@ fun UserProfileScreen(
                         UserProfileHeaderCard(
                             profile = loadedProfile,
                             actionState = actionState,
+                            canViewPrivateContent = canViewPrivateContent,
                             isMutatingRelation = isMutatingRelation,
                             statusFeedback = statusFeedback,
                             imageLoader = imageLoader,
@@ -607,6 +712,7 @@ fun UserProfileScreen(
                             },
                             onRetryVideo = {},
                             onToggleLike = { togglePostLike(selectedPost) },
+                            onSelectReaction = { rx -> selectPostReaction(selectedPost, rx) },
                             onToggleBookmark = { togglePostBookmark(selectedPost) },
                             onImageClick = { index ->
                                 haptics.onSegmentTick()
@@ -650,7 +756,7 @@ fun UserProfileScreen(
                 engine = engine,
                 imageLoader = imageLoader,
                 onToggleLike = { togglePostLike(it) },
-                onSelectReaction = { postItem, _ -> togglePostLike(postItem) },
+                onSelectReaction = { postItem, rx -> selectPostReaction(postItem, rx) },
                 onToggleBookmark = { togglePostBookmark(it) },
                 onOpenComments = { commentingPost = it },
                 onAuthorClick = { authorId ->
@@ -704,6 +810,7 @@ fun UserProfileScreen(
             onDismiss = { commentingPost = null },
             onCommentAdded = {
                 updateProfilePost(activePost.id) { it.copy(commentsCount = it.commentsCount + 1) }
+                stateViewModel.incrementPostCommentCount(activePost.id)
                 commentingPost = activePost.copy(commentsCount = activePost.commentsCount + 1)
             },
             onAuthorClick = { authorId ->
@@ -749,6 +856,7 @@ fun UserProfileScreen(
 private fun UserProfileHeaderCard(
     profile: PublicUserProfileUiModel,
     actionState: ProfileFriendActionState,
+    canViewPrivateContent: Boolean,
     isMutatingRelation: Boolean,
     statusFeedback: String?,
     imageLoader: ImageLoader,
@@ -883,16 +991,17 @@ private fun UserProfileHeaderCard(
                     }
                 }
 
+                val showOnlineStatus = canViewPrivateContent && profile.isOnline
                 Text(
                     text = buildString {
                         if (profile.username.isNotBlank()) append("@${profile.username}")
-                        if (profile.isOnline) {
+                        if (showOnlineStatus) {
                             if (isNotEmpty()) append(" · ")
                             append("Đang hoạt động")
                         }
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (profile.isOnline) onlineColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (showOnlineStatus) onlineColor else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
                 if (profile.bio.isNotBlank()) {

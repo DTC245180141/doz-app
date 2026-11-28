@@ -1556,9 +1556,9 @@ fun ProfileTabContent(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                if (!profileFeedback.isNullOrBlank()) {
+                profileFeedback?.takeIf { it.isNotBlank() }?.let { msg ->
                     Text(
-                        text = profileFeedback!!,
+                        text = msg,
                         style = MaterialTheme.typography.labelMedium,
                         color = if (profileFeedbackIsError) {
                             MaterialTheme.colorScheme.error
@@ -1702,9 +1702,9 @@ fun ProfileTabContent(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    if (!handleError.isNullOrBlank()) {
+                    handleError?.takeIf { it.isNotBlank() }?.let { err ->
                         Text(
-                            text = handleError!!,
+                            text = err,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error,
                         )
@@ -3733,9 +3733,9 @@ private fun ProfileSettingsSubScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
 
-                    if (!contactFeedback.isNullOrBlank()) {
+                    contactFeedback?.takeIf { it.isNotBlank() }?.let { msg ->
                         Text(
-                            text = contactFeedback!!,
+                            text = msg,
                             style = MaterialTheme.typography.labelMedium,
                             color = if (contactFeedbackIsError) {
                                 MaterialTheme.colorScheme.error
@@ -4010,9 +4010,9 @@ private fun ProfileSettingsSubScreen(
                                 error = privacyDiagnosticError,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            if (!privacyFeedback.isNullOrBlank()) {
+                            privacyFeedback?.takeIf { it.isNotBlank() }?.let { msg ->
                                 Text(
-                                    text = privacyFeedback!!,
+                                    text = msg,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
@@ -4241,9 +4241,9 @@ private fun ProfileSettingsSubScreen(
                                             },
                                         )
                                     }
-                                    if (!biometricHintMessage.isNullOrBlank()) {
+                                    biometricHintMessage?.takeIf { it.isNotBlank() }?.let { msg ->
                                         Text(
-                                            text = biometricHintMessage!!,
+                                            text = msg,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (biometricHintIsError) {
                                                 MaterialTheme.colorScheme.error
@@ -4383,9 +4383,9 @@ private fun ProfileSettingsSubScreen(
                                         },
                                     )
                                 }
-                                if (!biometricLoginMessage.isNullOrBlank()) {
+                                biometricLoginMessage?.takeIf { it.isNotBlank() }?.let { msg ->
                                     Text(
-                                        text = biometricLoginMessage!!,
+                                        text = msg,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (biometricLoginIsError) {
                                             MaterialTheme.colorScheme.error
@@ -4424,9 +4424,9 @@ private fun ProfileSettingsSubScreen(
                         },
                     )
 
-                    if (!securityFeedback.isNullOrBlank()) {
+                    securityFeedback?.takeIf { it.isNotBlank() }?.let { msg ->
                         Text(
-                            text = securityFeedback!!,
+                            text = msg,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -4588,9 +4588,9 @@ private fun ProfileSettingsSubScreen(
                                 }
                             }
 
-                            if (!cacheFeedback.isNullOrBlank()) {
+                            cacheFeedback?.takeIf { it.isNotBlank() }?.let { msg ->
                                 Text(
-                                    text = cacheFeedback!!,
+                                    text = msg,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
@@ -5281,9 +5281,10 @@ private fun ShareProfileBottomSheet(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (qrBitmap != null) {
+                    val resolvedQrBitmap = qrBitmap
+                    if (resolvedQrBitmap != null) {
                         Image(
-                            bitmap = qrBitmap!!.asImageBitmap(),
+                            bitmap = resolvedQrBitmap.asImageBitmap(),
                             contentDescription = "Mã QR trang cá nhân $displayName",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
@@ -5458,9 +5459,9 @@ private fun ShareProfileBottomSheet(
                     Text("Gửi qua tin nhắn cho Bạn bè")
                 }
 
-                if (!feedbackMessage.isNullOrBlank()) {
+                feedbackMessage?.takeIf { it.isNotBlank() }?.let { msg ->
                     Text(
-                        text = feedbackMessage!!,
+                        text = msg,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         textAlign = TextAlign.Center,
@@ -5920,9 +5921,9 @@ private fun E2eeKeyManagementDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                if (!feedback.isNullOrBlank()) {
+                feedback?.takeIf { it.isNotBlank() }?.let { msg ->
                     Text(
-                        text = feedback!!,
+                        text = msg,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -6299,13 +6300,15 @@ private fun SavedAccountSwitcherCard(
 
     LaunchedEffect(profile.id, profile.username, profile.displayName, profile.avatarUrl, profile.isVerifiedRealUser) {
         if (profile.id.isNotBlank() || profile.username.isNotBlank()) {
-            val token = withContext(Dispatchers.IO) {
-                runCatching {
+            val (token, refreshToken) = withContext(Dispatchers.IO) {
+                val access = runCatching {
                     engine.getMediaAuthHeaders("/api/v1/users/me")
                         .authorization
                         .removePrefix("Bearer ")
                         .trim()
                 }.getOrDefault("")
+                val refresh = runCatching { engine.getCurrentRefreshToken().orEmpty() }.getOrDefault("")
+                access to refresh
             }
             savedSlots = SavedAccountSlotsStore.saveCurrentAccount(
                 context = context,
@@ -6315,6 +6318,7 @@ private fun SavedAccountSwitcherCard(
                     displayName = profile.displayName.ifBlank { profile.username },
                     avatarUrl = profile.avatarUrl,
                     token = token,
+                    refreshToken = refreshToken,
                     isVerifiedCccd = profile.isVerifiedRealUser,
                 ),
             )
@@ -6510,9 +6514,9 @@ private fun SavedAccountSwitcherCard(
                 )
             }
 
-            if (!statusMessage.isNullOrBlank()) {
+            statusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
                 Text(
-                    text = statusMessage!!,
+                    text = msg,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )

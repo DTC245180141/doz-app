@@ -784,8 +784,9 @@ fun SoulLinkVideoPlayerCard(
                     imageLoader = imageLoader,
                 )
 
-                if (playbackErrorMessage != null) {
-                    VideoErrorOverlay(message = playbackErrorMessage!!)
+                val errMsg = playbackErrorMessage
+                if (errMsg != null) {
+                    VideoErrorOverlay(message = errMsg)
                 } else {
                     VideoPlayIconBadge()
                 }

@@ -1340,7 +1340,7 @@ class SoulLinkStateViewModel(
                                             createdAtMs = parseIsoEpochMillis(sObj.optNullableString("created_at").orEmpty()),
                                             expiresAtMs = parseIsoEpochMillis(sObj.optNullableString("expires_at").orEmpty()),
                                             isMine = sIsMine,
-                                            isArchived = sObj.optBoolean("is_archived", true),
+                                            isArchived = sObj.optBoolean("is_archived", false),
                                             isExpired = sObj.optBoolean("is_expired", false),
                                             userReaction = sObj.optNullableString("user_reaction"),
                                             totalReactions = sObj.optLong("total_reactions", 0L),
@@ -1383,15 +1383,7 @@ class SoulLinkStateViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val endpoint = "/api/v1/music"
-                val rawBytes = runCatching {
-                    engine.fetchProtectedMediaBytes(endpoint)
-                }.getOrElse {
-                    val url = java.net.URL("https://api.duanlqd.tech$endpoint")
-                    val conn = url.openConnection() as java.net.HttpURLConnection
-                    conn.connectTimeout = 6000
-                    conn.readTimeout = 6000
-                    conn.inputStream.bufferedReader().use { it.readText() }.toByteArray(Charsets.UTF_8)
-                }
+                val rawBytes = engine.fetchProtectedMediaBytes(endpoint)
                 val root = JSONObject(rawBytes.toString(Charsets.UTF_8))
                 val dataArray = root.optJSONArray("data")
                 if (dataArray != null && dataArray.length() > 0) {
@@ -2087,6 +2079,26 @@ class SoulLinkStateViewModel(
         }
     }
 
+    fun incrementPostCommentCount(postId: String): FeedPostUiModel? {
+        var updatedPost: FeedPostUiModel? = null
+        val updateList: (ImmutableList<FeedPostUiModel>) -> ImmutableList<FeedPostUiModel> = { list ->
+            list.map { item ->
+                if (item.id == postId) {
+                    val updated = item.copy(commentsCount = item.commentsCount + 1)
+                    if (updatedPost == null) updatedPost = updated
+                    updated
+                } else {
+                    item
+                }
+            }.toImmutableList()
+        }
+        feedPosts = updateList(feedPosts)
+        clipPosts = updateList(clipPosts)
+        savedPosts = updateList(savedPosts)
+        likedPosts = updateList(likedPosts)
+        return updatedPost
+    }
+
     suspend fun sendSignedApiRequest(
         method: String,
         path: String,
@@ -2110,70 +2122,74 @@ class SoulLinkStateViewModel(
                 }
                 val url = URL(auth.fullUrl)
                 val conn = url.openConnection() as HttpURLConnection
-                conn.requestMethod = upperMethod
-                conn.connectTimeout = 15000
-                conn.readTimeout = 30000
-                conn.setRequestProperty("Authorization", auth.authorization)
-                conn.setRequestProperty("x-device-id", signed?.deviceId ?: auth.deviceId)
-                conn.setRequestProperty("x-timestamp", signed?.timestamp ?: auth.timestamp)
-                conn.setRequestProperty("x-nonce", signed?.nonce ?: auth.nonce)
-                conn.setRequestProperty("x-signature", signed?.signature ?: auth.signature)
-                conn.setRequestProperty("x-app-version-code", BuildConfig.VERSION_CODE.toString())
-                conn.setRequestProperty("x-app-version", BuildConfig.VERSION_NAME)
-                conn.setRequestProperty("x-platform", "android")
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                conn.setRequestProperty("Accept", "application/json")
+                try {
+                    conn.requestMethod = upperMethod
+                    conn.connectTimeout = 15000
+                    conn.readTimeout = 30000
+                    conn.setRequestProperty("Authorization", auth.authorization)
+                    conn.setRequestProperty("x-device-id", signed?.deviceId ?: auth.deviceId)
+                    conn.setRequestProperty("x-timestamp", signed?.timestamp ?: auth.timestamp)
+                    conn.setRequestProperty("x-nonce", signed?.nonce ?: auth.nonce)
+                    conn.setRequestProperty("x-signature", signed?.signature ?: auth.signature)
+                    conn.setRequestProperty("x-app-version-code", BuildConfig.VERSION_CODE.toString())
+                    conn.setRequestProperty("x-app-version", BuildConfig.VERSION_NAME)
+                    conn.setRequestProperty("x-platform", "android")
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    conn.setRequestProperty("Accept", "application/json")
 
-                if (jsonBody != null) {
-                    conn.doOutput = true
-                    conn.outputStream.use { os ->
-                        os.write(jsonBody.toByteArray(Charsets.UTF_8))
-                    }
-                }
-
-                val statusCode = conn.responseCode
-                if (isIdempotent && statusCode in listOf(408, 429, 500, 502, 503, 504) && attempt + 1 < maxAttempts) {
-                    val delayMs = if (attempt == 0) 800L else 1500L
-                    delay(delayMs)
-                    continue
-                }
-
-                val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
-                val respText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                if (statusCode !in 200..299) {
-                    val errJson = runCatching { JSONObject(respText) }.getOrNull()
-                    val errorCode = errJson?.optString("error_code").orEmpty()
-                    val rawMsg = errJson?.optString("message")?.takeIf { it.isNotBlank() }
-                        ?: "HTTP $statusCode: $respText"
-
-                    if (!didResyncClock && statusCode == 401 && errorCode == "ERR_TIMESTAMP_EXPIRED") {
-                        didResyncClock = true
-                        if (runCatching { engine.syncServerClock() }.isSuccess) {
-                            continue
+                    if (jsonBody != null) {
+                        conn.doOutput = true
+                        conn.outputStream.use { os ->
+                            os.write(jsonBody.toByteArray(Charsets.UTF_8))
                         }
                     }
 
-                    if (!didRefreshToken && (statusCode == 401 || errorCode == "ERR_TOKEN_EXPIRED")) {
-                        didRefreshToken = true
-                        val refreshed = runCatching { engine.refreshSessionToken() }
-                        if (refreshed.isSuccess) {
-                            continue
-                        }
-                        throw IllegalStateException("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.")
+                    val statusCode = conn.responseCode
+                    if (isIdempotent && statusCode in listOf(408, 429, 500, 502, 503, 504) && attempt + 1 < maxAttempts) {
+                        val delayMs = if (attempt == 0) 800L else 1500L
+                        delay(delayMs)
+                        continue
                     }
 
-                    if (statusCode == 401 || errorCode == "ERR_TOKEN_EXPIRED" || errorCode == "ERR_SESSION_EXPIRED") {
-                        throw IllegalStateException("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.")
+                    val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
+                    val respText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    if (statusCode !in 200..299) {
+                        val errJson = runCatching { JSONObject(respText) }.getOrNull()
+                        val errorCode = errJson?.optString("error_code").orEmpty()
+                        val rawMsg = errJson?.optString("message")?.takeIf { it.isNotBlank() }
+                            ?: "HTTP $statusCode: $respText"
+
+                        if (!didResyncClock && statusCode == 401 && errorCode == "ERR_TIMESTAMP_EXPIRED") {
+                            didResyncClock = true
+                            if (runCatching { engine.syncServerClock() }.isSuccess) {
+                                continue
+                            }
+                        }
+
+                        if (!didRefreshToken && (statusCode == 401 || errorCode == "ERR_TOKEN_EXPIRED")) {
+                            didRefreshToken = true
+                            val refreshed = runCatching { engine.refreshSessionToken() }
+                            if (refreshed.isSuccess) {
+                                continue
+                            }
+                            throw IllegalStateException("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.")
+                        }
+
+                        if (statusCode == 401 || errorCode == "ERR_TOKEN_EXPIRED" || errorCode == "ERR_SESSION_EXPIRED") {
+                            throw IllegalStateException("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.")
+                        }
+                        if (rawMsg.contains("Invalid Signature", ignoreCase = true)) {
+                            throw IllegalStateException("Không thể xác thực yêu cầu (chữ ký không khớp), vui lòng thử lại.")
+                        }
+                        throw IllegalStateException(rawMsg)
                     }
-                    if (rawMsg.contains("Invalid Signature", ignoreCase = true)) {
-                        throw IllegalStateException("Không thể xác thực yêu cầu (chữ ký không khớp), vui lòng thử lại.")
+                    withContext(Dispatchers.Main.immediate) {
+                        clearNetworkError()
                     }
-                    throw IllegalStateException(rawMsg)
+                    return@withContext JSONObject(respText)
+                } finally {
+                    conn.disconnect()
                 }
-                withContext(Dispatchers.Main.immediate) {
-                    clearNetworkError()
-                }
-                return@withContext JSONObject(respText)
             } catch (e: Exception) {
                 lastException = e
                 val isTransientNetwork = e is java.net.SocketTimeoutException ||
