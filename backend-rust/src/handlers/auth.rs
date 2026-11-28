@@ -12,6 +12,7 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use shared_types::{
     ApiResponse, AuthResponse, DeviceAccountDto, LoginRequest, LogoutRequest, LogoutResponse,
@@ -751,6 +752,8 @@ pub async fn register(
         &verified_device.device_id,
     )?;
 
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    let platform = detect_client_platform(&headers).as_str();
     let device_model = resolve_device_model(
         &state.db.pg_pool,
         &verified_device.device_id,
@@ -1244,6 +1247,8 @@ pub async fn refresh(
         &verified_device.device_id,
     )?;
 
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    let platform = detect_client_platform(&headers).as_str();
     let device_model = resolve_device_model(
         &state.db.pg_pool,
         &verified_device.device_id,
