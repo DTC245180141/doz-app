@@ -147,31 +147,6 @@ impl CoreHttpContext {
         }
     }
 
-    pub fn current_access_key(&self) -> Option<String> {
-        if let Ok(guard) = self.session.read()
-            && let Some(key) = guard.access_key.as_ref().filter(|k| !k.trim().is_empty())
-        {
-            return Some(key.clone());
-        }
-        self.local_cache
-            .get_app_setting(SETTING_KEY_ACCESS_KEY)
-            .ok()
-            .flatten()
-            .filter(|k| !k.trim().is_empty())
-    }
-
-    pub fn save_access_key(&self, key: Option<&str>) {
-        let normalized = key.map(str::trim).filter(|k| !k.is_empty());
-        if let Some(clean) = normalized {
-            let _ = self.local_cache.set_app_setting(SETTING_KEY_ACCESS_KEY, clean);
-        } else {
-            let _ = self.local_cache.remove_app_setting(SETTING_KEY_ACCESS_KEY);
-        }
-        let _ = self.update_session(|s| {
-            s.access_key = normalized.map(ToString::to_string);
-        });
-    }
-
     pub(crate) fn update_session<F>(&self, updater: F) -> Result<(), SoulLinkError>
     where
         F: FnOnce(&mut PersistedSession),
@@ -201,51 +176,16 @@ impl CoreHttpContext {
             .filter(|t| !t.trim().is_empty())
     }
 
-    pub fn current_gate_token(&self) -> Option<String> {
-        self.session
-            .read()
-            .ok()
-            .and_then(|s| s.gate_token.clone())
-            .filter(|t| !t.trim().is_empty())
-    }
-
-    pub fn clear_gate_token_and_emit_gate_required(&self, reason: &str) {
-        let _ = self.local_cache.remove_app_setting(SETTING_KEY_ACCESS_KEY);
-        let _ = self.update_session(|s| {
-            s.gate_token = None;
-            s.access_key = None;
-        });
-        self.event_bus.clear_diagnostic(DiagnosticScope::Gate);
-        self.event_bus.clear_diagnostic(DiagnosticScope::Auth);
-        let clean = reason.trim();
-        let final_reason = if clean.is_empty() {
-            "Phiên Developer Gate không khớp thiết bị hiện tại. Vui lòng nhập lại Developer Access Key."
-                .to_string()
-        } else {
-            clean.to_string()
-        };
-        self.event_bus.emit(CoreEvent::GateRequired {
-            reason: final_reason,
-        });
-    }
-
-    /// Đối chiếu `device_id` trong JWT (`gate_token`, `access_token`, `refresh_token`) với `effective_device_id()`.
-    /// Nếu phát hiện token lưu cục bộ thuộc về `device_id` cũ (ví dụ nâng cấp từ bản cũ sang bản mới),
-    /// tự động dọn bỏ token lệch để app chuyển thẳng về `DeveloperGateScreen` thay vì kẹt ở `403 ERR_DEVICE_MISMATCH`.
+    /// Đối chiếu `device_id` trong JWT (`access_token`, `refresh_token`) với `effective_device_id()`.
     pub fn reconcile_session_device_mismatch(&self) {
         let active_dev = self.effective_device_id();
         if active_dev.trim().is_empty() {
             return;
         }
-        let (gate_mismatch, auth_mismatch) = {
+        let auth_mismatch = {
             let Ok(guard) = self.session.read() else {
                 return;
             };
-            let gate_bad = guard
-                .gate_token
-                .as_deref()
-                .and_then(extract_jwt_device_id)
-                .is_some_and(|cid| cid != active_dev);
             let access_bad = guard
                 .access_token
                 .as_deref()
@@ -256,39 +196,27 @@ impl CoreHttpContext {
                 .as_deref()
                 .and_then(extract_jwt_device_id)
                 .is_some_and(|cid| cid != active_dev);
-            (gate_bad, access_bad || refresh_bad)
+            access_bad || refresh_bad
         };
 
-        if !gate_mismatch && !auth_mismatch {
+        if !auth_mismatch {
             return;
         }
 
         tracing::warn!(
             active_device_id = %active_dev,
-            gate_mismatch,
             auth_mismatch,
             "Detected persisted token bound to a different device_id; clearing mismatched tokens"
         );
-        if gate_mismatch {
-            let _ = self.local_cache.remove_app_setting(SETTING_KEY_ACCESS_KEY);
-        }
-        if auth_mismatch {
-            let _ = self.local_cache.remove_app_setting("auth.access_token");
-            let _ = self.local_cache.remove_app_setting("auth.refresh_token");
-        }
+        let _ = self.local_cache.remove_app_setting("auth.access_token");
+        let _ = self.local_cache.remove_app_setting("auth.refresh_token");
         let _ = self.update_session(|s| {
-            if gate_mismatch {
-                s.gate_token = None;
-                s.access_key = None;
-            }
-            if auth_mismatch {
-                s.access_token = None;
-                s.refresh_token = None;
-                s.user_id = None;
-                s.username = None;
-                s.display_name = None;
-                s.sensitive_change_locked_until = None;
-            }
+            s.access_token = None;
+            s.refresh_token = None;
+            s.user_id = None;
+            s.username = None;
+            s.display_name = None;
+            s.sensitive_change_locked_until = None;
         });
     }
 
@@ -366,7 +294,6 @@ impl CoreHttpContext {
     ) -> Result<HeaderMap, SoulLinkError> {
         let offset = self.server_time_offset_secs.load(Ordering::Relaxed);
         let secret = self.vault.hmac_secret();
-        let access_key = self.current_access_key();
         let dev_id = self.effective_device_id();
         let mut headers = build_signed_headers(
             &dev_id,
@@ -377,7 +304,7 @@ impl CoreHttpContext {
             body_bytes,
             content_type,
             bearer,
-            access_key.as_deref(),
+            None,
         )?;
         let version_code = self.app_version_code.load(Ordering::Relaxed);
         if version_code > 0
@@ -627,29 +554,6 @@ impl CoreHttpContext {
                     code: "DEVICE_BANNED".to_string(),
                     detail: ban_reason,
                 });
-            }
-            if status == reqwest::StatusCode::FORBIDDEN
-                && (parsed.error_code.as_deref() == Some("ERR_DEVICE_MISMATCH")
-                    || raw_body.contains("\"ERR_DEVICE_MISMATCH\""))
-            {
-                let detail_msg = parsed
-                    .message
-                    .clone()
-                    .filter(|m| !m.trim().is_empty())
-                    .unwrap_or_else(|| "Device Mismatch".to_string());
-                let detail_lower = detail_msg.to_ascii_lowercase();
-                let is_gate_mismatch = detail_lower.contains("gate_token")
-                    || detail_lower.contains("gate token")
-                    || path.contains("/gate/refresh");
-                if is_gate_mismatch {
-                    self.clear_gate_token_and_emit_gate_required(
-                        "Phiên Developer Gate cũ không khớp thiết bị hiện tại. Vui lòng nhập lại Developer Access Key.",
-                    );
-                    return Err(SoulLinkError::Api {
-                        code: "ERR_DEVICE_MISMATCH".to_string(),
-                        detail: format!("HTTP {status} tại {url}: [ERR_DEVICE_MISMATCH] {detail_msg}"),
-                    });
-                }
             }
             if (status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN)
                 && (parsed.error_code.as_deref() == Some("ERR_SESSION_KICKED_NEW_DEVICE")
@@ -1862,7 +1766,6 @@ mod tests {
         let session_path = tmp_dir.join("session.json");
 
         let old_gate = make_fake_jwt("android-old-uuid");
-        let matching_gate = make_fake_jwt("fp-new-sha256");
         assert_eq!(
             extract_jwt_device_id(&old_gate).as_deref(),
             Some("android-old-uuid")
@@ -1907,24 +1810,6 @@ mod tests {
             assert!(guard.access_key.is_none());
             assert!(guard.access_token.is_none());
             assert!(guard.refresh_token.is_none());
-        }
-
-        ctx.update_session(|s| {
-            s.gate_token = Some(matching_gate.clone());
-            s.access_key = Some("SL-KEY-2".to_string());
-        })
-        .expect("update session");
-        ctx.reconcile_session_device_mismatch();
-        {
-            let guard = ctx.session.read().expect("session read");
-            assert_eq!(guard.gate_token.as_deref(), Some(matching_gate.as_str()));
-        }
-
-        ctx.clear_gate_token_and_emit_gate_required("Gate mismatch");
-        {
-            let guard = ctx.session.read().expect("session read");
-            assert!(guard.gate_token.is_none());
-            assert!(guard.access_key.is_none());
         }
 
         let _ = fs::remove_dir_all(&tmp_dir);

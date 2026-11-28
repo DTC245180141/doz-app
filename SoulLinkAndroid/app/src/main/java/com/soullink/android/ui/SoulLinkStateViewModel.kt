@@ -1770,7 +1770,6 @@ class SoulLinkStateViewModel(
                                 )
                             }
                             is CoreEvent.AppVersionOutdated -> Unit
-                            is CoreEvent.GateRequired -> Unit
                             is CoreEvent.DeviceBanned -> {
                                 resetOnLogout()
                             }
@@ -3571,5 +3570,6 @@ class SoulLinkStateViewModel(
         const val KEY_CHAT_DRAFTS_BUNDLE = "draft_chat_bundle"
         const val KEY_CHAT_SCROLL_BUNDLE = "scroll_chat_bundle"
         const val SETTING_KEY_MSG_REACTIONS = "chat_msg_reactions_v1"
+        const val MIN_SUPPORTED_VERSION_CODE = 56
     }
 }

@@ -54,11 +54,10 @@ pub(crate) async fn cleanup_unreferenced_media_url(state: &AppState, media_url: 
     .await
     .unwrap_or(1);
 
-    if ref_count == 0 {
-        if let Some(disk_path) = resolve_upload_disk_path(&state.config.upload_dir, media_url) {
+    if ref_count == 0
+        && let Some(disk_path) = resolve_upload_disk_path(&state.config.upload_dir, media_url) {
             let _ = tokio::fs::remove_file(disk_path).await;
         }
-    }
 }
 
 pub(crate) async fn fetch_reactions_for_messages(
@@ -527,8 +526,8 @@ pub async fn recall_message(
             sender_id: auth.user_id,
             recalled_at,
         };
-        if let Ok(encoded) = serde_json::to_string(&event) {
-            if let Ok(mut conn) = state
+        if let Ok(encoded) = serde_json::to_string(&event)
+            && let Ok(mut conn) = state
                 .db
                 .redis_client
                 .get_multiplexed_async_connection()
@@ -543,7 +542,6 @@ pub async fn recall_message(
                         .await;
                 }
             }
-        }
 
         return Ok((
             StatusCode::OK,
@@ -783,8 +781,8 @@ pub(crate) async fn react_to_message_internal(
             sender_id,
             receiver_id,
         } => {
-            if let Ok(encoded) = serde_json::to_string(&event) {
-                if let Ok(mut conn) = state
+            if let Ok(encoded) = serde_json::to_string(&event)
+                && let Ok(mut conn) = state
                     .db
                     .redis_client
                     .get_multiplexed_async_connection()
@@ -804,7 +802,6 @@ pub(crate) async fn react_to_message_internal(
                             .await;
                     }
                 }
-            }
         }
         MessageTarget::Group { group_id, .. } => {
             publish_event_to_group_members(state, group_id, None, &event).await;
@@ -1151,8 +1148,8 @@ pub async fn clear_conversation_messages(
         };
 
         if conv_kind == ConversationKind::Direct {
-            if let Ok(encoded) = serde_json::to_string(&event) {
-                if let Ok(mut conn) = state
+            if let Ok(encoded) = serde_json::to_string(&event)
+                && let Ok(mut conn) = state
                     .db
                     .redis_client
                     .get_multiplexed_async_connection()
@@ -1174,11 +1171,10 @@ pub async fn clear_conversation_messages(
                         .query_async(&mut conn)
                         .await;
                 }
-            }
         } else {
             publish_event_to_group_members(&state, target_id, None, &event).await;
-            if let Ok(encoded) = serde_json::to_string(&event) {
-                if let Ok(mut conn) = state
+            if let Ok(encoded) = serde_json::to_string(&event)
+                && let Ok(mut conn) = state
                     .db
                     .redis_client
                     .get_multiplexed_async_connection()
@@ -1190,7 +1186,6 @@ pub async fn clear_conversation_messages(
                         .query_async(&mut conn)
                         .await;
                 }
-            }
         }
 
         now

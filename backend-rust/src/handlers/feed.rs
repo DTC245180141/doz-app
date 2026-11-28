@@ -958,8 +958,8 @@ pub async fn get_feed(
         {
             if is_fresh_page {
                 let _: Result<i64, _> = redis::cmd("DEL").arg(&seen_key).query_async(&mut conn).await;
-            } else if query.offset.is_none() {
-                if let Ok(members) = redis::cmd("SMEMBERS")
+            } else if query.offset.is_none()
+                && let Ok(members) = redis::cmd("SMEMBERS")
                     .arg(&seen_key)
                     .query_async::<Vec<String>>(&mut conn)
                     .await
@@ -969,7 +969,6 @@ pub async fn get_feed(
                         .filter_map(|s| Uuid::parse_str(&s).ok())
                         .collect();
                 }
-            }
         }
 
         let friend_offset = if query.before_ts.is_none() {
@@ -1266,8 +1265,8 @@ pub async fn get_feed(
             .iter()
             .filter_map(|r| r.try_get::<Uuid, _>("id").ok().map(|id| id.to_string()))
             .collect();
-        if !new_discover_ids.is_empty() && query.offset.is_none() {
-            if let Ok(mut conn) = state
+        if !new_discover_ids.is_empty() && query.offset.is_none()
+            && let Ok(mut conn) = state
                 .db
                 .redis_client
                 .get_multiplexed_async_connection()
@@ -1284,7 +1283,6 @@ pub async fn get_feed(
                     .query_async(&mut conn)
                     .await;
             }
-        }
 
         // Interleave ~70% friend / ~30% discover, keeping a friend post at the very end when available
         // so cursor pagination `(next_before_ts, next_before_id)` advances cleanly on friend timestamps.
@@ -2439,8 +2437,7 @@ async fn load_user_search_keywords(state: &AppState, user_id: Uuid) -> Vec<Strin
         .redis_client
         .get_multiplexed_async_connection()
         .await
-    {
-        if let Ok(items) = redis::cmd("ZREVRANGE")
+        && let Ok(items) = redis::cmd("ZREVRANGE")
             .arg(&key)
             .arg(0)
             .arg(9)
@@ -2449,7 +2446,6 @@ async fn load_user_search_keywords(state: &AppState, user_id: Uuid) -> Vec<Strin
         {
             return items;
         }
-    }
     Vec::new()
 }
 

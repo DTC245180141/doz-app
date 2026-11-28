@@ -125,9 +125,6 @@ pub enum CoreEvent {
         new_device_model: Option<String>,
         kicked_at: Option<String>,
     },
-    GateRequired {
-        reason: String,
-    },
     AppVersionOutdated {
         min_supported_version_code: i32,
         latest_version_code: i32,

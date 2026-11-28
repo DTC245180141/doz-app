@@ -65,9 +65,7 @@ impl RealtimeCoordinator {
                 .map(|g| g.clone())
                 .unwrap_or_else(|_| http_ctx_auth.vault.api_base_url());
             let token = http_ctx_auth.current_bearer_token();
-            let access_key = http_ctx_auth.current_access_key();
-            let gate_token = http_ctx_auth.current_gate_token();
-            (url, token, access_key, gate_token)
+            (url, token, None, None)
         });
 
         let http_ctx_sign = Arc::clone(&self.pipeline_deps.http_ctx);

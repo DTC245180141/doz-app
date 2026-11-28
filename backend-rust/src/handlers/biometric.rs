@@ -26,7 +26,7 @@ use crate::{
         auth::{
             check_temp_lock_response, hash_password_argon2id, revoke_all_user_sessions_and_tokens,
             row_to_user_profile, store_refresh_token_hash, validate_password,
-            validate_public_key_x25519, verify_gate_for_device,
+            validate_public_key_x25519,
         },
         telemetry::{
             extract_client_ip, record_audit_log, resolve_device_model, upsert_device_activity,
@@ -199,7 +199,7 @@ pub async fn create_biometric_challenge(
     ))
 }
 
-/// `POST /api/v1/auth/biometric/login` (Public - Zero-Trust + Gate Token)
+/// `POST /api/v1/auth/biometric/login` (Public - Zero-Trust)
 pub async fn biometric_login(
     State(state): State<AppState>,
     Extension(verified_device): Extension<VerifiedDevice>,
@@ -207,8 +207,6 @@ pub async fn biometric_login(
     headers: HeaderMap,
     Json(payload): Json<BiometricLoginRequest>,
 ) -> AppResult<Response> {
-    let gate_claims = verify_gate_for_device(&headers, &state.config.jwt_secret, &verified_device)?;
-
     let username = payload.username.trim();
     let device_id = payload.device_id.trim();
     if username.is_empty() || device_id.is_empty() {
@@ -329,13 +327,12 @@ pub async fn biometric_login(
         Some(new_pk) if !new_pk.is_empty() && new_pk != current_x25519 => {
             sqlx::query(
                 "UPDATE users \
-                 SET public_key_x25519 = $1, access_key_id = $2, last_seen_at = NOW(), \
+                 SET public_key_x25519 = $1, last_seen_at = NOW(), \
                      last_active_at = CASE WHEN account_status = 'active' THEN NOW() ELSE last_active_at END \
-                 WHERE id = $3 \
+                 WHERE id = $2 \
                  RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, last_seen_at, created_at",
             )
             .bind(new_pk)
-            .bind(gate_claims.sub)
             .bind(user_id)
             .fetch_one(&state.db.pg_pool)
             .await?
@@ -358,7 +355,6 @@ pub async fn biometric_login(
     let tokens = issue_auth_tokens(
         &state.config.jwt_secret,
         user.id,
-        gate_claims.sub,
         &verified_device.device_id,
     )?;
 

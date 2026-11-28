@@ -103,13 +103,11 @@ pub fn normalize_object_key(raw: &str) -> Option<String> {
         .or_else(|| path_only.strip_prefix("media/couple/"))
     {
         format!("uploads/couple/{}", rest.trim_start_matches('/'))
-    } else if let Some(rest) = path_only
-        .strip_prefix("/media/")
-        .or_else(|| path_only.strip_prefix("media/"))
-    {
-        format!("uploads/{}", rest.trim_start_matches('/'))
     } else {
-        return None;
+        let rest = path_only
+        .strip_prefix("/media/")
+        .or_else(|| path_only.strip_prefix("media/"))?;
+        format!("uploads/{}", rest.trim_start_matches('/'))
     };
 
     validate_safe_object_key(&normalized).then_some(normalized)

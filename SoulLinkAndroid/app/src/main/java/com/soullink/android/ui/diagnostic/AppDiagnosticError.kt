@@ -141,42 +141,6 @@ fun Throwable.isSessionExpiredError(): Boolean {
     return isSessionExpiredMessage(combined)
 }
 
-fun Throwable.isGateDeviceMismatchError(): Boolean {
-    val combined = buildString {
-        append(message.orEmpty())
-        append(' ')
-        append(cause?.message.orEmpty())
-    }
-    return combined.contains("ERR_DEVICE_MISMATCH", ignoreCase = true) &&
-        (combined.contains("gate_token", ignoreCase = true) ||
-            combined.contains("gate token", ignoreCase = true))
-}
-
-fun Throwable.isGateExpiredOrRequiredError(): Boolean {
-    val combined = buildString {
-        append(message.orEmpty())
-        append(' ')
-        append(cause?.message.orEmpty())
-    }
-    return isGateDeviceMismatchError() ||
-        combined.contains("ERR_GATE_EXPIRED", ignoreCase = true) ||
-        combined.contains("ERR_GATE_REQUIRED", ignoreCase = true) ||
-        combined.contains("Invalid or expired gate token", ignoreCase = true) ||
-        combined.contains("Missing or malformed gate token", ignoreCase = true) ||
-        combined.contains("Cần xác thực Developer Gate", ignoreCase = true)
-}
-
-fun Throwable.isGateRequiredOnlyError(): Boolean {
-    val combined = buildString {
-        append(message.orEmpty())
-        append(' ')
-        append(cause?.message.orEmpty())
-    }
-    return isGateDeviceMismatchError() ||
-        combined.contains("ERR_GATE_REQUIRED", ignoreCase = true) ||
-        combined.contains("Cần xác thực Developer Gate", ignoreCase = true)
-}
-
 fun AppDiagnosticError.isSessionExpiredBanner(): Boolean =
     isSessionExpiredMessage("$reason $rawDetail")
 

@@ -138,6 +138,7 @@ mod tests {
             video_thumbnail_url: Some("/uploads/posts/t1.webp".to_string()),
             video_thumbnail_media_id: Some("vthumb-1".to_string()),
             media_type: "video".to_string(),
+            post_kind: "post".to_string(),
             visibility: "COUPLE".to_string(),
             likes_count: 5,
             comments_count: 2,

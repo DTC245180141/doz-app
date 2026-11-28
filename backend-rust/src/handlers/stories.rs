@@ -93,11 +93,10 @@ async fn cleanup_unreferenced_story_media(state: &AppState, media_url: &str) {
     .await
     .unwrap_or(1);
 
-    if ref_count == 0 {
-        if let Some(disk_path) = resolve_upload_disk_path(&state.config.upload_dir, media_url) {
+    if ref_count == 0
+        && let Some(disk_path) = resolve_upload_disk_path(&state.config.upload_dir, media_url) {
             let _ = tokio::fs::remove_file(disk_path).await;
         }
-    }
 }
 
 #[derive(Debug, Deserialize)]

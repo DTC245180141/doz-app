@@ -40,8 +40,7 @@ pub fn extract_admin_key_from_headers(headers: &HeaderMap) -> Option<&str> {
         .get(AUTHORIZATION)
         .and_then(|val| val.to_str().ok())
         .map(str::trim)
-    {
-        if let Some(bearer) = auth_header
+        && let Some(bearer) = auth_header
             .strip_prefix("Bearer ")
             .or_else(|| auth_header.strip_prefix("bearer "))
             .map(str::trim)
@@ -49,7 +48,6 @@ pub fn extract_admin_key_from_headers(headers: &HeaderMap) -> Option<&str> {
         {
             return Some(bearer);
         }
-    }
 
     None
 }

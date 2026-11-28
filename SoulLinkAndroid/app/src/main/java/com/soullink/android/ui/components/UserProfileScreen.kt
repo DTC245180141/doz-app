@@ -149,7 +149,6 @@ fun UserProfileScreen(
 
     var commentingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
     var viewerTarget by remember { mutableStateOf<FeedImageViewerTarget?>(null) }
-    var fullScreenVideoTarget by remember { mutableStateOf<FeedVideoViewerTarget?>(null) }
     var detailPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
     var reelsViewerTarget by remember { mutableStateOf<Pair<FeedPostUiModel, List<FeedPostUiModel>>?>(null) }
     var showReportUserSheet by remember { mutableStateOf(false) }
@@ -533,26 +532,6 @@ fun UserProfileScreen(
                 res
             },
             onDismiss = { viewerTarget = null },
-        )
-    }
-
-    fullScreenVideoTarget?.let { target ->
-        FullScreenVideoViewer(
-            post = target.post,
-            videoUrl = target.videoUrl,
-            initialPositionMs = target.initialPositionMs,
-            isOwnPost = isOwnFeedPost(target.post, currentUserId, currentUserUsername),
-            isDeletingPost = isDeletingPost,
-            engine = engine,
-            imageLoader = imageLoader,
-            onToggleLike = { togglePostLike(target.post) },
-            onToggleBookmark = { togglePostBookmark(target.post) },
-            onDeletePost = {
-                val res = deleteProfilePost(target.post)
-                if (res.isSuccess) fullScreenVideoTarget = null
-                res
-            },
-            onDismiss = { fullScreenVideoTarget = null },
         )
     }
 

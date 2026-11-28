@@ -876,13 +876,12 @@ pub async fn create_seller_review(
     .await;
 
     if let Err(err) = insert_res {
-        if let sqlx::Error::Database(db_err) = &err {
-            if db_err.code().as_deref() == Some("23505") {
+        if let sqlx::Error::Database(db_err) = &err
+            && db_err.code().as_deref() == Some("23505") {
                 return Err(AppError::Conflict(
                     "Bạn đã đánh giá người bán này cho sản phẩm/giao dịch này rồi.".to_string(),
                 ));
             }
-        }
         return Err(err.into());
     }
 

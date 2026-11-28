@@ -33,7 +33,6 @@ use crate::{
             upsert_device_activity,
         },
     },
-    jwt::verify_gate_token,
     middleware::{app_version::detect_client_platform, jwt_auth::AuthenticatedUser},
     state::AppState,
 };
@@ -110,7 +109,6 @@ fn verify_call_session_peers(
 pub struct WsChatQuery {
     pub conversation_id: Option<String>,
     pub token: Option<String>,
-    pub gate_token: Option<String>,
 }
 
 enum WriterCommand {
@@ -153,42 +151,6 @@ pub async fn ws_chat_handler(
     headers: HeaderMap,
     Query(query): Query<WsChatQuery>,
 ) -> AppResult<impl IntoResponse> {
-    let gate_candidate = headers
-        .get("x-gate-token")
-        .and_then(|val| val.to_str().ok())
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .or_else(|| {
-            query
-                .gate_token
-                .as_deref()
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-        });
-
-    if let Some(gate_raw) = gate_candidate {
-        let gate_claims = verify_gate_token(&state.config.jwt_secret, gate_raw).map_err(|err| {
-            tracing::warn!(
-                user_id = %auth.user_id,
-                device_id = %auth.device_id,
-                reason = %err,
-                "WebSocket /api/v1/ws/chat handshake rejected: invalid or expired gate token"
-            );
-            err
-        })?;
-        if gate_claims.device_id != auth.device_id {
-            let err = AppError::GateExpired("Gate token does not match device".to_string());
-            tracing::warn!(
-                user_id = %auth.user_id,
-                device_id = %auth.device_id,
-                gate_device_id = %gate_claims.device_id,
-                reason = %err,
-                "WebSocket /api/v1/ws/chat handshake rejected: gate token device mismatch"
-            );
-            return Err(err);
-        }
-    }
-
     let authorized_conv = match query
         .conversation_id
         .as_deref()
@@ -590,11 +552,10 @@ async fn handle_socket(
                 }
             }
 
-            if let Some(ch) = pending_subscribe {
-                if pubsub.subscribe(&ch).await.is_ok() {
+            if let Some(ch) = pending_subscribe
+                && pubsub.subscribe(&ch).await.is_ok() {
                     subscribed_conv_channels.insert(ch);
                 }
-            }
         }
     });
 
@@ -909,8 +870,8 @@ async fn handle_client_text(
                 receiver_id: sender_id,
                 delivered_at: Utc::now(),
             };
-            if let Ok(encoded) = serde_json::to_string(&event) {
-                if let Ok(mut conn) = state
+            if let Ok(encoded) = serde_json::to_string(&event)
+                && let Ok(mut conn) = state
                     .db
                     .redis_client
                     .get_multiplexed_async_connection()
@@ -927,7 +888,6 @@ async fn handle_client_text(
                         .query_async(&mut conn)
                         .await;
                 }
-            }
         }
         WsClientMessage::MarkRead {
             peer_id,
@@ -946,8 +906,8 @@ async fn handle_client_text(
             .execute(&state.db.pg_pool)
             .await;
 
-            if let Ok(res) = result {
-                if res.rows_affected() > 0 || message_id.is_some() {
+            if let Ok(res) = result
+                && (res.rows_affected() > 0 || message_id.is_some()) {
                     let read_at = Utc::now();
                     let conv_id = direct_conversation_id(sender_id, peer_id);
                     let room_event = WsEvent::MessageRead {
@@ -986,7 +946,6 @@ async fn handle_client_text(
                         }
                     }
                 }
-            }
         }
         WsClientMessage::SendGroupMessage {
             group_id,
@@ -1074,8 +1033,8 @@ async fn handle_client_text(
                 is_typing,
             };
 
-            if let Ok(encoded) = serde_json::to_string(&event) {
-                if let Ok(mut conn) = state
+            if let Ok(encoded) = serde_json::to_string(&event)
+                && let Ok(mut conn) = state
                     .db
                     .redis_client
                     .get_multiplexed_async_connection()
@@ -1092,7 +1051,6 @@ async fn handle_client_text(
                         .query_async(&mut conn)
                         .await;
                 }
-            }
         }
         WsClientMessage::UpdateMood { emoji, status_text } => {
             let _ = crate::handlers::users::save_and_broadcast_user_mood(

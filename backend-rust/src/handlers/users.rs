@@ -621,8 +621,8 @@ async fn check_sensitive_action_cooldown(
             .await?
             .flatten();
 
-    if let Some(unlock_at) = locked_until {
-        if unlock_at > Utc::now() {
+    if let Some(unlock_at) = locked_until
+        && unlock_at > Utc::now() {
             let resp = (
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({
@@ -636,7 +636,6 @@ async fn check_sensitive_action_cooldown(
                 .into_response();
             return Ok(Some(resp));
         }
-    }
     Ok(None)
 }
 
@@ -1405,15 +1404,13 @@ pub async fn save_and_broadcast_user_mood(
         .redis_client
         .get_multiplexed_async_connection()
         .await
-    {
-        if let Ok(json_str) = serde_json::to_string(&mood_dto) {
+        && let Ok(json_str) = serde_json::to_string(&mood_dto) {
             let _: Result<(), _> = redis::cmd("SET")
                 .arg(&redis_key)
                 .arg(&json_str)
                 .query_async(&mut conn)
                 .await;
         }
-    }
 
     // 2. Persist in PostgreSQL
     let mood_combined = format!("{emoji} {status_text}").trim().to_string();
@@ -1461,8 +1458,8 @@ pub async fn save_and_broadcast_user_mood(
         updated_at: now,
     };
 
-    if let Ok(encoded) = serde_json::to_string(&event) {
-        if let Ok(mut conn) = state
+    if let Ok(encoded) = serde_json::to_string(&event)
+        && let Ok(mut conn) = state
             .db
             .redis_client
             .get_multiplexed_async_connection()
@@ -1483,7 +1480,6 @@ pub async fn save_and_broadcast_user_mood(
                 .query_async(&mut conn)
                 .await;
         }
-    }
 
     Ok(mood_dto)
 }
@@ -1503,11 +1499,10 @@ pub async fn get_user_mood_internal(
             .arg(&redis_key)
             .query_async(&mut conn)
             .await;
-        if let Ok(Some(cached_json)) = cached_opt {
-            if let Ok(mood) = serde_json::from_str::<UserMoodDto>(&cached_json) {
+        if let Ok(Some(cached_json)) = cached_opt
+            && let Ok(mood) = serde_json::from_str::<UserMoodDto>(&cached_json) {
                 return Ok(Some(mood));
             }
-        }
     }
 
     let row = sqlx::query("SELECT mood_emoji, mood_text, mood_updated_at FROM users WHERE id = $1")
@@ -1532,15 +1527,13 @@ pub async fn get_user_mood_internal(
                 .redis_client
                 .get_multiplexed_async_connection()
                 .await
-            {
-                if let Ok(json_str) = serde_json::to_string(&mood) {
+                && let Ok(json_str) = serde_json::to_string(&mood) {
                     let _: Result<(), _> = redis::cmd("SET")
                         .arg(&redis_key)
                         .arg(&json_str)
                         .query_async(&mut conn)
                         .await;
                 }
-            }
             return Ok(Some(mood));
         }
     }
@@ -1768,13 +1761,12 @@ fn validate_and_extract_cccd_number(
         }
     };
 
-    if let Some(qr_female) = expected_is_female {
-        if qr_female != is_female {
+    if let Some(qr_female) = expected_is_female
+        && qr_female != is_female {
             return Err(AppError::BadRequest(
                 "Thông tin giới tính không khớp với mã số CCCD".to_string(),
             ));
         }
-    }
 
     let yy: i32 = raw_number[4..6]
         .parse()
@@ -1793,13 +1785,12 @@ fn validate_and_extract_cccd_number(
         ));
     }
 
-    if let Some(hint_year) = birth_year_hint {
-        if hint_year != cccd_birth_year {
+    if let Some(hint_year) = birth_year_hint
+        && hint_year != cccd_birth_year {
             return Err(AppError::BadRequest(
                 "Năm sinh không khớp với mã năm sinh trên số CCCD".to_string(),
             ));
         }
-    }
 
     Ok((raw_number, extracted_full_name))
 }

@@ -54,8 +54,8 @@ pub(crate) async fn create_and_push_notification(
     };
 
     // Deduplicate repeated likes from the same actor on the same post
-    if kind == NotificationKind::PostLike {
-        if let Some(pid) = post_id {
+    if kind == NotificationKind::PostLike
+        && let Some(pid) = post_id {
             let _ = sqlx::query(
                 "DELETE FROM notifications \
                  WHERE recipient_id = $1 AND actor_id = $2 AND post_id = $3 AND notification_type = 'POST_LIKE'",
@@ -66,7 +66,6 @@ pub(crate) async fn create_and_push_notification(
             .execute(&state.db.pg_pool)
             .await;
         }
-    }
 
     let trimmed_preview: String = preview_text.trim().chars().take(180).collect();
     let notif_id = Uuid::now_v7();
@@ -125,8 +124,8 @@ pub(crate) async fn create_and_push_notification(
     };
 
     let event = WsEvent::NotificationReceived { notification: dto };
-    if let Ok(encoded) = serde_json::to_string(&event) {
-        if let Ok(mut conn) = state
+    if let Ok(encoded) = serde_json::to_string(&event)
+        && let Ok(mut conn) = state
             .db
             .redis_client
             .get_multiplexed_async_connection()
@@ -138,7 +137,6 @@ pub(crate) async fn create_and_push_notification(
                 .query_async(&mut conn)
                 .await;
         }
-    }
 }
 
 pub(crate) async fn create_and_push_system_notification(
@@ -213,8 +211,8 @@ pub(crate) async fn create_and_push_system_notification(
     };
 
     let event = WsEvent::NotificationReceived { notification: dto };
-    if let Ok(encoded) = serde_json::to_string(&event) {
-        if let Ok(mut conn) = state
+    if let Ok(encoded) = serde_json::to_string(&event)
+        && let Ok(mut conn) = state
             .db
             .redis_client
             .get_multiplexed_async_connection()
@@ -226,7 +224,6 @@ pub(crate) async fn create_and_push_system_notification(
                 .query_async(&mut conn)
                 .await;
         }
-    }
 }
 
 pub(crate) async fn remove_post_like_notification(

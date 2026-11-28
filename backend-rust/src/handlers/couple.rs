@@ -780,13 +780,12 @@ pub async fn update_settings(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
-    if let Some(title) = &new_title {
-        if title.chars().count() > 64 {
+    if let Some(title) = &new_title
+        && title.chars().count() > 64 {
             return Err(AppError::BadRequest(
                 "couple_title must not exceed 64 characters".to_string(),
             ));
         }
-    }
 
     if new_title.is_none() && payload.anniversary_date.is_none() {
         return Err(AppError::BadRequest(
@@ -1497,13 +1496,12 @@ pub async fn reunite_couple(
     }
 
     let now = Utc::now();
-    if let Some(requested_at) = current.breakup_requested_at {
-        if now >= requested_at + Duration::days(BREAKUP_RECOVERY_WINDOW_DAYS) {
+    if let Some(requested_at) = current.breakup_requested_at
+        && now >= requested_at + Duration::days(BREAKUP_RECOVERY_WINDOW_DAYS) {
             return Err(AppError::BadRequest(
                 "Đã quá thời hạn 30 ngày khôi phục cặp đôi".to_string(),
             ));
         }
-    }
 
     let Some(user_2_id) = current.user_2_id else {
         return Err(AppError::BadRequest(

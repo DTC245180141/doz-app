@@ -15,12 +15,12 @@ use crate::error::{AppError, AppResult};
 /// Unified development HMAC default synchronized 1:1 with `client-tauri/src-tauri/src/core_vault/mod.rs`.
 /// Production deployments MUST override `SOULLINK_HMAC_SECRET` via environment or secret vault.
 pub const DEFAULT_DEV_HMAC_SECRET: &str = "dev-mock-hmac-secret-do-not-use-in-prod";
-pub const DEFAULT_LATEST_APP_VERSION_CODE: i32 = 8;
-pub const DEFAULT_MAX_VERSION_LAG: i32 = 5;
+pub const DEFAULT_LATEST_APP_VERSION_CODE: i32 = 56;
+pub const DEFAULT_MAX_VERSION_LAG: i32 = 0;
 pub const DEFAULT_MIN_SUPPORTED_VERSION_IOS: i32 = 35;
 pub const DEFAULT_LATEST_APP_VERSION_CODE_IOS: i32 = 35;
 pub const DEFAULT_IOS_ENFORCE_FORCE_UPDATE: bool = false;
-pub const DEFAULT_FORCE_UPDATE_MESSAGE: &str = "Phiên bản ứng dụng của bạn đã quá cũ (cách hơn 5 bản cập nhật). Vui lòng cập nhật phiên bản mới nhất để tiếp tục sử dụng.";
+pub const DEFAULT_FORCE_UPDATE_MESSAGE: &str = "Phiên bản ứng dụng của bạn đã cũ và không còn được hỗ trợ. Vui lòng cập nhật phiên bản mới nhất để tiếp tục sử dụng.";
 pub const DEFAULT_FEED_MAX_AGE_DAYS: i32 = 30;
 const VERSION_POLICY_CACHE_TTL: Duration = Duration::from_secs(5);
 
@@ -622,11 +622,10 @@ impl AppConfig {
     /// Đọc chính sách phiên bản hiện tại (có cache 5 giây và tự động nạp lại từ `.env` nếu file thay đổi,
     /// giúp cập nhật `LATEST_APP_VERSION_CODE` / `MAX_VERSION_LAG` / `MIN_SUPPORTED_VERSION_IOS` mà không cần build lại Rust).
     pub fn current_version_policy(&self) -> AppVersionPolicy {
-        if let Ok(guard) = self.version_policy_cache.read() {
-            if guard.refreshed_at.elapsed() < VERSION_POLICY_CACHE_TTL {
+        if let Ok(guard) = self.version_policy_cache.read()
+            && guard.refreshed_at.elapsed() < VERSION_POLICY_CACHE_TTL {
                 return guard.policy.clone();
             }
-        }
 
         let latest_version_code = read_nonempty_key_from_dotenv(&self.dotenv_path, "LATEST_APP_VERSION_CODE")
             .and_then(|raw| raw.parse::<i32>().ok())

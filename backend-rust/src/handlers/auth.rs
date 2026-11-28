@@ -28,10 +28,7 @@ use crate::{
         extract_client_ip, record_audit_log, resolve_device_model, upsert_device_activity,
         upsert_user_session,
     },
-    jwt::{
-        GateClaims, REFRESH_TOKEN_TTL_SECS, extract_bearer_token, issue_auth_tokens,
-        verify_gate_token, verify_refresh_token,
-    },
+    jwt::{REFRESH_TOKEN_TTL_SECS, issue_auth_tokens, verify_refresh_token},
     middleware::{
         app_version::detect_client_platform, jwt_auth::AuthenticatedUser,
         zero_trust::VerifiedDevice,
@@ -206,24 +203,6 @@ pub(crate) fn validate_public_key_x25519(public_key_b64: &str) -> AppResult<()> 
         ));
     }
     Ok(())
-}
-
-pub(crate) fn verify_gate_for_device(
-    headers: &HeaderMap,
-    jwt_secret: &str,
-    verified_device: &VerifiedDevice,
-) -> AppResult<GateClaims> {
-    let bearer = extract_bearer_token(headers)
-        .map_err(|_| AppError::GateExpired("Missing or malformed gate token".to_string()))?;
-    let claims = verify_gate_token(jwt_secret, bearer)?;
-
-    if claims.device_id != verified_device.device_id {
-        return Err(AppError::DeviceMismatch(
-            "Device Mismatch: gate_token does not belong to this device".to_string(),
-        ));
-    }
-
-    Ok(claims)
 }
 
 pub async fn hash_password_argon2id(password: String) -> AppResult<String> {
@@ -651,8 +630,6 @@ pub async fn register(
     headers: HeaderMap,
     Json(payload): Json<RegisterRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<AuthResponse>>)> {
-    let gate_claims = verify_gate_for_device(&headers, &state.config.jwt_secret, &verified_device)?;
-
     let login_username = normalize_and_validate_login_username(&payload.username)?;
     let display_name = payload.display_name.trim();
     let public_key_x25519 = payload.public_key_x25519.trim();
@@ -697,12 +674,11 @@ pub async fn register(
     enforce_and_record_device_account_tx(&mut tx, &verified_device.device_id, None).await?;
 
     let insert_result = sqlx::query(
-        "INSERT INTO users (id, access_key_id, login_username, username, handle, display_name, password_hash, public_key_x25519, accepted_terms_version, terms_accepted_at, last_login_country) \
-         VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, CASE WHEN $8::VARCHAR IS NOT NULL THEN NOW() ELSE NULL END, $9) \
+        "INSERT INTO users (id, login_username, username, handle, display_name, password_hash, public_key_x25519, accepted_terms_version, terms_accepted_at, last_login_country) \
+         VALUES ($1, $2, $3, $3, $4, $5, $6, $7, CASE WHEN $7::VARCHAR IS NOT NULL THEN NOW() ELSE NULL END, $8) \
          RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, last_seen_at, created_at",
     )
     .bind(user_id)
-    .bind(gate_claims.sub)
     .bind(&login_username)
     .bind(&generated_handle)
     .bind(display_name)
@@ -747,7 +723,6 @@ pub async fn register(
     let tokens = issue_auth_tokens(
         &state.config.jwt_secret,
         user.id,
-        gate_claims.sub,
         &verified_device.device_id,
     )?;
 
@@ -811,8 +786,6 @@ pub async fn login(
     headers: HeaderMap,
     Json(payload): Json<LoginRequest>,
 ) -> AppResult<Response> {
-    let gate_claims = verify_gate_for_device(&headers, &state.config.jwt_secret, &verified_device)?;
-
     let login_username = normalize_and_validate_login_username(&payload.username)?;
     let public_key_x25519 = payload.public_key_x25519.trim();
 
@@ -1035,17 +1008,16 @@ pub async fn login(
     let updated_row = if current_public_key != public_key_x25519 {
         sqlx::query(
             "UPDATE users \
-             SET public_key_x25519 = $1, access_key_id = $2, last_seen_at = NOW(), \
+             SET public_key_x25519 = $1, last_seen_at = NOW(), \
                  last_active_at = CASE WHEN account_status = 'active' THEN NOW() ELSE last_active_at END, \
-                 accepted_terms_version = COALESCE($4, accepted_terms_version), \
-                 terms_accepted_at = CASE WHEN $4::VARCHAR IS NOT NULL THEN NOW() ELSE terms_accepted_at END, \
-                 last_login_country = COALESCE($5, last_login_country), \
-                 sensitive_change_locked_until = COALESCE($6, sensitive_change_locked_until) \
-             WHERE id = $3 \
+                 accepted_terms_version = COALESCE($3, accepted_terms_version), \
+                 terms_accepted_at = CASE WHEN $3::VARCHAR IS NOT NULL THEN NOW() ELSE terms_accepted_at END, \
+                 last_login_country = COALESCE($4, last_login_country), \
+                 sensitive_change_locked_until = COALESCE($5, sensitive_change_locked_until) \
+             WHERE id = $2 \
              RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, last_seen_at, created_at",
         )
         .bind(public_key_x25519)
-        .bind(gate_claims.sub)
         .bind(user_id)
         .bind(terms_to_update.as_deref())
         .bind(country_to_persist)
@@ -1076,7 +1048,6 @@ pub async fn login(
     let tokens = issue_auth_tokens(
         &state.config.jwt_secret,
         user.id,
-        gate_claims.sub,
         &verified_device.device_id,
     )?;
 
@@ -1272,8 +1243,7 @@ pub async fn refresh(
     let tokens = issue_auth_tokens(
         &state.config.jwt_secret,
         user.id,
-        claims.access_key_id,
-        &verified_device.device_id,
+        claims.device_id.as_str(),
     )?;
 
     let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
@@ -1358,9 +1328,8 @@ pub async fn logout(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        if let Ok(claims) = verify_refresh_token(&state.config.jwt_secret, raw_refresh) {
-            if claims.sub == auth.user_id && claims.device_id == auth.device_id {
+        && let Ok(claims) = verify_refresh_token(&state.config.jwt_secret, raw_refresh)
+            && claims.sub == auth.user_id && claims.device_id == auth.device_id {
                 let redis_key = format!("refresh:{}:{}", claims.sub, claims.jti);
                 let mut conn = state
                     .db
@@ -1379,8 +1348,6 @@ pub async fn logout(
                     .execute(&state.db.pg_pool)
                     .await;
             }
-        }
-    }
 
     Ok((
         StatusCode::OK,
@@ -1906,8 +1873,8 @@ async fn delete_device_account_binding(
     .await
     .unwrap_or_default();
 
-    if !session_jtis.is_empty() {
-        if let Ok(mut conn) = state
+    if !session_jtis.is_empty()
+        && let Ok(mut conn) = state
             .db
             .redis_client
             .get_multiplexed_async_connection()
@@ -1921,7 +1888,6 @@ async fn delete_device_account_binding(
                     .await;
             }
         }
-    }
 
     Ok(removed)
 }
@@ -2001,17 +1967,13 @@ pub async fn remove_device_account_by_id(
     ))
 }
 
-/// POST /api/v1/auth/device-accounts/remove (Zero-Trust + Gate protected)
+/// POST /api/v1/auth/device-accounts/remove (Zero-Trust protected)
 /// Allows unlinking an existing stored account from this physical device when blocked at the 3-account cap.
 pub async fn unlink_device_account(
     State(state): State<AppState>,
     Extension(verified_device): Extension<VerifiedDevice>,
-    headers: HeaderMap,
     Json(payload): Json<RemoveDeviceAccountRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<RemoveDeviceAccountResponse>>)> {
-    let _gate_claims =
-        verify_gate_for_device(&headers, &state.config.jwt_secret, &verified_device)?;
-
     let password = payload
         .password
         .as_deref()

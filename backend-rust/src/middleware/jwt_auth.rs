@@ -15,7 +15,6 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct AuthenticatedUser {
     pub user_id: Uuid,
-    pub access_key_id: Uuid,
     pub device_id: String,
     pub jti: Uuid,
 }
@@ -35,20 +34,18 @@ fn evaluate_token_revocation(
             "Phiên đăng nhập đã bị thu hồi".to_string(),
         ));
     }
-    if let Some(ts) = revoked_after {
-        if claims_iat <= ts {
+    if let Some(ts) = revoked_after
+        && claims_iat <= ts {
             return Err(AppError::TokenExpired(
                 "Phiên đăng nhập đã bị thu hồi".to_string(),
             ));
         }
-    }
-    if let Some(ts) = revoked_device_after {
-        if claims_iat <= ts {
+    if let Some(ts) = revoked_device_after
+        && claims_iat <= ts {
             return Err(AppError::TokenExpired(
                 "Phiên đăng nhập trên thiết bị này đã bị thu hồi".to_string(),
             ));
         }
-    }
     Ok(())
 }
 
@@ -163,7 +160,6 @@ pub async fn require_jwt_auth(
 
     request.extensions_mut().insert(AuthenticatedUser {
         user_id: claims.sub,
-        access_key_id: claims.access_key_id,
         device_id,
         jti: claims.jti,
     });

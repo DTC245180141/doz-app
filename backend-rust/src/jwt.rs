@@ -6,27 +6,15 @@ use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 
-pub const GATE_TOKEN_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 pub const ACCESS_TOKEN_TTL_SECS: i64 = 24 * 60 * 60;
 pub const REFRESH_TOKEN_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 
-const TOKEN_TYPE_GATE: &str = "gate";
 const TOKEN_TYPE_ACCESS: &str = "access";
 const TOKEN_TYPE_REFRESH: &str = "refresh";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GateClaims {
-    pub sub: Uuid,
-    pub device_id: String,
-    pub token_type: String,
-    pub iat: i64,
-    pub exp: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthClaims {
     pub sub: Uuid,
-    pub access_key_id: Uuid,
     pub device_id: String,
     pub token_type: String,
     pub jti: Uuid,
@@ -41,49 +29,6 @@ pub struct IssuedTokenPair {
     pub refresh_jti: Uuid,
     pub access_expires_at: DateTime<Utc>,
     pub refresh_expires_at: DateTime<Utc>,
-}
-
-pub fn issue_gate_token(
-    jwt_secret: &str,
-    access_key_id: Uuid,
-    device_id: &str,
-) -> AppResult<(String, DateTime<Utc>)> {
-    let now = Utc::now();
-    let expires_at = now + Duration::seconds(GATE_TOKEN_TTL_SECS);
-    let claims = GateClaims {
-        sub: access_key_id,
-        device_id: device_id.to_string(),
-        token_type: TOKEN_TYPE_GATE.to_string(),
-        iat: now.timestamp(),
-        exp: expires_at.timestamp(),
-    };
-
-    let token = encode(
-        &Header::new(Algorithm::HS256),
-        &claims,
-        &EncodingKey::from_secret(jwt_secret.as_bytes()),
-    )
-    .map_err(|err| AppError::Internal(format!("failed to sign gate token: {err}")))?;
-
-    Ok((token, expires_at))
-}
-
-pub fn verify_gate_token(jwt_secret: &str, token: &str) -> AppResult<GateClaims> {
-    let mut validation = Validation::new(Algorithm::HS256);
-    validation.validate_exp = true;
-
-    let decoded = decode::<GateClaims>(
-        token,
-        &DecodingKey::from_secret(jwt_secret.as_bytes()),
-        &validation,
-    )
-    .map_err(|_| AppError::GateExpired("Invalid or expired gate token".to_string()))?;
-
-    if decoded.claims.token_type != TOKEN_TYPE_GATE {
-        return Err(AppError::GateExpired("Invalid gate token type".to_string()));
-    }
-
-    Ok(decoded.claims)
 }
 
 pub fn verify_access_token(jwt_secret: &str, token: &str) -> AppResult<AuthClaims> {
@@ -134,7 +79,6 @@ pub fn verify_refresh_token(jwt_secret: &str, token: &str) -> AppResult<AuthClai
 pub fn issue_auth_tokens(
     jwt_secret: &str,
     user_id: Uuid,
-    access_key_id: Uuid,
     device_id: &str,
 ) -> AppResult<IssuedTokenPair> {
     let now = Utc::now();
@@ -146,7 +90,6 @@ pub fn issue_auth_tokens(
     let session_jti = Uuid::now_v7();
     let access_claims = AuthClaims {
         sub: user_id,
-        access_key_id,
         device_id: device_id.to_string(),
         token_type: TOKEN_TYPE_ACCESS.to_string(),
         jti: session_jti,
@@ -157,7 +100,6 @@ pub fn issue_auth_tokens(
     let refresh_jti = session_jti;
     let refresh_claims = AuthClaims {
         sub: user_id,
-        access_key_id,
         device_id: device_id.to_string(),
         token_type: TOKEN_TYPE_REFRESH.to_string(),
         jti: refresh_jti,
@@ -222,8 +164,8 @@ fn percent_decode_query_value(input: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (
+        if bytes[i] == b'%' && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
                 (bytes[i + 1] as char).to_digit(16),
                 (bytes[i + 2] as char).to_digit(16),
             ) {
@@ -231,7 +173,6 @@ fn percent_decode_query_value(input: &str) -> String {
                 i += 3;
                 continue;
             }
-        }
         if bytes[i] == b'+' {
             out.push(b' ');
         } else {
@@ -297,33 +238,12 @@ mod tests {
     use shared_types::WsEvent;
 
     #[test]
-    fn issue_and_verify_gate_token_roundtrip_with_30_day_ttl() {
-        let secret = "unit-test-jwt-secret-key-2026";
-        let key_id = Uuid::new_v4();
-        let device_id = "dev-gate-01";
-
-        let issued = issue_gate_token(secret, key_id, device_id);
-        assert!(issued.is_ok());
-        if let Ok((token, expires_at)) = issued {
-            let remaining = (expires_at - Utc::now()).num_seconds();
-            assert!(remaining > 29 * 24 * 60 * 60, "remaining={remaining}");
-            let decoded = verify_gate_token(secret, &token);
-            assert!(decoded.is_ok());
-            if let Ok(claims) = decoded {
-                assert_eq!(claims.sub, key_id);
-                assert_eq!(claims.device_id, device_id);
-            }
-        }
-    }
-
-    #[test]
     fn issue_and_verify_access_and_refresh_tokens_roundtrip() {
         let secret = "unit-test-jwt-secret-key-2026";
         let user_id = Uuid::now_v7();
-        let key_id = Uuid::new_v4();
         let device_id = "dev-unit-01";
 
-        let pair = issue_auth_tokens(secret, user_id, key_id, device_id);
+        let pair = issue_auth_tokens(secret, user_id, device_id);
         assert!(pair.is_ok());
         if let Ok(tokens) = pair {
             let access = verify_access_token(secret, &tokens.access_token);

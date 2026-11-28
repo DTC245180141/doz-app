@@ -54,19 +54,15 @@ pub async fn require_unbanned_device(
             .redis_client
             .get_multiplexed_async_connection()
             .await
-        {
-            if let Ok(exists) = redis::cmd("EXISTS")
+            && let Ok(exists) = redis::cmd("EXISTS")
                 .arg(format!("banned_ip:{client_ip}"))
                 .query_async::<i64>(&mut conn)
                 .await
-            {
-                if exists > 0 {
+                && exists > 0 {
                     ip_banned = true;
                 }
-            }
-        }
-        if !ip_banned {
-            if let Ok(exists_pg) = sqlx::query_scalar::<_, bool>(
+        if !ip_banned
+            && let Ok(exists_pg) = sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM banned_ips WHERE ip_address = $1)",
             )
             .bind(&client_ip)
@@ -75,7 +71,6 @@ pub async fn require_unbanned_device(
             {
                 ip_banned = exists_pg;
             }
-        }
         if ip_banned {
             tracing::warn!(ip = %client_ip, path = %request.uri().path(), "Rejected request from banned IP");
             return (
@@ -126,20 +121,16 @@ pub async fn require_unbanned_device(
     // 4. Kiểm tra nhanh Redis Set `banned_devices` + PostgreSQL (`banned_devices`, `user_devices`, `users`)
     if device_id.is_some() || user_id.is_some() {
         let mut redis_banned = false;
-        if let Some(dev_id) = device_id.as_deref() {
-            if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
-                if let Ok(is_member) = redis::cmd("SISMEMBER")
+        if let Some(dev_id) = device_id.as_deref()
+            && let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await
+                && let Ok(is_member) = redis::cmd("SISMEMBER")
                     .arg("banned_devices")
                     .arg(dev_id)
                     .query_async::<i64>(&mut conn)
                     .await
-                {
-                    if is_member > 0 {
+                    && is_member > 0 {
                         redis_banned = true;
                     }
-                }
-            }
-        }
 
         let banned_result = if redis_banned {
             Ok(true)

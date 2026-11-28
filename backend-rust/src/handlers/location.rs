@@ -489,8 +489,8 @@ pub async fn update_location(
         updated_at: now,
     };
 
-    if let Ok(encoded) = serde_json::to_string(&event) {
-        if let Ok(mut conn) = state
+    if let Ok(encoded) = serde_json::to_string(&event)
+        && let Ok(mut conn) = state
             .db
             .redis_client
             .get_multiplexed_async_connection()
@@ -512,7 +512,6 @@ pub async fn update_location(
                 .query_async(&mut conn)
                 .await;
         }
-    }
 
     Ok((
         StatusCode::OK,

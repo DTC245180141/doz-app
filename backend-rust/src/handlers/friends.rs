@@ -351,8 +351,8 @@ pub async fn send_request(
             created_at,
         };
 
-        if let Ok(encoded) = serde_json::to_string(&event) {
-            if let Ok(mut conn) = state
+        if let Ok(encoded) = serde_json::to_string(&event)
+            && let Ok(mut conn) = state
                 .db
                 .redis_client
                 .get_multiplexed_async_connection()
@@ -364,7 +364,6 @@ pub async fn send_request(
                     .query_async(&mut conn)
                     .await;
             }
-        }
     }
 
     let notif_kind = if rel_type == "couple" {
@@ -553,8 +552,8 @@ async fn accept_friendship_internal(
                     status: CoupleStatus::Active,
                 };
 
-                if let Ok(encoded_couple) = serde_json::to_string(&couple_event) {
-                    if let Ok(mut conn) = state
+                if let Ok(encoded_couple) = serde_json::to_string(&couple_event)
+                    && let Ok(mut conn) = state
                         .db
                         .redis_client
                         .get_multiplexed_async_connection()
@@ -571,7 +570,6 @@ async fn accept_friendship_internal(
                             .query_async(&mut conn)
                             .await;
                     }
-                }
             }
         }
     }
@@ -585,8 +583,8 @@ async fn accept_friendship_internal(
             accepted_at: Utc::now(),
         };
 
-        if let Ok(encoded) = serde_json::to_string(&event) {
-            if let Ok(mut conn) = state
+        if let Ok(encoded) = serde_json::to_string(&event)
+            && let Ok(mut conn) = state
                 .db
                 .redis_client
                 .get_multiplexed_async_connection()
@@ -598,7 +596,6 @@ async fn accept_friendship_internal(
                     .query_async(&mut conn)
                     .await;
             }
-        }
     }
 
     Ok(RespondFriendRequestResult {
@@ -989,11 +986,10 @@ pub async fn get_nearby_friends(
             continue;
         }
 
-        if let Some(ref area_kw) = area_filter {
-            if !city_district.to_lowercase().contains(area_kw) {
+        if let Some(ref area_kw) = area_filter
+            && !city_district.to_lowercase().contains(area_kw) {
                 continue;
             }
-        }
 
         let distance_km = ref_coords.map(|(r_lat, r_lng)| {
             geo_distances
@@ -1002,11 +998,10 @@ pub async fn get_nearby_friends(
                 .unwrap_or_else(|| haversine_km(r_lat, r_lng, lat, lng))
         });
 
-        if let (Some(max_r), Some(dist)) = (query.radius_km, distance_km) {
-            if dist > max_r {
+        if let (Some(max_r), Some(dist)) = (query.radius_km, distance_km)
+            && dist > max_r {
                 continue;
             }
-        }
 
         nearby.push(FriendLocationDto {
             friendship_id: row.try_get("friendship_id")?,
@@ -1102,13 +1097,12 @@ pub async fn get_nearby_users(
         }
     };
 
-    if let Some(radius) = query.radius_km {
-        if !radius.is_finite() || radius <= 0.0 {
+    if let Some(radius) = query.radius_km
+        && (!radius.is_finite() || radius <= 0.0) {
             return Err(AppError::BadRequest(
                 "radius_km phải là số dương hợp lệ".to_string(),
             ));
         }
-    }
 
     let area_filter = query
         .area
@@ -1164,11 +1158,10 @@ pub async fn get_nearby_users(
         }
 
         let distance_km = ref_coords.map(|(r_lat, r_lng)| haversine_km(r_lat, r_lng, lat, lng));
-        if let (Some(max_r), Some(dist)) = (query.radius_km, distance_km) {
-            if dist > max_r {
+        if let (Some(max_r), Some(dist)) = (query.radius_km, distance_km)
+            && dist > max_r {
                 continue;
             }
-        }
 
         let distance_label = crate::handlers::location::format_distance_label(distance_km);
 

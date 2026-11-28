@@ -18,7 +18,7 @@ use backend_rust::{
     db::DatabasePools,
     error::{AppError, AppResult},
     handlers::{
-        admin, app_version, auth, biometric, cloud, couple, feed, friends, gate, groups, location,
+        admin, app_version, auth, biometric, cloud, couple, feed, friends, groups, location,
         market, media, messages, music, notifications, reports, stories, telemetry, users,
     },
     middleware::{
@@ -151,15 +151,14 @@ async fn run() -> AppResult<()> {
     );
 
     let mut initial_maintenance = false;
-    if let Ok(mut conn) = db.redis_client.get_multiplexed_async_connection().await {
-        if let Ok(Some(val)) = redis::cmd("GET")
+    if let Ok(mut conn) = db.redis_client.get_multiplexed_async_connection().await
+        && let Ok(Some(val)) = redis::cmd("GET")
             .arg("system:maintenance_mode")
             .query_async::<Option<String>>(&mut conn)
             .await
         {
             initial_maintenance = val == "1" || val.eq_ignore_ascii_case("true");
         }
-    }
 
     let media_storage = Arc::new(LocalStorage::new(
         config.upload_dir.clone(),
@@ -737,9 +736,6 @@ async fn run() -> AppResult<()> {
             "/api/v1/telemetry/device",
             post(telemetry::upsert_device_telemetry),
         )
-        .route("/api/v1/gate/verify-key", post(gate::verify_key))
-        .route("/api/v1/gate/refresh", post(gate::refresh_gate_token))
-        .route("/api/v1/gate/telemetry-ping", post(gate::telemetry_ping))
         .route("/api/v1/auth/register", post(auth::register))
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/appeal", post(auth::submit_appeal))

@@ -379,10 +379,8 @@ impl LocalCacheDb {
                 reason: format!("Failed to query undecryptable ids: {err}"),
             })?;
         let mut ids = std::collections::HashSet::new();
-        for r in rows {
-            if let Ok(id) = r {
-                ids.insert(id);
-            }
+        for id in rows.flatten() {
+            ids.insert(id);
         }
         Ok(ids)
     }

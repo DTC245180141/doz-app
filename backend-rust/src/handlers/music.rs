@@ -250,8 +250,8 @@ pub async fn list_music(
 
     let mut tracks = Vec::new();
 
-    if music_dir.exists() {
-        if let Ok(mut entries) = tokio::fs::read_dir(music_dir).await {
+    if music_dir.exists()
+        && let Ok(mut entries) = tokio::fs::read_dir(music_dir).await {
             while let Ok(Some(entry)) = entries.next_entry().await {
                 let path = entry.path();
                 if !path.is_file() || !is_valid_audio_file(&path) {
@@ -282,7 +282,6 @@ pub async fn list_music(
                 });
             }
         }
-    }
 
     tracks.sort_by(|a, b| a.id.cmp(&b.id));
 

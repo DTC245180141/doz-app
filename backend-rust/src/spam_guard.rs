@@ -137,15 +137,13 @@ async fn check_chat_spam_redis(
 
     // 1. Check active 5-minute ban
     let banned_raw: Option<String> = redis::cmd("GET").arg(&ban_key).query_async(&mut conn).await?;
-    if let Some(raw) = banned_raw {
-        if let Ok(unlock_ts) = raw.parse::<i64>() {
-            if unlock_ts > now_ts {
+    if let Some(raw) = banned_raw
+        && let Ok(unlock_ts) = raw.parse::<i64>()
+            && unlock_ts > now_ts {
                 return Ok(Err(AppError::TooManyRequests(format_ban_message(
                     unlock_ts, now_ts,
                 ))));
             }
-        }
-    }
 
     // 2. Check rate limit (>= 30 messages within 60 seconds)
     let count: i64 = redis::cmd("INCR").arg(&rate_key).query_async(&mut conn).await?;

@@ -7,7 +7,6 @@ pub mod couple;
 #[allow(clippy::useless_conversion)]
 pub mod feed;
 pub mod friends;
-pub mod gate;
 pub mod groups;
 pub mod location;
 pub mod market;

@@ -662,11 +662,6 @@ impl WsClient {
                             {
                                 invalidate_fn(&failure.raw_detail);
                             }
-                            if failure.is_gate_expired {
-                                event_bus.emit(CoreEvent::GateRequired {
-                                    reason: failure.raw_detail.clone(),
-                                });
-                            }
                             let diag = CoreDiagnosticError::new(
                                 DiagnosticScope::WebSocket,
                                 Some(403),

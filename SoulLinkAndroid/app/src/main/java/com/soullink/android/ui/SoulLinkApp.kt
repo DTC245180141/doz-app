@@ -172,8 +172,6 @@ import com.soullink.android.ui.components.UserProfileScreen
 import com.soullink.android.ui.diagnostic.AppDiagnosticError
 import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText
 import com.soullink.android.ui.diagnostic.diagnosticError
-import com.soullink.android.ui.diagnostic.isGateExpiredOrRequiredError
-import com.soullink.android.ui.diagnostic.isGateRequiredOnlyError
 import com.soullink.android.ui.diagnostic.isSessionExpiredBanner
 import com.soullink.android.ui.diagnostic.isSessionExpiredError
 import com.soullink.android.ui.diagnostic.isNetworkOrGatewayError
@@ -281,7 +279,6 @@ fun SoulLinkApp(
     var status by remember { mutableStateOf<CoreStatusDto?>(null) }
     var showSplash by remember { mutableStateOf(true) }
     var sessionExpiredNotice by remember { mutableStateOf<String?>(null) }
-    var gateRequiredNotice by remember { mutableStateOf<String?>(null) }
     var isLockedGracePeriod by rememberSaveable { mutableStateOf(false) }
     var graceExpiresAtIso by rememberSaveable { mutableStateOf<String?>(null) }
     val context = LocalContext.current
@@ -325,17 +322,6 @@ fun SoulLinkApp(
                     } else {
                         "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
                     }
-                    status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
-                }
-                is AuthState.GateRequired -> {
-                    withContext(Dispatchers.IO) {
-                        runCatching { engine.clearGateSession() }
-                    }
-                    SoulLinkSyncService.stop(context)
-                    SoulLinkRealtimeHub.stopOnLogout(context)
-                    sessionExpiredNotice = null
-                    gateRequiredNotice = authState.reason?.takeIf { it.isNotBlank() }
-                        ?: "Phiên Developer Gate cũ không khớp thiết bị hiện tại. Vui lòng nhập lại Developer Access Key."
                     status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
                 }
             }
@@ -405,33 +391,13 @@ fun SoulLinkApp(
                         .fillMaxSize()
                         .background(MaterialTheme.colorScheme.background),
                 )
-                "GATE" -> DeveloperGateScreen(
-                    engine = engine,
-                    status = currentStatus,
-                    gateNotice = gateRequiredNotice,
-                    onUnlocked = {
-                        gateRequiredNotice = null
-                        refreshCoreStatusAsync()
-                    },
-                )
-                "AUTH" -> AuthScreen(
+                "AUTH", "GATE" -> AuthScreen(
                     engine = engine,
                     status = currentStatus,
                     sessionExpiredNotice = sessionExpiredNotice,
                     onServerUrlUpdated = { refreshCoreStatusAsync() },
-                    onRequireGate = { notice ->
-                        appScope.launch {
-                            withContext(Dispatchers.IO) {
-                                runCatching { engine.clearGateSession() }
-                            }
-                            sessionExpiredNotice = null
-                            gateRequiredNotice = notice
-                            status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
-                        }
-                    },
                     onAuthenticated = { graceActive, graceExpires ->
                         sessionExpiredNotice = null
-                        gateRequiredNotice = null
                         isLockedGracePeriod = graceActive
                         graceExpiresAtIso = graceExpires
                         SoulLinkRealtimeHub.notifyAuthenticated()
@@ -567,176 +533,11 @@ private fun SessionKickedAlertDialog(
 }
 
 @Composable
-private fun DeveloperGateScreen(
-    engine: SoulLinkEngine,
-    status: CoreStatusDto,
-    gateNotice: String? = null,
-    onUnlocked: () -> Unit,
-) {
-    val context = LocalContext.current
-    val haptics = LocalSoulLinkHaptics.current
-    val scope = rememberCoroutineScope()
-    var apiUrl by rememberSaveable(status.apiBaseUrl) {
-        mutableStateOf(SoulLinkPreferences.normalizeServerUrlOrDefault(status.apiBaseUrl))
-    }
-    var accessKey by rememberSaveable { mutableStateOf("") }
-    var loading by remember { mutableStateOf(false) }
-    var diagnosticError by remember { mutableStateOf<AppDiagnosticError?>(null) }
-
-    // Đưa app xuống nền thay vì finish() khi bấm Back ở màn hình gốc
-    BackHandler {
-        context.findActivity()?.moveTaskToBack(true)
-    }
-
-    Scaffold(contentWindowInsets = WindowInsets.safeDrawing) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .consumeWindowInsets(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(24.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(
-                imageVector = Icons.Default.Shield,
-                contentDescription = "Zero-Trust Gate",
-                tint = MaterialTheme.colorScheme.primary,
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = "DoffZuck Developer Gate",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = "Rust Core v${status.coreVersion} · UniFFI · 120Hz Edge-to-Edge",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (!gateNotice.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = gateNotice,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(20.dp))
-
-            LiquidGlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Device ID: ${status.deviceId}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "X25519 Key: ${status.publicKeyX25519.take(24)}...",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.tertiary,
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            OutlinedTextField(
-                value = apiUrl,
-                onValueChange = { apiUrl = it.replace("\r", "").replace("\n", "") },
-                label = { Text("Backend URL (Axum / Cloudflare Tunnel)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            OutlinedTextField(
-                value = accessKey,
-                onValueChange = { accessKey = it.replace("\r", "").replace("\n", "").trim() },
-                label = { Text("Developer Access Key") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            if (diagnosticError != null && !diagnosticError!!.isSessionExpiredBanner()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                InlineErrorDiagnosticText(
-                    error = diagnosticError,
-                    modifier = Modifier.fillMaxWidth(),
-                    forceVisible = true,
-                )
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-
-            Button(
-                onClick = {
-                    scope.launch {
-                        loading = true
-                        diagnosticError = null
-                        val cleanUrl = apiUrl.trim().trimEnd('/')
-                        try {
-                            withContext(Dispatchers.IO) {
-                                engine.setApiBaseUrl(cleanUrl)
-                                SoulLinkPreferences.setCustomServerUrl(context, cleanUrl)
-                                runCatching { engine.syncServerClock() }
-                                val totalRamMb = readTotalRamMb(context)
-                                engine.verifyAccessKey(
-                                    accessKey = accessKey.trim(),
-                                    deviceModel = Build.MODEL,
-                                    manufacturer = Build.MANUFACTURER,
-                                    androidSdk = Build.VERSION.SDK_INT,
-                                    totalRamMb = totalRamMb,
-                                )
-                            }
-                            haptics.onPinUnlockSuccess()
-                            onUnlocked()
-                        } catch (e: Exception) {
-                            haptics.onPinUnlockError()
-                            diagnosticError = e.toDiagnosticError(
-                                featureName = "Developer_Gate",
-                                endpointOrSource = "$cleanUrl/api/v1/gate/verify-access-key",
-                            )
-                        } finally {
-                            loading = false
-                        }
-                    }
-                },
-                enabled = !loading && accessKey.isNotBlank(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-            ) {
-                if (loading) {
-                    CircularProgressIndicator(strokeWidth = 2.dp)
-                } else {
-                    Text("Mở khóa Zero-Trust Gate")
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun AuthScreen(
     engine: SoulLinkEngine,
     status: CoreStatusDto,
     sessionExpiredNotice: String? = null,
     onServerUrlUpdated: () -> Unit,
-    onRequireGate: (String) -> Unit,
     onAuthenticated: (Boolean, String?) -> Unit,
 ) {
     val context = LocalContext.current
@@ -818,12 +619,6 @@ private fun AuthScreen(
                 haptics.onPinUnlockSuccess()
                 onAuthenticated(sessionDto.isLockedGracePeriod, sessionDto.graceExpiresAt)
             } catch (e: Exception) {
-                if (e.isGateExpiredOrRequiredError()) {
-                    onRequireGate(
-                        "Phiên Developer Gate đã hết hạn. Vui lòng nhập lại Developer Access Key.",
-                    )
-                    return@launch
-                }
                 haptics.onPinUnlockError()
                 val rawErr = e.message.orEmpty()
                 val isTokenExpiredOrRevoked = e.isSessionExpiredError() ||
@@ -887,12 +682,6 @@ private fun AuthScreen(
                                 haptics.onPinUnlockSuccess()
                                 onAuthenticated(sessionDto.isLockedGracePeriod, sessionDto.graceExpiresAt)
                             } catch (e: Exception) {
-                                if (e.isGateExpiredOrRequiredError()) {
-                                    onRequireGate(
-                                        "Phiên Developer Gate đã hết hạn. Vui lòng nhập lại Developer Access Key.",
-                                    )
-                                    return@launch
-                                }
                                 haptics.onPinUnlockError()
                                 val rawErr = e.message.orEmpty()
                                 if (rawErr.contains("TEMP_LOCKED_GEO", ignoreCase = true) ||
@@ -1398,41 +1187,7 @@ private fun AuthScreen(
                                 }
                             }
                         try {
-                            val sessionDto = try {
-                                executeAuthCall()
-                            } catch (firstErr: Exception) {
-                                if (!firstErr.isGateExpiredOrRequiredError()) {
-                                    throw firstErr
-                                }
-                                if (firstErr.isGateRequiredOnlyError()) {
-                                    onRequireGate(
-                                        "Phiên Developer Gate đã hết hạn. Vui lòng nhập lại Developer Access Key.",
-                                    )
-                                    return@launch
-                                }
-                                // Thử làm mới gate_token ngầm bằng thông số thiết bị thật rồi tự động retry đăng nhập/đăng ký
-                                val refreshed = runCatching {
-                                    withContext(Dispatchers.IO) {
-                                        engine.refreshGateSession(
-                                            deviceModel = Build.MODEL,
-                                            manufacturer = Build.MANUFACTURER,
-                                            androidSdk = Build.VERSION.SDK_INT,
-                                            totalRamMb = readTotalRamMb(context),
-                                        )
-                                    }
-                                }
-                                val refreshFailure = refreshed.exceptionOrNull()
-                                if (refreshFailure != null) {
-                                    if (refreshFailure.isGateExpiredOrRequiredError()) {
-                                        onRequireGate(
-                                            "Phiên Developer Gate đã hết hạn. Vui lòng nhập lại Developer Access Key.",
-                                        )
-                                        return@launch
-                                    }
-                                    throw refreshFailure
-                                }
-                                executeAuthCall()
-                            }
+                            val sessionDto = executeAuthCall()
                             if (!hasAcceptedTermsBefore) {
                                 SoulLinkPreferences.setAcceptedTermsVersion(
                                     context = context,
@@ -1467,12 +1222,6 @@ private fun AuthScreen(
                             haptics.onPinUnlockSuccess()
                             onAuthenticated(sessionDto.isLockedGracePeriod, sessionDto.graceExpiresAt)
                         } catch (e: Exception) {
-                            if (e.isGateExpiredOrRequiredError()) {
-                                onRequireGate(
-                                    "Phiên Developer Gate đã hết hạn. Vui lòng nhập lại Developer Access Key.",
-                                )
-                                return@launch
-                            }
                             haptics.onPinUnlockError()
                             val rawErr = e.message.orEmpty()
                             if (rawErr.contains("ERR_ACCOUNT_LOCKED_VIOLATION", ignoreCase = true)) {

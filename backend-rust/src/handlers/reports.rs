@@ -341,18 +341,15 @@ pub async fn check_device(
     }
 
     let mut is_banned = false;
-    if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
-        if let Ok(member) = redis::cmd("SISMEMBER")
+    if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await
+        && let Ok(member) = redis::cmd("SISMEMBER")
             .arg("banned_devices")
             .arg(&fp)
             .query_async::<i64>(&mut conn)
             .await
-        {
-            if member > 0 {
+            && member > 0 {
                 is_banned = true;
             }
-        }
-    }
 
     let ban_reason: Option<String> = sqlx::query_scalar(
         "SELECT reason FROM banned_devices WHERE device_fingerprint = $1 LIMIT 1",
@@ -535,11 +532,9 @@ async fn revoke_user_sessions_on_enforce(state: &AppState, user_id: Uuid) {
             .arg(&pattern)
             .query_async::<Vec<String>>(&mut conn)
             .await
-        {
-            if !keys.is_empty() {
+            && !keys.is_empty() {
                 let _: Result<i64, _> = redis::cmd("DEL").arg(&keys).query_async(&mut conn).await;
             }
-        }
         let _: Result<String, _> = redis::cmd("SET")
             .arg(format!("revoked_after:{user_id}"))
             .arg(Utc::now().timestamp())

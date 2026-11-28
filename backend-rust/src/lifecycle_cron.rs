@@ -213,11 +213,10 @@ async fn collect_user_media_paths(state: &AppState, user_id: Uuid) -> Vec<PathBu
         .await
     {
         for col in ["avatar_url", "cover_url"] {
-            if let Ok(Some(url)) = row.try_get::<Option<String>, _>(col) {
-                if let Some(p) = resolve_any_upload_disk_path(upload_dir, &url) {
+            if let Ok(Some(url)) = row.try_get::<Option<String>, _>(col)
+                && let Some(p) = resolve_any_upload_disk_path(upload_dir, &url) {
                     paths.push(p);
                 }
-            }
         }
     }
 
@@ -230,11 +229,10 @@ async fn collect_user_media_paths(state: &AppState, user_id: Uuid) -> Vec<PathBu
     {
         for row in rows {
             for col in ["video_url", "video_thumbnail_url"] {
-                if let Ok(Some(url)) = row.try_get::<Option<String>, _>(col) {
-                    if let Some(p) = resolve_any_upload_disk_path(upload_dir, &url) {
+                if let Ok(Some(url)) = row.try_get::<Option<String>, _>(col)
+                    && let Some(p) = resolve_any_upload_disk_path(upload_dir, &url) {
                         paths.push(p);
                     }
-                }
             }
             if let Ok(imgs) = row.try_get::<sqlx::types::Json<Vec<String>>, _>("image_urls") {
                 for url in imgs.0 {
@@ -254,11 +252,10 @@ async fn collect_user_media_paths(state: &AppState, user_id: Uuid) -> Vec<PathBu
     {
         for row in rows {
             for col in ["media_url", "thumbnail_url"] {
-                if let Ok(Some(url)) = row.try_get::<Option<String>, _>(col) {
-                    if let Some(p) = resolve_any_upload_disk_path(upload_dir, &url) {
+                if let Ok(Some(url)) = row.try_get::<Option<String>, _>(col)
+                    && let Some(p) = resolve_any_upload_disk_path(upload_dir, &url) {
                         paths.push(p);
                     }
-                }
             }
         }
     }

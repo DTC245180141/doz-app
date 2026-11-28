@@ -238,13 +238,11 @@ fn parse_trak_video_dimensions(trak_payload: &[u8]) -> Option<(u32, u32)> {
     if let Some((w, h)) = stsd_dims {
         return Some((w, h));
     }
-    if is_video_handler {
-        if let Some((w, h)) = tkhd_dims {
-            if w > 0 && h > 0 {
+    if is_video_handler
+        && let Some((w, h)) = tkhd_dims
+            && w > 0 && h > 0 {
                 return Some((w, h));
             }
-        }
-    }
     None
 }
 
@@ -1227,13 +1225,12 @@ pub async fn check_video_upload_status(
     let mut meta = load_pending_upload_meta(&meta_path, auth.user_id).await?;
 
     // Nếu thiếu received_chunks (file cũ), suy luận từ độ dài file .part liên tục
-    if meta.received_chunks.is_empty() {
-        if let Ok(part_meta) = tokio::fs::metadata(&part_path).await {
+    if meta.received_chunks.is_empty()
+        && let Ok(part_meta) = tokio::fs::metadata(&part_path).await {
             let full_chunks =
                 (part_meta.len() / meta.chunk_size).min(u64::from(meta.total_chunks)) as u32;
             meta.received_chunks = (0..full_chunks).collect();
         }
-    }
 
     let next_chunk_index = (0..meta.total_chunks)
         .find(|idx| !meta.received_chunks.contains(idx))

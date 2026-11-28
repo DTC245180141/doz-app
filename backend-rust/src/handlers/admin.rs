@@ -1261,22 +1261,19 @@ fn resolve_media_disk_path(upload_dir: &StdPath, url: &str) -> Option<PathBuf> {
         .strip_prefix("/media/videos/")
         .or_else(|| url.strip_prefix("/api/v1/media/video/"))
         .or_else(|| url.strip_prefix("/uploads/videos/"))
-    {
-        if !fname.is_empty() && !fname.contains('/') && !fname.contains('\\') && !fname.contains("..") {
+        && !fname.is_empty() && !fname.contains('/') && !fname.contains('\\') && !fname.contains("..") {
             return Some(upload_dir.join("videos").join(fname));
         }
-    }
     None
 }
 
 async fn sum_media_urls_bytes(upload_dir: &StdPath, urls: &[String]) -> u64 {
     let mut total = 0_u64;
     for url in urls {
-        if let Some(path) = resolve_media_disk_path(upload_dir, url) {
-            if let Ok(meta) = tokio::fs::metadata(&path).await {
+        if let Some(path) = resolve_media_disk_path(upload_dir, url)
+            && let Ok(meta) = tokio::fs::metadata(&path).await {
                 total = total.saturating_add(meta.len());
             }
-        }
     }
     total
 }
@@ -1285,11 +1282,10 @@ async fn dir_total_bytes(dir: &StdPath) -> u64 {
     let mut total = 0_u64;
     if let Ok(mut entries) = tokio::fs::read_dir(dir).await {
         while let Ok(Some(entry)) = entries.next_entry().await {
-            if let Ok(meta) = entry.metadata().await {
-                if meta.is_file() {
+            if let Ok(meta) = entry.metadata().await
+                && meta.is_file() {
                     total = total.saturating_add(meta.len());
                 }
-            }
         }
     }
     total
@@ -1642,16 +1638,14 @@ pub async fn admin_cleanup_media(
                 referenced_paths.insert(p);
             }
         }
-        if let Ok(Some(v)) = row.try_get::<Option<String>, _>("video_url") {
-            if let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &v) {
+        if let Ok(Some(v)) = row.try_get::<Option<String>, _>("video_url")
+            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &v) {
                 referenced_paths.insert(p);
             }
-        }
-        if let Ok(Some(t)) = row.try_get::<Option<String>, _>("video_thumbnail_url") {
-            if let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &t) {
+        if let Ok(Some(t)) = row.try_get::<Option<String>, _>("video_thumbnail_url")
+            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &t) {
                 referenced_paths.insert(p);
             }
-        }
     }
 
     let story_rows = sqlx::query("SELECT media_url, thumbnail_url FROM stories")
@@ -1662,11 +1656,10 @@ pub async fn admin_cleanup_media(
         if let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &m) {
             referenced_paths.insert(p);
         }
-        if let Ok(Some(t)) = row.try_get::<Option<String>, _>("thumbnail_url") {
-            if let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &t) {
+        if let Ok(Some(t)) = row.try_get::<Option<String>, _>("thumbnail_url")
+            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &t) {
                 referenced_paths.insert(p);
             }
-        }
     }
 
     let group_rows = sqlx::query(
@@ -1681,16 +1674,14 @@ pub async fn admin_cleanup_media(
                 referenced_paths.insert(p);
             }
         }
-        if let Ok(Some(v)) = row.try_get::<Option<String>, _>("video_url") {
-            if let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &v) {
+        if let Ok(Some(v)) = row.try_get::<Option<String>, _>("video_url")
+            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &v) {
                 referenced_paths.insert(p);
             }
-        }
-        if let Ok(Some(t)) = row.try_get::<Option<String>, _>("video_thumbnail_url") {
-            if let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &t) {
+        if let Ok(Some(t)) = row.try_get::<Option<String>, _>("video_thumbnail_url")
+            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &t) {
                 referenced_paths.insert(p);
             }
-        }
     }
 
     // 3. Quét thư mục posts/ và videos/ để xóa các file không còn tham chiếu
@@ -1702,15 +1693,14 @@ pub async fn admin_cleanup_media(
         if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
             while let Ok(Some(entry)) = entries.next_entry().await {
                 let path = entry.path();
-                if let Ok(meta) = entry.metadata().await {
-                    if meta.is_file() && !referenced_paths.contains(&path) {
+                if let Ok(meta) = entry.metadata().await
+                    && meta.is_file() && !referenced_paths.contains(&path) {
                         let file_len = meta.len();
                         if tokio::fs::remove_file(&path).await.is_ok() {
                             deleted_orphan_files += 1;
                             freed_bytes = freed_bytes.saturating_add(file_len);
                         }
                     }
-                }
             }
         }
     }
@@ -1796,11 +1786,10 @@ async fn probe_disk_space() -> (String, u64, u64) {
 
 fn parse_redis_info_field(info: &str, key: &str) -> Option<String> {
     for line in info.lines() {
-        if let Some(rest) = line.strip_prefix(key) {
-            if let Some(val) = rest.strip_prefix(':') {
+        if let Some(rest) = line.strip_prefix(key)
+            && let Some(val) = rest.strip_prefix(':') {
                 return Some(val.trim().to_string());
             }
-        }
     }
     None
 }

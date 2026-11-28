@@ -979,6 +979,7 @@ mod tests {
             video_thumbnail_url: None,
             video_thumbnail_media_id: None,
             media_type: "text".to_string(),
+            post_kind: "post".to_string(),
             visibility: "PUBLIC".to_string(),
             likes_count: 0,
             comments_count: 0,

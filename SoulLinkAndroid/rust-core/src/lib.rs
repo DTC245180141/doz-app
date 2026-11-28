@@ -55,7 +55,7 @@ use shared_types::{
     CreateGroupRequest, CreatePostRequest, CreateReportRequest, CreateReportResponse,
     DeviceCheckRequest, FeedPostDto, FriendItemDto, FriendLocationDto, FriendRequestDto,
     FriendRequestsListDto, GroupEntryKind, GroupFeedEntryDto, GroupMemberDto, GroupSummaryDto,
-    GroupType, HardwareTelemetry, InviteGroupMemberRequest, JoinCoupleRequest,
+    GroupType, InviteGroupMemberRequest, JoinCoupleRequest,
     JoinGroupByInviteRequest, LoginRequest, MarkNotificationsReadRequest,
     MarkNotificationsReadResponse, MarryCoupleRequest, MessageHistoryResponse, MessageReactionDto,
     NotificationItemDto, PostCommentDto, PostVisibility, PublicUserProfileDto, ReactMessageRequest,
@@ -65,7 +65,7 @@ use shared_types::{
     UpdateCloudSettingsRequest, UpdateLocationRequest, UpdateMoodRequest, UpdatePrivacyRequest,
     UpdatePrivacyResponse, UpdateProfileRequest, UploadedChatFileResponse, UploadedMediaResponse,
     UploadedReportEvidenceResponse, UserLocationDto, UserMoodDto, UserProfile, UserSearchResultDto,
-    UserSessionDto, VerifyCccdRequest, VerifyCccdResponse, VerifyKeyRequest, VerifyKeyResponse,
+    UserSessionDto, VerifyCccdRequest, VerifyCccdResponse,
     VerifyOwnerRequest, VerifyOwnerResponse, VideoUploadInitRequest, VideoUploadInitResponse,
     VideoUploadStatusRequest, VideoUploadStatusResponse, WsClientMessage, direct_conversation_id,
     group_conversation_id,
@@ -1344,13 +1344,11 @@ impl SoulLinkEngine {
             .map(|s| {
                 if s.access_token.is_some() {
                     "MAIN".to_string()
-                } else if s.gate_token.is_some() {
-                    "AUTH".to_string()
                 } else {
-                    "GATE".to_string()
+                    "AUTH".to_string()
                 }
             })
-            .unwrap_or_else(|_| "GATE".to_string());
+            .unwrap_or_else(|_| "AUTH".to_string());
 
         CoreStatusDto {
             device_id: self.http_ctx.effective_device_id(),
@@ -1503,82 +1501,12 @@ impl SoulLinkEngine {
         }
     }
 
-    pub async fn verify_access_key(
-        &self,
-        access_key: String,
-        device_model: String,
-        manufacturer: String,
-        android_sdk: i32,
-        total_ram_mb: i64,
-    ) -> Result<String, AppError> {
-        let clean_key = access_key.trim().to_string();
-        if clean_key.is_empty() {
-            return Err(AppError::InvalidInput {
-                reason: "Access Key không được để trống".to_string(),
-            });
-        }
-
-        let payload = VerifyKeyRequest {
-            access_key: clean_key,
-            device_id: self.http_ctx.effective_device_id(),
-            hardware_info: Some(HardwareTelemetry {
-                device_model,
-                manufacturer,
-                android_sdk,
-                total_ram_mb,
-                available_ram_mb: total_ram_mb / 2,
-                cpu_cores: 8,
-                cpu_arch: "arm64-v8a".to_string(),
-                app_version: env!("CARGO_PKG_VERSION").to_string(),
-            }),
-        };
-
-        let path = obfstr!("/api/v1/gate/verify-key").to_string();
-        let outcome: SignedApiOutcome<VerifyKeyResponse> =
-            self.post_signed(&path, &payload, None).await?;
-        let data = extract_api_data(outcome, "ERR_GATE", "Xác thực Access Key thất bại")?;
-
-        self.http_ctx.save_access_key(Some(&payload.access_key));
-        self.update_session(|s| {
-            s.gate_token = Some(data.gate_token.clone());
-        })?;
-
-        Ok(data.gate_token)
-    }
-
-    pub async fn refresh_gate_session(
-        &self,
-        device_model: String,
-        manufacturer: String,
-        android_sdk: i32,
-        total_ram_mb: i64,
-    ) -> Result<String, AppError> {
-        self.try_refresh_gate_token_silent(device_model, manufacturer, android_sdk, total_ram_mb)
-            .await
-    }
-
-    pub fn clear_gate_session(&self) -> Result<(), AppError> {
-        self.http_ctx.save_access_key(None);
-        self.update_session(|s| {
-            s.gate_token = None;
-        })
-    }
-
     pub async fn login(
         &self,
         username: String,
         password: String,
         accepted_terms_version: Option<String>,
     ) -> Result<AuthSessionDto, AppError> {
-        let gate_token = self
-            .session
-            .read()
-            .ok()
-            .and_then(|s| s.gate_token.clone())
-            .ok_or_else(|| AppError::InvalidInput {
-                reason: "Cần xác thực Developer Gate trước khi đăng nhập".to_string(),
-            })?;
-
         let payload = LoginRequest {
             username: username.trim().to_string(),
             password,
@@ -1592,28 +1520,8 @@ impl SoulLinkEngine {
 
         let path = obfstr!("/api/v1/auth/login").to_string();
         let outcome: SignedApiOutcome<AuthResponse> =
-            self.post_signed(&path, &payload, Some(&gate_token)).await?;
-        let auth = match extract_api_data(outcome, "ERR_LOGIN", "Đăng nhập thất bại") {
-            Ok(data) => data,
-            Err(err) if Self::is_gate_expired_api_error(&err) => {
-                let model = self
-                    .http_ctx
-                    .effective_device_model()
-                    .unwrap_or_else(|| "Android Device".to_string());
-                let fresh_gate = self
-                    .try_refresh_gate_token_silent(
-                        model,
-                        "Android".to_string(),
-                        33,
-                        6144,
-                    )
-                    .await?;
-                let retry_outcome: SignedApiOutcome<AuthResponse> =
-                    self.post_signed(&path, &payload, Some(&fresh_gate)).await?;
-                extract_api_data(retry_outcome, "ERR_LOGIN", "Đăng nhập thất bại")?
-            }
-            Err(err) => return Err(err),
-        };
+            self.post_signed(&path, &payload, None).await?;
+        let auth = extract_api_data(outcome, "ERR_LOGIN", "Đăng nhập thất bại")?;
 
         let sensitive_lock_iso = auth.sensitive_change_locked_until.map(|ts| ts.to_rfc3339());
         self.http_ctx.mark_login_grace_window();
@@ -1669,11 +1577,6 @@ impl SoulLinkEngine {
             appeal_id: String,
         }
 
-        let gate_token = self
-            .session
-            .read()
-            .ok()
-            .and_then(|s| s.gate_token.clone());
         let payload = AppealPayload {
             username: username.trim().to_string(),
             password,
@@ -1681,7 +1584,7 @@ impl SoulLinkEngine {
         };
         let path = obfstr!("/api/v1/auth/appeal").to_string();
         let outcome: SignedApiOutcome<AppealData> = self
-            .post_signed(&path, &payload, gate_token.as_deref())
+            .post_signed(&path, &payload, None)
             .await?;
         let data = extract_api_data(outcome, "ERR_APPEAL", "Không thể gửi đơn khiếu nại")?;
         Ok(data.appeal_id)
@@ -1694,15 +1597,6 @@ impl SoulLinkEngine {
         password: String,
         accepted_terms_version: Option<String>,
     ) -> Result<AuthSessionDto, AppError> {
-        let gate_token = self
-            .session
-            .read()
-            .ok()
-            .and_then(|s| s.gate_token.clone())
-            .ok_or_else(|| AppError::InvalidInput {
-                reason: "Cần xác thực Developer Gate trước khi đăng ký".to_string(),
-            })?;
-
         let payload = RegisterRequest {
             username: username.trim().to_string(),
             display_name: display_name.trim().to_string(),
@@ -1717,28 +1611,8 @@ impl SoulLinkEngine {
 
         let path = obfstr!("/api/v1/auth/register").to_string();
         let outcome: SignedApiOutcome<AuthResponse> =
-            self.post_signed(&path, &payload, Some(&gate_token)).await?;
-        let auth = match extract_api_data(outcome, "ERR_REGISTER", "Đăng ký thất bại") {
-            Ok(data) => data,
-            Err(err) if Self::is_gate_expired_api_error(&err) => {
-                let model = self
-                    .http_ctx
-                    .effective_device_model()
-                    .unwrap_or_else(|| "Android Device".to_string());
-                let fresh_gate = self
-                    .try_refresh_gate_token_silent(
-                        model,
-                        "Android".to_string(),
-                        33,
-                        6144,
-                    )
-                    .await?;
-                let retry_outcome: SignedApiOutcome<AuthResponse> =
-                    self.post_signed(&path, &payload, Some(&fresh_gate)).await?;
-                extract_api_data(retry_outcome, "ERR_REGISTER", "Đăng ký thất bại")?
-            }
-            Err(err) => return Err(err),
-        };
+            self.post_signed(&path, &payload, None).await?;
+        let auth = extract_api_data(outcome, "ERR_REGISTER", "Đăng ký thất bại")?;
 
         let sensitive_lock_iso = auth.sensitive_change_locked_until.map(|ts| ts.to_rfc3339());
         self.http_ctx.mark_login_grace_window();
@@ -1797,15 +1671,6 @@ impl SoulLinkEngine {
             });
         }
 
-        let gate_token = self
-            .session
-            .read()
-            .ok()
-            .and_then(|s| s.gate_token.clone())
-            .ok_or_else(|| AppError::InvalidInput {
-                reason: "Cần xác thực Developer Gate trước khi đăng nhập".to_string(),
-            })?;
-
         let payload = RefreshTokenRequest {
             refresh_token: clean_refresh,
             device_id: Some(self.http_ctx.effective_device_id()),
@@ -1813,28 +1678,8 @@ impl SoulLinkEngine {
         };
         let path = obfstr!("/api/v1/auth/refresh").to_string();
         let outcome: SignedApiOutcome<AuthResponse> =
-            self.post_signed(&path, &payload, Some(&gate_token)).await?;
-        let auth = match extract_api_data(outcome, "ERR_SESSION_EXPIRED", "Phiên đăng nhập đã hết hạn") {
-            Ok(data) => data,
-            Err(err) if Self::is_gate_expired_api_error(&err) => {
-                let model = self
-                    .http_ctx
-                    .effective_device_model()
-                    .unwrap_or_else(|| "Android Device".to_string());
-                let fresh_gate = self
-                    .try_refresh_gate_token_silent(
-                        model,
-                        "Android".to_string(),
-                        33,
-                        6144,
-                    )
-                    .await?;
-                let retry_outcome: SignedApiOutcome<AuthResponse> =
-                    self.post_signed(&path, &payload, Some(&fresh_gate)).await?;
-                extract_api_data(retry_outcome, "ERR_SESSION_EXPIRED", "Phiên đăng nhập đã hết hạn")?
-            }
-            Err(err) => return Err(err),
-        };
+            self.post_signed(&path, &payload, None).await?;
+        let auth = extract_api_data(outcome, "ERR_SESSION_EXPIRED", "Phiên đăng nhập đã hết hạn")?;
 
         let sensitive_lock_iso = auth.sensitive_change_locked_until.map(|ts| ts.to_rfc3339());
         self.http_ctx.mark_login_grace_window();
@@ -1981,15 +1826,6 @@ impl SoulLinkEngine {
         challenge_id: String,
         signature_b64: String,
     ) -> Result<AuthSessionDto, AppError> {
-        let gate_token = self
-            .session
-            .read()
-            .ok()
-            .and_then(|s| s.gate_token.clone())
-            .ok_or_else(|| AppError::InvalidInput {
-                reason: "Cần xác thực Developer Gate trước khi đăng nhập".to_string(),
-            })?;
-
         let parsed_challenge_id =
             Uuid::parse_str(challenge_id.trim()).map_err(|_| AppError::InvalidInput {
                 reason: "challenge_id không hợp lệ".to_string(),
@@ -2006,36 +1842,12 @@ impl SoulLinkEngine {
 
         let path = obfstr!("/api/v1/auth/biometric/login").to_string();
         let outcome: SignedApiOutcome<AuthResponse> =
-            self.post_signed(&path, &payload, Some(&gate_token)).await?;
-        let auth = match extract_api_data(
+            self.post_signed(&path, &payload, None).await?;
+        let auth = extract_api_data(
             outcome,
             "ERR_BIOMETRIC_LOGIN",
             "Đăng nhập sinh trắc học thất bại",
-        ) {
-            Ok(data) => data,
-            Err(err) if Self::is_gate_expired_api_error(&err) => {
-                let model = self
-                    .http_ctx
-                    .effective_device_model()
-                    .unwrap_or_else(|| "Android Device".to_string());
-                let fresh_gate = self
-                    .try_refresh_gate_token_silent(
-                        model,
-                        "Android".to_string(),
-                        33,
-                        6144,
-                    )
-                    .await?;
-                let retry_outcome: SignedApiOutcome<AuthResponse> =
-                    self.post_signed(&path, &payload, Some(&fresh_gate)).await?;
-                extract_api_data(
-                    retry_outcome,
-                    "ERR_BIOMETRIC_LOGIN",
-                    "Đăng nhập sinh trắc học thất bại",
-                )?
-            }
-            Err(err) => return Err(err),
-        };
+        )?;
 
         let sensitive_lock_iso = auth.sensitive_change_locked_until.map(|ts| ts.to_rfc3339());
         self.http_ctx.mark_login_grace_window();
@@ -5130,109 +4942,6 @@ impl SoulLinkEngine {
         self.http_ctx
             .try_refresh_access_token(current.as_deref())
             .await
-    }
-
-    fn is_gate_expired_api_error(err: &AppError) -> bool {
-        match err {
-            AppError::Api { code, detail } => {
-                let code_upper = code.to_ascii_uppercase();
-                let detail_lower = detail.to_ascii_lowercase();
-                code_upper == "ERR_GATE_EXPIRED"
-                    || (code_upper == "HTTP_401" && detail_lower.contains("gate token"))
-                    || (detail_lower.contains("gate token")
-                        && (detail_lower.contains("expired") || detail_lower.contains("invalid")))
-            }
-            _ => false,
-        }
-    }
-
-    fn is_gate_rejection_error(err: &AppError) -> bool {
-        match err {
-            AppError::Api { code, .. } => matches!(
-                code.to_ascii_uppercase().as_str(),
-                "ERR_UNAUTHORIZED"
-                    | "ERR_FORBIDDEN"
-                    | "ERR_DEVICE_MISMATCH"
-                    | "ERR_GATE_EXPIRED"
-                    | "ERR_GATE_REQUIRED"
-                    | "HTTP_401"
-                    | "HTTP_403"
-            ),
-            _ => false,
-        }
-    }
-
-    async fn try_refresh_gate_token_silent(
-        &self,
-        device_model: String,
-        manufacturer: String,
-        android_sdk: i32,
-        total_ram_mb: i64,
-    ) -> Result<String, AppError> {
-        if let Some(saved_key) = self.http_ctx.current_access_key() {
-            match self
-                .verify_access_key(
-                    saved_key,
-                    device_model,
-                    manufacturer,
-                    android_sdk,
-                    total_ram_mb,
-                )
-                .await
-            {
-                Ok(fresh_gate) => return Ok(fresh_gate),
-                Err(err) if network::error_mapper::is_retryable_error(&err) => return Err(err),
-                Err(err) if Self::is_gate_rejection_error(&err) => {
-                    self.http_ctx.save_access_key(None);
-                    let _ = self.update_session(|s| {
-                        s.gate_token = None;
-                    });
-                }
-                Err(_) => {}
-            }
-        }
-
-        let refresh_path = obfstr!("/api/v1/gate/refresh").to_string();
-        let empty_body = serde_json::json!({});
-        match self.post_signed(&refresh_path, &empty_body, None).await {
-            Ok(outcome) => {
-                let outcome: SignedApiOutcome<VerifyKeyResponse> = outcome;
-                match extract_api_data(
-                    outcome,
-                    "ERR_GATE_REFRESH",
-                    "Không thể làm mới Developer Gate",
-                ) {
-                    Ok(data) => {
-                        self.update_session(|s| {
-                            s.gate_token = Some(data.gate_token.clone());
-                        })?;
-                        Ok(data.gate_token)
-                    }
-                    Err(err) if network::error_mapper::is_retryable_error(&err) => Err(err),
-                    Err(_) => {
-                        let _ = self.update_session(|s| {
-                            s.gate_token = None;
-                        });
-                        Err(AppError::Api {
-                            code: "ERR_GATE_REQUIRED".to_string(),
-                            detail: "Phiên Developer Gate đã hết hạn. Vui lòng nhập lại Developer Access Key.".to_string(),
-                        })
-                    }
-                }
-            }
-            Err(err) if network::error_mapper::is_retryable_error(&err) => Err(err),
-            Err(_) => {
-                let _ = self.update_session(|s| {
-                    s.gate_token = None;
-                });
-                Err(AppError::Api {
-                    code: "ERR_GATE_REQUIRED".to_string(),
-                    detail:
-                        "Phiên Developer Gate đã hết hạn. Vui lòng nhập lại Developer Access Key."
-                            .to_string(),
-                })
-            }
-        }
     }
 
     async fn authenticated_request<Req, Res>(

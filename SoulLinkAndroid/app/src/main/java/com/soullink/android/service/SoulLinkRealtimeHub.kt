@@ -30,7 +30,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 sealed interface AuthState {
     data object Authenticated : AuthState
     data class Unauthenticated(val reason: String? = null) : AuthState
-    data class GateRequired(val reason: String? = null) : AuthState
 }
 
 data class ForceUpdateState(
@@ -208,9 +207,6 @@ object SoulLinkRealtimeHub {
                                         newDeviceModel = event.newDeviceModel,
                                         kickedAtIso = event.kickedAt,
                                     )
-                                }
-                                is CoreEvent.GateRequired -> {
-                                    notifyGateRequired(appContext, event.reason)
                                 }
                                 is CoreEvent.AppVersionOutdated -> {
                                     _forceUpdateState.value = ForceUpdateState(
@@ -408,23 +404,6 @@ object SoulLinkRealtimeHub {
                 _authStateEvents.tryEmit(AuthState.Unauthenticated(reason = cleanReason))
             }
         }
-    }
-
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    fun notifyGateRequired(context: Context, reason: String? = null) {
-        val appContext = context.applicationContext
-        val engine = SoulLinkEngineProvider.get(appContext)
-        pendingLogoutJob?.cancel()
-        pendingLogoutJob = hubScope.launch {
-            runCatching { engine.clearGateSession() }
-            SoulLinkSyncService.stop(appContext)
-            _wsState.value = WsConnectionState.Disconnected(
-                endpoint = "/api/v1/ws/chat",
-                reason = "Cần xác thực lại Developer Gate",
-            )
-        }
-        _authStateEvents.resetReplayCache()
-        _authStateEvents.tryEmit(AuthState.GateRequired(reason = reason))
     }
 
     fun stopOnLogout(context: Context) {

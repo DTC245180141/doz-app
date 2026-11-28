@@ -39,11 +39,9 @@ pub fn detect_client_platform(headers: &HeaderMap) -> ClientPlatform {
     if let Some(device_id) = headers
         .get(HEADER_DEVICE_ID)
         .and_then(|v| v.to_str().ok())
-    {
-        if device_id.trim().to_ascii_lowercase().starts_with("ios-") {
+        && device_id.trim().to_ascii_lowercase().starts_with("ios-") {
             return ClientPlatform::Ios;
         }
-    }
 
     if let Some(ua) = headers
         .get(header::USER_AGENT)
@@ -74,10 +72,10 @@ fn is_version_check_exempt(path: &str) -> bool {
 }
 
 /// Middleware kiểm tra Header `X-App-Version-Code` (tách riêng chính sách giữa `android` và `ios` theo `X-Platform`).
-/// - Nếu thiếu header hoặc giá trị không hợp lệ: cho phép đi qua để tương thích ngược với các bản cũ.
 /// - Đối với `ios`: so sánh độc lập theo `min_supported_version_code_ios` (mặc định 35). Mặc định không chặn 426
 ///   (chỉ ghi log cảnh báo nhẹ) trừ khi `IOS_ENFORCE_FORCE_UPDATE=true` được bật tường minh.
-/// - Đối với `android`: giữ nguyên cơ chế chặn HTTP 426 Upgrade Required khi `client_version_code < min_supported_version_code`.
+/// - Đối với `android`: chặn ngay HTTP 426 Upgrade Required (`APP_VERSION_OUTDATED`) nếu thiếu header,
+///   header không hợp lệ, hoặc `client_version_code < min_supported_version_code` (không tương thích ngược bản cũ).
 pub async fn require_supported_app_version(
     State(state): State<AppState>,
     request: Request,
@@ -88,33 +86,26 @@ pub async fn require_supported_app_version(
         return next.run(request).await;
     }
 
-    let Some(raw_header) = request.headers().get(HEADER_APP_VERSION_CODE) else {
-        return next.run(request).await;
-    };
-
-    let Ok(raw_str) = raw_header.to_str() else {
-        return next.run(request).await;
-    };
-
-    let trimmed = raw_str.trim();
-    if trimmed.is_empty() {
-        return next.run(request).await;
-    }
-
-    let Ok(client_version_code) = trimmed.parse::<i32>() else {
-        return next.run(request).await;
-    };
+    let client_version_code = request
+        .headers()
+        .get(HEADER_APP_VERSION_CODE)
+        .and_then(|hv| hv.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<i32>().ok());
 
     let platform = detect_client_platform(request.headers());
     let policy = state.config.current_version_policy();
 
     match platform {
         ClientPlatform::Ios => {
-            if client_version_code < policy.min_supported_version_code_ios {
+            if let Some(client_vc) = client_version_code
+                && client_vc < policy.min_supported_version_code_ios
+            {
                 if policy.ios_enforce_force_update {
                     tracing::info!(
                         platform = platform.as_str(),
-                        client_version_code,
+                        client_version_code = client_vc,
                         min_supported_version_code = policy.min_supported_version_code_ios,
                         latest_version_code = policy.latest_version_code_ios,
                         path,
@@ -135,7 +126,7 @@ pub async fn require_supported_app_version(
 
                 tracing::warn!(
                     platform = platform.as_str(),
-                    client_version_code,
+                    client_version_code = client_vc,
                     min_supported_version_code_ios = policy.min_supported_version_code_ios,
                     path,
                     "iOS client version is below min_supported_version_code_ios; allowing request (soft warning)"
@@ -143,10 +134,12 @@ pub async fn require_supported_app_version(
             }
         }
         ClientPlatform::Android => {
-            if client_version_code < policy.min_supported_version_code {
+            let is_supported = client_version_code
+                .is_some_and(|vc| vc >= policy.min_supported_version_code);
+            if !is_supported {
                 tracing::info!(
                     platform = platform.as_str(),
-                    client_version_code,
+                    client_version_code = client_version_code.unwrap_or(0),
                     min_supported_version_code = policy.min_supported_version_code,
                     latest_version_code = policy.latest_version_code,
                     path,
