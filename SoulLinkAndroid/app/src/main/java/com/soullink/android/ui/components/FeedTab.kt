@@ -1447,27 +1447,31 @@ fun FeedTabContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 8.dp),
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.iosPress(scaleDown = IosPressScale.BUTTON) {
-                                haptics.onSegmentTick()
-                                friendsManageSheetTab = FriendsManageTab.REQUESTS
-                            },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 46.dp)
+                                .iosPress(scaleDown = IosPressScale.BUTTON) {
+                                    haptics.onSegmentTick()
+                                    friendsManageSheetTab = FriendsManageTab.REQUESTS
+                                }
+                                .padding(vertical = 10.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.PersonAdd,
                                 contentDescription = null,
                                 tint = feedTextColor,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                             Text(
                                 text = "Lời mời",
                                 style = MaterialTheme.typography.labelLarge,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = feedTextColor,
                             )
@@ -1493,20 +1497,24 @@ fun FeedTabContent(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.iosPress(scaleDown = IosPressScale.BUTTON) {
-                                haptics.onSegmentTick()
-                                friendsManageSheetTab = FriendsManageTab.FRIENDS
-                            },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 46.dp)
+                                .iosPress(scaleDown = IosPressScale.BUTTON) {
+                                    haptics.onSegmentTick()
+                                    friendsManageSheetTab = FriendsManageTab.FRIENDS
+                                }
+                                .padding(vertical = 10.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Group,
                                 contentDescription = null,
                                 tint = feedTextColor,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                             Text(
                                 text = "Bạn bè ($friendsCount)",
                                 style = MaterialTheme.typography.labelLarge,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = feedTextColor,
                             )
@@ -1517,20 +1525,24 @@ fun FeedTabContent(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.iosPress(scaleDown = IosPressScale.BUTTON) {
-                                haptics.onSegmentTick()
-                                friendsManageSheetTab = FriendsManageTab.DISCOVER
-                            },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 46.dp)
+                                .iosPress(scaleDown = IosPressScale.BUTTON) {
+                                    haptics.onSegmentTick()
+                                    friendsManageSheetTab = FriendsManageTab.DISCOVER
+                                }
+                                .padding(vertical = 10.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Search,
                                 contentDescription = null,
                                 tint = feedUnselectedTabColor,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                             Text(
                                 text = "Tìm bạn",
                                 style = MaterialTheme.typography.labelLarge,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = feedUnselectedTabColor,
                             )

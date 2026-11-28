@@ -242,12 +242,11 @@ class MainActivity : FragmentActivity() {
 
                         Text(
                             text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                            fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.45f),
+                            fontSize = 9.sp,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .navigationBarsPadding()
-                                .padding(end = 10.dp, bottom = 0.dp),
+                                .padding(end = 10.dp, bottom = 2.dp),
                         )
                     }
                 }

@@ -339,6 +339,7 @@ fun LiquidFloatingNavBar(
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(bottom = 4.dp),
                         )
                     }
                 }
