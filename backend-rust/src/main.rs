@@ -56,6 +56,7 @@ async fn main() -> ExitCode {
     load_dotenv();
 
     if let Err(err) = run().await {
+        eprintln!("FATAL STARTUP ERROR: {err}");
         tracing::error!(error = %err, "Backend terminated with error");
         return ExitCode::FAILURE;
     }

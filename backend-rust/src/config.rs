@@ -44,6 +44,12 @@ fn parse_env_bool(raw: &str) -> bool {
     )
 }
 
+fn fatal_config_error(msg: impl Into<String>) -> AppError {
+    let message = msg.into();
+    eprintln!("FATAL STARTUP ERROR: {message}");
+    AppError::Config(message)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppVersionPolicy {
     pub latest_version_code: i32,
@@ -388,19 +394,19 @@ impl AppConfig {
         let port = match std::env::var("PORT") {
             Ok(raw) => raw
                 .parse::<u16>()
-                .map_err(|err| AppError::Config(format!("invalid PORT '{raw}': {err}")))?,
+                .map_err(|err| fatal_config_error(format!("invalid PORT '{raw}': {err}")))?,
             Err(_) => 8080,
         };
 
         let database_url = std::env::var("DATABASE_URL")
-            .map_err(|_| AppError::Config("DATABASE_URL must be set".to_string()))?;
+            .map_err(|_| fatal_config_error("DATABASE_URL must be set"))?;
 
         let redis_url = std::env::var("REDIS_URL")
-            .map_err(|_| AppError::Config("REDIS_URL must be set".to_string()))?;
+            .map_err(|_| fatal_config_error("REDIS_URL must be set"))?;
 
         let db_max_connections = match std::env::var("DB_MAX_CONNECTIONS") {
             Ok(raw) => raw.parse::<u32>().map_err(|err| {
-                AppError::Config(format!("invalid DB_MAX_CONNECTIONS '{raw}': {err}"))
+                fatal_config_error(format!("invalid DB_MAX_CONNECTIONS '{raw}': {err}"))
             })?,
             Err(_) => 16,
         };
@@ -411,18 +417,16 @@ impl AppConfig {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                AppError::Config(
-                    "SOULLINK_HMAC_SECRET must be set and non-empty".to_string(),
-                )
+                fatal_config_error("SOULLINK_HMAC_SECRET must be set and non-empty")
             })?;
         if hmac_secret == "dev-mock-hmac-secret-do-not-use-in-prod" {
-            return Err(AppError::Config(
-                "SOULLINK_HMAC_SECRET must not use the insecure development mock secret".to_string(),
+            return Err(fatal_config_error(
+                "SOULLINK_HMAC_SECRET must not use the insecure development mock secret",
             ));
         }
 
         let jwt_secret = std::env::var("JWT_SECRET")
-            .map_err(|_| AppError::Config("JWT_SECRET must be set".to_string()))?;
+            .map_err(|_| fatal_config_error("JWT_SECRET must be set"))?;
 
         let workspace_env = workspace_root_dir().join(".env");
         let crate_env = Path::new(env!("CARGO_MANIFEST_DIR")).join(".env");
@@ -738,7 +742,7 @@ impl AppConfig {
         let ip: IpAddr = self
             .host
             .parse()
-            .map_err(|err| AppError::Config(format!("invalid HOST IP '{}': {err}", self.host)))?;
+            .map_err(|err| fatal_config_error(format!("invalid HOST IP '{}': {err}", self.host)))?;
         Ok(SocketAddr::new(ip, self.port))
     }
 }
