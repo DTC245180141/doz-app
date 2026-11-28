@@ -220,9 +220,9 @@ fun FullScreenVideoViewer(
     var downloadDiagnosticError by remember(post.id) { mutableStateOf<AppDiagnosticError?>(null) }
 
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
-    var seekIndicatorLabel by remember { mutableStateOf<String?>(null) }
-    var seekIndicatorIsForward by remember { mutableStateOf(true) }
-    var seekIndicatorSeq by remember { mutableIntStateOf(0) }
+    var isLongPressSeeking by remember { mutableStateOf(false) }
+    var localLiked by remember(post.id, post.isLiked) { mutableStateOf(post.isLiked) }
+    var localLikesCount by remember(post.id, post.likesCount) { mutableLongStateOf(post.likesCount) }
 
     var dismissOffsetY by remember { mutableFloatStateOf(0f) }
     val dismissThresholdPx = with(density) { 120.dp.toPx() }
@@ -400,18 +400,11 @@ fun FullScreenVideoViewer(
         }
     }
 
-    // Tự động ẩn thanh điều khiển sau 3 giây khi video đang phát
+    // Tự động ẩn thanh điều khiển sau 2.5 giây khi video đang phát
     LaunchedEffect(showControls, isPlaying, isScrubbing, showDeleteConfirm) {
         if (showControls && isPlaying && !isScrubbing && !showDeleteConfirm) {
             delay(VIDEO_CONTROLS_AUTO_HIDE_MS)
             showControls = false
-        }
-    }
-
-    LaunchedEffect(seekIndicatorSeq) {
-        if (seekIndicatorSeq > 0) {
-            delay(700L)
-            seekIndicatorLabel = null
         }
     }
 
@@ -443,39 +436,15 @@ fun FullScreenVideoViewer(
                         val dragFade = (dismissOffsetY / 720f).coerceIn(0f, 0.45f)
                         alpha = 1f - dragFade
                     }
-                    .pointerInput(player, durationMs, containerSize) {
-                        detectTapGestures(
-                            onTap = {
-                                showControls = !showControls
-                            },
-                            onDoubleTap = { offset ->
-                                val width = containerSize.width.coerceAtLeast(1)
-                                val isForward = offset.x >= width / 2f
-                                val cur = player.currentPosition.coerceAtLeast(0L)
-                                val maxDur = player.duration.takeIf { it > 0L } ?: durationMs
-                                val target = if (isForward) {
-                                    if (maxDur > 0L) (cur + SEEK_STEP_MS).coerceAtMost(maxDur)
-                                    else cur + SEEK_STEP_MS
-                                } else {
-                                    (cur - SEEK_STEP_MS).coerceAtLeast(0L)
-                                }
-                                haptics.onSegmentTick()
-                                player.seekTo(target)
-                                currentPositionMs = target
-                                scrubPositionMs = target
-                                seekIndicatorIsForward = isForward
-                                seekIndicatorLabel = if (isForward) "+10s" else "-10s"
-                                seekIndicatorSeq += 1
-                            },
-                        )
-                    }
                     .pointerInput(dismissThresholdPx) {
                         detectVerticalDragGestures(
                             onVerticalDrag = { change, dragAmount ->
+                                if (isLongPressSeeking) return@detectVerticalDragGestures
                                 change.consume()
                                 dismissOffsetY = (dismissOffsetY + dragAmount).coerceAtLeast(0f)
                             },
                             onDragEnd = {
+                                if (isLongPressSeeking) return@detectVerticalDragGestures
                                 if (dismissOffsetY >= dismissThresholdPx) {
                                     dismissWithSync()
                                 } else {
@@ -532,40 +501,40 @@ fun FullScreenVideoViewer(
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
-            }
 
-            // Chỉ báo tua nhanh -10s / +10s khi chạm đúp
-            seekIndicatorLabel?.let { label ->
-                Surface(
-                    color = Color.Black.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier
-                        .align(if (seekIndicatorIsForward) Alignment.CenterEnd else Alignment.CenterStart)
-                        .padding(horizontal = 32.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (seekIndicatorIsForward) {
-                                Icons.Rounded.FastForward
-                            } else {
-                                Icons.Rounded.FastRewind
-                            },
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                        )
-                    }
-                }
+                SmartVideoGestureOverlay(
+                    player = player,
+                    enabled = playbackError == null,
+                    durationMs = durationMs.coerceAtLeast(0L),
+                    onSingleTap = {
+                        haptics.onSegmentTick()
+                        showControls = true
+                        if (player.isPlaying) {
+                            player.pause()
+                        } else {
+                            player.playWhenReady = true
+                            player.play()
+                        }
+                    },
+                    onMultiTapLike = {
+                        if (onToggleLike != null && !localLiked) {
+                            localLiked = true
+                            localLikesCount += 1
+                            onToggleLike()
+                        }
+                    },
+                    heartSize = 88.dp,
+                    pillTopPadding = 84.dp,
+                    onLongPressSeekActiveChanged = { active ->
+                        isLongPressSeeking = active
+                    },
+                    onSeekPositionUpdated = { pos ->
+                        if (!isScrubbing) {
+                            currentPositionMs = pos
+                        }
+                    },
+                    modifier = Modifier.zIndex(2f),
+                )
             }
 
             // Trạng thái đang tải đệm hoặc lỗi nguồn phát
@@ -613,10 +582,12 @@ fun FullScreenVideoViewer(
 
             // Nút Play / Pause ở chính giữa (Kính lỏng nổi)
             AnimatedVisibility(
-                visible = showControls && !isBuffering && playbackError == null,
+                visible = (showControls || !isPlaying) && !isBuffering && playbackError == null,
                 enter = fadeIn(),
                 exit = fadeOut(),
-                modifier = Modifier.align(Alignment.Center),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .zIndex(4f),
             ) {
                 LiquidGlassContainer(
                     shape = CircleShape,
@@ -908,8 +879,6 @@ fun FullScreenVideoViewer(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             if (onToggleLike != null) {
-                                var localLiked by remember(post.id, post.isLiked) { mutableStateOf(post.isLiked) }
-                                var localLikesCount by remember(post.id, post.likesCount) { mutableLongStateOf(post.likesCount) }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
@@ -1387,10 +1356,10 @@ fun VerticalVideoFeedScreen(
         }
     }
 
-    // Tự động ẩn thanh tua và bộ đếm thời gian sau ~1.5 giây khi không tác động
+    // Tự động ẩn thanh tua và bộ đếm thời gian sau 2.5 giây khi không tác động
     LaunchedEffect(showSeekbarOverlay, isScrubbing, seekInteractionSeq) {
         if (showSeekbarOverlay && !isScrubbing) {
-            delay(1500L)
+            delay(VIDEO_CONTROLS_AUTO_HIDE_MS)
             showSeekbarOverlay = false
         }
     }
@@ -1437,6 +1406,12 @@ fun VerticalVideoFeedScreen(
                         isFirstFrameRendered = if (isCurrentSettledPage) isFirstFrameRendered else false,
                         isManuallyPaused = if (isCurrentSettledPage) isManuallyPaused else false,
                         playbackError = if (isCurrentSettledPage) playbackError else null,
+                        durationMs = if (isCurrentSettledPage) durationMs else 0L,
+                        onSeekPositionUpdated = { pos ->
+                            if (isCurrentSettledPage && !isScrubbing) {
+                                currentPositionMs = pos
+                            }
+                        },
                         onTogglePlayPause = {
                             if (isCurrentSettledPage) {
                                 haptics.onSegmentTick()
@@ -1886,6 +1861,8 @@ private fun ReelsVerticalVideoPage(
     isFirstFrameRendered: Boolean,
     isManuallyPaused: Boolean,
     playbackError: String?,
+    durationMs: Long,
+    onSeekPositionUpdated: (Long) -> Unit,
     onTogglePlayPause: () -> Unit,
     onDoubleTapLike: () -> Unit,
     onRetry: () -> Unit,
@@ -1903,19 +1880,7 @@ private fun ReelsVerticalVideoPage(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-            .pointerInput(post.id, isSettledActivePage) {
-                detectTapGestures(
-                    onTap = {
-                        if (isSettledActivePage) {
-                            onTogglePlayPause()
-                        }
-                    },
-                    onDoubleTap = {
-                        onDoubleTapLike()
-                    },
-                )
-            },
+            .background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
         if (isSettledActivePage && player != null && playbackError == null) {
@@ -1943,6 +1908,20 @@ private fun ReelsVerticalVideoPage(
                     pv.player = null
                 },
                 modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        if (isSettledActivePage && player != null && playbackError == null) {
+            SmartVideoGestureOverlay(
+                player = player,
+                enabled = true,
+                durationMs = durationMs.coerceAtLeast(0L),
+                onSingleTap = onTogglePlayPause,
+                onMultiTapLike = onDoubleTapLike,
+                heartSize = 88.dp,
+                pillTopPadding = 76.dp,
+                onSeekPositionUpdated = onSeekPositionUpdated,
+                modifier = Modifier.zIndex(2f),
             )
         }
 
@@ -2526,7 +2505,7 @@ private fun ReelsBottomThinSeekbar(
             contentAlignment = Alignment.CenterStart,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(22.dp)
+                .height(28.dp)
                 .onSizeChanged { barWidthPx = it.width.coerceAtLeast(1) }
                 .pointerInput(safeDurationMs) {
                     if (safeDurationMs <= 0L) return@pointerInput

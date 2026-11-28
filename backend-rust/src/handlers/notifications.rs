@@ -49,6 +49,8 @@ pub(crate) async fn create_and_push_notification(
         NotificationKind::FriendRequest => "FRIEND_REQUEST",
         NotificationKind::CoupleRequest => "COUPLE_REQUEST",
         NotificationKind::Mention => "MENTION",
+        NotificationKind::PostModeration => "POST_MODERATION",
+        NotificationKind::AccountModeration => "ACCOUNT_MODERATION",
     };
 
     // Deduplicate repeated likes from the same actor on the same post
@@ -116,6 +118,94 @@ pub(crate) async fn create_and_push_notification(
         },
         post_id,
         comment_id,
+        reference_id,
+        preview_text: trimmed_preview,
+        is_read: false,
+        created_at,
+    };
+
+    let event = WsEvent::NotificationReceived { notification: dto };
+    if let Ok(encoded) = serde_json::to_string(&event) {
+        if let Ok(mut conn) = state
+            .db
+            .redis_client
+            .get_multiplexed_async_connection()
+            .await
+        {
+            let _: Result<i64, _> = redis::cmd("PUBLISH")
+                .arg(format!("user_channel:{recipient_id}"))
+                .arg(&encoded)
+                .query_async(&mut conn)
+                .await;
+        }
+    }
+}
+
+pub(crate) async fn create_and_push_system_notification(
+    state: &AppState,
+    recipient_id: Uuid,
+    kind: NotificationKind,
+    post_id: Option<Uuid>,
+    reference_id: Option<Uuid>,
+    preview_text: &str,
+) {
+    let kind_str = kind.as_db_str();
+    let trimmed_preview: String = preview_text.trim().chars().take(240).collect();
+    let notif_id = Uuid::now_v7();
+
+    let Ok(inserted) = sqlx::query(
+        "INSERT INTO notifications \
+         (id, recipient_id, actor_id, notification_type, post_id, comment_id, reference_id, preview_text) \
+         VALUES ($1, $2, $2, $3, $4, NULL, $5, $6) \
+         RETURNING created_at",
+    )
+    .bind(notif_id)
+    .bind(recipient_id)
+    .bind(kind_str)
+    .bind(post_id)
+    .bind(reference_id)
+    .bind(&trimmed_preview)
+    .fetch_one(&state.db.pg_pool)
+    .await
+    else {
+        return;
+    };
+
+    let created_at: DateTime<Utc> = inserted.try_get("created_at").unwrap_or_else(|_| Utc::now());
+
+    let actor_row = sqlx::query(
+        "SELECT id, username, display_name, avatar_url, is_verified_real_user \
+         FROM users WHERE id = $1",
+    )
+    .bind(recipient_id)
+    .fetch_optional(&state.db.pg_pool)
+    .await
+    .ok()
+    .flatten();
+
+    let actor = match actor_row {
+        Some(row) => PostAuthorDto {
+            id: row.try_get("id").unwrap_or(recipient_id),
+            username: row.try_get("username").unwrap_or_default(),
+            display_name: row.try_get("display_name").unwrap_or_default(),
+            avatar_url: row.try_get("avatar_url").ok().flatten(),
+            is_verified_real_user: row.try_get("is_verified_real_user").unwrap_or(false),
+        },
+        None => PostAuthorDto {
+            id: recipient_id,
+            username: "system".to_string(),
+            display_name: "Hệ thống DoffZuck".to_string(),
+            avatar_url: None,
+            is_verified_real_user: true,
+        },
+    };
+
+    let dto = NotificationItemDto {
+        id: notif_id,
+        notification_type: kind,
+        actor,
+        post_id,
+        comment_id: None,
         reference_id,
         preview_text: trimmed_preview,
         is_read: false,

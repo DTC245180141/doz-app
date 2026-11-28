@@ -252,10 +252,18 @@ pub fn save_data_uri_image_to_chat_cache(
     raw_payload: &str,
 ) -> Result<Option<String>, AppError> {
     let trimmed = raw_payload.trim();
-    if trimmed.len() < 18 || !trimmed[..11].eq_ignore_ascii_case("data:image/") {
+    if !trimmed
+        .as_bytes()
+        .get(..11)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"data:image/"))
+    {
         return Ok(None);
     }
-    let Some(marker_pos) = trimmed.to_ascii_lowercase().find(";base64,") else {
+    let Some(marker_pos) = trimmed
+        .as_bytes()
+        .windows(8)
+        .position(|w| w.eq_ignore_ascii_case(b";base64,"))
+    else {
         return Ok(None);
     };
     let b64_raw = &trimmed[marker_pos + 8..];

@@ -507,33 +507,57 @@ fun FeedTabContent(
         }
     }
 
-    LaunchedEffect(currentViewingPostIndex, posts, videoUrlsByPostId, currentPreparedVideoUrl, hardwareProfile) {
+    // Chỉ stream/tải video của bài đang hiển thị và tối đa 1 bài video kế tiếp ngay sát viewport
+    // để chống ngốn RAM/băng thông cho lô 10 bài viết.
+    LaunchedEffect(currentViewingPostIndex, posts, videoUrlsByPostId, currentPreparedVideoUrl) {
         val idx = currentViewingPostIndex
-        val maxPrecache = hardwareProfile.precacheVideoCount.coerceAtLeast(1)
         if (idx < 0 || videoUrlsByPostId.isEmpty()) return@LaunchedEffect
-        val urlsToPrecache = linkedSetOf<String>()
-        // Bài viết i + 1 và i + 2 trực tiếp (giới hạn theo ngân sách SoC: Exynos/Lite = 1, Snapdragon/MTK/Tensor = 2)
-        posts.getOrNull(idx + 1)?.id?.let { videoUrlsByPostId[it] }?.takeIf { it.isNotBlank() }?.let(urlsToPrecache::add)
-        if (urlsToPrecache.size < maxPrecache) {
-            posts.getOrNull(idx + 2)?.id?.let { videoUrlsByPostId[it] }?.takeIf { it.isNotBlank() }?.let(urlsToPrecache::add)
-        }
-        // Bổ sung tối đa maxPrecache video kế tiếp phía dưới nếu i + 1 hoặc i + 2 là bài viết chữ/ảnh
-        var cursor = idx + 1
-        while (cursor < posts.size && urlsToPrecache.size < maxPrecache) {
-            val nextUrl = videoUrlsByPostId[posts[cursor].id]
-            if (!nextUrl.isNullOrBlank()) {
-                urlsToPrecache.add(nextUrl)
-            }
-            cursor++
-        }
-        if (urlsToPrecache.isNotEmpty()) {
+        val immediateNextVideo = posts.getOrNull(idx + 1)?.id
+            ?.let { videoUrlsByPostId[it] }
+            ?.takeIf { it.isNotBlank() }
+        if (immediateNextVideo != null) {
             VideoProcessor.precacheUpcomingVideos(
                 context = context,
                 engine = engine,
-                videoUrls = urlsToPrecache.toList(),
+                videoUrls = listOf(immediateNextVideo),
                 currentlyPlayingUrl = currentPreparedVideoUrl,
             )
         }
+    }
+
+    // Tự động tải ngầm lô 10 bài tiếp theo ở mốc 70% (chạm tới bài thứ 7/10 hoặc còn <= 3 bài cuối)
+    LaunchedEffect(
+        feedListState,
+        displayedPosts,
+        stateViewModel.hasMoreFeedPosts,
+        stateViewModel.isLoadingMoreFeed,
+        stateViewModel.feedLoadMoreError,
+    ) {
+        if (displayedPosts.isEmpty()) return@LaunchedEffect
+        snapshotFlow {
+            feedListState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                val keyStr = info.key as? String ?: return@mapNotNull null
+                displayedPosts.indexOfFirst { it.id == keyStr }.takeIf { it >= 0 }
+            }.maxOrNull() ?: -1
+        }
+            .distinctUntilChanged()
+            .collect { lastVisiblePostIdx ->
+                if (lastVisiblePostIdx < 0) return@collect
+                val preloadThreshold = (displayedPosts.size - 4).coerceAtLeast(0)
+                if (lastVisiblePostIdx >= preloadThreshold &&
+                    stateViewModel.hasMoreFeedPosts &&
+                    !stateViewModel.isLoadingMoreFeed &&
+                    stateViewModel.feedLoadMoreError == null
+                ) {
+                    stateViewModel.loadMoreHomeFeed(
+                        mode = stateViewModel.homeFeedMode,
+                        lat = stateViewModel.homeLocationCoords?.first,
+                        lng = stateViewModel.homeLocationCoords?.second,
+                        province = stateViewModel.homeLocationAreaLabel
+                            ?: stateViewModel.myLocationState.cityDistrict.takeIf { it.isNotBlank() },
+                    )
+                }
+            }
     }
 
     LaunchedEffect(activeVideoPostId, videoUrlsByPostId, isPlaybackSuppressed, feedVideoRetryNonce) {
@@ -1643,6 +1667,52 @@ fun FeedTabContent(
                     containerShape = feedBlockShape,
                     showBottomDivider = !isLastPost,
                 )
+            }
+
+            // 30% dự phòng: hiển thị loading hoặc nút thử lại ở chân danh sách nếu tải ngầm chưa xong/lỗi mạng
+            if (stateViewModel.isLoadingMoreFeed) {
+                item(key = "feed_load_more_spinner") {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 16.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.4.dp)
+                    }
+                }
+            } else if (stateViewModel.feedLoadMoreError != null && stateViewModel.hasMoreFeedPosts) {
+                item(key = "feed_load_more_retry") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                    ) {
+                        Text(
+                            text = "Chưa tải được thêm bài viết",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    stateViewModel.loadMoreHomeFeed(
+                                        mode = stateViewModel.homeFeedMode,
+                                        lat = stateViewModel.homeLocationCoords?.first,
+                                        lng = stateViewModel.homeLocationCoords?.second,
+                                        province = stateViewModel.homeLocationAreaLabel
+                                            ?: stateViewModel.myLocationState.cityDistrict.takeIf { it.isNotBlank() },
+                                    )
+                                }
+                            },
+                        ) {
+                            Text("Thử lại")
+                        }
+                    }
+                }
             }
         }
     }
@@ -2847,6 +2917,11 @@ internal fun FeedPostCard(
                     playbackErrorMessage = videoErrorMessage,
                     onToggleMute = onToggleVideoMute,
                     onTogglePlayPause = onToggleVideoPlayPause,
+                    onDoubleTapLike = {
+                        if (!post.isLiked) {
+                            onToggleLike()
+                        }
+                    },
                     onOpenFullScreen = { onOpenVideoFullScreen(fullVideoUrl) },
                     onRetry = onRetryVideo,
                 )

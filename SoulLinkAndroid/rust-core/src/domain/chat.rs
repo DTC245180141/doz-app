@@ -17,6 +17,9 @@ use shared_types::{
 };
 use uuid::Uuid;
 
+pub const LEGACY_E2EE_UNDECRYPTABLE_TEXT: &str =
+    "Tin nhắn được mã hóa bằng khóa thiết bị cũ, không thể giải mã trên thiết bị này";
+
 use crate::{
     ArchivedConversationRecord, GroupFeedEntryRecord, MessageRecord,
     domain::crypto::{DirectE2eeEnvelope, IdentityKeyPair, is_valid_x25519_public_key_b64},
@@ -720,7 +723,7 @@ impl ChatDomainService {
                 message_type: fallback_type.to_string(),
                 sender_id,
                 sender_name,
-                content: "[Tin nhắn E2EE chưa thể giải mã trên thiết bị này]".to_string(),
+                content: LEGACY_E2EE_UNDECRYPTABLE_TEXT.to_string(),
                 reply_to_id: None,
                 reply_preview: None,
                 reply_to_story_json: None,
@@ -874,6 +877,11 @@ impl ChatDomainService {
             )
             .await?;
 
+        let undecryptable_ids = self
+            .local_cache
+            .get_undecryptable_message_ids("DIRECT", &peer_str)
+            .unwrap_or_default();
+
         let mut records = Vec::with_capacity(resp.messages.len());
         for dto in &resp.messages {
             let is_mine = dto.sender_id.to_string().eq_ignore_ascii_case(&my_id);
@@ -882,18 +890,52 @@ impl ChatDomainService {
             } else {
                 peer_contact.display_name.clone()
             };
-            let mut record = self.decode_direct_message_record(
-                dto.id.to_string(),
-                dto.sender_id.to_string(),
-                sender_name,
-                dto.msg_type,
-                &dto.ciphertext,
-                &dto.nonce,
-                &peer_contact.public_key_x25519,
-                is_mine,
-                dto.is_recalled,
-                dto.created_at.to_rfc3339(),
-            );
+            let msg_id_str = dto.id.to_string();
+            let mut record = if !dto.is_recalled && undecryptable_ids.contains(&msg_id_str) {
+                MessageRecord {
+                    id: msg_id_str,
+                    message_type: match dto.msg_type {
+                        MessageType::Image => "IMAGE_GROUP",
+                        MessageType::Video => "VIDEO",
+                        MessageType::System => "SYSTEM_NOTICE",
+                        MessageType::CallLog => "CALL_LOG",
+                        MessageType::Text => "TEXT",
+                        MessageType::File => "FILE",
+                    }
+                    .to_string(),
+                    sender_id: dto.sender_id.to_string(),
+                    sender_name,
+                    content: LEGACY_E2EE_UNDECRYPTABLE_TEXT.to_string(),
+                    reply_to_id: None,
+                    reply_preview: None,
+                    reply_to_story_json: None,
+                    image_media_ids: Vec::new(),
+                    video_url: None,
+                    video_thumbnail_media_id: None,
+                    memory_title: None,
+                    memory_date: None,
+                    is_mine,
+                    is_liked: false,
+                    is_recalled: false,
+                    sent_at: dto.created_at.to_rfc3339(),
+                    is_encrypted: true,
+                    decrypt_error: Some("LEGACY_E2EE_UNDECRYPTABLE".to_string()),
+                    delivery_status: "SENT".to_string(),
+                }
+            } else {
+                self.decode_direct_message_record(
+                    msg_id_str,
+                    dto.sender_id.to_string(),
+                    sender_name,
+                    dto.msg_type,
+                    &dto.ciphertext,
+                    &dto.nonce,
+                    &peer_contact.public_key_x25519,
+                    is_mine,
+                    dto.is_recalled,
+                    dto.created_at.to_rfc3339(),
+                )
+            };
             record.delivery_status = if dto.is_read {
                 "READ".to_string()
             } else {
@@ -989,19 +1031,10 @@ impl ChatDomainService {
                 my_pk_prefix = %my_pk_prefix,
                 peer_pk_prefix = %peer_pk_prefix,
                 error = %derr,
-                "E2EE direct message history decryption failed"
+                "E2EE direct message history decryption failed (suppressed diagnostic dialog; rendered inline locked bubble)"
             );
-            self.event_bus.raise_diagnostic(CoreDiagnosticError::new(
-                DiagnosticScope::ChatDirect,
-                None,
-                "ERR_E2EE_DECRYPT",
-                format!("rust-core::domain::chat::fetch_direct_messages({peer_str})"),
-                "Giải mã tin nhắn E2EE thất bại (ChaCha20-Poly1305)",
-                derr,
-            ));
-        } else {
-            self.event_bus.clear_diagnostic(DiagnosticScope::ChatDirect);
         }
+        self.event_bus.clear_diagnostic(DiagnosticScope::ChatDirect);
 
         let items: Vec<ChatMessageItem> = visible
             .iter()
@@ -1412,16 +1445,8 @@ impl ChatDomainService {
                 my_pk_prefix = %my_pk_prefix,
                 peer_pk_prefix = %peer_pk_prefix,
                 error = %derr,
-                "E2EE incoming direct message decryption failed"
+                "E2EE incoming direct message decryption failed (suppressed diagnostic dialog; rendered inline locked bubble)"
             );
-            self.event_bus.raise_diagnostic(CoreDiagnosticError::new(
-                DiagnosticScope::ChatDirect,
-                None,
-                "ERR_E2EE_DECRYPT",
-                format!("rust-core::realtime::on_incoming_direct_message({peer_str})"),
-                "Không thể giải mã tin nhắn E2EE vừa nhận",
-                derr.clone(),
-            ));
         }
 
         // Ensure thread cache is hydrated BEFORE SQLite upsert so deduplication accurately

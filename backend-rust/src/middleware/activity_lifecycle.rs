@@ -96,7 +96,22 @@ pub async fn track_activity_and_enforce_grace_period(
         .unwrap_or_else(|_| "active".to_string());
     let locked_at: Option<DateTime<Utc>> = row.try_get("locked_at").ok().flatten();
 
-    if account_status == "locked_inactive" {
+    if account_status.eq_ignore_ascii_case("locked_violation") {
+        let path = request.uri().path();
+        if path != "/api/v1/auth/appeal" && path != "/api/v1/auth/logout" {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(ApiResponse::<()>::err(
+                    "ERR_ACCOUNT_LOCKED_VIOLATION",
+                    "Tài khoản đã bị khóa do vi phạm quy định. Vui lòng gửi đơn khiếu nại trong vòng 7 ngày.",
+                )),
+            )
+                .into_response();
+        }
+        return next.run(request).await;
+    }
+
+    if account_status.eq_ignore_ascii_case("locked_inactive") {
         let now = Utc::now();
         let grace_valid = locked_at
             .map(|ts| ts + Duration::days(7) > now)

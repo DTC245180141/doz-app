@@ -873,6 +873,8 @@ private val AllowedNotificationTypes: Set<String> = setOf(
     "POST_COMMENT",
     "FRIEND_REQUEST",
     "COUPLE_REQUEST",
+    "POST_MODERATION",
+    "ACCOUNT_MODERATION",
 )
 
 private val InteractionNotificationTypes: Set<String> = setOf(

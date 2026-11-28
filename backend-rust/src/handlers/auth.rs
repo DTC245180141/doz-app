@@ -820,7 +820,7 @@ pub async fn login(
     validate_public_key_x25519(public_key_x25519)?;
 
     let user_row = sqlx::query(
-        "SELECT id, password_hash, public_key_x25519, account_status, locked_at, accepted_terms_version, \
+        "SELECT id, password_hash, public_key_x25519, account_status, locked_at, lock_reason, accepted_terms_version, \
                 last_login_country, temp_locked_until, sensitive_change_locked_until \
          FROM users \
          WHERE LOWER(COALESCE(login_username, username)) = $1 \
@@ -843,6 +843,7 @@ pub async fn login(
         .try_get("account_status")
         .unwrap_or_else(|_| "active".to_string());
     let locked_at: Option<DateTime<Utc>> = user_row.try_get("locked_at").ok().flatten();
+    let lock_reason: Option<String> = user_row.try_get("lock_reason").ok().flatten();
     let existing_terms_version: Option<String> =
         user_row.try_get("accepted_terms_version").ok().flatten();
     let last_login_country: Option<String> = user_row
@@ -867,6 +868,33 @@ pub async fn login(
         return Err(AppError::Unauthorized(
             "Invalid username or password".to_string(),
         ));
+    }
+
+    if account_status.eq_ignore_ascii_case("locked_violation") {
+        let effective_locked_at = locked_at.unwrap_or_else(Utc::now);
+        let appeal_deadline = effective_locked_at + chrono::Duration::days(7);
+        let reason_text = lock_reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Vi phạm quy định cộng đồng")
+            .to_string();
+        return Ok((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "success": false,
+                "error": "ERR_ACCOUNT_LOCKED_VIOLATION",
+                "error_code": "ERR_ACCOUNT_LOCKED_VIOLATION",
+                "message": format!("Tài khoản đã bị khóa do vi phạm ({reason_text}). Bạn có thể gửi khiếu nại trước {}.", appeal_deadline.format("%d/%m/%Y %H:%M UTC")),
+                "data": {
+                    "error_code": "ERR_ACCOUNT_LOCKED_VIOLATION",
+                    "locked_at": effective_locked_at,
+                    "appeal_deadline": appeal_deadline,
+                    "reason": reason_text,
+                }
+            })),
+        )
+            .into_response());
     }
 
     // Chặn đăng nhập nếu user_id hoặc device_id này đã bị gắn cờ is_banned = TRUE trong user_devices
@@ -2052,6 +2080,104 @@ pub async fn unlink_device_account(
         })),
     ))
 }
+
+#[derive(Debug, Deserialize)]
+pub struct SubmitAppealRequest {
+    pub username: String,
+    pub password: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SubmitAppealResponse {
+    pub appeal_id: Uuid,
+    pub status: String,
+    pub appeal_deadline: DateTime<Utc>,
+}
+
+/// `POST /api/v1/auth/appeal`:
+/// Cho phép tài khoản đang bị khóa `LOCKED_VIOLATION` gửi đơn khiếu nại trong thời hạn 7 ngày.
+pub async fn submit_appeal(
+    State(state): State<AppState>,
+    Json(payload): Json<SubmitAppealRequest>,
+) -> AppResult<(StatusCode, Json<ApiResponse<SubmitAppealResponse>>)> {
+    let login_username = payload.username.trim().to_ascii_lowercase();
+    let appeal_reason = payload.reason.trim().to_string();
+    if login_username.is_empty() || payload.password.is_empty() {
+        return Err(AppError::BadRequest(
+            "Vui lòng nhập tên đăng nhập và mật khẩu".to_string(),
+        ));
+    }
+    if appeal_reason.len() < 10 {
+        return Err(AppError::BadRequest(
+            "Lý do khiếu nại phải có ít nhất 10 ký tự".to_string(),
+        ));
+    }
+    if appeal_reason.chars().count() > 2000 {
+        return Err(AppError::BadRequest(
+            "Lý do khiếu nại tối đa 2000 ký tự".to_string(),
+        ));
+    }
+
+    let user_row = sqlx::query(
+        "SELECT id, password_hash, account_status, locked_at \
+         FROM users \
+         WHERE LOWER(COALESCE(login_username, username)) = $1 \
+         LIMIT 1",
+    )
+    .bind(&login_username)
+    .fetch_optional(&state.db.pg_pool)
+    .await?
+    .ok_or_else(|| AppError::Unauthorized("Invalid username or password".to_string()))?;
+
+    let user_id: Uuid = user_row.try_get("id")?;
+    let stored_hash: String = user_row.try_get("password_hash")?;
+    let account_status: String = user_row
+        .try_get("account_status")
+        .unwrap_or_else(|_| "active".to_string());
+    let locked_at: Option<DateTime<Utc>> = user_row.try_get("locked_at").ok().flatten();
+
+    if !verify_password_argon2(payload.password, stored_hash).await? {
+        return Err(AppError::Unauthorized(
+            "Invalid username or password".to_string(),
+        ));
+    }
+
+    if !account_status.eq_ignore_ascii_case("locked_violation") {
+        return Err(AppError::BadRequest(
+            "Tài khoản hiện không ở trạng thái khóa do vi phạm.".to_string(),
+        ));
+    }
+
+    let effective_locked_at = locked_at.unwrap_or_else(Utc::now);
+    let appeal_deadline = effective_locked_at + chrono::Duration::days(7);
+    if Utc::now() > appeal_deadline {
+        return Err(AppError::Forbidden(
+            "Đã quá thời hạn 7 ngày gửi đơn khiếu nại.".to_string(),
+        ));
+    }
+
+    let appeal_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO account_appeals (id, user_id, reason, status) \
+         VALUES ($1, $2, $3, 'PENDING')",
+    )
+    .bind(appeal_id)
+    .bind(user_id)
+    .bind(&appeal_reason)
+    .execute(&state.db.pg_pool)
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiResponse::ok(SubmitAppealResponse {
+            appeal_id,
+            status: "PENDING".to_string(),
+            appeal_deadline,
+        })),
+    ))
+}
+
 
 #[cfg(test)]
 mod tests {

@@ -304,12 +304,19 @@ async fn collect_user_media_paths(state: &AppState, user_id: Uuid) -> Vec<PathBu
     paths
 }
 
-/// Task B.3: Hard delete accounts whose 7-day grace period has expired.
-async fn hard_delete_expired_locked_accounts(state: &AppState) -> u64 {
+/// Task B.3: Hard delete ONLY `locked_violation` accounts whose 7-day appeal window has expired
+/// without a pending/approved appeal. `locked_inactive` accounts are preserved.
+async fn hard_delete_expired_violation_accounts(state: &AppState) -> u64 {
     let user_ids: Vec<Uuid> = match sqlx::query_scalar(
-        "SELECT id FROM users \
-         WHERE account_status = 'locked_inactive' \
-           AND locked_at <= NOW() - INTERVAL '7 days' \
+        "SELECT u.id FROM users u \
+         WHERE LOWER(u.account_status) = 'locked_violation' \
+           AND u.locked_at IS NOT NULL \
+           AND u.locked_at <= NOW() - INTERVAL '7 days' \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM account_appeals a \
+               WHERE a.user_id = u.id \
+                 AND a.status IN ('PENDING', 'APPROVED') \
+           ) \
          LIMIT 100",
     )
     .fetch_all(&state.db.pg_pool)
@@ -317,7 +324,7 @@ async fn hard_delete_expired_locked_accounts(state: &AppState) -> u64 {
     {
         Ok(ids) => ids,
         Err(err) => {
-            tracing::warn!(error = %err, "Failed to query expired locked accounts");
+            tracing::warn!(error = %err, "Failed to query expired locked_violation accounts");
             return 0;
         }
     };
@@ -333,14 +340,23 @@ async fn hard_delete_expired_locked_accounts(state: &AppState) -> u64 {
 
         // Delete child records in dependency order before deleting from `users` (releases `cccd_hash`)
         let steps: &[&str] = &[
-            "DELETE FROM story_reactions WHERE user_id = $1 OR story_id IN (SELECT id FROM stories WHERE user_id = $1)",
-            "DELETE FROM comment_reactions WHERE user_id = $1 OR comment_id IN (SELECT id FROM post_comments WHERE user_id = $1)",
-            "DELETE FROM post_reactions WHERE user_id = $1 OR post_id IN (SELECT id FROM posts WHERE user_id = $1)",
-            "DELETE FROM post_comments WHERE user_id = $1 OR post_id IN (SELECT id FROM posts WHERE user_id = $1)",
+            "DELETE FROM notifications WHERE recipient_id = $1 OR actor_id = $1",
+            "DELETE FROM post_bookmarks WHERE user_id = $1 OR post_id IN (SELECT id FROM posts WHERE author_id = $1)",
+            "DELETE FROM account_appeals WHERE user_id = $1",
+            "DELETE FROM story_reactions WHERE user_id = $1 OR story_id IN (SELECT id FROM stories WHERE author_id = $1)",
+            "DELETE FROM comment_reactions WHERE user_id = $1 OR comment_id IN (SELECT id FROM post_comments WHERE author_id = $1)",
+            "DELETE FROM post_reactions WHERE user_id = $1 OR post_id IN (SELECT id FROM posts WHERE author_id = $1)",
+            "DELETE FROM post_comments WHERE author_id = $1 OR post_id IN (SELECT id FROM posts WHERE author_id = $1)",
             "DELETE FROM messages WHERE sender_id = $1 OR receiver_id = $1",
-            "DELETE FROM stories WHERE user_id = $1",
+            "DELETE FROM stories WHERE author_id = $1",
             "DELETE FROM market_items WHERE seller_id = $1",
-            "DELETE FROM posts WHERE user_id = $1",
+            "DELETE FROM posts WHERE author_id = $1",
+            "DELETE FROM friendships WHERE requester_id = $1 OR addressee_id = $1",
+            "DELETE FROM couple_memories WHERE created_by = $1 OR couple_id IN (SELECT id FROM couples WHERE user_1_id = $1 OR user_2_id = $1)",
+            "DELETE FROM couples WHERE user_1_id = $1 OR user_2_id = $1",
+            "DELETE FROM user_moods WHERE user_id = $1",
+            "DELETE FROM user_locations WHERE user_id = $1",
+            "DELETE FROM user_login_devices WHERE user_id = $1",
             "DELETE FROM user_biometric_keys WHERE user_id = $1",
             "DELETE FROM user_sessions WHERE user_id = $1",
             "DELETE FROM user_devices WHERE user_id = $1",
@@ -369,11 +385,18 @@ async fn hard_delete_expired_locked_accounts(state: &AppState) -> u64 {
                     .query_async(&mut conn)
                     .await;
             }
-            tracing::info!(%user_id, "Hard-deleted expired locked_inactive account and media");
+            tracing::info!(%user_id, "Hard-deleted expired locked_violation account and media");
         }
     }
 
     deleted_count
+}
+
+pub async fn run_violation_account_purge_tick(state: &AppState) {
+    let hard_deleted = hard_delete_expired_violation_accounts(state).await;
+    if hard_deleted > 0 {
+        tracing::info!(hard_deleted, "Hard-deleted expired locked_violation accounts (>7 days without appeal)");
+    }
 }
 
 pub async fn run_lifecycle_and_cleanup_tick(state: &AppState) {
@@ -383,9 +406,4 @@ pub async fn run_lifecycle_and_cleanup_tick(state: &AppState) {
     }
 
     process_inactivity_warnings_and_locks(state).await;
-
-    let hard_deleted = hard_delete_expired_locked_accounts(state).await;
-    if hard_deleted > 0 {
-        tracing::info!(hard_deleted, "Hard-deleted expired locked_inactive accounts");
-    }
 }

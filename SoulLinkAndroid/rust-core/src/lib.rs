@@ -1651,6 +1651,41 @@ impl SoulLinkEngine {
         })
     }
 
+    pub async fn submit_account_appeal(
+        &self,
+        username: String,
+        password: String,
+        reason: String,
+    ) -> Result<String, AppError> {
+        #[derive(serde::Serialize)]
+        struct AppealPayload {
+            username: String,
+            password: String,
+            reason: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct AppealData {
+            appeal_id: String,
+        }
+
+        let gate_token = self
+            .session
+            .read()
+            .ok()
+            .and_then(|s| s.gate_token.clone());
+        let payload = AppealPayload {
+            username: username.trim().to_string(),
+            password,
+            reason: reason.trim().to_string(),
+        };
+        let path = obfstr!("/api/v1/auth/appeal").to_string();
+        let outcome: SignedApiOutcome<AppealData> = self
+            .post_signed(&path, &payload, gate_token.as_deref())
+            .await?;
+        let data = extract_api_data(outcome, "ERR_APPEAL", "Không thể gửi đơn khiếu nại")?;
+        Ok(data.appeal_id)
+    }
+
     pub async fn register(
         &self,
         username: String,

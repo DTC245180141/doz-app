@@ -404,21 +404,31 @@ private fun NotificationTabRow(
         "POST_COMMENT" -> "đã bình luận bài viết của bạn"
         "FRIEND_REQUEST" -> "đã gửi cho bạn lời mời kết bạn"
         "COUPLE_REQUEST" -> "đã gửi cho bạn lời mời ghép đôi"
+        "POST_MODERATION" -> "Thông báo kiểm duyệt bài viết"
+        "ACCOUNT_MODERATION" -> "Thông báo trạng thái tài khoản"
         else -> return
     }
     val badgeIcon = when (normalizedType) {
         "POST_LIKE", "COUPLE_REQUEST" -> Icons.Rounded.Favorite
         "POST_COMMENT" -> Icons.Rounded.ChatBubble
         "FRIEND_REQUEST" -> Icons.Rounded.PersonAdd
+        "POST_MODERATION" -> Icons.Rounded.Notifications
+        "ACCOUNT_MODERATION" -> Icons.Rounded.Notifications
         else -> Icons.Rounded.Notifications
     }
     val badgeColor = when (normalizedType) {
         "POST_LIKE", "COUPLE_REQUEST" -> heartColor
         "POST_COMMENT" -> MaterialTheme.colorScheme.primary
+        "POST_MODERATION" -> Color(0xFFFF3B30)
+        "ACCOUNT_MODERATION" -> Color(0xFFFF9500)
         else -> MaterialTheme.colorScheme.secondary
     }
-    val actorName = notification.actorDisplayName.ifBlank {
-        notification.actorUsername.ifBlank { "Người dùng" }
+    val actorName = when (normalizedType) {
+        "POST_MODERATION" -> "Quản trị viên DoffZuck"
+        "ACCOUNT_MODERATION" -> "Hệ thống DoffZuck"
+        else -> notification.actorDisplayName.ifBlank {
+            notification.actorUsername.ifBlank { "Người dùng" }
+        }
     }
 
     Surface(

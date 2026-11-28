@@ -729,6 +729,7 @@ async fn run() -> AppResult<()> {
         .route("/api/v1/gate/telemetry-ping", post(gate::telemetry_ping))
         .route("/api/v1/auth/register", post(auth::register))
         .route("/api/v1/auth/login", post(auth::login))
+        .route("/api/v1/auth/appeal", post(auth::submit_appeal))
         .route("/api/v1/auth/refresh", post(auth::refresh))
         .route(
             "/api/v1/auth/device-accounts/remove",
@@ -828,6 +829,17 @@ async fn run() -> AppResult<()> {
         }
     });
 
+    // Cronjob mỗi 1 giờ: quét và xóa sạch tài khoản LOCKED_VIOLATION quá 7 ngày chưa có đơn khiếu nại hợp lệ
+    let violation_purge_state = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            interval.tick().await;
+            backend_rust::lifecycle_cron::run_violation_account_purge_tick(&violation_purge_state)
+                .await;
+        }
+    });
+
     // Nhóm API quản trị /api/admin/* được bảo vệ bởi middleware require_admin_auth (ADMIN_MASTER_KEY)
     let admin_api_router = Router::new()
         // Tab 1: Tổng quan & Thiết bị
@@ -866,6 +878,10 @@ async fn run() -> AppResult<()> {
         .route(
             "/api/admin/moderation/posts/{post_id}",
             delete(admin::admin_delete_post),
+        )
+        .route(
+            "/api/admin/moderation/posts/{post_id}/flag",
+            post(admin::admin_flag_post),
         )
         .route(
             "/api/admin/moderation/stories/{story_id}",

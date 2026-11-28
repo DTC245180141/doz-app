@@ -21,6 +21,7 @@ pub const DEFAULT_MIN_SUPPORTED_VERSION_IOS: i32 = 35;
 pub const DEFAULT_LATEST_APP_VERSION_CODE_IOS: i32 = 35;
 pub const DEFAULT_IOS_ENFORCE_FORCE_UPDATE: bool = false;
 pub const DEFAULT_FORCE_UPDATE_MESSAGE: &str = "Phiên bản ứng dụng của bạn đã quá cũ (cách hơn 5 bản cập nhật). Vui lòng cập nhật phiên bản mới nhất để tiếp tục sử dụng.";
+pub const DEFAULT_FEED_MAX_AGE_DAYS: i32 = 30;
 const VERSION_POLICY_CACHE_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +156,7 @@ pub struct AppConfig {
     pub latest_app_version_code_ios: i32,
     pub min_supported_version_ios: i32,
     pub ios_enforce_force_update: bool,
+    pub feed_max_age_days: i32,
     version_policy_cache: Arc<RwLock<CachedVersionPolicy>>,
 }
 
@@ -554,6 +556,14 @@ impl AppConfig {
             .map(|raw| parse_env_bool(&raw))
             .unwrap_or(DEFAULT_IOS_ENFORCE_FORCE_UPDATE);
 
+        let feed_max_age_days = std::env::var("FEED_MAX_AGE_DAYS")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "FEED_MAX_AGE_DAYS"))
+            .and_then(|raw| raw.trim().parse::<i32>().ok())
+            .map(|d| d.max(1))
+            .unwrap_or(DEFAULT_FEED_MAX_AGE_DAYS);
+
         let initial_policy = AppVersionPolicy::new(
             latest_app_version_code,
             max_version_lag,
@@ -604,6 +614,7 @@ impl AppConfig {
             latest_app_version_code_ios,
             min_supported_version_ios,
             ios_enforce_force_update,
+            feed_max_age_days,
             version_policy_cache,
         })
     }

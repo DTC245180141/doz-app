@@ -279,6 +279,10 @@ pub struct AdminUsersListResponse {
 #[derive(Debug, Deserialize)]
 pub struct BanUserRequest {
     pub is_banned: Option<bool>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub lock_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -858,7 +862,7 @@ pub async fn list_admin_users(
 }
 
 /// `POST /api/admin/users/{user_id}/ban`:
-/// Khóa hoặc mở khóa tài khoản người dùng (`users.is_banned`).
+/// Khóa hoặc mở khóa tài khoản người dùng (`users.is_banned`, phân tách `locked_violation` vs `locked_inactive`).
 pub async fn toggle_ban_user(
     State(state): State<AppState>,
     Path(user_id): Path<Uuid>,
@@ -866,31 +870,81 @@ pub async fn toggle_ban_user(
     headers: HeaderMap,
     payload: Option<Json<BanUserRequest>>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<BanUserResponse>>)> {
-    let explicit_ban = payload.and_then(|Json(body)| body.is_banned);
+    let body = payload.map(|Json(b)| b);
+    let explicit_ban = body.as_ref().and_then(|b| b.is_banned);
+    let lock_reason = body
+        .as_ref()
+        .and_then(|b| b.reason.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| "Vi phạm quy định cộng đồng".to_string());
+    let lock_status = body
+        .as_ref()
+        .and_then(|b| b.lock_type.as_deref())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s == "locked_inactive" || s == "locked_violation")
+        .unwrap_or_else(|| "locked_violation".to_string());
 
-    let updated = match explicit_ban {
-        Some(target) => {
-            sqlx::query(
-                "UPDATE users SET is_banned = $2 WHERE id = $1 RETURNING id, username, is_banned",
-            )
-            .bind(user_id)
-            .bind(target)
-            .fetch_optional(&state.db.pg_pool)
-            .await?
-        }
-        None => {
-            sqlx::query(
-                "UPDATE users SET is_banned = NOT is_banned WHERE id = $1 RETURNING id, username, is_banned",
-            )
-            .bind(user_id)
-            .fetch_optional(&state.db.pg_pool)
-            .await?
-        }
-    }
-    .ok_or_else(|| AppError::NotFound("Không tìm thấy người dùng".to_string()))?;
+    let current_is_banned: bool = sqlx::query_scalar("SELECT is_banned FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(&state.db.pg_pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy người dùng".to_string()))?;
+
+    let target_banned = explicit_ban.unwrap_or(!current_is_banned);
+
+    let updated = if target_banned {
+        sqlx::query(
+            "UPDATE users \
+             SET is_banned = TRUE, account_status = $2, locked_at = NOW(), lock_reason = $3 \
+             WHERE id = $1 \
+             RETURNING id, username, is_banned, locked_at",
+        )
+        .bind(user_id)
+        .bind(&lock_status)
+        .bind(&lock_reason)
+        .fetch_one(&state.db.pg_pool)
+        .await?
+    } else {
+        sqlx::query(
+            "UPDATE users \
+             SET is_banned = FALSE, account_status = 'active', locked_at = NULL, lock_reason = NULL \
+             WHERE id = $1 \
+             RETURNING id, username, is_banned, locked_at",
+        )
+        .bind(user_id)
+        .fetch_one(&state.db.pg_pool)
+        .await?
+    };
 
     let is_banned: bool = updated.try_get("is_banned")?;
     let username: String = updated.try_get("username")?;
+    let locked_at: Option<DateTime<Utc>> = updated.try_get("locked_at").ok().flatten();
+
+    if is_banned {
+        let _ = revoke_all_sessions_internal(&state, user_id).await;
+        if lock_status == "locked_violation" {
+            let deadline_label = locked_at
+                .unwrap_or_else(Utc::now)
+                .checked_add_signed(chrono::Duration::days(7))
+                .unwrap_or_else(Utc::now)
+                .format("%d/%m/%Y %H:%M UTC");
+            let preview = format!(
+                "Tài khoản của bạn bị khóa do vi phạm ({lock_reason}). Bạn có thể gửi khiếu nại trước {deadline_label} trước khi dữ liệu bị xóa vĩnh viễn."
+            );
+            crate::handlers::notifications::create_and_push_system_notification(
+                &state,
+                user_id,
+                NotificationKind::AccountModeration,
+                None,
+                None,
+                &preview,
+            )
+            .await;
+        }
+    }
+
     let admin_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
     let action = if is_banned {
         "ADMIN_BAN_USER"
@@ -906,7 +960,9 @@ pub async fn toggle_ban_user(
         serde_json::json!({
             "target_user_id": user_id,
             "username": username,
-            "is_banned": is_banned
+            "is_banned": is_banned,
+            "account_status": if is_banned { lock_status.as_str() } else { "active" },
+            "reason": if is_banned { Some(lock_reason.as_str()) } else { None }
         }),
         &admin_ip,
     )
@@ -1361,13 +1417,20 @@ pub async fn list_moderation_content(
     ))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct AdminModeratePostRequest {
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 /// `DELETE /api/admin/moderation/posts/{post_id}`:
-/// Admin xóa bài viết vi phạm và dọn file media không còn tham chiếu.
+/// Admin xóa bài viết vi phạm, dọn file media và gửi thông báo realtime cho chủ bài viết.
 pub async fn admin_delete_post(
     State(state): State<AppState>,
     Path(post_id): Path<Uuid>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
+    payload: Option<Json<AdminModeratePostRequest>>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<serde_json::Value>>)> {
     let row = sqlx::query(
         "SELECT author_id, image_urls, video_url, video_thumbnail_url FROM posts WHERE id = $1",
@@ -1381,6 +1444,11 @@ pub async fn admin_delete_post(
     let image_urls: SqlxJson<Vec<String>> = row.try_get("image_urls")?;
     let video_url: Option<String> = row.try_get("video_url").ok().flatten();
     let video_thumbnail_url: Option<String> = row.try_get("video_thumbnail_url").ok().flatten();
+    let reason = payload
+        .and_then(|Json(b)| b.reason)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Vi phạm tiêu chuẩn cộng đồng".to_string());
 
     sqlx::query("DELETE FROM posts WHERE id = $1")
         .bind(post_id)
@@ -1397,13 +1465,27 @@ pub async fn admin_delete_post(
         cleanup_unreferenced_media_url(&state, t).await;
     }
 
+    let now_label = Utc::now().format("%d/%m/%Y %H:%M UTC");
+    let notif_preview = format!(
+        "Bài viết của bạn đã bị quản trị viên xóa lúc {now_label}. Lý do: {reason}"
+    );
+    crate::handlers::notifications::create_and_push_system_notification(
+        &state,
+        author_id,
+        NotificationKind::PostModeration,
+        None,
+        Some(post_id),
+        &notif_preview,
+    )
+    .await;
+
     let admin_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
     record_audit_log(
         &state,
         Some(author_id),
         None,
         "ADMIN_DELETE_POST",
-        serde_json::json!({ "post_id": post_id, "author_id": author_id }),
+        serde_json::json!({ "post_id": post_id, "author_id": author_id, "reason": reason }),
         &admin_ip,
     )
     .await;
@@ -1412,7 +1494,72 @@ pub async fn admin_delete_post(
         StatusCode::OK,
         Json(ApiResponse::ok(serde_json::json!({
             "deleted": true,
-            "post_id": post_id
+            "post_id": post_id,
+            "notified_author": true
+        }))),
+    ))
+}
+
+/// `POST /api/admin/moderation/posts/{post_id}/flag`:
+/// Admin đánh dấu vi phạm / ẩn bài viết khỏi Feed và gửi thông báo realtime cho chủ bài viết.
+pub async fn admin_flag_post(
+    State(state): State<AppState>,
+    Path(post_id): Path<Uuid>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    payload: Option<Json<AdminModeratePostRequest>>,
+) -> AppResult<(StatusCode, Json<ApiResponse<serde_json::Value>>)> {
+    let reason = payload
+        .and_then(|Json(b)| b.reason)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Nội dung bị đánh dấu vi phạm quy định cộng đồng".to_string());
+
+    let row = sqlx::query(
+        "UPDATE posts \
+         SET is_hidden = TRUE, moderation_reason = $2, moderated_at = NOW() \
+         WHERE id = $1 \
+         RETURNING author_id",
+    )
+    .bind(post_id)
+    .bind(&reason)
+    .fetch_optional(&state.db.pg_pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Không tìm thấy bài viết".to_string()))?;
+
+    let author_id: Uuid = row.try_get("author_id")?;
+    let now_label = Utc::now().format("%d/%m/%Y %H:%M UTC");
+    let notif_preview = format!(
+        "Bài viết của bạn đã bị đánh dấu vi phạm và ẩn khỏi bảng tin lúc {now_label}. Lý do: {reason}"
+    );
+    crate::handlers::notifications::create_and_push_system_notification(
+        &state,
+        author_id,
+        NotificationKind::PostModeration,
+        Some(post_id),
+        Some(post_id),
+        &notif_preview,
+    )
+    .await;
+
+    let admin_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    record_audit_log(
+        &state,
+        Some(author_id),
+        None,
+        "ADMIN_FLAG_POST",
+        serde_json::json!({ "post_id": post_id, "author_id": author_id, "reason": reason }),
+        &admin_ip,
+    )
+    .await;
+
+    Ok((
+        StatusCode::OK,
+        Json(ApiResponse::ok(serde_json::json!({
+            "flagged": true,
+            "is_hidden": true,
+            "post_id": post_id,
+            "notified_author": true
         }))),
     ))
 }

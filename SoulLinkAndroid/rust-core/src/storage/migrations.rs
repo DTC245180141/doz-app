@@ -204,6 +204,12 @@ fn migrate_to_v1(conn: &Connection) -> Result<(), AppError> {
         "content_lower",
         "TEXT NOT NULL DEFAULT ''",
     )?;
+    ensure_column_exists(
+        conn,
+        "messages",
+        "is_undecryptable",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
 
     Ok(())
 }

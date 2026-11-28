@@ -284,14 +284,18 @@ impl LocalCacheDb {
                 "READ" => "READ",
                 _ => "SENT",
             };
+            let is_undecryptable = !m.is_recalled
+                && (m.decrypt_error.is_some()
+                    || m.content == crate::domain::chat::LEGACY_E2EE_UNDECRYPTABLE_TEXT);
 
             tx.execute(
                 "INSERT INTO messages (
                      id, conv_id, conv_type, target_id, message_type, sender_id, sender_name,
                      content, content_lower, reply_to_id, reply_preview, reply_to_story_json,
                      image_media_ids_json, video_url, video_thumbnail_media_id, is_mine, is_liked,
-                     is_recalled, is_encrypted, sent_at, created_at_iso, delivery_status
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+                     is_recalled, is_encrypted, sent_at, created_at_iso, delivery_status,
+                     is_undecryptable
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
                  ON CONFLICT(id) DO UPDATE SET
                      message_type = excluded.message_type,
                      sender_name = CASE WHEN excluded.sender_name <> '' THEN excluded.sender_name ELSE messages.sender_name END,
@@ -305,6 +309,10 @@ impl LocalCacheDb {
                      video_thumbnail_media_id = CASE WHEN excluded.is_recalled = 1 THEN NULL ELSE excluded.video_thumbnail_media_id END,
                      is_recalled = CASE WHEN excluded.is_recalled = 1 THEN 1 ELSE messages.is_recalled END,
                      sent_at = excluded.sent_at,
+                     is_undecryptable = CASE
+                         WHEN excluded.is_recalled = 1 THEN 0
+                         ELSE MAX(COALESCE(messages.is_undecryptable, 0), excluded.is_undecryptable)
+                     END,
                      delivery_status = CASE
                          WHEN messages.delivery_status = 'READ' OR excluded.delivery_status = 'READ' THEN 'READ'
                          WHEN messages.delivery_status = 'DELIVERED' OR excluded.delivery_status = 'DELIVERED' THEN 'DELIVERED'
@@ -334,6 +342,7 @@ impl LocalCacheDb {
                     m.sent_at,
                     m.sent_at,
                     delivery_status,
+                    i32::from(is_undecryptable),
                 ],
             )
             .map_err(|err| AppError::Storage {
@@ -346,6 +355,36 @@ impl LocalCacheDb {
             reason: format!("Failed to commit cached messages: {err}"),
         })?;
         Ok(visible)
+    }
+
+    pub fn get_undecryptable_message_ids(
+        &self,
+        conv_type: &str,
+        target_id: &str,
+    ) -> Result<std::collections::HashSet<String>, AppError> {
+        let conv_id = Self::make_conv_id(conv_type, target_id);
+        let conn = self.conn.lock().map_err(|_| AppError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id FROM messages WHERE conv_id = ?1 AND COALESCE(is_undecryptable, 0) = 1",
+            )
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to prepare undecryptable ids query: {err}"),
+            })?;
+        let rows = stmt
+            .query_map(params![conv_id], |row| row.get::<_, String>(0))
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to query undecryptable ids: {err}"),
+            })?;
+        let mut ids = std::collections::HashSet::new();
+        for r in rows {
+            if let Ok(id) = r {
+                ids.insert(id);
+            }
+        }
+        Ok(ids)
     }
 
     pub fn get_cached_messages_for_conversation(
@@ -364,7 +403,8 @@ impl LocalCacheDb {
                         m.video_url, m.video_thumbnail_media_id, m.is_mine, m.is_liked,
                         m.is_recalled, m.sent_at, m.is_encrypted,
                         COALESCE(m.delivery_status, 'SENT') AS delivery_status,
-                        m.reply_to_story_json
+                        m.reply_to_story_json,
+                        COALESCE(m.is_undecryptable, 0) AS is_undecryptable
                  FROM messages m
                  WHERE m.conv_id = ?1
                    AND NOT EXISTS (
@@ -403,7 +443,8 @@ impl LocalCacheDb {
                         m.video_url, m.video_thumbnail_media_id, m.is_mine, m.is_liked,
                         m.is_recalled, m.sent_at, m.is_encrypted,
                         COALESCE(m.delivery_status, 'SENT') AS delivery_status,
-                        m.reply_to_story_json
+                        m.reply_to_story_json,
+                        COALESCE(m.is_undecryptable, 0) AS is_undecryptable
                  FROM messages m
                  WHERE NOT EXISTS (
                      SELECT 1 FROM deleted_message_tombstones t WHERE t.message_id = m.id
@@ -439,13 +480,20 @@ impl LocalCacheDb {
         let is_encrypted: i32 = row.get(14)?;
         let delivery_status: String = row.get(15)?;
         let reply_to_story_json: Option<String> = row.get(16)?;
+        let is_undecryptable: i32 = row.get(17).unwrap_or(0);
+        let recalled = is_recalled != 0;
+        let locked_legacy = !recalled && is_undecryptable != 0;
 
         Ok(MessageRecord {
             id: row.get(0)?,
             message_type: row.get(1)?,
             sender_id: row.get(2)?,
             sender_name: row.get(3)?,
-            content: row.get(4)?,
+            content: if locked_legacy {
+                crate::domain::chat::LEGACY_E2EE_UNDECRYPTABLE_TEXT.to_string()
+            } else {
+                row.get(4)?
+            },
             reply_to_id: row.get(5)?,
             reply_preview: row.get(6)?,
             reply_to_story_json,
@@ -456,10 +504,14 @@ impl LocalCacheDb {
             memory_date: None,
             is_mine: is_mine != 0,
             is_liked: is_liked != 0,
-            is_recalled: is_recalled != 0,
+            is_recalled: recalled,
             sent_at: row.get(13)?,
             is_encrypted: is_encrypted != 0,
-            decrypt_error: None,
+            decrypt_error: if locked_legacy {
+                Some("LEGACY_E2EE_UNDECRYPTABLE".to_string())
+            } else {
+                None
+            },
             delivery_status,
         })
     }

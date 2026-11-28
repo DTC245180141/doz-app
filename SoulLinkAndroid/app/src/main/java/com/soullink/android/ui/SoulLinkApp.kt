@@ -751,6 +751,7 @@ private fun AuthScreen(
     var termsAcceptedChecked by rememberSaveable { mutableStateOf(false) }
     var showTermsSheet by rememberSaveable { mutableStateOf(false) }
     var tempLockedGeoInfo by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var violationLockInfo by remember { mutableStateOf<ViolationLockUiInfo?>(null) }
 
     LaunchedEffect(Unit) {
         val accepted = SoulLinkPreferences.hasAcceptedCurrentTerms(
@@ -1458,6 +1459,14 @@ private fun AuthScreen(
                             }
                             haptics.onPinUnlockError()
                             val rawErr = e.message.orEmpty()
+                            if (rawErr.contains("ERR_ACCOUNT_LOCKED_VIOLATION", ignoreCase = true)) {
+                                violationLockInfo = parseViolationLockInfo(
+                                    username = username.trim(),
+                                    password = rawPassword,
+                                    rawError = rawErr,
+                                )
+                                return@launch
+                            }
                             if (rawErr.contains("TEMP_LOCKED_GEO", ignoreCase = true) ||
                                 rawErr.contains("HTTP_423", ignoreCase = true)
                             ) {
@@ -1620,6 +1629,14 @@ private fun AuthScreen(
                     Text("Đã hiểu")
                 }
             },
+        )
+    }
+
+    violationLockInfo?.let { lockInfo ->
+        ViolationLockAppealDialog(
+            info = lockInfo,
+            engine = engine,
+            onDismiss = { violationLockInfo = null },
         )
     }
 
@@ -3970,4 +3987,188 @@ private fun readTotalRamMb(context: Context): Long {
     val memInfo = ActivityManager.MemoryInfo()
     am.getMemoryInfo(memInfo)
     return memInfo.totalMem / (1024L * 1024L)
+}
+
+private data class ViolationLockUiInfo(
+    val username: String,
+    val password: String,
+    val reason: String,
+    val appealDeadlineIso: String?,
+)
+
+private fun parseViolationLockInfo(
+    username: String,
+    password: String,
+    rawError: String,
+): ViolationLockUiInfo {
+    var reason = "Vi phạm quy định cộng đồng"
+    var deadlineIso: String? = null
+    val jsonStart = rawError.indexOf('{')
+    if (jsonStart >= 0) {
+        runCatching {
+            val root = org.json.JSONObject(rawError.substring(jsonStart))
+            val data = root.optJSONObject("data") ?: root
+            data.optString("reason").trim().takeIf { it.isNotEmpty() }?.let { reason = it }
+            data.optString("appeal_deadline").trim().takeIf { it.isNotEmpty() }?.let { deadlineIso = it }
+        }
+    }
+    return ViolationLockUiInfo(
+        username = username,
+        password = password,
+        reason = reason,
+        appealDeadlineIso = deadlineIso,
+    )
+}
+
+private fun formatAppealCountdown(deadlineIso: String?): String {
+    val deadline = deadlineIso?.let {
+        runCatching { java.time.Instant.parse(it.trim()) }.getOrNull()
+    } ?: return "Còn trong thời hạn 7 ngày để gửi khiếu nại trước khi dữ liệu bị xóa vĩnh viễn."
+    val remaining = java.time.Duration.between(java.time.Instant.now(), deadline)
+    if (remaining.isNegative || remaining.isZero) {
+        return "Đã hết thời hạn 7 ngày khiếu nại; tài khoản đang chờ hệ thống xóa dữ liệu."
+    }
+    val days = remaining.toDays()
+    val hours = remaining.toHours() % 24
+    val minutes = remaining.toMinutes() % 60
+    return "Còn $days ngày $hours giờ $minutes phút trước khi toàn bộ dữ liệu và bài viết bị xóa vĩnh viễn."
+}
+
+@Composable
+private fun ViolationLockAppealDialog(
+    info: ViolationLockUiInfo,
+    engine: SoulLinkEngine,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val haptics = LocalSoulLinkHaptics.current
+    var appealText by rememberSaveable(info.username) { mutableStateOf("") }
+    var submitting by remember { mutableStateOf(false) }
+    var submitError by remember { mutableStateOf<String?>(null) }
+    var submittedSuccess by remember { mutableStateOf(false) }
+    val countdownText = remember(info.appealDeadlineIso) {
+        formatAppealCountdown(info.appealDeadlineIso)
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!submitting) onDismiss() },
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.Lock,
+                contentDescription = null,
+                tint = Color(0xFFFF3B30),
+            )
+        },
+        title = {
+            Text(
+                text = "Tài khoản bị khóa do vi phạm",
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Lý do: ${info.reason}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Surface(
+                    color = Color(0xFFFF3B30).copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = countdownText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFFF3B30),
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+                if (submittedSuccess) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Đã gửi đơn khiếu nại thành công. Quản trị viên sẽ xem xét và phản hồi sớm nhất.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = appealText,
+                        onValueChange = {
+                            appealText = it
+                            submitError = null
+                        },
+                        enabled = !submitting,
+                        label = { Text("Nội dung khiếu nại") },
+                        placeholder = { Text("Trình bày lý do khiếu nại (tối thiểu 10 ký tự)...") },
+                        minLines = 3,
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (!submitError.isNullOrBlank()) {
+                        Text(
+                            text = submitError!!,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (submittedSuccess) {
+                Button(onClick = onDismiss) {
+                    Text("Đóng")
+                }
+            } else {
+                Button(
+                    enabled = !submitting && appealText.trim().length >= 10,
+                    onClick = {
+                        scope.launch {
+                            submitting = true
+                            submitError = null
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    engine.submitAccountAppeal(
+                                        username = info.username,
+                                        password = info.password,
+                                        reason = appealText.trim(),
+                                    )
+                                }
+                            }
+                            submitting = false
+                            res.onSuccess {
+                                haptics.onPinUnlockSuccess()
+                                submittedSuccess = true
+                            }.onFailure { err ->
+                                haptics.onPinUnlockError()
+                                submitError = err.message ?: "Không thể gửi đơn khiếu nại"
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (submitting) "Đang gửi..." else "Gửi khiếu nại")
+                }
+            }
+        },
+        dismissButton = {
+            if (!submittedSuccess) {
+                TextButton(
+                    enabled = !submitting,
+                    onClick = onDismiss,
+                ) {
+                    Text("Đóng")
+                }
+            }
+        },
+    )
 }

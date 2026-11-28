@@ -2228,6 +2228,8 @@ pub enum NotificationKind {
     FriendRequest,
     CoupleRequest,
     Mention,
+    PostModeration,
+    AccountModeration,
 }
 
 impl NotificationKind {
@@ -2238,6 +2240,8 @@ impl NotificationKind {
             Self::FriendRequest => "FRIEND_REQUEST",
             Self::CoupleRequest => "COUPLE_REQUEST",
             Self::Mention => "MENTION",
+            Self::PostModeration => "POST_MODERATION",
+            Self::AccountModeration => "ACCOUNT_MODERATION",
         }
     }
 
@@ -2248,6 +2252,8 @@ impl NotificationKind {
             "FRIEND_REQUEST" => Some(Self::FriendRequest),
             "COUPLE_REQUEST" => Some(Self::CoupleRequest),
             "MENTION" => Some(Self::Mention),
+            "POST_MODERATION" => Some(Self::PostModeration),
+            "ACCOUNT_MODERATION" => Some(Self::AccountModeration),
             _ => None,
         }
     }

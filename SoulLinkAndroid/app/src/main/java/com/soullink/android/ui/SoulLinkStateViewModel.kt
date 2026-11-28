@@ -960,8 +960,19 @@ class SoulLinkStateViewModel(
         lat: Double?,
         lng: Double?,
         province: String?,
+        limit: Int = 10,
+        beforeTs: String? = null,
+        beforeId: String? = null,
     ): String {
-        val params = mutableListOf("mode=${mode.apiValue}", "tab=${mode.apiValue}")
+        val params = mutableListOf(
+            "mode=${mode.apiValue}",
+            "tab=${mode.apiValue}",
+            "limit=$limit",
+        )
+        if (!beforeTs.isNullOrBlank() && !beforeId.isNullOrBlank()) {
+            params += "before_ts=${URLEncoder.encode(beforeTs, "UTF-8")}"
+            params += "before_id=${URLEncoder.encode(beforeId, "UTF-8")}"
+        }
         if (lat != null && lng != null && lat.isFinite() && lng.isFinite()) {
             params += String.format(Locale.US, "lat=%.6f", lat)
             params += String.format(Locale.US, "lng=%.6f", lng)
@@ -972,6 +983,94 @@ class SoulLinkStateViewModel(
             params += "province=$encoded"
         }
         return params.joinToString("&")
+    }
+
+    var hasMoreFeedPosts by mutableStateOf(true)
+    var isLoadingMoreFeed by mutableStateOf(false)
+    var feedLoadMoreError by mutableStateOf<String?>(null)
+    private var feedNextBeforeTs: String? = null
+    private var feedNextBeforeId: String? = null
+
+    private fun parseFeedPostsJsonArray(
+        postsJson: org.json.JSONArray?,
+        currentUserId: String,
+    ): List<FeedPostUiModel> = buildList {
+        if (postsJson != null) {
+            for (i in 0 until postsJson.length()) {
+                val obj = postsJson.optJSONObject(i) ?: continue
+                val id = obj.optNullableString("id") ?: continue
+                val authorObj = obj.optJSONObject("author") ?: JSONObject()
+                val authorId = authorObj.optNullableString("id").orEmpty()
+                val authorUsername = authorObj.optNullableString("username").orEmpty()
+                val authorDisplayName = authorObj.optNullableString("display_name").orEmpty()
+                val authorAvatarUrl = authorObj.optNullableString("avatar_url")
+                val authorVerified = authorObj.optBoolean("is_verified_real_user", false)
+
+                val imageArray = obj.optJSONArray("image_urls")
+                val imageUrls = buildList {
+                    if (imageArray != null) {
+                        for (j in 0 until imageArray.length()) {
+                            val url = if (imageArray.isNull(j)) null else imageArray.optString(j).trim()
+                            if (!url.isNullOrEmpty()) add(url)
+                        }
+                    }
+                }.toImmutableList()
+
+                val videoUrl = obj.optNullableString("video_url")
+                val videoThumbUrl = obj.optNullableString("video_thumbnail_url")
+                val thumbMediaId = videoUrl
+                    ?.substringAfterLast('/')
+                    ?.takeIf { it.endsWith(".mp4", ignoreCase = true) }
+                    ?.removeSuffix(".mp4")
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { "vthumb-$it" }
+
+                val reactionsObj = obj.optJSONObject("reactions")
+                val likesCount = obj.optLong("likes_count", reactionsObj?.optLong("total", 0L) ?: 0L)
+                val myReaction = obj.optNullableString("my_reaction")
+                val userReaction = obj.optNullableString("user_reaction") ?: myReaction
+                val reactionsCount = mutableMapOf<String, Long>()
+                val rcObj = obj.optJSONObject("reactions_count")
+                if (rcObj != null) {
+                    for (k in rcObj.keys()) {
+                        reactionsCount[k] = rcObj.optLong(k, 0L)
+                    }
+                }
+                val distanceKm = if (obj.has("distance_km") && !obj.isNull("distance_km")) {
+                    obj.optDouble("distance_km").takeIf { it.isFinite() && it >= 0.0 }
+                } else {
+                    null
+                }
+
+                add(
+                    FeedPostUiModel(
+                        id = id,
+                        authorId = authorId,
+                        authorUsername = authorUsername,
+                        authorDisplayName = authorDisplayName,
+                        authorAvatarUrl = authorAvatarUrl,
+                        authorIsVerifiedRealUser = authorVerified,
+                        content = obj.optString("content", ""),
+                        imageUrls = imageUrls,
+                        videoUrl = videoUrl,
+                        videoThumbnailUrl = videoThumbUrl,
+                        videoThumbnailMediaId = thumbMediaId,
+                        mediaType = obj.optNullableString("media_type") ?: "text",
+                        visibility = obj.optNullableString("visibility") ?: "PUBLIC",
+                        likesCount = likesCount,
+                        commentsCount = obj.optLong("comments_count", 0L),
+                        isLiked = obj.optBoolean("is_liked", myReaction != null || userReaction != null),
+                        isBookmarked = obj.optBoolean("is_bookmarked", false),
+                        isMine = currentUserId.isNotBlank() && authorId.equals(currentUserId, ignoreCase = true),
+                        createdAt = obj.optNullableString("created_at").orEmpty(),
+                        province = obj.optNullableString("province"),
+                        distanceKm = distanceKm,
+                        userReaction = userReaction,
+                        reactionsCount = reactionsCount,
+                    ),
+                )
+            }
+        }
     }
 
     private fun parseIsoEpochMillis(raw: String): Long =
@@ -990,100 +1089,89 @@ class SoulLinkStateViewModel(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val currentUserId = profile.id
         runCatching {
-            val querySuffix = buildModeQuerySuffix(mode, lat, lng, province)
-            val rawBytes = engine.fetchProtectedMediaBytes("/api/v1/feed?$querySuffix")
+            val querySuffix = buildModeQuerySuffix(mode, lat, lng, province, limit = 10)
+            val rawBytes = engine.fetchProtectedMediaBytes("/api/v1/posts/feed?$querySuffix")
             val root = JSONObject(rawBytes.toString(Charsets.UTF_8))
             if (!root.optBoolean("success", false)) {
                 val msg = root.optString("message").ifBlank { "Không thể tải bảng tin" }
                 throw IllegalStateException(msg)
             }
             val data = root.optJSONObject("data") ?: JSONObject()
-            val postsJson = data.optJSONArray("posts")
-            buildList {
-                if (postsJson != null) {
-                    for (i in 0 until postsJson.length()) {
-                        val obj = postsJson.optJSONObject(i) ?: continue
-                        val id = obj.optNullableString("id") ?: continue
-                        val authorObj = obj.optJSONObject("author") ?: JSONObject()
-                        val authorId = authorObj.optNullableString("id").orEmpty()
-                        val authorUsername = authorObj.optNullableString("username").orEmpty()
-                        val authorDisplayName = authorObj.optNullableString("display_name").orEmpty()
-                        val authorAvatarUrl = authorObj.optNullableString("avatar_url")
-                        val authorVerified = authorObj.optBoolean("is_verified_real_user", false)
-
-                        val imageArray = obj.optJSONArray("image_urls")
-                        val imageUrls = buildList {
-                            if (imageArray != null) {
-                                for (j in 0 until imageArray.length()) {
-                                    val url = if (imageArray.isNull(j)) null else imageArray.optString(j).trim()
-                                    if (!url.isNullOrEmpty()) add(url)
-                                }
-                            }
-                        }.toImmutableList()
-
-                        val videoUrl = obj.optNullableString("video_url")
-                        val videoThumbUrl = obj.optNullableString("video_thumbnail_url")
-                        val thumbMediaId = videoUrl
-                            ?.substringAfterLast('/')
-                            ?.takeIf { it.endsWith(".mp4", ignoreCase = true) }
-                            ?.removeSuffix(".mp4")
-                            ?.takeIf { it.isNotEmpty() }
-                            ?.let { "vthumb-$it" }
-
-                        val reactionsObj = obj.optJSONObject("reactions")
-                        val likesCount = obj.optLong("likes_count", reactionsObj?.optLong("total", 0L) ?: 0L)
-                        val myReaction = obj.optNullableString("my_reaction")
-                        val userReaction = obj.optNullableString("user_reaction") ?: myReaction
-                        val reactionsCount = mutableMapOf<String, Long>()
-                        val rcObj = obj.optJSONObject("reactions_count")
-                        if (rcObj != null) {
-                            for (k in rcObj.keys()) {
-                                reactionsCount[k] = rcObj.optLong(k, 0L)
-                            }
-                        }
-                        val distanceKm = if (obj.has("distance_km") && !obj.isNull("distance_km")) {
-                            obj.optDouble("distance_km").takeIf { it.isFinite() && it >= 0.0 }
-                        } else {
-                            null
-                        }
-
-                        add(
-                            FeedPostUiModel(
-                                id = id,
-                                authorId = authorId,
-                                authorUsername = authorUsername,
-                                authorDisplayName = authorDisplayName,
-                                authorAvatarUrl = authorAvatarUrl,
-                                authorIsVerifiedRealUser = authorVerified,
-                                content = obj.optString("content", ""),
-                                imageUrls = imageUrls,
-                                videoUrl = videoUrl,
-                                videoThumbnailUrl = videoThumbUrl,
-                                videoThumbnailMediaId = thumbMediaId,
-                                mediaType = obj.optNullableString("media_type") ?: "text",
-                                visibility = obj.optNullableString("visibility") ?: "PUBLIC",
-                                likesCount = likesCount,
-                                commentsCount = obj.optLong("comments_count", 0L),
-                                isLiked = obj.optBoolean("is_liked", myReaction != null || userReaction != null),
-                                isBookmarked = obj.optBoolean("is_bookmarked", false),
-                                isMine = currentUserId.isNotBlank() && authorId.equals(currentUserId, ignoreCase = true),
-                                createdAt = obj.optNullableString("created_at").orEmpty(),
-                                province = obj.optNullableString("province"),
-                                distanceKm = distanceKm,
-                                userReaction = userReaction,
-                                reactionsCount = reactionsCount,
-                            ),
-                        )
-                    }
-                }
-            }.toImmutableList()
-        }.map { mapped ->
+            val mapped = parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId)
+            val hasMore = data.optBoolean("has_more", mapped.size >= 10)
+            val nextTs = data.optNullableString("next_before_ts") ?: mapped.lastOrNull()?.createdAt
+            val nextId = data.optNullableString("next_before_id") ?: mapped.lastOrNull()?.id
+            Triple(mapped.toImmutableList(), hasMore, nextTs to nextId)
+        }.map { (mapped, hasMore, cursor) ->
             withContext(Dispatchers.Main.immediate) {
                 feedPosts = mapped
                 hasLoadedFeedOnce = true
+                hasMoreFeedPosts = hasMore
+                feedNextBeforeTs = cursor.first
+                feedNextBeforeId = cursor.second
+                feedLoadMoreError = null
                 clearNetworkError()
             }
         }
+    }
+
+    suspend fun loadMoreHomeFeed(
+        mode: HomeFeedMode = homeFeedMode,
+        lat: Double? = homeLocationCoords?.first,
+        lng: Double? = homeLocationCoords?.second,
+        province: String? = homeLocationAreaLabel ?: myLocationState.cityDistrict.takeIf { it.isNotBlank() },
+    ): Result<Unit> {
+        if (isLoadingMoreFeed || !hasMoreFeedPosts || feedPosts.isEmpty()) {
+            return Result.success(Unit)
+        }
+        val cursorTs = feedNextBeforeTs ?: feedPosts.lastOrNull()?.createdAt
+        val cursorId = feedNextBeforeId ?: feedPosts.lastOrNull()?.id
+        if (cursorTs.isNullOrBlank() || cursorId.isNullOrBlank()) {
+            hasMoreFeedPosts = false
+            return Result.success(Unit)
+        }
+
+        isLoadingMoreFeed = true
+        feedLoadMoreError = null
+        val currentUserId = profile.id
+        val res = withContext(Dispatchers.IO) {
+            runCatching {
+                val querySuffix = buildModeQuerySuffix(
+                    mode = mode,
+                    lat = lat,
+                    lng = lng,
+                    province = province,
+                    limit = 10,
+                    beforeTs = cursorTs,
+                    beforeId = cursorId,
+                )
+                val rawBytes = engine.fetchProtectedMediaBytes("/api/v1/posts/feed?$querySuffix")
+                val root = JSONObject(rawBytes.toString(Charsets.UTF_8))
+                if (!root.optBoolean("success", false)) {
+                    val msg = root.optString("message").ifBlank { "Không thể tải thêm bài viết" }
+                    throw IllegalStateException(msg)
+                }
+                val data = root.optJSONObject("data") ?: JSONObject()
+                val mapped = parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId)
+                val hasMore = data.optBoolean("has_more", mapped.size >= 10)
+                val nextTs = data.optNullableString("next_before_ts") ?: mapped.lastOrNull()?.createdAt
+                val nextId = data.optNullableString("next_before_id") ?: mapped.lastOrNull()?.id
+                Triple(mapped, hasMore, nextTs to nextId)
+            }
+        }
+        res.onSuccess { (incoming, hasMore, nextCursor) ->
+            val existingIds = feedPosts.asSequence().map { it.id }.toHashSet()
+            val appended = incoming.filterNot { it.id in existingIds }
+            feedPosts = (feedPosts + appended).toImmutableList()
+            hasMoreFeedPosts = hasMore && (appended.isNotEmpty() || incoming.isNotEmpty())
+            feedNextBeforeTs = nextCursor.first ?: feedNextBeforeTs
+            feedNextBeforeId = nextCursor.second ?: feedNextBeforeId
+            feedLoadMoreError = null
+        }.onFailure { err ->
+            feedLoadMoreError = err.message ?: "Không thể tải thêm bài viết"
+        }
+        isLoadingMoreFeed = false
+        return res.map { Unit }
     }
 
     suspend fun refreshStoryBuckets(
@@ -1312,7 +1400,9 @@ class SoulLinkStateViewModel(
         return norm == "POST_LIKE" ||
             norm == "POST_COMMENT" ||
             norm == "FRIEND_REQUEST" ||
-            norm == "COUPLE_REQUEST"
+            norm == "COUPLE_REQUEST" ||
+            norm == "POST_MODERATION" ||
+            norm == "ACCOUNT_MODERATION"
     }
 
     fun seedConversationMessages(

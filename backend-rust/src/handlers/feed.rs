@@ -42,7 +42,7 @@ pub const FEED_BROADCAST_CHANNEL: &str = "feed_channel";
 
 const MAX_POST_UPLOAD_BYTES: usize = 500 * 1024;
 const MAX_POST_IMAGES: usize = 4;
-const DEFAULT_FEED_LIMIT: i64 = 15;
+const DEFAULT_FEED_LIMIT: i64 = 10;
 const MAX_FEED_LIMIT: i64 = 50;
 const MAX_POST_CONTENT_CHARS: usize = 4000;
 const MAX_COMMENT_CHARS: usize = 1000;
@@ -622,7 +622,8 @@ pub async fn get_feed(
         .unwrap_or(DEFAULT_FEED_LIMIT)
         .clamp(1, MAX_FEED_LIMIT);
     let fetch_limit = limit + 1;
-    let limit_usize = usize::try_from(limit).unwrap_or(15);
+    let limit_usize = usize::try_from(limit).unwrap_or(10);
+    let feed_max_age_days = state.config.feed_max_age_days.max(1);
 
     let requested_tab = query.tab.as_deref().or(query.mode.as_deref());
     let is_nearby = requested_tab.is_some_and(|m| m.trim().eq_ignore_ascii_case("nearby"));
@@ -673,6 +674,8 @@ pub async fn get_feed(
                         OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
                  ) \
                  AND ($3::uuid IS NULL OR p.author_id = $3) \
+                 AND COALESCE(p.is_hidden, FALSE) = FALSE \
+                 AND ($3::uuid IS NOT NULL OR p.created_at >= NOW() - MAKE_INTERVAL(days => $9)) \
                  AND (p.created_at, p.id) < ($4, $5) \
                  ORDER BY p.created_at DESC, p.id DESC \
                  LIMIT $8",
@@ -685,6 +688,7 @@ pub async fn get_feed(
             .bind(ref_lat)
             .bind(ref_lng)
             .bind(fetch_limit)
+            .bind(feed_max_age_days)
             .fetch_all(&state.db.pg_pool)
             .await?
         } else {
@@ -717,6 +721,8 @@ pub async fn get_feed(
                         OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
                  ) \
                  AND ($3::uuid IS NULL OR p.author_id = $3) \
+                 AND COALESCE(p.is_hidden, FALSE) = FALSE \
+                 AND ($3::uuid IS NOT NULL OR p.created_at >= NOW() - MAKE_INTERVAL(days => $8)) \
                  ORDER BY \
                      CASE \
                          WHEN $4::DOUBLE PRECISION IS NOT NULL AND $5::DOUBLE PRECISION IS NOT NULL \
@@ -749,6 +755,7 @@ pub async fn get_feed(
             .bind(ref_lng)
             .bind(ref_province_token.as_deref())
             .bind(fetch_limit)
+            .bind(feed_max_age_days)
             .fetch_all(&state.db.pg_pool)
             .await?
         };
@@ -776,6 +783,7 @@ pub async fn get_feed(
                         OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
                  ) \
                  AND p.author_id = $3 \
+                 AND COALESCE(p.is_hidden, FALSE) = FALSE \
                  AND (p.created_at, p.id) < ($4, $5) \
                  ORDER BY p.created_at DESC, p.id DESC \
                  LIMIT $6",
@@ -808,6 +816,7 @@ pub async fn get_feed(
                         OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
                  ) \
                  AND p.author_id = $3 \
+                 AND COALESCE(p.is_hidden, FALSE) = FALSE \
                  ORDER BY p.created_at DESC, p.id DESC \
                  LIMIT $4",
             )
@@ -893,6 +902,8 @@ pub async fn get_feed(
                      WHERE (b.blocker_id = $1 AND b.blocked_id = p.author_id) \
                         OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
                  ) \
+                 AND COALESCE(p.is_hidden, FALSE) = FALSE \
+                 AND p.created_at >= NOW() - MAKE_INTERVAL(days => $6) \
                  AND (p.created_at, p.id) < ($3, $4) \
                  ORDER BY p.created_at DESC, p.id DESC \
                  LIMIT $5",
@@ -902,6 +913,7 @@ pub async fn get_feed(
             .bind(before_ts)
             .bind(before_id)
             .bind(fetch_limit)
+            .bind(feed_max_age_days)
             .fetch_all(&state.db.pg_pool)
             .await?
         } else {
@@ -933,6 +945,8 @@ pub async fn get_feed(
                      WHERE (b.blocker_id = $1 AND b.blocked_id = p.author_id) \
                         OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
                  ) \
+                 AND COALESCE(p.is_hidden, FALSE) = FALSE \
+                 AND p.created_at >= NOW() - MAKE_INTERVAL(days => $5) \
                  ORDER BY p.created_at DESC, p.id DESC \
                  LIMIT $3 OFFSET $4",
             )
@@ -940,6 +954,7 @@ pub async fn get_feed(
             .bind(active_partner_id)
             .bind(fetch_limit)
             .bind(friend_offset)
+            .bind(feed_max_age_days)
             .fetch_all(&state.db.pg_pool)
             .await?
         };
@@ -988,6 +1003,8 @@ pub async fn get_feed(
                       OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
                ) \
                AND NOT (p.id = ANY($3)) \
+               AND COALESCE(p.is_hidden, FALSE) = FALSE \
+               AND p.created_at >= NOW() - MAKE_INTERVAL(days => $6) \
              ORDER BY \
                  has_interacted ASC, \
                  is_recent_72h DESC, \
@@ -1001,6 +1018,7 @@ pub async fn get_feed(
         .bind(&seen_discover_ids)
         .bind(fetch_limit)
         .bind(discover_offset)
+        .bind(feed_max_age_days)
         .fetch_all(&state.db.pg_pool)
         .await?;
 

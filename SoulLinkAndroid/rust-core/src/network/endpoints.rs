@@ -24,7 +24,7 @@ pub async fn fetch_feed_posts(
     ctx: &CoreHttpContext,
     store: &FeedStateStore,
 ) -> Result<Vec<FeedPostRecord>, SoulLinkError> {
-    let path = obfstr!("/api/v1/posts/feed").to_string();
+    let path = obfstr!("/api/v1/posts/feed?limit=10").to_string();
     let page: FeedPageResponse = ctx
         .authenticated_request_scoped::<(), FeedPageResponse>(
             reqwest::Method::GET,
@@ -202,6 +202,8 @@ pub async fn fetch_notifications(
                     | NotificationKind::PostComment
                     | NotificationKind::FriendRequest
                     | NotificationKind::CoupleRequest
+                    | NotificationKind::PostModeration
+                    | NotificationKind::AccountModeration
             )
         })
         .map(notification_dto_to_record)

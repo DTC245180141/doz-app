@@ -95,7 +95,7 @@ import uniffi.soullink_core.SoulLinkEngine
 
 private const val VIDEO_LOG_TAG = "SoulLinkVideoPlayer"
 internal const val VIDEO_PROGRESS_POLL_INTERVAL_MS = 250L
-internal const val VIDEO_CONTROLS_AUTO_HIDE_MS = 3000L
+internal const val VIDEO_CONTROLS_AUTO_HIDE_MS = 2500L
 
 internal fun calculateScrubProgress(positionMs: Long, durationMs: Long): Float {
     if (durationMs <= 0L) return 0f
@@ -137,6 +137,7 @@ fun FeedAutoPlayVideoCard(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
     onTogglePlayPause: () -> Unit = {},
+    onDoubleTapLike: (() -> Unit)? = null,
     videoThumbnailUrl: String? = null,
     aspectRatio: Float = 16f / 9f,
     durationMs: Long = 0L,
@@ -160,17 +161,23 @@ fun FeedAutoPlayVideoCard(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(aspectRatio.coerceIn(0.6f, 1.85f))
-            .iosPress(
-                scaleDown = IosPressScale.CARD_OR_MEDIA,
-                alphaDown = IosPressScale.ALPHA_DOWN,
-                enabled = !videoUrl.isNullOrBlank(),
-            ) {
-                haptics.onSegmentTick()
-                when {
-                    playbackErrorMessage != null -> onRetry()
-                    else -> onOpenFullScreen()
+            .then(
+                if (!canControlInline) {
+                    Modifier.iosPress(
+                        scaleDown = IosPressScale.CARD_OR_MEDIA,
+                        alphaDown = IosPressScale.ALPHA_DOWN,
+                        enabled = !videoUrl.isNullOrBlank(),
+                    ) {
+                        haptics.onSegmentTick()
+                        when {
+                            playbackErrorMessage != null -> onRetry()
+                            else -> onOpenFullScreen()
+                        }
+                    }
+                } else {
+                    Modifier
                 }
-            }
+            )
             .clip(RoundedCornerShape(16.dp))
             .background(Color(0xFF000000)),
         contentAlignment = Alignment.Center,
@@ -251,6 +258,7 @@ fun FeedAutoPlayVideoCard(
                     }
                 },
                 onOpenFullScreen = onOpenFullScreen,
+                onDoubleTapLike = onDoubleTapLike,
             )
         }
 
@@ -277,7 +285,8 @@ private fun BoxScope.ActiveFeedVideoControllerOverlay(
     showControls: Boolean,
     onShowControlsChange: (Boolean) -> Unit,
     onTogglePlayPause: () -> Unit,
-    onOpenFullScreen: () -> Unit,
+    onOpenFullScreen: (() -> Unit)? = null,
+    onDoubleTapLike: (() -> Unit)? = null,
 ) {
     val haptics = LocalSoulLinkHaptics.current
     var isPlaying by remember(player) { mutableStateOf(player.isPlaying) }
@@ -329,13 +338,35 @@ private fun BoxScope.ActiveFeedVideoControllerOverlay(
         }
     }
 
-    // Tự động ẩn bộ điều khiển sau 3 giây khi đang phát
+    // Tự động ẩn bộ điều khiển sau 2.5 giây khi đang phát
     LaunchedEffect(showControls, isPlaying, isScrubbing) {
         if (showControls && isPlaying && !isScrubbing) {
             delay(VIDEO_CONTROLS_AUTO_HIDE_MS)
             onShowControlsChange(false)
         }
     }
+
+    // Lớp phủ cử chỉ cảm ứng thông minh (nằm dưới nút Play/Pause, thanh tua và nút Loa)
+    SmartVideoGestureOverlay(
+        player = player,
+        enabled = true,
+        durationMs = durationMs.coerceAtLeast(0L),
+        onSingleTap = {
+            haptics.onSegmentTick()
+            onTogglePlayPause()
+        },
+        onMultiTapLike = {
+            onDoubleTapLike?.invoke()
+        },
+        heartSize = 68.dp,
+        pillTopPadding = 10.dp,
+        onSeekPositionUpdated = { pos ->
+            if (!isScrubbing) {
+                currentPositionMs = pos
+            }
+        },
+        modifier = Modifier.zIndex(1f),
+    )
 
     // Nếu người dùng vừa bấm Pause trên card, hiện rõ nút Play ở giữa nếu overlay đang ẩn
     val effectiveShowCenterPlay = !isBuffering && (showControls || isManuallyPaused || !isPlaying)
@@ -377,7 +408,7 @@ private fun BoxScope.ActiveFeedVideoControllerOverlay(
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
-            .zIndex(1.5f),
+            .zIndex(2.5f),
     ) {
         val displayPosMs = if (isScrubbing) scrubPositionMs else currentPositionMs
         val safeDurationMs = durationMs.coerceAtLeast(0L)
@@ -432,26 +463,28 @@ private fun BoxScope.ActiveFeedVideoControllerOverlay(
                     color = Color.White,
                 )
 
-                val fullscreenInteraction = remember { MutableInteractionSource() }
-                IconButton(
-                    onClick = {
-                        haptics.onSegmentTick()
-                        onOpenFullScreen()
-                    },
-                    interactionSource = fullscreenInteraction,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .iosPressEffect(
-                            interactionSource = fullscreenInteraction,
-                            scaleDown = IosPressScale.ICON_OR_SMALL,
-                        ),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Fullscreen,
-                        contentDescription = "Xem toàn màn hình",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
-                    )
+                if (onOpenFullScreen != null) {
+                    val fullscreenInteraction = remember { MutableInteractionSource() }
+                    IconButton(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            onOpenFullScreen()
+                        },
+                        interactionSource = fullscreenInteraction,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .iosPressEffect(
+                                interactionSource = fullscreenInteraction,
+                                scaleDown = IosPressScale.ICON_OR_SMALL,
+                            ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Fullscreen,
+                            contentDescription = "Xem toàn màn hình",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         }
@@ -704,7 +737,9 @@ fun SoulLinkVideoPlayerCard(
     ) {
         val activePlayer = playerInstance
         if (activePlayer != null && playbackErrorMessage == null) {
-            // Nhúng trực tiếp Media3 PlayerView để cung cấp đầy đủ nút Play/Pause, thanh tua và buffer bar
+            var showChatVideoControls by remember(activePlayer) { mutableStateOf(true) }
+            var isChatVideoManuallyPaused by remember(activePlayer) { mutableStateOf(false) }
+
             AndroidView(
                 factory = { viewContext ->
                     PlayerView(viewContext).apply {
@@ -712,13 +747,9 @@ fun SoulLinkVideoPlayerCard(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
-                        useController = true
-                        setShowNextButton(false)
-                        setShowPreviousButton(false)
-                        setShowFastForwardButton(false)
-                        setShowRewindButton(false)
-                        controllerShowTimeoutMs = 2800
-                        controllerAutoShow = true
+                        useController = false
+                        isClickable = false
+                        isFocusable = false
                         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                         keepScreenOn = true
                         player = activePlayer
@@ -733,6 +764,28 @@ fun SoulLinkVideoPlayerCard(
                     pv.player = null
                 },
                 modifier = Modifier.fillMaxSize(),
+            )
+
+            ActiveFeedVideoControllerOverlay(
+                player = activePlayer,
+                isBuffering = isBuffering,
+                isManuallyPaused = isChatVideoManuallyPaused,
+                fallbackDurationMs = durationMs,
+                showControls = showChatVideoControls,
+                onShowControlsChange = { showChatVideoControls = it },
+                onTogglePlayPause = {
+                    showChatVideoControls = true
+                    if (activePlayer.isPlaying) {
+                        isChatVideoManuallyPaused = true
+                        activePlayer.pause()
+                    } else {
+                        isChatVideoManuallyPaused = false
+                        activePlayer.playWhenReady = true
+                        activePlayer.play()
+                    }
+                },
+                onOpenFullScreen = null,
+                onDoubleTapLike = null,
             )
         } else {
             // Hiển thị ảnh xem trước khi chưa bấm phát hoặc khi gặp lỗi nguồn phát
@@ -919,7 +972,7 @@ private fun BoxScope.VideoMuteToggleButton(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .align(Alignment.BottomEnd)
-            .zIndex(2f)
+            .zIndex(3f)
             .padding(4.dp)
             .size(48.dp)
             .iosPress(

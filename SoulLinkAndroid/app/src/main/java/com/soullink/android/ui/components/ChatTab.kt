@@ -3679,14 +3679,30 @@ private fun ChatMessagesLazyList(
         items(
             items = messages,
             key = { it.id },
-            contentType = { if (it.isRecalled) "RECALLED" else it.type },
+            contentType = {
+                when {
+                    it.isRecalled -> "RECALLED"
+                    !it.decryptError.isNullOrBlank() || it.content == LEGACY_E2EE_UNDECRYPTABLE_TEXT -> "LEGACY_E2EE_LOCKED"
+                    else -> it.type
+                }
+            },
         ) { item ->
             val isHighlighted = item.id == highlightedMessageId
             val showDeliveryStatus = item.id == latestOutgoingMessageId
             val itemReactions = syncedReactions[item.id].orEmpty()
+            val isLegacyLockedMessage = !item.isRecalled &&
+                (!item.decryptError.isNullOrBlank() || item.content == LEGACY_E2EE_UNDECRYPTABLE_TEXT)
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (item.isRecalled) {
                     RecalledMessageBubble(
+                        message = item,
+                        showSenderName = showSenderName,
+                        isHighlighted = isHighlighted,
+                        haptics = haptics,
+                        onLongPressMenu = { onLongPressMessage(item) },
+                    )
+                } else if (isLegacyLockedMessage) {
+                    LegacyLockedMessageBubble(
                         message = item,
                         showSenderName = showSenderName,
                         isHighlighted = isHighlighted,
@@ -4139,6 +4155,77 @@ private fun SystemNoticeMessageRow(message: MessageUiModel) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
+            }
+        }
+    }
+}
+
+private const val LEGACY_E2EE_UNDECRYPTABLE_TEXT =
+    "Tin nhắn được mã hóa bằng khóa thiết bị cũ, không thể giải mã trên thiết bị này"
+
+@Composable
+private fun LegacyLockedMessageBubble(
+    message: MessageUiModel,
+    showSenderName: Boolean,
+    isHighlighted: Boolean,
+    haptics: SoulLinkHaptics,
+    onLongPressMenu: () -> Unit,
+) {
+    val latestOnMenu by rememberUpdatedState(onLongPressMenu)
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = if (message.isMine) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+            border = BorderStroke(
+                width = if (isHighlighted) 1.8.dp else 1.dp,
+                color = if (isHighlighted) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                },
+            ),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier
+                .widthIn(max = 280.dp)
+                .pointerInput(message.id) {
+                    detectTapGestures(
+                        onLongPress = {
+                            haptics.onLongPress()
+                            latestOnMenu()
+                        },
+                    )
+                },
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
+                if (showSenderName && !message.isMine && message.senderName.isNotBlank()) {
+                    Text(
+                        text = message.senderName,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.60f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = LEGACY_E2EE_UNDECRYPTABLE_TEXT,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontStyle = FontStyle.Italic,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                    )
+                }
             }
         }
     }
@@ -5136,18 +5223,6 @@ private fun BubbleFrame(
                 }
 
                 body(contentColor)
-
-                message.decryptError?.takeIf { it.isNotBlank() }?.let { decErr ->
-                    Spacer(modifier = Modifier.height(6.dp))
-                    InlineErrorDiagnosticText(
-                        error = diagnosticError(
-                            featureName = "E2EE_Decrypt",
-                            reason = "ChaCha20-Poly1305 DecryptError",
-                            endpointOrSource = "decode_direct_message_record(${message.id})",
-                            rawDetail = decErr,
-                        ),
-                    )
-                }
 
                 Spacer(modifier = Modifier.height(4.dp))
                 BubbleFooterRow(
