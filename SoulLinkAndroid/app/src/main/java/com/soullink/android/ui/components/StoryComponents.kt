@@ -92,8 +92,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -210,8 +208,6 @@ import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
 import com.soullink.android.ui.theme.glass.LiquidTopAppBar
 import com.soullink.android.ui.theme.glass.ProvideLiquidGlassBackdrop
-import com.soullink.android.ui.theme.glass.liquidGlassBackdropSource
-import com.soullink.android.ui.theme.glass.liquidGlassScrollMotion
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassBackdropState
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassMotionState
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassScrollConnection
@@ -705,81 +701,6 @@ fun StoryAuthorBucketRecord.toUiModel(): StoryUserBucketUiModel = StoryUserBucke
     stories = stories.map { it.toUiModel() }.toImmutableList(),
     hasUnviewed = hasUnviewed,
 )
-
-private suspend fun publishStoryFromHardwareMedia(
-    context: Context,
-    engine: SoulLinkEngine,
-    mediaType: StoryMediaType,
-    sourceUri: Uri,
-    caption: String,
-    captionColorArgb: Long,
-    musicTrackId: String?,
-    isPreExportedMedia: Boolean = false,
-    preparedVideoThumbBytes: ByteArray? = null,
-    preparedVideoWidth: Int = 0,
-    preparedVideoHeight: Int = 0,
-    preparedVideoDurationMs: Long = 0L,
-    videoDurationHintMs: Long = 0L,
-    photoEditSpec: PhotoEditSpec? = null,
-    onStatusChange: (String) -> Unit = {},
-): StoryItemUiModel = withContext(Dispatchers.IO) {
-    val (uploadedMediaUrl, uploadedThumbUrl) = when (mediaType) {
-        StoryMediaType.PHOTO -> {
-            onStatusChange("Đang nén ảnh...")
-            val webpBytes = if (isPreExportedMedia && sourceUri.scheme == "file") {
-                sourceUri.path?.let { File(it) }?.takeIf { it.exists() }?.readBytes()
-            } else {
-                null
-            } ?: ImageFilterProcessor.renderEditedPhotoWebpBytes(
-                context = context,
-                uri = sourceUri,
-                editSpec = photoEditSpec ?: PhotoEditSpec(),
-            )
-            onStatusChange("Đang tải lên...")
-            val url = engine.uploadPostImageBytes(webpBytes)
-            url to null
-        }
-        StoryMediaType.VIDEO -> {
-            val exportedPath = if (isPreExportedMedia && sourceUri.scheme == "file") {
-                sourceUri.path?.takeIf { File(it).exists() }
-            } else {
-                null
-            }
-            val (uploaded, _) = VideoProcessor.compressAndUploadVideo(
-                context = context,
-                engine = engine,
-                sourceUri = sourceUri,
-                videoFilter = SoulLinkFilterPreset.ORIGINAL,
-                preExportedFilePath = exportedPath,
-                preExportedThumbBytes = preparedVideoThumbBytes,
-                preExportedWidth = preparedVideoWidth,
-                preExportedHeight = preparedVideoHeight,
-                preExportedDurationMs = preparedVideoDurationMs,
-                durationHintMs = maxOf(videoDurationHintMs, preparedVideoDurationMs),
-                onStageChange = onStatusChange,
-                onProgress = { progress ->
-                    val pct = (progress * 100f).toInt().coerceIn(0, 100)
-                    onStatusChange("Đang nén video ($pct%)...")
-                },
-                onUploadProgress = { pct ->
-                    onStatusChange("Đang tải lên ($pct%)...")
-                },
-            )
-            uploaded.videoUrl to uploaded.thumbnailUrl
-        }
-    }
-
-    onStatusChange("Đang lưu Story...")
-
-    engine.createStoryRemote(
-        mediaType = if (mediaType == StoryMediaType.VIDEO) "VIDEO" else "PHOTO",
-        mediaUrl = uploadedMediaUrl,
-        thumbnailUrl = uploadedThumbUrl,
-        caption = caption.trim(),
-        captionColorArgb = captionColorArgb,
-        musicTrackId = musicTrackId,
-    ).toUiModel()
-}
 
 /**
  * Horizontal Story strip placed right above the Feed posts list.

@@ -847,7 +847,6 @@ async fn run() -> AppResult<()> {
     // Nhóm API quản trị /api/admin/* được bảo vệ bởi middleware require_admin_auth (ADMIN_MASTER_KEY)
     let admin_api_router = Router::new()
         .route("/admin", get(admin::serve_admin_dashboard))
-        .route("/api/v1/admin/devices", get(admin::list_devices))
         // Tab 1: Tổng quan & Thiết bị
         .route("/api/admin/overview", get(admin::get_admin_overview))
         .route("/api/admin/devices", get(admin::list_admin_devices))

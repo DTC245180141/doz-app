@@ -14,11 +14,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-use shared_types::{
-    AdminDeviceTelemetryDto, AdminDevicesResponse, ApiResponse, NotificationItemDto,
-    NotificationKind, PerformanceTier, PostAuthorDto, WsEvent,
-};
+use shared_types::{ApiResponse, NotificationItemDto, NotificationKind, PostAuthorDto, WsEvent};
 use sqlx::{types::Json as SqlxJson, Row};
 use uuid::Uuid;
 
@@ -31,124 +27,6 @@ use crate::{
     },
     state::{ApiErrorLogEntry, AppState},
 };
-
-const HEADER_ADMIN_SECRET: &str = "x-admin-secret";
-
-fn constant_time_secret_matches(expected: &str, provided: &str) -> bool {
-    let expected_hash = Sha256::digest(expected.as_bytes());
-    let provided_hash = Sha256::digest(provided.as_bytes());
-    let mut diff = 0_u8;
-    for (a, b) in expected_hash.iter().zip(provided_hash.iter()) {
-        diff |= a ^ b;
-    }
-    diff == 0
-}
-
-pub async fn list_devices(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> AppResult<(StatusCode, Json<ApiResponse<AdminDevicesResponse>>)> {
-    let Some(expected_secret) = state.config.admin_secret.as_deref() else {
-        tracing::warn!("Admin devices endpoint accessed while ADMIN_SECRET is unset");
-        return Err(AppError::Unauthorized(
-            "Admin secret is not configured on server".to_string(),
-        ));
-    };
-
-    let provided_secret = headers
-        .get(HEADER_ADMIN_SECRET)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AppError::Unauthorized("Missing X-Admin-Secret header".to_string()))?;
-
-    if !constant_time_secret_matches(expected_secret, provided_secret) {
-        return Err(AppError::Unauthorized("Invalid X-Admin-Secret".to_string()));
-    }
-
-    let rows = sqlx::query(
-        "SELECT
-             dt.device_id,
-             COALESCE(dt.access_key_id, ak.id) AS access_key_id,
-             ak.owner_note,
-             ak.is_active AS key_is_active,
-             dt.device_model,
-             dt.manufacturer,
-             dt.android_sdk,
-             dt.total_ram_mb,
-             dt.available_ram_mb,
-             dt.cpu_cores,
-             dt.cpu_arch,
-             dt.performance_tier,
-             dt.app_version,
-             dt.last_diagnostic_note,
-             dt.last_ping_at
-         FROM device_telemetries dt
-         LEFT JOIN access_keys ak
-             ON ak.id = dt.access_key_id
-             OR ak.bound_device_id = dt.device_id
-             OR (ak.bound_device_ids ? dt.device_id)
-         ORDER BY dt.last_ping_at DESC",
-    )
-    .fetch_all(&state.db.pg_pool)
-    .await?;
-
-    let activated_keys_i64: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::BIGINT \
-         FROM access_keys \
-         WHERE bound_device_id IS NOT NULL OR jsonb_array_length(bound_device_ids) > 0",
-    )
-    .fetch_one(&state.db.pg_pool)
-    .await?;
-
-    let mut devices = Vec::with_capacity(rows.len());
-    let mut low_end_count = 0_usize;
-    let mut mid_range_count = 0_usize;
-    let mut high_end_count = 0_usize;
-
-    for row in rows {
-        let tier_raw: String = row.try_get("performance_tier")?;
-        let performance_tier = PerformanceTier::from_db_str(&tier_raw);
-        match performance_tier {
-            PerformanceTier::LowEnd => low_end_count += 1,
-            PerformanceTier::MidRange => mid_range_count += 1,
-            PerformanceTier::HighEnd => high_end_count += 1,
-        }
-
-        devices.push(AdminDeviceTelemetryDto {
-            device_id: row.try_get("device_id")?,
-            access_key_id: row.try_get("access_key_id")?,
-            owner_note: row.try_get("owner_note")?,
-            key_is_active: row.try_get("key_is_active")?,
-            device_model: row.try_get("device_model")?,
-            manufacturer: row.try_get("manufacturer")?,
-            android_sdk: row.try_get("android_sdk")?,
-            total_ram_mb: row.try_get("total_ram_mb")?,
-            available_ram_mb: row.try_get("available_ram_mb")?,
-            cpu_cores: row.try_get("cpu_cores")?,
-            cpu_arch: row.try_get("cpu_arch")?,
-            performance_tier,
-            app_version: row.try_get("app_version")?,
-            last_diagnostic_note: row.try_get("last_diagnostic_note")?,
-            last_ping_at: row.try_get("last_ping_at")?,
-        });
-    }
-
-    let total_devices = devices.len();
-    let activated_keys = usize::try_from(activated_keys_i64).unwrap_or(0);
-
-    Ok((
-        StatusCode::OK,
-        Json(ApiResponse::ok(AdminDevicesResponse {
-            total_devices,
-            activated_keys,
-            low_end_count,
-            mid_range_count,
-            high_end_count,
-            devices,
-        })),
-    ))
-}
 
 // =========================================================================
 // HỆ THỐNG GIÁM SÁT & QUẢN TRỊ CHỦ HỆ THỐNG (`/admin` & `/api/admin/*`)

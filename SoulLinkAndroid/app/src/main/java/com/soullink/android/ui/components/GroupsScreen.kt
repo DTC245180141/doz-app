@@ -48,7 +48,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -62,7 +61,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Group
-import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
@@ -83,7 +81,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -94,7 +91,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -143,7 +139,6 @@ import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import com.soullink.android.ui.media.BackgroundMediaJobKind
 import com.soullink.android.ui.media.BackgroundMediaUploadRequest
 import com.soullink.android.ui.media.GlobalVideoUploadState
-import com.soullink.android.ui.media.ImageFilterProcessor
 import com.soullink.android.ui.media.LocalSoulLinkImageLoader
 import com.soullink.android.ui.media.MediaTaskCoordinator
 import com.soullink.android.ui.media.QrCodeGenerator
@@ -151,14 +146,12 @@ import com.soullink.android.ui.media.SoulLinkFilterPreset
 import com.soullink.android.ui.media.VideoEditSpec
 import com.soullink.android.ui.media.VideoProcessor
 import java.util.UUID
-import com.soullink.android.ui.model.ChatPartnerUiModel
 import com.soullink.android.ui.model.FeedPostUiModel
 import com.soullink.android.ui.model.GroupFeedEntryUiModel
 import com.soullink.android.ui.model.GroupMemberUiModel
 import com.soullink.android.ui.model.GroupSummaryUiModel
 import com.soullink.android.ui.model.toUiModel
 import com.soullink.android.ui.theme.IosDivider
-import com.soullink.android.ui.theme.LocalCouplePalette
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
 import com.soullink.android.ui.theme.glass.LiquidTopAppBar

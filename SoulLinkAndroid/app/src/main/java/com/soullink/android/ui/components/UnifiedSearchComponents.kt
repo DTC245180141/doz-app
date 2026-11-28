@@ -32,7 +32,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,7 +56,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
-import com.soullink.android.ui.SoulLinkStateViewModel
 import com.soullink.android.ui.diagnostic.AppDiagnosticError
 import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText
 import com.soullink.android.ui.diagnostic.toDiagnosticError
@@ -66,9 +64,7 @@ import com.soullink.android.ui.model.GroupSummaryUiModel
 import com.soullink.android.ui.model.UserSearchUiModel
 import com.soullink.android.ui.model.toUiModel
 import com.soullink.android.ui.theme.IosDivider
-import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.LocalCouplePalette
-import com.soullink.android.ui.theme.iosPress
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
 import kotlinx.collections.immutable.ImmutableList

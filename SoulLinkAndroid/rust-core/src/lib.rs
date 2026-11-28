@@ -1145,10 +1145,6 @@ impl SoulLinkEngine {
         domain::qr::validate_manual_cccd(&cccd_number, birth_year)
     }
 
-    pub fn normalize_qr_invite(&self, raw_qr: String) -> Result<String, SoulLinkError> {
-        domain::qr::normalize_qr_invite_payload(&raw_qr)
-    }
-
     pub fn generate_qr_matrix(&self, text: String) -> Result<QrMatrixRecord, SoulLinkError> {
         domain::qr::generate_qr_matrix(&text)
     }
@@ -2759,115 +2755,6 @@ impl SoulLinkEngine {
         Ok(resp.image_url)
     }
 
-    pub async fn upload_chat_file_bytes(
-        &self,
-        file_name: String,
-        mime_type: String,
-        file_bytes: Vec<u8>,
-    ) -> Result<UploadedChatFileRecord, AppError> {
-        const MAX_CHAT_FILE_BYTES: usize = 50 * 1024 * 1024;
-        if file_bytes.is_empty() {
-            return Err(AppError::InvalidInput {
-                reason: "Tệp tải lên bị trống".to_string(),
-            });
-        }
-        if file_bytes.len() > MAX_CHAT_FILE_BYTES {
-            return Err(AppError::InvalidInput {
-                reason: "Tệp vượt quá giới hạn dung lượng 50 MB".to_string(),
-            });
-        }
-        let orig_len = u64::try_from(file_bytes.len()).unwrap_or(0);
-        let (encrypted_bytes, eph_secret_b64) =
-            domain::crypto::IdentityKeyPair::encrypt_ephemeral_e2ee_bytes(&file_bytes)?;
-        drop(file_bytes);
-
-        let clean_name = file_name.trim();
-        let resolved_name = if clean_name.is_empty() {
-            "attachment.bin"
-        } else {
-            clean_name
-        };
-        let clean_mime = mime_type.trim();
-        let resolved_mime = if clean_mime.is_empty() {
-            "application/octet-stream"
-        } else {
-            clean_mime
-        };
-        let path = format!(
-            "{}?file_name={}&mime_type={}",
-            obfstr!("/api/v1/chat/upload"),
-            percent_encode_query_value(resolved_name),
-            percent_encode_query_value(resolved_mime)
-        );
-        let resp: UploadedChatFileResponse = self
-            .authenticated_binary_post(&path, resolved_mime, encrypted_bytes)
-            .await?;
-        Ok(UploadedChatFileRecord {
-            url: attach_e2ee_fragment(&resp.url, &eph_secret_b64),
-            file_url: attach_e2ee_fragment(&resp.file_url, &eph_secret_b64),
-            file_name: resp.file_name,
-            file_size: if orig_len > 0 { orig_len } else { resp.file_size },
-            mime_type: resp.mime_type,
-            message_type: resp.message_type,
-        })
-    }
-
-    pub async fn upload_chat_file_encrypted_bytes(
-        &self,
-        peer_id: String,
-        file_name: String,
-        mime_type: String,
-        file_bytes: Vec<u8>,
-    ) -> Result<UploadedChatFileRecord, AppError> {
-        const MAX_CHAT_FILE_BYTES: usize = 50 * 1024 * 1024;
-        if file_bytes.is_empty() {
-            return Err(AppError::InvalidInput {
-                reason: "Tệp tải lên bị trống".to_string(),
-            });
-        }
-        if file_bytes.len() > MAX_CHAT_FILE_BYTES {
-            return Err(AppError::InvalidInput {
-                reason: "Tệp vượt quá giới hạn dung lượng 50 MB".to_string(),
-            });
-        }
-        let orig_len = u64::try_from(file_bytes.len()).unwrap_or(0);
-        let peer_contact = self.chat_service.resolve_peer_contact(&peer_id).await?;
-        let encrypted_bytes = self
-            .identity
-            .encrypt_e2ee_bytes(&peer_contact.public_key_x25519, &file_bytes)?;
-        drop(file_bytes);
-
-        let clean_name = file_name.trim();
-        let resolved_name = if clean_name.is_empty() {
-            "attachment.bin"
-        } else {
-            clean_name
-        };
-        let clean_mime = mime_type.trim();
-        let resolved_mime = if clean_mime.is_empty() {
-            "application/octet-stream"
-        } else {
-            clean_mime
-        };
-        let path = format!(
-            "{}?file_name={}&mime_type={}",
-            obfstr!("/api/v1/chat/upload"),
-            percent_encode_query_value(resolved_name),
-            percent_encode_query_value(resolved_mime)
-        );
-        let resp: UploadedChatFileResponse = self
-            .authenticated_binary_post(&path, resolved_mime, encrypted_bytes)
-            .await?;
-        Ok(UploadedChatFileRecord {
-            url: resp.url,
-            file_url: resp.file_url,
-            file_name: resp.file_name,
-            file_size: if orig_len > 0 { orig_len } else { resp.file_size },
-            mime_type: resp.mime_type,
-            message_type: resp.message_type,
-        })
-    }
-
     pub async fn upload_chat_file_from_path(
         &self,
         peer_id: Option<String>,
@@ -3112,57 +2999,6 @@ impl SoulLinkEngine {
         Ok(resp.url)
     }
 
-    pub async fn upload_report_evidence_from_path(
-        &self,
-        file_name: String,
-        mime_type: String,
-        file_path: String,
-    ) -> Result<String, AppError> {
-        const MAX_REPORT_EVIDENCE_BYTES: u64 = 50 * 1024 * 1024;
-        let clean_path = file_path.trim();
-        if clean_path.is_empty() {
-            return Err(AppError::InvalidInput {
-                reason: "Đường dẫn tệp bằng chứng trống".to_string(),
-            });
-        }
-        let meta = tokio::fs::metadata(clean_path).await.map_err(|err| AppError::Storage {
-            reason: format!("Không thể đọc tệp bằng chứng {clean_path}: {err}"),
-        })?;
-        if meta.len() == 0 {
-            return Err(AppError::InvalidInput {
-                reason: "Tệp bằng chứng bị trống".to_string(),
-            });
-        }
-        if meta.len() > MAX_REPORT_EVIDENCE_BYTES {
-            return Err(AppError::InvalidInput {
-                reason: "Tệp bằng chứng vượt quá giới hạn 50 MB".to_string(),
-            });
-        }
-        let clean_name = file_name.trim();
-        let resolved_name = if clean_name.is_empty() {
-            "evidence.bin"
-        } else {
-            clean_name
-        };
-        let clean_mime = mime_type.trim();
-        let resolved_mime = if clean_mime.is_empty() {
-            "application/octet-stream"
-        } else {
-            clean_mime
-        };
-        let path = format!(
-            "{}?file_name={}&mime_type={}",
-            obfstr!("/api/v1/reports/upload-evidence"),
-            percent_encode_query_value(resolved_name),
-            percent_encode_query_value(resolved_mime)
-        );
-        let resp: UploadedReportEvidenceResponse = self
-            .http_ctx
-            .authenticated_binary_post_file(&path, resolved_mime, std::path::Path::new(clean_path))
-            .await?;
-        Ok(resp.url)
-    }
-
     pub async fn submit_user_report(
         &self,
         reported_user_id: String,
@@ -3207,29 +3043,6 @@ impl SoulLinkEngine {
             );
         }
         Ok(bytes)
-    }
-
-    pub async fn fetch_protected_media_to_file(
-        &self,
-        path_or_url: String,
-        file_path: String,
-    ) -> Result<u64, AppError> {
-        self.fetch_and_decrypt_chat_file_to_file(None, path_or_url, file_path)
-            .await
-    }
-
-    pub async fn fetch_and_decrypt_chat_file_bytes(
-        &self,
-        peer_id: Option<String>,
-        path_or_url: String,
-    ) -> Result<Vec<u8>, AppError> {
-        let (clean_url, eph_secret_opt) = split_e2ee_fragment(path_or_url.trim());
-        let bytes = self
-            .http_ctx
-            .fetch_external_or_protected_bytes(clean_url)
-            .await?;
-        self.decrypt_chat_attachment_if_needed(peer_id.as_deref(), eph_secret_opt, bytes)
-            .await
     }
 
     pub async fn fetch_and_decrypt_chat_file_to_file(
@@ -3453,45 +3266,6 @@ impl SoulLinkEngine {
         let payload = CreateCommentRequest {
             content: trimmed.to_string(),
             parent_id: None,
-        };
-        let dto: PostCommentDto = self
-            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
-            .await?;
-        Ok(comment_dto_to_record(dto))
-    }
-
-    pub async fn create_post_comment_with_parent(
-        &self,
-        post_id: String,
-        content: String,
-        parent_id: Option<String>,
-    ) -> Result<PostCommentRecord, AppError> {
-        let trimmed = content.trim();
-        if trimmed.is_empty() {
-            return Err(AppError::InvalidInput {
-                reason: "Nội dung bình luận không được để trống".to_string(),
-            });
-        }
-        if trimmed.chars().count() > 1000 {
-            return Err(AppError::InvalidInput {
-                reason: "Bình luận tối đa 1000 ký tự".to_string(),
-            });
-        }
-        let parsed = Uuid::parse_str(post_id.trim()).map_err(|_| AppError::InvalidInput {
-            reason: "post_id phải là UUID hợp lệ".to_string(),
-        })?;
-        let parsed_parent = match parent_id {
-            Some(ref pid) if !pid.trim().is_empty() => Some(Uuid::parse_str(pid.trim()).map_err(
-                |_| AppError::InvalidInput {
-                    reason: "parent_id phải là UUID hợp lệ".to_string(),
-                },
-            )?),
-            _ => None,
-        };
-        let path = format!("{}/{parsed}/comments", obfstr!("/api/v1/posts"));
-        let payload = CreateCommentRequest {
-            content: trimmed.to_string(),
-            parent_id: parsed_parent,
         };
         let dto: PostCommentDto = self
             .authenticated_request(reqwest::Method::POST, &path, Some(&payload))

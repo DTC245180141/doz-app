@@ -125,7 +125,6 @@ pub struct AppConfig {
     pub db_max_connections: u32,
     pub hmac_secret: String,
     pub jwt_secret: String,
-    pub admin_secret: Option<String>,
     /// Khóa quản trị chính dùng cho nhóm API `/api/admin/*` và Web Dashboard `/admin`
     pub admin_master_key: String,
     /// Đánh dấu khóa vừa được tự động sinh mới trong lần khởi động này để in ra terminal
@@ -425,11 +424,6 @@ impl AppConfig {
         let jwt_secret = std::env::var("JWT_SECRET")
             .map_err(|_| AppError::Config("JWT_SECRET must be set".to_string()))?;
 
-        let admin_secret = std::env::var("ADMIN_SECRET")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-
         let workspace_env = workspace_root_dir().join(".env");
         let crate_env = Path::new(env!("CARGO_MANIFEST_DIR")).join(".env");
         let dotenv_path = if read_nonempty_key_from_dotenv(&workspace_env, "ADMIN_MASTER_KEY").is_some() {
@@ -628,7 +622,6 @@ impl AppConfig {
             db_max_connections,
             hmac_secret,
             jwt_secret,
-            admin_secret,
             admin_master_key,
             admin_master_key_was_generated,
             upload_dir,

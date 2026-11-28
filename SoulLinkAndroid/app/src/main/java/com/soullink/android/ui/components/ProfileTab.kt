@@ -50,7 +50,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -102,7 +101,6 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.AlertDialog
@@ -219,19 +217,13 @@ import com.soullink.android.ui.model.FeedPostUiModel
 import com.soullink.android.ui.model.toUiModel
 import kotlinx.collections.immutable.toImmutableList
 import com.soullink.android.ui.preferences.SoulLinkPreferences
-import com.soullink.android.ui.theme.CompactScaledFontScope
 import com.soullink.android.ui.theme.IosDivider
 import com.soullink.android.ui.theme.IosPressScale
-import com.soullink.android.ui.theme.LocalAppDimens
 import com.soullink.android.ui.theme.LocalCouplePalette
 import com.soullink.android.ui.theme.iosPress
-import com.soullink.android.ui.theme.iosPressEffect
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
-import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
 import com.soullink.android.ui.theme.glass.LiquidTopAppBar
 import com.soullink.android.ui.theme.glass.ProvideLiquidGlassBackdrop
-import com.soullink.android.ui.theme.glass.liquidGlassBackdropSource
-import com.soullink.android.ui.theme.glass.liquidGlassScrollMotion
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassBackdropState
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassMotionState
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassScrollConnection

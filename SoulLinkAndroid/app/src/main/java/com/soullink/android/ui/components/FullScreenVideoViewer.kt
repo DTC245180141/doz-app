@@ -6,7 +6,6 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.util.Log
 import android.view.ViewGroup
-import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -30,7 +29,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -52,7 +50,6 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Pause
@@ -62,25 +59,20 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -132,7 +124,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -142,15 +133,10 @@ import coil3.compose.AsyncImage
 import com.soullink.android.service.SoulLinkRealtimeHub
 import com.soullink.android.ui.diagnostic.AppDiagnosticError
 import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText
-import com.soullink.android.ui.diagnostic.diagnosticError
 import com.soullink.android.ui.diagnostic.isSessionExpiredError
-import com.soullink.android.ui.diagnostic.toDiagnosticError
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import com.soullink.android.ui.media.EncryptedMediaModel
-import com.soullink.android.ui.media.MediaDownloadManager
-import com.soullink.android.ui.media.NetworkStateMonitor
 import com.soullink.android.ui.media.ProtectedRemoteImageModel
-import com.soullink.android.ui.media.VideoDownloadEligibility
 import com.soullink.android.ui.media.MediaSignedUrlRefresher
 import com.soullink.android.ui.media.VideoProcessor
 import com.soullink.android.ui.media.rememberFeedCardImageRequest
@@ -172,7 +158,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.soullink_core.SoulLinkEngine
-import kotlin.math.roundToInt
 
 private const val FULLSCREEN_VIDEO_TAG = "SoulLinkFullScreenVideo"
 private const val SEEK_STEP_MS = 10_000L
@@ -2609,67 +2594,6 @@ private fun ReelsBottomThinSeekbar(
                         .size(thumbSizeDp)
                         .clip(CircleShape)
                         .background(Color.White),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun VideoDownloadActionButton(
-    post: FeedPostUiModel,
-    isDownloading: Boolean,
-    progress: Float?,
-    buttonSizeDp: Int = 48,
-    circleSizeDp: Int = 40,
-    iconSizeDp: Int = 22,
-    onClick: () -> Unit,
-) {
-    val eligibility = MediaDownloadManager.evaluatePostVideoDownload(post)
-    if (eligibility == VideoDownloadEligibility.BLOCKED_SYSTEM_MUSIC) return
-    val isAllowed = eligibility == VideoDownloadEligibility.ALLOWED
-    val downloadInteraction = remember { MutableInteractionSource() }
-    IconButton(
-        onClick = onClick,
-        enabled = !isDownloading,
-        interactionSource = downloadInteraction,
-        modifier = Modifier
-            .size(buttonSizeDp.dp)
-            .iosPressEffect(
-                interactionSource = downloadInteraction,
-                scaleDown = IosPressScale.ICON_OR_SMALL,
-                enabled = !isDownloading,
-            ),
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(circleSizeDp.dp)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.52f))
-                .alpha(if (isAllowed || isDownloading) 1f else 0.55f),
-        ) {
-            if (isDownloading) {
-                if (progress != null) {
-                    CircularProgressIndicator(
-                        progress = { progress },
-                        color = Color.White,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(iconSizeDp.dp),
-                    )
-                } else {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(iconSizeDp.dp),
-                    )
-                }
-            } else {
-                Icon(
-                    imageVector = Icons.Default.Download,
-                    contentDescription = "Tải video về máy",
-                    tint = Color.White,
-                    modifier = Modifier.size(iconSizeDp.dp),
                 )
             }
         }

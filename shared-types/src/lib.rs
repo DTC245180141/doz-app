@@ -70,122 +70,8 @@ pub struct HealthData {
 }
 
 // ==========================================
-// 3. HARDWARE TELEMETRY, GATE & AUTHENTICATION DTOs
+// 3. HARDWARE TELEMETRY & AUTHENTICATION DTOs
 // ==========================================
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum PerformanceTier {
-    LowEnd,
-    MidRange,
-    HighEnd,
-}
-
-impl PerformanceTier {
-    pub fn from_total_ram_mb(total_ram_mb: i64) -> Self {
-        if total_ram_mb < 4096 {
-            Self::LowEnd
-        } else if total_ram_mb < 6144 {
-            Self::MidRange
-        } else {
-            Self::HighEnd
-        }
-    }
-
-    pub fn as_db_str(self) -> &'static str {
-        match self {
-            Self::LowEnd => "LOW_END",
-            Self::MidRange => "MID_RANGE",
-            Self::HighEnd => "HIGH_END",
-        }
-    }
-
-    pub fn from_db_str(raw: &str) -> Self {
-        match raw {
-            "LOW_END" => Self::LowEnd,
-            "MID_RANGE" => Self::MidRange,
-            _ => Self::HighEnd,
-        }
-    }
-
-    pub fn optimization_config(self) -> DeviceOptimizationConfig {
-        match self {
-            Self::LowEnd => DeviceOptimizationConfig {
-                tier: self,
-                max_image_cache_mb: 50,
-                enable_animations: false,
-            },
-            Self::MidRange | Self::HighEnd => DeviceOptimizationConfig {
-                tier: self,
-                max_image_cache_mb: 150,
-                enable_animations: true,
-            },
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct HardwareTelemetry {
-    pub device_model: String,
-    pub manufacturer: String,
-    pub android_sdk: i32,
-    pub total_ram_mb: i64,
-    pub available_ram_mb: i64,
-    pub cpu_cores: i32,
-    pub cpu_arch: String,
-    pub app_version: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DeviceOptimizationConfig {
-    pub tier: PerformanceTier,
-    pub max_image_cache_mb: u32,
-    pub enable_animations: bool,
-}
-
-impl Default for DeviceOptimizationConfig {
-    fn default() -> Self {
-        PerformanceTier::MidRange.optimization_config()
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct VerifyKeyRequest {
-    pub access_key: String,
-    pub device_id: String,
-    #[serde(default)]
-    pub hardware_info: Option<HardwareTelemetry>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct VerifyKeyResponse {
-    pub gate_token: String,
-    pub expires_at: DateTime<Utc>,
-    pub tier: PerformanceTier,
-    pub max_image_cache_mb: u32,
-    pub enable_animations: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct TelemetryPingRequest {
-    pub hardware_info: HardwareTelemetry,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub diagnostic_note: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ws_latency_ms: Option<u64>,
-    #[serde(default)]
-    pub ws_connected: bool,
-    #[serde(default)]
-    pub outbox_pending: u32,
-    #[serde(default)]
-    pub image_cache_mb: u32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct TelemetryPingResponse {
-    pub recorded_at: DateTime<Utc>,
-    pub optimization: DeviceOptimizationConfig,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DeviceTelemetryRequest {
@@ -218,39 +104,6 @@ pub struct DeviceTelemetryRequest {
 pub struct DeviceTelemetryResponse {
     pub recorded: bool,
     pub last_seen_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AdminDeviceTelemetryDto {
-    pub device_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub access_key_id: Option<Uuid>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub owner_note: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub key_is_active: Option<bool>,
-    pub device_model: String,
-    pub manufacturer: String,
-    pub android_sdk: i32,
-    pub total_ram_mb: i64,
-    pub available_ram_mb: i64,
-    pub cpu_cores: i32,
-    pub cpu_arch: String,
-    pub performance_tier: PerformanceTier,
-    pub app_version: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_diagnostic_note: Option<String>,
-    pub last_ping_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AdminDevicesResponse {
-    pub total_devices: usize,
-    pub activated_keys: usize,
-    pub low_end_count: usize,
-    pub mid_range_count: usize,
-    pub high_end_count: usize,
-    pub devices: Vec<AdminDeviceTelemetryDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2381,11 +2234,6 @@ fn default_story_caption_color() -> i64 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ActiveStoriesResponse {
-    pub buckets: Vec<StoryAuthorBucketDto>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StoryArchiveResponse {
     pub stories: Vec<StoryDto>,
     pub total_count: i64,
@@ -2413,46 +2261,6 @@ pub struct MusicLibraryTrackDto {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn performance_tier_classification_and_optimization_budgets() {
-        assert_eq!(
-            PerformanceTier::from_total_ram_mb(2048),
-            PerformanceTier::LowEnd
-        );
-        assert_eq!(
-            PerformanceTier::from_total_ram_mb(4095),
-            PerformanceTier::LowEnd
-        );
-        assert_eq!(
-            PerformanceTier::from_total_ram_mb(4096),
-            PerformanceTier::MidRange
-        );
-        assert_eq!(
-            PerformanceTier::from_total_ram_mb(6143),
-            PerformanceTier::MidRange
-        );
-        assert_eq!(
-            PerformanceTier::from_total_ram_mb(6144),
-            PerformanceTier::HighEnd
-        );
-        assert_eq!(
-            PerformanceTier::from_total_ram_mb(12288),
-            PerformanceTier::HighEnd
-        );
-
-        let low_opt = PerformanceTier::LowEnd.optimization_config();
-        assert_eq!(low_opt.max_image_cache_mb, 50);
-        assert!(!low_opt.enable_animations);
-
-        let mid_opt = PerformanceTier::MidRange.optimization_config();
-        assert_eq!(mid_opt.max_image_cache_mb, 150);
-        assert!(mid_opt.enable_animations);
-
-        let high_opt = PerformanceTier::HighEnd.optimization_config();
-        assert_eq!(high_opt.max_image_cache_mb, 150);
-        assert!(high_opt.enable_animations);
-    }
 
     #[test]
     fn friend_request_ws_events_serialization_roundtrip() {

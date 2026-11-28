@@ -1,7 +1,6 @@
 package com.soullink.android.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -65,7 +63,6 @@ import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.LocalAppDimens
 import com.soullink.android.ui.theme.LocalCouplePalette
 import com.soullink.android.ui.theme.iosPress
-import com.soullink.android.ui.theme.iosPressEffect
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.liquidGlassScrollMotion
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassMotionState

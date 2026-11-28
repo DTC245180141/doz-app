@@ -16,7 +16,6 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -143,12 +142,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
@@ -5139,55 +5135,6 @@ private fun SearchHeaderButton(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun MessengerBubbleLightningIcon(
-    tint: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(
-        modifier = modifier.graphicsLayer {
-            compositingStrategy = CompositingStrategy.Offscreen
-        },
-    ) {
-        val w = size.width
-        val h = size.height
-
-        // Bong bóng chat bo tròn kiểu Messenger với đuôi nhỏ góc dưới trái
-        val bubbleTop = h * 0.08f
-        val bubbleHeight = h * 0.76f
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(w * 0.08f, bubbleTop),
-            size = Size(w * 0.84f, bubbleHeight),
-            cornerRadius = CornerRadius(w * 0.40f, w * 0.40f),
-        )
-
-        val tailPath = Path().apply {
-            moveTo(w * 0.22f, h * 0.73f)
-            lineTo(w * 0.19f, h * 0.93f)
-            lineTo(w * 0.41f, h * 0.81f)
-            close()
-        }
-        drawPath(path = tailPath, color = tint)
-
-        // Tia sét ở giữa bong bóng (cắt rỗng bằng BlendMode.Clear để nổi bật trên nền nút tròn mờ)
-        val boltPath = Path().apply {
-            moveTo(w * 0.28f, h * 0.52f)
-            lineTo(w * 0.46f, h * 0.34f)
-            lineTo(w * 0.55f, h * 0.45f)
-            lineTo(w * 0.73f, h * 0.37f)
-            lineTo(w * 0.54f, h * 0.57f)
-            lineTo(w * 0.45f, h * 0.46f)
-            close()
-        }
-        drawPath(
-            path = boltPath,
-            color = Color.Transparent,
-            blendMode = BlendMode.Clear,
-        )
     }
 }
 

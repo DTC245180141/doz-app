@@ -47,11 +47,6 @@ pub fn is_valid_email(raw: &str) -> bool {
 }
 
 #[uniffi::export]
-pub fn normalize_phone_shared(raw: String) -> String {
-    normalize_phone(&raw)
-}
-
-#[uniffi::export]
 pub fn is_valid_phone_number_shared(raw: String) -> bool {
     is_valid_phone_number(&raw)
 }

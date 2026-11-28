@@ -2,13 +2,11 @@ package com.soullink.android.ui
 
 import android.Manifest
 import android.app.Activity
-import android.app.ActivityManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -54,8 +52,6 @@ import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
@@ -79,7 +75,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -108,9 +103,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -119,7 +111,6 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
@@ -160,9 +151,7 @@ import com.soullink.android.ui.legal.TermsDetailBottomSheet
 import com.soullink.android.ui.components.GracePeriodScreen
 import com.soullink.android.ui.components.GroupDetailScreen
 import com.soullink.android.ui.components.MarketScreen
-import com.soullink.android.ui.components.MediaEditorResult
 import com.soullink.android.ui.components.MessagesScreen
-import com.soullink.android.ui.components.NotificationsTabContent
 import com.soullink.android.ui.components.ProfileTabContent
 import com.soullink.android.ui.components.ReelsTabContent
 import com.soullink.android.ui.components.SavedAccountSlot
@@ -186,8 +175,6 @@ import com.soullink.android.ui.media.NetworkStateMonitor
 import com.soullink.android.ui.media.SoulLinkFilterPreset
 import com.soullink.android.ui.media.VideoProcessor
 import com.soullink.android.ui.model.ActiveConversationTarget
-import com.soullink.android.ui.model.ArchivedConversationUiModel
-import com.soullink.android.ui.model.ChatMessageType
 import com.soullink.android.ui.model.ChatPartnerUiModel
 import com.soullink.android.ui.model.GroupSummaryUiModel
 import com.soullink.android.ui.model.MessageUiModel
@@ -202,14 +189,11 @@ import uniffi.soullink_core.PinAutoLockTimeout
 import com.soullink.android.ui.theme.CoupleThemeAccent
 import com.soullink.android.ui.theme.IosDivider
 import com.soullink.android.ui.theme.glass.LiquidFloatingNavBar
-import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassGyroTracker
 import com.soullink.android.ui.theme.glass.LiquidNavTabItem
 import com.soullink.android.widget.pushCoupleWidgetState
 import com.soullink.android.ui.theme.glass.LocalAppInForeground
 import com.soullink.android.ui.theme.glass.LocalLiquidGlassDarkTheme
-import com.soullink.android.ui.theme.glass.ProvideLiquidGlassBackdrop
-import com.soullink.android.ui.theme.glass.liquidGlassBackdropSource
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassBackdropState
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassMotionState
 import java.util.concurrent.atomic.AtomicInteger
@@ -219,7 +203,6 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.soullink_core.CoreStatusDto
@@ -3785,13 +3768,6 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
-}
-
-private fun readTotalRamMb(context: Context): Long {
-    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-    val memInfo = ActivityManager.MemoryInfo()
-    am.getMemoryInfo(memInfo)
-    return memInfo.totalMem / (1024L * 1024L)
 }
 
 private data class ViolationLockUiInfo(
