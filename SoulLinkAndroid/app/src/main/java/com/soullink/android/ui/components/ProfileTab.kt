@@ -52,6 +52,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -198,7 +200,10 @@ import com.soullink.android.ui.media.CacheUsageSnapshot
 import com.soullink.android.ui.media.DataQualityPreference
 import com.soullink.android.ui.media.EncryptedMediaModel
 import com.soullink.android.ui.media.ImageFilterProcessor
+import com.soullink.android.ui.media.LocalFeedImageLoader
 import com.soullink.android.ui.media.LocalSoulLinkImageLoader
+import com.soullink.android.ui.util.formatPostTimestamp
+import com.soullink.android.ui.theme.ConfigureEdgeToEdgeDialogWindow
 import com.soullink.android.ui.media.NetworkStateMonitor
 import com.soullink.android.ui.media.ProtectedRemoteImageModel
 import com.soullink.android.ui.media.QrCodeGenerator
@@ -451,6 +456,7 @@ fun ProfileTabContent(
     val haptics = LocalSoulLinkHaptics.current
     val palette = LocalCouplePalette.current
     val imageLoader = LocalSoulLinkImageLoader.current
+    val feedImageLoader = LocalFeedImageLoader.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
@@ -487,6 +493,13 @@ fun ProfileTabContent(
     var selectedContentTab by rememberSaveable { mutableIntStateOf(0) }
     var myProfilePosts by remember { mutableStateOf<List<FeedPostUiModel>>(emptyList()) }
     var isLoadingProfileTabs by remember { mutableStateOf(false) }
+    var detailPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var reelsViewerTarget by remember { mutableStateOf<Pair<FeedPostUiModel, List<FeedPostUiModel>>?>(null) }
+    var reelsCommentPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var reelsSharePost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var reelsReportingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var reelsReportSuccessNotice by remember { mutableStateOf<String?>(null) }
+    var viewerTarget by remember { mutableStateOf<FeedImageViewerTarget?>(null) }
     var showChangeHandleDialog by rememberSaveable { mutableStateOf(false) }
     var handleInput by rememberSaveable(profile.username) { mutableStateOf(profile.username) }
     var handleError by remember { mutableStateOf<String?>(null) }
@@ -1162,12 +1175,13 @@ fun ProfileTabContent(
 
         // Nội dung tương ứng theo Tab đang chọn
         when (selectedContentTab) {
-            0 -> ProfilePostGridSection(
+            0 -> ProfilePostsAndVideosCarousels(
                 posts = publicPosts,
                 isLoading = isLoadingProfileTabs && publicPosts.isEmpty(),
                 emptyText = "Chưa có bài đăng hoặc video công khai nào.",
-                imageLoader = imageLoader,
-                onPostClick = { onOpenSavedAndLikedSubScreen() },
+                feedImageLoader = feedImageLoader,
+                onOpenPostDetail = { detailPost = it },
+                onOpenVideoReels = { video, allVideos -> reelsViewerTarget = video to allVideos },
             )
             1 -> {
                 val marketList = stateViewModel.myMarketItems
@@ -1264,26 +1278,29 @@ fun ProfileTabContent(
                     }
                 }
             }
-            2 -> ProfilePostGridSection(
+            2 -> ProfilePostsAndVideosCarousels(
                 posts = privatePosts,
                 isLoading = isLoadingProfileTabs && privatePosts.isEmpty(),
                 emptyText = "Chưa có nội dung riêng tư nào.",
-                imageLoader = imageLoader,
-                onPostClick = { onOpenSavedAndLikedSubScreen() },
+                feedImageLoader = feedImageLoader,
+                onOpenPostDetail = { detailPost = it },
+                onOpenVideoReels = { video, allVideos -> reelsViewerTarget = video to allVideos },
             )
-            3 -> ProfilePostGridSection(
+            3 -> ProfilePostsAndVideosCarousels(
                 posts = stateViewModel.savedPosts,
                 isLoading = isLoadingProfileTabs && stateViewModel.savedPosts.isEmpty(),
                 emptyText = "Chưa có nội dung đã lưu.",
-                imageLoader = imageLoader,
-                onPostClick = { onOpenSavedAndLikedSubScreen() },
+                feedImageLoader = feedImageLoader,
+                onOpenPostDetail = { detailPost = it },
+                onOpenVideoReels = { video, allVideos -> reelsViewerTarget = video to allVideos },
             )
-            else -> ProfilePostGridSection(
+            else -> ProfilePostsAndVideosCarousels(
                 posts = stateViewModel.likedPosts,
                 isLoading = isLoadingProfileTabs && stateViewModel.likedPosts.isEmpty(),
                 emptyText = "Chưa có nội dung đã thích.",
-                imageLoader = imageLoader,
-                onPostClick = { onOpenSavedAndLikedSubScreen() },
+                feedImageLoader = feedImageLoader,
+                onOpenPostDetail = { detailPost = it },
+                onOpenVideoReels = { video, allVideos -> reelsViewerTarget = video to allVideos },
             )
         }
     }
@@ -1862,16 +1879,266 @@ fun ProfileTabContent(
             fullScreenMediaViewerTarget = null
         }
     }
+
+    detailPost?.let { selectedPost ->
+        Dialog(
+            onDismissRequest = { detailPost = null },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+        ) {
+            ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
+            BackHandler { detailPost = null }
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = { detailPost = null }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Đóng chi tiết bài viết",
+                            )
+                        }
+                        Text(
+                            text = "Chi tiết bài đăng",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                    ) {
+                        FeedPostCard(
+                            post = selectedPost,
+                            isOwnPost = isOwnFeedPost(selectedPost, profile.id, profile.username),
+                            engine = engine,
+                            imageLoader = imageLoader,
+                            feedImageLoader = feedImageLoader,
+                            heartColor = palette.heartColor,
+                            motionState = rememberLiquidGlassMotionState(),
+                            sharedPlayer = null,
+                            isActiveVideo = false,
+                            isVideoMuted = true,
+                            isVideoBuffering = false,
+                            isVideoFirstFrameRendered = false,
+                            isVideoManuallyPaused = false,
+                            videoErrorMessage = null,
+                            onToggleVideoMute = {},
+                            onOpenVideoFullScreen = { _ ->
+                                val vList = myProfilePosts.filter { !resolvePostVideoPath(it).isNullOrBlank() }
+                                    .ifEmpty { listOf(selectedPost) }
+                                detailPost = null
+                                reelsViewerTarget = selectedPost to vList
+                            },
+                            onRetryVideo = {},
+                            onToggleLike = {
+                                scope.launch { stateViewModel.reactToPost(selectedPost, if (selectedPost.isLiked) null else "heart") }
+                            },
+                            onToggleBookmark = {
+                                scope.launch(Dispatchers.IO) { runCatching { engine.togglePostBookmark(selectedPost.id) } }
+                            },
+                            onImageClick = { idx ->
+                                viewerTarget = FeedImageViewerTarget(post = selectedPost, initialIndex = idx)
+                            },
+                            onOpenComments = { reelsCommentPost = selectedPost },
+                            onSharePost = { reelsSharePost = selectedPost },
+                            onRequestDeletePost = {},
+                            onAuthorClick = { uid ->
+                                detailPost = null
+                                onOpenUserProfile(uid)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    viewerTarget?.let { target ->
+        FullScreenImageViewerDialog(
+            post = target.post,
+            initialIndex = target.initialIndex,
+            engine = engine,
+            imageLoader = feedImageLoader,
+            isOwnPost = isOwnFeedPost(target.post, profile.id, profile.username),
+            isDeletingPost = false,
+            onDeletePost = { Result.success(Unit) },
+            onDismiss = { viewerTarget = null },
+        )
+    }
+
+    reelsViewerTarget?.let { (startVideo, allVideos) ->
+        Dialog(
+            onDismissRequest = { reelsViewerTarget = null },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+        ) {
+            ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
+            BackHandler { reelsViewerTarget = null }
+            VerticalVideoFeedScreen(
+                videoPosts = allVideos.toImmutableList(),
+                initialPostId = startVideo.id,
+                initialPositionMs = 0L,
+                currentUserId = profile.id,
+                currentUserUsername = profile.username,
+                isDeletingPost = false,
+                engine = engine,
+                imageLoader = imageLoader,
+                onToggleLike = { postItem ->
+                    scope.launch { stateViewModel.reactToPost(postItem, if (postItem.isLiked) null else "heart") }
+                },
+                onSelectReaction = { postItem, rx ->
+                    scope.launch { stateViewModel.reactToPost(postItem, rx.key) }
+                },
+                onToggleBookmark = { postItem ->
+                    scope.launch(Dispatchers.IO) { runCatching { engine.togglePostBookmark(postItem.id) } }
+                },
+                onOpenComments = { postItem -> reelsCommentPost = postItem },
+                onSharePost = { postItem -> reelsSharePost = postItem },
+                onAuthorClick = { uid ->
+                    reelsViewerTarget = null
+                    onOpenUserProfile(uid)
+                },
+                onDeletePost = { postItem ->
+                    stateViewModel.deleteFeedPost(postItem, featureName = "Profile_Delete")
+                },
+                onDismiss = { _, _ -> reelsViewerTarget = null },
+            )
+        }
+    }
+
+    reelsCommentPost?.let { activePost ->
+        CommentsBottomSheet(
+            post = activePost,
+            engine = engine,
+            imageLoader = imageLoader,
+            friends = stateViewModel.cachedFriends,
+            onDismiss = { reelsCommentPost = null },
+            onAuthorClick = { uid ->
+                reelsCommentPost = null
+                reelsViewerTarget = null
+                onOpenUserProfile(uid)
+            },
+            onCommentAdded = {},
+            onFetchComments = {
+                stateViewModel.fetchCommentsDetailed(activePost.id)
+                    .getOrNull()?.toImmutableList()
+                    ?: engine.fetchPostComments(activePost.id).map { it.toUiModel() }.toImmutableList()
+            },
+            onCreateCommentWithParent = { content, parentId ->
+                stateViewModel.createCommentDetailed(activePost.id, content, parentId)
+                    .getOrNull()
+                    ?: engine.createPostComment(activePost.id, content).toUiModel()
+            },
+            onReactComment = { comment, rxKey ->
+                stateViewModel.reactToComment(comment, rxKey).getOrNull() ?: comment
+            },
+        )
+    }
+
+    reelsSharePost?.let { targetPost ->
+        val shareActionItems = rememberPostShareActionItems(
+            post = targetPost,
+            engine = engine,
+            onDismiss = { reelsSharePost = null },
+            onReportClick = { reelsReportingPost = targetPost },
+        )
+        SharePostToFriendsBottomSheet(
+            titleText = "Chia sẻ",
+            previewLabel = buildPostShareSummaryLine(targetPost),
+            engine = engine,
+            imageLoader = imageLoader,
+            cachedFriends = stateViewModel.cachedFriends,
+            actionItems = shareActionItems,
+            onSendToFriend = { friend ->
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val payload = buildPostShareMessagePayload(targetPost, engine)
+                        engine.sendDirectMessage(
+                            peerId = friend.userId,
+                            messageType = "TEXT",
+                            content = payload,
+                            imageUrls = emptyList(),
+                            videoUrl = null,
+                            videoThumbnailMediaId = null,
+                            replyToId = null,
+                            replyPreview = null,
+                        )
+                        Unit
+                    }
+                }
+            },
+            onDismiss = { reelsSharePost = null },
+        )
+    }
+
+    reelsReportingPost?.let { targetPost ->
+        ReportBottomSheet(
+            engine = engine,
+            reportedUserId = targetPost.authorId,
+            reportedDisplayName = targetPost.authorDisplayName.ifBlank { targetPost.authorUsername },
+            targetType = if (!resolvePostVideoPath(targetPost).isNullOrBlank()) "public_video" else "public_post",
+            onDismiss = { reelsReportingPost = null },
+            onSubmitted = { msg ->
+                reelsReportingPost = null
+                reelsReportSuccessNotice = msg
+            },
+        )
+    }
+
+    reelsReportSuccessNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = { reelsReportSuccessNotice = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Đã gửi báo cáo") },
+            text = { Text(notice) },
+            confirmButton = {
+                TextButton(onClick = { reelsReportSuccessNotice = null }) {
+                    Text("Đóng")
+                }
+            },
+        )
+    }
 }
 
 @Composable
-private fun ProfilePostGridSection(
+internal fun ProfilePostsAndVideosCarousels(
     posts: List<FeedPostUiModel>,
     isLoading: Boolean,
     emptyText: String,
-    imageLoader: coil3.ImageLoader,
-    onPostClick: (FeedPostUiModel) -> Unit,
+    feedImageLoader: coil3.ImageLoader,
+    onOpenPostDetail: (FeedPostUiModel) -> Unit,
+    onOpenVideoReels: (clickedVideo: FeedPostUiModel, allVideos: List<FeedPostUiModel>) -> Unit,
 ) {
+    val regularPosts = remember(posts) {
+        posts.filter { resolvePostVideoPath(it).isNullOrBlank() }
+    }
+    val videoPosts = remember(posts) {
+        posts.filter { !resolvePostVideoPath(it).isNullOrBlank() }
+    }
+
     when {
         isLoading -> {
             Box(
@@ -1899,71 +2166,213 @@ private fun ProfilePostGridSection(
             }
         }
         else -> {
-            val rows = remember(posts) { posts.chunked(3) }
             Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                for (rowItems in rows) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        for (post in rowItems) {
-                            val thumb = post.videoThumbnailUrl?.takeIf { it.isNotBlank() }
-                                ?: post.imageUrls.firstOrNull()?.takeIf { it.isNotBlank() }
-                            val isVideo = !post.videoUrl.isNullOrBlank()
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .aspectRatio(0.78f)
-                                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                                    .clickable { onPostClick(post) },
-                            ) {
-                                if (thumb != null) {
-                                    AsyncImage(
-                                        model = when {
-                                            thumb.startsWith("http") -> thumb
-                                            thumb.startsWith("/uploads/") -> ProtectedRemoteImageModel(path = thumb)
-                                            else -> EncryptedMediaModel(mediaId = thumb)
-                                        },
-                                        imageLoader = imageLoader,
-                                        contentDescription = post.content.take(40),
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                } else {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
+                // Khu vực 1 (Trên) - Bài đăng (Horizontal Carousel thẻ tối giản)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Bài đăng (${regularPosts.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                    if (regularPosts.isEmpty()) {
+                        Text(
+                            text = "Chưa có bài đăng nào.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    } else {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            items(
+                                items = regularPosts,
+                                key = { "profile_post_${it.id}" },
+                            ) { post ->
+                                val timeLabel = remember(post.createdAt) { formatPostTimestamp(post.createdAt) }
+                                val titleLine = remember(post.content) {
+                                    post.content.lineSequence()
+                                        .firstOrNull { it.isNotBlank() }
+                                        ?.trim()
+                                        .orEmpty()
+                                        .ifBlank { "Bài viết" }
+                                }
+                                Surface(
+                                    color = Color(0xFF121212),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, Color(0xFF262626)),
+                                    modifier = Modifier
+                                        .width(220.dp)
+                                        .height(110.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { onOpenPostDetail(post) },
+                                ) {
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .padding(8.dp),
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Text(
-                                            text = post.content.ifBlank { "Bài viết" },
+                                            text = timeLabel.ifBlank { "Gần đây" },
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 4,
+                                            color = Color(0xFFA0A0A0),
+                                            maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            textAlign = TextAlign.Center,
+                                        )
+                                        Text(
+                                            text = titleLine,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFFFFFFFF),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
-                                if (isVideo) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(6.dp)
-                                            .size(18.dp),
-                                    )
-                                }
                             }
                         }
-                        repeat(3 - rowItems.size) {
-                            Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+
+                // Khu vực 2 (Dưới) - Video (Horizontal Carousel có thumbnail + mở thẳng Reels Player)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Video (${videoPosts.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                    if (videoPosts.isEmpty()) {
+                        Text(
+                            text = "Chưa có video nào.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    } else {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            items(
+                                items = videoPosts,
+                                key = { "profile_video_${it.id}" },
+                            ) { videoPost ->
+                                val thumbModel = remember(
+                                    videoPost.id,
+                                    videoPost.videoThumbnailUrl,
+                                    videoPost.videoThumbnailMediaId,
+                                    videoPost.imageUrls,
+                                    videoPost.videoUrl,
+                                ) {
+                                    val thumbUrl = videoPost.videoThumbnailUrl?.trim()?.takeIf { it.isNotBlank() }
+                                    val thumbMediaId = videoPost.videoThumbnailMediaId?.trim()?.takeIf { it.isNotBlank() }
+                                    val fallbackImage = videoPost.imageUrls.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
+                                    val videoPath = resolvePostVideoPath(videoPost)
+                                    when {
+                                        thumbUrl != null -> {
+                                            if (thumbUrl.startsWith("http")) thumbUrl
+                                            else ProtectedRemoteImageModel(thumbUrl)
+                                        }
+                                        thumbMediaId != null -> EncryptedMediaModel(thumbMediaId)
+                                        fallbackImage != null -> {
+                                            when {
+                                                fallbackImage.startsWith("http") -> fallbackImage
+                                                fallbackImage.startsWith("/") -> ProtectedRemoteImageModel(fallbackImage)
+                                                else -> EncryptedMediaModel(fallbackImage)
+                                            }
+                                        }
+                                        !videoPath.isNullOrBlank() -> {
+                                            if (videoPath.startsWith("http")) videoPath
+                                            else ProtectedRemoteImageModel(videoPath)
+                                        }
+                                        else -> null
+                                    }
+                                }
+
+                                Surface(
+                                    color = Color(0xFF121212),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, Color(0xFF262626)),
+                                    modifier = Modifier
+                                        .width(176.dp)
+                                        .height(110.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { onOpenVideoReels(videoPost, videoPosts) },
+                                ) {
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        if (thumbModel != null) {
+                                            AsyncImage(
+                                                model = thumbModel,
+                                                imageLoader = feedImageLoader,
+                                                contentDescription = videoPost.content.take(40),
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        colors = listOf(
+                                                            Color.Transparent,
+                                                            Color.Black.copy(alpha = 0.55f),
+                                                        ),
+                                                    ),
+                                                ),
+                                        )
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .align(Alignment.Center)
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.6f)),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = "Phát video",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                        }
+                                        val caption = videoPost.content.lineSequence()
+                                            .firstOrNull { it.isNotBlank() }
+                                            ?.trim()
+                                        if (!caption.isNullOrBlank()) {
+                                            Text(
+                                                text = caption,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

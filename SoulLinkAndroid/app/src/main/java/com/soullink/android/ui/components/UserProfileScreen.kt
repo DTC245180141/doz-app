@@ -14,7 +14,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -144,6 +150,8 @@ fun UserProfileScreen(
     var commentingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
     var viewerTarget by remember { mutableStateOf<FeedImageViewerTarget?>(null) }
     var fullScreenVideoTarget by remember { mutableStateOf<FeedVideoViewerTarget?>(null) }
+    var detailPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var reelsViewerTarget by remember { mutableStateOf<Pair<FeedPostUiModel, List<FeedPostUiModel>>?>(null) }
     var showReportUserSheet by remember { mutableStateOf(false) }
     var reportUserSuccessNotice by remember { mutableStateOf<String?>(null) }
 
@@ -493,79 +501,17 @@ fun UserProfileScreen(
                             }
                         }
                     } else {
-                        item(key = "posts_section_header") {
-                            Text(
-                                text = "Bài viết (${loadedProfile.posts.size})",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp),
+                        item(key = "posts_and_videos_carousels") {
+                            ProfilePostsAndVideosCarousels(
+                                posts = loadedProfile.posts,
+                                isLoading = false,
+                                emptyText = "Người dùng này chưa có bài viết công khai nào.",
+                                feedImageLoader = feedImageLoader,
+                                onOpenPostDetail = { detailPost = it },
+                                onOpenVideoReels = { video, allVideos ->
+                                    reelsViewerTarget = video to allVideos
+                                },
                             )
-                        }
-
-                        if (loadedProfile.posts.isEmpty()) {
-                            item(key = "posts_empty") {
-                                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                    LiquidGlassCard(motionState = motionState) {
-                                        Text(
-                                            text = "Người dùng này chưa có bài viết công khai nào.",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(18.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            items(
-                                items = loadedProfile.posts,
-                                key = { it.id },
-                                contentType = { "user_profile_post" },
-                            ) { post ->
-                                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                    FeedPostCard(
-                                        post = post,
-                                        isOwnPost = isOwnFeedPost(post, currentUserId, currentUserUsername),
-                                        engine = engine,
-                                        imageLoader = imageLoader,
-                                        feedImageLoader = feedImageLoader,
-                                        heartColor = palette.heartColor,
-                                        motionState = motionState,
-                                        sharedPlayer = null,
-                                        isActiveVideo = false,
-                                        isVideoMuted = true,
-                                        isVideoBuffering = false,
-                                        isVideoFirstFrameRendered = false,
-                                        isVideoManuallyPaused = false,
-                                        videoErrorMessage = null,
-                                        onToggleVideoMute = {},
-                                        onOpenVideoFullScreen = { fullUrl ->
-                                            fullScreenVideoTarget = FeedVideoViewerTarget(
-                                                post = post,
-                                                videoUrl = fullUrl,
-                                                initialPositionMs = 0L,
-                                            )
-                                        },
-                                        onRetryVideo = {},
-                                        onToggleLike = { togglePostLike(post) },
-                                        onToggleBookmark = { togglePostBookmark(post) },
-                                        onImageClick = { index ->
-                                            haptics.onSegmentTick()
-                                            viewerTarget = FeedImageViewerTarget(post = post, initialIndex = index)
-                                        },
-                                        onOpenComments = { commentingPost = post },
-                                        onRequestDeletePost = {
-                                            haptics.onSegmentTick()
-                                            postPendingDelete = post
-                                        },
-                                        onAuthorClick = { authorId ->
-                                            if (!authorId.equals(userId, ignoreCase = true)) {
-                                                onNavigateToUserProfile(authorId)
-                                            }
-                                        },
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -608,6 +554,137 @@ fun UserProfileScreen(
             },
             onDismiss = { fullScreenVideoTarget = null },
         )
+    }
+
+    detailPost?.let { selectedPost ->
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { detailPost = null },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+        ) {
+            com.soullink.android.ui.theme.ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
+            BackHandler { detailPost = null }
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = { detailPost = null }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Đóng chi tiết bài viết",
+                            )
+                        }
+                        Text(
+                            text = "Chi tiết bài đăng",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                    ) {
+                        FeedPostCard(
+                            post = selectedPost,
+                            isOwnPost = isOwnFeedPost(selectedPost, currentUserId, currentUserUsername),
+                            engine = engine,
+                            imageLoader = imageLoader,
+                            feedImageLoader = feedImageLoader,
+                            heartColor = palette.heartColor,
+                            motionState = motionState,
+                            sharedPlayer = null,
+                            isActiveVideo = false,
+                            isVideoMuted = true,
+                            isVideoBuffering = false,
+                            isVideoFirstFrameRendered = false,
+                            isVideoManuallyPaused = false,
+                            videoErrorMessage = null,
+                            onToggleVideoMute = {},
+                            onOpenVideoFullScreen = { _ ->
+                                val allVideos = (profile?.posts ?: emptyList())
+                                    .filter { !resolvePostVideoPath(it).isNullOrBlank() }
+                                    .ifEmpty { listOf(selectedPost) }
+                                detailPost = null
+                                reelsViewerTarget = selectedPost to allVideos
+                            },
+                            onRetryVideo = {},
+                            onToggleLike = { togglePostLike(selectedPost) },
+                            onToggleBookmark = { togglePostBookmark(selectedPost) },
+                            onImageClick = { index ->
+                                haptics.onSegmentTick()
+                                viewerTarget = FeedImageViewerTarget(post = selectedPost, initialIndex = index)
+                            },
+                            onOpenComments = { commentingPost = selectedPost },
+                            onRequestDeletePost = {
+                                haptics.onSegmentTick()
+                                postPendingDelete = selectedPost
+                            },
+                            onAuthorClick = { authorId ->
+                                if (!authorId.equals(userId, ignoreCase = true)) {
+                                    detailPost = null
+                                    onNavigateToUserProfile(authorId)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    reelsViewerTarget?.let { (startVideo, allVideos) ->
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { reelsViewerTarget = null },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+        ) {
+            com.soullink.android.ui.theme.ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
+            BackHandler { reelsViewerTarget = null }
+            VerticalVideoFeedScreen(
+                videoPosts = allVideos.toImmutableList(),
+                initialPostId = startVideo.id,
+                initialPositionMs = 0L,
+                currentUserId = currentUserId,
+                currentUserUsername = currentUserUsername,
+                isDeletingPost = isDeletingPost,
+                engine = engine,
+                imageLoader = imageLoader,
+                onToggleLike = { togglePostLike(it) },
+                onSelectReaction = { postItem, _ -> togglePostLike(postItem) },
+                onToggleBookmark = { togglePostBookmark(it) },
+                onOpenComments = { commentingPost = it },
+                onAuthorClick = { authorId ->
+                    if (!authorId.equals(userId, ignoreCase = true)) {
+                        reelsViewerTarget = null
+                        onNavigateToUserProfile(authorId)
+                    }
+                },
+                onDeletePost = { postItem -> deleteProfilePost(postItem) },
+                onDismiss = { _, _ -> reelsViewerTarget = null },
+            )
+        }
     }
 
     postPendingDelete?.let { targetPost ->
