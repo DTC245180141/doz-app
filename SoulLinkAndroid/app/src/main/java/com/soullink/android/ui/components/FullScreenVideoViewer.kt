@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Visibility
@@ -1012,6 +1013,8 @@ fun VerticalVideoFeedScreen(
     onSharePost: ((FeedPostUiModel) -> Unit)? = null,
     onAuthorClick: (String) -> Unit = {},
     onOpenSearch: (() -> Unit)? = null,
+    onCreateClip: (() -> Unit)? = null,
+    scrollToPostId: String? = null,
     onDeletePost: suspend (FeedPostUiModel) -> Result<Unit>,
     onDismiss: (lastPostId: String, lastPositionMs: Long) -> Unit,
     embeddedInTab: Boolean = false,
@@ -1037,6 +1040,14 @@ fun VerticalVideoFeedScreen(
         initialPage = initialPageIndex.coerceIn(0, videoPosts.lastIndex),
         pageCount = { videoPosts.size },
     )
+
+    LaunchedEffect(scrollToPostId, videoPosts) {
+        val targetId = scrollToPostId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val targetIdx = videoPosts.indexOfFirst { it.id == targetId }
+        if (targetIdx >= 0 && pagerState.currentPage != targetIdx) {
+            pagerState.animateScrollToPage(targetIdx)
+        }
+    }
 
     val activePageIndex = pagerState.settledPage.coerceIn(0, videoPosts.lastIndex)
     val activePost = videoPosts[activePageIndex]
@@ -1505,6 +1516,43 @@ fun VerticalVideoFeedScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        if (onCreateClip != null) {
+                            val createClipInteraction = remember { MutableInteractionSource() }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color.Black.copy(alpha = 0.52f))
+                                    .iosPressEffect(
+                                        interactionSource = createClipInteraction,
+                                        scaleDown = IosPressScale.ICON_OR_SMALL,
+                                    )
+                                    .clickable(
+                                        interactionSource = createClipInteraction,
+                                        indication = null,
+                                        onClick = {
+                                            haptics.onSegmentTick()
+                                            onCreateClip()
+                                        },
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Đăng Clip",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Đăng Clip",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                )
+                            }
+                        }
+
                         if (onOpenSearch != null) {
                             val searchReelInteraction = remember { MutableInteractionSource() }
                             IconButton(

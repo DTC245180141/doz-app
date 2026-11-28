@@ -390,6 +390,9 @@ class SoulLinkStateViewModel(
     var hasLoadedDashboardOnce by mutableStateOf(false)
 
     var feedPosts by mutableStateOf<ImmutableList<FeedPostUiModel>>(persistentListOf())
+    var clipPosts by mutableStateOf<ImmutableList<FeedPostUiModel>>(persistentListOf())
+    var isLoadingClips by mutableStateOf(false)
+    var hasLoadedClipsOnce by mutableStateOf(false)
     var savedPosts by mutableStateOf<ImmutableList<FeedPostUiModel>>(persistentListOf())
     var likedPosts by mutableStateOf<ImmutableList<FeedPostUiModel>>(persistentListOf())
     var storyBuckets by mutableStateOf<ImmutableList<StoryUserBucketUiModel>>(persistentListOf())
@@ -1114,6 +1117,36 @@ class SoulLinkStateViewModel(
                 feedNextBeforeId = cursor.second
                 feedLoadMoreError = null
                 clearNetworkError()
+            }
+        }
+    }
+
+    suspend fun refreshClipsFeed(limit: Int = 20): Result<Unit> = withContext(Dispatchers.IO) {
+        val currentUserId = profile.id
+        withContext(Dispatchers.Main.immediate) {
+            isLoadingClips = true
+        }
+        try {
+            runCatching {
+                val safeLimit = limit.coerceIn(1, 50)
+                val rawBytes = engine.fetchProtectedMediaBytes("/api/v1/posts/clips?limit=$safeLimit")
+                val root = JSONObject(rawBytes.toString(Charsets.UTF_8))
+                if (!root.optBoolean("success", false)) {
+                    val msg = root.optString("message").ifBlank { "Không thể tải danh sách video" }
+                    throw IllegalStateException(msg)
+                }
+                val data = root.optJSONObject("data") ?: JSONObject()
+                parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId).toImmutableList()
+            }.map { mapped ->
+                withContext(Dispatchers.Main.immediate) {
+                    clipPosts = mapped
+                    hasLoadedClipsOnce = true
+                    clearNetworkError()
+                }
+            }
+        } finally {
+            withContext(Dispatchers.Main.immediate) {
+                isLoadingClips = false
             }
         }
     }
@@ -1997,6 +2030,7 @@ class SoulLinkStateViewModel(
             }.toImmutableList()
         }
         feedPosts = updateList(feedPosts)
+        clipPosts = updateList(clipPosts)
         likedPosts = updateList(likedPosts)
         savedPosts = if (nextBookmarked) {
             val updated = post.copy(isBookmarked = true)
@@ -2024,6 +2058,7 @@ class SoulLinkStateViewModel(
             }.toImmutableList()
         }
         feedPosts = updateList(feedPosts)
+        clipPosts = updateList(clipPosts)
         savedPosts = updateList(savedPosts)
         likedPosts = if (nextLiked) {
             val updated = post.copy(
@@ -2306,6 +2341,7 @@ class SoulLinkStateViewModel(
 
     fun removePostFromAllLists(postId: String) {
         feedPosts = feedPosts.filterNot { it.id.equals(postId, ignoreCase = true) }.toImmutableList()
+        clipPosts = clipPosts.filterNot { it.id.equals(postId, ignoreCase = true) }.toImmutableList()
         savedPosts = savedPosts.filterNot { it.id.equals(postId, ignoreCase = true) }.toImmutableList()
         likedPosts = likedPosts.filterNot { it.id.equals(postId, ignoreCase = true) }.toImmutableList()
         _feedState.update { current ->
@@ -2322,6 +2358,7 @@ class SoulLinkStateViewModel(
         featureName: String = "Feed_Delete",
     ): Result<Unit> {
         val prevFeed = feedPosts
+        val prevClips = clipPosts
         val prevSaved = savedPosts
         val prevLiked = likedPosts
         val prevFeedState = _feedState.value
@@ -2342,6 +2379,7 @@ class SoulLinkStateViewModel(
             }
         }.onFailure { err ->
             feedPosts = prevFeed
+            clipPosts = prevClips
             savedPosts = prevSaved
             likedPosts = prevLiked
             _feedState.value = prevFeedState
@@ -2914,8 +2952,16 @@ class SoulLinkStateViewModel(
      * Áp kết quả bài viết vừa được Worker nền xử lý & đăng thành công vào đầu bảng tin.
      */
     fun applyBackgroundFeedPostSuccess(created: FeedPostUiModel) {
-        if (feedPosts.any { it.id == created.id }) return
-        feedPosts = (listOf(created) + feedPosts).toImmutableList()
+        val isClip = created.postKind.equals("clip", ignoreCase = true)
+        if (isClip) {
+            if (clipPosts.none { it.id == created.id }) {
+                clipPosts = (listOf(created) + clipPosts).toImmutableList()
+            }
+        } else {
+            if (feedPosts.none { it.id == created.id }) {
+                feedPosts = (listOf(created) + feedPosts).toImmutableList()
+            }
+        }
         feedPublishStatusMessage = null
         feedDiagnosticError = null
     }
@@ -3151,7 +3197,13 @@ class SoulLinkStateViewModel(
                             distanceKm = if (homeFeedMode == HomeFeedMode.NEARBY && homeLocationCoords != null) 0.0 else null,
                         )
                     }
-                    feedPosts = (listOf(created) + feedPosts).toImmutableList()
+                    if (created.postKind.equals("clip", ignoreCase = true)) {
+                        if (clipPosts.none { it.id == created.id }) {
+                            clipPosts = (listOf(created) + clipPosts).toImmutableList()
+                        }
+                    } else {
+                        feedPosts = (listOf(created) + feedPosts).toImmutableList()
+                    }
                     updateFeedDraft("")
                     clearFeedMediaDraft(deleteCachedTempFile = true)
                     clearFeedImages()
@@ -3341,6 +3393,9 @@ class SoulLinkStateViewModel(
         chatScrollBundle.clear()
         savedStateHandle[KEY_CHAT_SCROLL_BUNDLE] = Bundle()
         feedPosts = persistentListOf()
+        clipPosts = persistentListOf()
+        isLoadingClips = false
+        hasLoadedClipsOnce = false
         savedPosts = persistentListOf()
         likedPosts = persistentListOf()
         storyBuckets = persistentListOf()

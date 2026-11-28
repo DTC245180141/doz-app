@@ -1,23 +1,38 @@
 package com.soullink.android.ui.components
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +51,8 @@ import androidx.compose.ui.window.DialogProperties
 import coil3.ImageLoader
 import com.soullink.android.ui.SoulLinkStateViewModel
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
+import com.soullink.android.ui.media.BackgroundMediaJobKind
+import com.soullink.android.ui.media.GlobalVideoUploadState
 import com.soullink.android.ui.media.LocalSoulLinkImageLoader
 import com.soullink.android.ui.model.FeedPostUiModel
 import com.soullink.android.ui.model.toUiModel
@@ -62,14 +79,64 @@ fun ReelsTabContent(
     val scope = rememberCoroutineScope()
     val haptics = LocalSoulLinkHaptics.current
     val imageLoader = LocalSoulLinkImageLoader.current
+    val globalUploadState by stateViewModel.globalUploadState.collectAsState()
 
-    val videoPosts = remember(stateViewModel.feedPosts) {
-        stateViewModel.feedPosts
-            .filter {
-                !resolvePostVideoPath(it).isNullOrBlank() &&
-                    it.postKind.equals("clip", ignoreCase = true)
+    var pendingScrollToClipId by remember { mutableStateOf<String?>(null) }
+    var editingClipDraft by remember { mutableStateOf<MediaFilterDraft.Video?>(null) }
+    var clipCaption by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        stateViewModel.refreshClipsFeed()
+    }
+
+    LaunchedEffect(globalUploadState) {
+        val current = globalUploadState
+        if (current is GlobalVideoUploadState.Success && current.kind == BackgroundMediaJobKind.FEED_POST) {
+            val created = current.createdFeedPost
+            if (created != null && created.postKind.equals("clip", ignoreCase = true)) {
+                stateViewModel.applyBackgroundFeedPostSuccess(created)
+                stateViewModel.refreshClipsFeed()
+                pendingScrollToClipId = created.id
+                haptics.onPinUnlockSuccess()
             }
-            .toImmutableList()
+        }
+    }
+
+    val clipPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            haptics.onSegmentTick()
+            clipCaption = ""
+            editingClipDraft = MediaFilterDraft.Video(uri = uri)
+        }
+    }
+
+    fun launchCreateClipPicker() {
+        haptics.onSegmentTick()
+        clipPickerLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+        )
+    }
+
+    val videoPosts = remember(stateViewModel.clipPosts, stateViewModel.feedPosts, stateViewModel.hasLoadedClipsOnce) {
+        val seenIds = HashSet<String>()
+        buildList {
+            stateViewModel.clipPosts.forEach { post ->
+                if (!resolvePostVideoPath(post).isNullOrBlank() && seenIds.add(post.id)) {
+                    add(post)
+                }
+            }
+            stateViewModel.feedPosts.forEach { post ->
+                val isStandaloneVideo = !resolvePostVideoPath(post).isNullOrBlank() && post.imageUrls.isEmpty()
+                if (isStandaloneVideo &&
+                    (post.postKind.equals("clip", ignoreCase = true) || !stateViewModel.hasLoadedClipsOnce) &&
+                    seenIds.add(post.id)
+                ) {
+                    add(post)
+                }
+            }
+        }.toImmutableList()
     }
 
     var reactingPostIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -234,6 +301,8 @@ fun ReelsTabContent(
             haptics.onSegmentTick()
             isSearchSheetOpen = true
         },
+        onCreateClip = ::launchCreateClipPicker,
+        scrollToPostId = pendingScrollToClipId,
         onDeletePost = ::deletePost,
         onDismiss = {},
         embeddedInTab = true,
@@ -332,6 +401,30 @@ fun ReelsTabContent(
         )
     }
 
+    editingClipDraft?.let { draftToEdit ->
+        MediaEditorOverlay(
+            draft = draftToEdit,
+            engine = engine,
+            editorContext = MediaEditorContext.POST,
+            initialPostKind = "clip",
+            initialCaption = clipCaption,
+            onCaptionChange = { clipCaption = it },
+            confirmLabel = "Đăng Clip",
+            onDismiss = { editingClipDraft = null },
+            onConfirm = { result ->
+                editingClipDraft = null
+                stateViewModel.updateFeedDraft(clipCaption)
+                stateViewModel.updateFeedDraftPostKind("clip")
+                stateViewModel.applyFeedMediaEditorResult(result)
+                stateViewModel.publishFeedPost(
+                    postKind = "clip",
+                    onCompletedHaptic = { haptics.onPinUnlockSuccess() },
+                    onFailedHaptic = { haptics.onPinUnlockError() },
+                )
+            },
+        )
+    }
+
     searchVideoTarget?.let { (targetPost, allVideos) ->
         VerticalVideoFeedScreen(
             videoPosts = allVideos.toImmutableList(),
@@ -389,6 +482,8 @@ fun ReelsTabScreen(
     onSharePost: (FeedPostUiModel) -> Unit,
     onAuthorClick: (String) -> Unit,
     onOpenSearch: (() -> Unit)? = null,
+    onCreateClip: (() -> Unit)? = null,
+    scrollToPostId: String? = null,
     onDeletePost: suspend (FeedPostUiModel) -> Result<Unit>,
     onDismiss: () -> Unit,
     embeddedInTab: Boolean = false,
@@ -403,22 +498,65 @@ fun ReelsTabScreen(
                     .fillMaxSize()
                     .background(Color.Black),
             ) {
-                if (!embeddedInTab) {
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .statusBarsPadding()
-                            .padding(14.dp)
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.14f)),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Đóng trang Video",
-                            tint = Color.White,
-                        )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(14.dp),
+                ) {
+                    if (onCreateClip != null) {
+                        Button(
+                            onClick = onCreateClip,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.White.copy(alpha = 0.16f),
+                                contentColor = Color.White,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Đăng Clip",
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Đăng Clip",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    if (onOpenSearch != null) {
+                        IconButton(
+                            onClick = onOpenSearch,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.14f)),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Tìm kiếm",
+                                tint = Color.White,
+                            )
+                        }
+                    }
+                    if (!embeddedInTab) {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.14f)),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Đóng trang Video",
+                                tint = Color.White,
+                            )
+                        }
                     }
                 }
                 Column(
@@ -447,6 +585,29 @@ fun ReelsTabScreen(
                         color = Color.White.copy(alpha = 0.72f),
                         textAlign = TextAlign.Center,
                     )
+                    if (onCreateClip != null) {
+                        Button(
+                            onClick = onCreateClip,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = Color.White,
+                            ),
+                            modifier = Modifier.padding(top = 6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Đăng Clip",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -485,6 +646,8 @@ fun ReelsTabScreen(
         onSharePost = onSharePost,
         onAuthorClick = onAuthorClick,
         onOpenSearch = onOpenSearch,
+        onCreateClip = onCreateClip,
+        scrollToPostId = scrollToPostId,
         onDeletePost = onDeletePost,
         onDismiss = { _, _ -> onDismiss() },
         embeddedInTab = embeddedInTab,

@@ -759,7 +759,18 @@ pub async fn get_feed(
                  ) \
                  AND ($3::uuid IS NULL OR p.author_id = $3) \
                  AND COALESCE(p.is_hidden, FALSE) = FALSE \
-                 AND ($10::TEXT IS NULL OR COALESCE(p.post_kind, 'post') = $10) \
+                 AND ( \
+                     $10::TEXT IS NULL \
+                     OR ($10 = 'clip' AND ( \
+                         p.post_kind = 'clip' \
+                         OR ( \
+                             NULLIF(TRIM(p.video_url), '') IS NOT NULL \
+                             AND jsonb_array_length(COALESCE(p.image_urls, '[]'::jsonb)) = 0 \
+                             AND (p.post_kind IS NULL OR p.post_kind = 'post') \
+                         ) \
+                     )) \
+                     OR ($10 <> 'clip' AND COALESCE(p.post_kind, 'post') = $10) \
+                 ) \
                  AND ($3::uuid IS NOT NULL OR p.created_at >= NOW() - MAKE_INTERVAL(days => $9)) \
                  AND (p.created_at, p.id) < ($4, $5) \
                  ORDER BY p.created_at DESC, p.id DESC \
@@ -808,7 +819,18 @@ pub async fn get_feed(
                  ) \
                  AND ($3::uuid IS NULL OR p.author_id = $3) \
                  AND COALESCE(p.is_hidden, FALSE) = FALSE \
-                 AND ($9::TEXT IS NULL OR COALESCE(p.post_kind, 'post') = $9) \
+                 AND ( \
+                     $9::TEXT IS NULL \
+                     OR ($9 = 'clip' AND ( \
+                         p.post_kind = 'clip' \
+                         OR ( \
+                             NULLIF(TRIM(p.video_url), '') IS NOT NULL \
+                             AND jsonb_array_length(COALESCE(p.image_urls, '[]'::jsonb)) = 0 \
+                             AND (p.post_kind IS NULL OR p.post_kind = 'post') \
+                         ) \
+                     )) \
+                     OR ($9 <> 'clip' AND COALESCE(p.post_kind, 'post') = $9) \
+                 ) \
                  AND ($3::uuid IS NOT NULL OR p.created_at >= NOW() - MAKE_INTERVAL(days => $8)) \
                  ORDER BY \
                      CASE \
@@ -991,7 +1013,18 @@ pub async fn get_feed(
                         OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
                  ) \
                  AND COALESCE(p.is_hidden, FALSE) = FALSE \
-                 AND ($7::TEXT IS NULL OR COALESCE(p.post_kind, 'post') = $7) \
+                 AND ( \
+                     $7::TEXT IS NULL \
+                     OR ($7 = 'clip' AND ( \
+                         p.post_kind = 'clip' \
+                         OR ( \
+                             NULLIF(TRIM(p.video_url), '') IS NOT NULL \
+                             AND jsonb_array_length(COALESCE(p.image_urls, '[]'::jsonb)) = 0 \
+                             AND (p.post_kind IS NULL OR p.post_kind = 'post') \
+                         ) \
+                     )) \
+                     OR ($7 <> 'clip' AND COALESCE(p.post_kind, 'post') = $7) \
+                 ) \
                  AND p.created_at >= NOW() - MAKE_INTERVAL(days => $6) \
                  AND (p.created_at, p.id) < ($3, $4) \
                  ORDER BY p.created_at DESC, p.id DESC \
@@ -1036,7 +1069,18 @@ pub async fn get_feed(
                         OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
                  ) \
                  AND COALESCE(p.is_hidden, FALSE) = FALSE \
-                 AND ($6::TEXT IS NULL OR COALESCE(p.post_kind, 'post') = $6) \
+                 AND ( \
+                     $6::TEXT IS NULL \
+                     OR ($6 = 'clip' AND ( \
+                         p.post_kind = 'clip' \
+                         OR ( \
+                             NULLIF(TRIM(p.video_url), '') IS NOT NULL \
+                             AND jsonb_array_length(COALESCE(p.image_urls, '[]'::jsonb)) = 0 \
+                             AND (p.post_kind IS NULL OR p.post_kind = 'post') \
+                         ) \
+                     )) \
+                     OR ($6 <> 'clip' AND COALESCE(p.post_kind, 'post') = $6) \
+                 ) \
                  AND p.created_at >= NOW() - MAKE_INTERVAL(days => $5) \
                  ORDER BY p.created_at DESC, p.id DESC \
                  LIMIT $3 OFFSET $4",
@@ -1107,7 +1151,18 @@ pub async fn get_feed(
                ) \
                AND NOT (p.id = ANY($3)) \
                AND COALESCE(p.is_hidden, FALSE) = FALSE \
-               AND ($8::TEXT IS NULL OR COALESCE(p.post_kind, 'post') = $8) \
+               AND ( \
+                   $8::TEXT IS NULL \
+                   OR ($8 = 'clip' AND ( \
+                       p.post_kind = 'clip' \
+                       OR ( \
+                           NULLIF(TRIM(p.video_url), '') IS NOT NULL \
+                           AND jsonb_array_length(COALESCE(p.image_urls, '[]'::jsonb)) = 0 \
+                           AND (p.post_kind IS NULL OR p.post_kind = 'post') \
+                       ) \
+                   )) \
+                   OR ($8 <> 'clip' AND COALESCE(p.post_kind, 'post') = $8) \
+               ) \
                AND p.created_at >= NOW() - MAKE_INTERVAL(days => $6) \
                AND ( \
                    $7::TEXT IS NULL \
