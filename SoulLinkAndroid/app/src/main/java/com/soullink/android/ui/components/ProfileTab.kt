@@ -185,6 +185,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
+import androidx.compose.material.icons.outlined.PlayArrow as OutlinedPlayArrow
+import coil3.request.ImageRequest
+import coil3.video.VideoFrameDecoder
+import coil3.video.videoFrameMillis
 import com.soullink.android.security.BiometricAccountEntry
 import com.soullink.android.security.BiometricAuthHelper
 import com.soullink.android.security.BiometricKeyManager
@@ -2138,6 +2142,7 @@ internal fun ProfilePostsAndVideosCarousels(
     val videoPosts = remember(posts) {
         posts.filter { !resolvePostVideoPath(it).isNullOrBlank() }
     }
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     when {
         isLoading -> {
@@ -2211,18 +2216,18 @@ internal fun ProfilePostsAndVideosCarousels(
                                 }
                                 Surface(
                                     color = Color(0xFF121212),
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(1.dp, Color(0xFF262626)),
                                     modifier = Modifier
-                                        .width(220.dp)
-                                        .height(110.dp)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .width(168.dp)
+                                        .height(80.dp)
+                                        .clip(RoundedCornerShape(12.dp))
                                         .clickable { onOpenPostDetail(post) },
                                 ) {
                                     Column(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .padding(12.dp),
+                                            .padding(10.dp),
                                         verticalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Text(
@@ -2234,7 +2239,7 @@ internal fun ProfilePostsAndVideosCarousels(
                                         )
                                         Text(
                                             text = titleLine,
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            style = MaterialTheme.typography.bodySmall,
                                             fontWeight = FontWeight.SemiBold,
                                             color = Color(0xFFFFFFFF),
                                             maxLines = 2,
@@ -2289,20 +2294,39 @@ internal fun ProfilePostsAndVideosCarousels(
                                     val videoPath = resolvePostVideoPath(videoPost)
                                     when {
                                         thumbUrl != null -> {
-                                            if (thumbUrl.startsWith("http")) thumbUrl
-                                            else ProtectedRemoteImageModel(thumbUrl)
+                                            when {
+                                                thumbUrl.startsWith("file://") || thumbUrl.startsWith("content://") ->
+                                                    android.net.Uri.parse(thumbUrl)
+                                                !thumbUrl.startsWith("http") && java.io.File(thumbUrl).exists() ->
+                                                    java.io.File(thumbUrl)
+                                                else -> ProtectedRemoteImageModel(thumbUrl)
+                                            }
                                         }
                                         thumbMediaId != null -> EncryptedMediaModel(thumbMediaId)
                                         fallbackImage != null -> {
                                             when {
-                                                fallbackImage.startsWith("http") -> fallbackImage
-                                                fallbackImage.startsWith("/") -> ProtectedRemoteImageModel(fallbackImage)
+                                                fallbackImage.startsWith("file://") || fallbackImage.startsWith("content://") ->
+                                                    android.net.Uri.parse(fallbackImage)
+                                                !fallbackImage.startsWith("http") && java.io.File(fallbackImage).exists() ->
+                                                    java.io.File(fallbackImage)
+                                                fallbackImage.startsWith("http") || fallbackImage.startsWith("/") ->
+                                                    ProtectedRemoteImageModel(fallbackImage)
                                                 else -> EncryptedMediaModel(fallbackImage)
                                             }
                                         }
                                         !videoPath.isNullOrBlank() -> {
-                                            if (videoPath.startsWith("http")) videoPath
-                                            else ProtectedRemoteImageModel(videoPath)
+                                            val videoData: Any = when {
+                                                videoPath.startsWith("file://") || videoPath.startsWith("content://") ->
+                                                    android.net.Uri.parse(videoPath)
+                                                !videoPath.startsWith("http") && java.io.File(videoPath).exists() ->
+                                                    java.io.File(videoPath)
+                                                else -> ProtectedRemoteImageModel(videoPath)
+                                            }
+                                            ImageRequest.Builder(context)
+                                                .data(videoData)
+                                                .decoderFactory(VideoFrameDecoder.Factory())
+                                                .videoFrameMillis(500)
+                                                .build()
                                         }
                                         else -> null
                                     }
@@ -2310,12 +2334,12 @@ internal fun ProfilePostsAndVideosCarousels(
 
                                 Surface(
                                     color = Color(0xFF121212),
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(1.dp, Color(0xFF262626)),
                                     modifier = Modifier
-                                        .width(176.dp)
-                                        .height(110.dp)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .width(125.dp)
+                                        .height(175.dp)
+                                        .clip(RoundedCornerShape(12.dp))
                                         .clickable { onOpenVideoReels(videoPost, videoPosts) },
                                 ) {
                                     Box(modifier = Modifier.fillMaxSize()) {
@@ -2335,40 +2359,59 @@ internal fun ProfilePostsAndVideosCarousels(
                                                     Brush.verticalGradient(
                                                         colors = listOf(
                                                             Color.Transparent,
-                                                            Color.Black.copy(alpha = 0.55f),
+                                                            Color.Black.copy(alpha = 0.72f),
                                                         ),
                                                     ),
                                                 ),
                                         )
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .align(Alignment.Center)
-                                                .size(36.dp)
-                                                .clip(CircleShape)
-                                                .background(Color.Black.copy(alpha = 0.6f)),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.PlayArrow,
-                                                contentDescription = "Phát video",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(22.dp),
-                                            )
-                                        }
                                         val caption = videoPost.content.lineSequence()
                                             .firstOrNull { it.isNotBlank() }
                                             ?.trim()
-                                        if (!caption.isNullOrBlank()) {
-                                            Text(
-                                                text = caption,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color.White,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomStart)
-                                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                            )
+                                        val compactViews = remember(videoPost.viewsCount) {
+                                            formatCompactVideoViews(videoPost.viewsCount)
+                                        }
+                                        val textShadow = androidx.compose.ui.graphics.Shadow(
+                                            color = Color.Black.copy(alpha = 0.75f),
+                                            offset = androidx.compose.ui.geometry.Offset(0f, 1f),
+                                            blurRadius = 3f,
+                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            if (!caption.isNullOrBlank()) {
+                                                Text(
+                                                    text = caption,
+                                                    style = MaterialTheme.typography.labelSmall.copy(shadow = textShadow),
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.OutlinedPlayArrow,
+                                                    contentDescription = "Lượt xem",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(12.dp),
+                                                )
+                                                Text(
+                                                    text = compactViews,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        shadow = textShadow,
+                                                    ),
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -2378,6 +2421,15 @@ internal fun ProfilePostsAndVideosCarousels(
                 }
             }
         }
+    }
+}
+
+private fun formatCompactVideoViews(views: Long): String {
+    val safe = views.coerceAtLeast(0L)
+    return when {
+        safe >= 1_000_000L -> String.format(java.util.Locale.US, "%.1fM", safe / 1_000_000.0).replace(".0M", "M")
+        safe >= 1_000L -> String.format(java.util.Locale.US, "%.1fK", safe / 1_000.0).replace(".0K", "K")
+        else -> safe.toString()
     }
 }
 

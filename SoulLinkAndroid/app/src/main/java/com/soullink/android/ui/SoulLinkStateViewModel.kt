@@ -3,6 +3,7 @@ package com.soullink.android.ui
 import android.app.Application
 import android.net.Uri
 import android.os.Bundle
+import com.soullink.android.BuildConfig
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -2103,6 +2104,9 @@ class SoulLinkStateViewModel(
                 conn.setRequestProperty("x-timestamp", signed?.timestamp ?: auth.timestamp)
                 conn.setRequestProperty("x-nonce", signed?.nonce ?: auth.nonce)
                 conn.setRequestProperty("x-signature", signed?.signature ?: auth.signature)
+                conn.setRequestProperty("x-app-version-code", BuildConfig.VERSION_CODE.toString())
+                conn.setRequestProperty("x-app-version", BuildConfig.VERSION_NAME)
+                conn.setRequestProperty("x-platform", "android")
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 conn.setRequestProperty("Accept", "application/json")
 

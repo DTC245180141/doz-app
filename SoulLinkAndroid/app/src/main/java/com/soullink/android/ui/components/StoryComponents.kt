@@ -658,6 +658,9 @@ private suspend fun reactToStoryRemote(
         setRequestProperty("x-timestamp", signed.timestamp)
         setRequestProperty("x-nonce", signed.nonce)
         setRequestProperty("x-signature", signed.signature)
+        setRequestProperty("x-app-version-code", com.soullink.android.BuildConfig.VERSION_CODE.toString())
+        setRequestProperty("x-app-version", com.soullink.android.BuildConfig.VERSION_NAME)
+        setRequestProperty("x-platform", "android")
         setRequestProperty("Content-Type", "application/json; charset=utf-8")
         setRequestProperty("Accept", "application/json")
     }

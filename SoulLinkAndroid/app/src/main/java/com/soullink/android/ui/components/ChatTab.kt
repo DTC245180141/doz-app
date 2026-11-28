@@ -1334,304 +1334,321 @@ fun MessagesScreen(
                 }
 
                 ProvideLiquidGlassBackdrop(chatBackdropState) {
-                    // Floating Edge-to-Edge Liquid Glass TopBar with statusBarsPadding inside container
-                    LiquidTopAppBar(
+                    // TopBar với statusBarsPadding, khung viền 12dp đều 4 cạnh và căn giữa theo chiều dọc 56dp
+                    Box(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .onSizeChanged { topBarHeightPx = it.height },
-                        motionState = chatMotionState,
-                        tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                        navigationIcon = when {
-                            validActiveTarget != null -> {
-                                {
-                                    IconButton(
-                                        onClick = {
-                                            haptics.onSegmentTick()
-                                            onClearActiveConversation()
-                                        },
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                            contentDescription = "Danh sách hội thoại",
-                                        )
-                                    }
-                                }
-                            }
-                            onBackFromMessages != null -> {
-                                {
-                                    IconButton(
-                                        onClick = {
-                                            haptics.onSegmentTick()
-                                            onBackFromMessages()
-                                        },
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                            contentDescription = "Quay lại",
-                                        )
-                                    }
-                                }
-                            }
-                            else -> null
-                        },
-                        title = {
-                            val directPartner = (validActiveTarget as? ActiveConversationTarget.Direct)?.partner
+                            .fillMaxWidth()
+                            .onSizeChanged { topBarHeightPx = it.height }
+                            .statusBarsPadding()
+                            .padding(12.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            border = BorderStroke(1.dp, Color(0xFF262626)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(56.dp)
+                                    .padding(horizontal = 16.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = if (directPartner != null) {
-                                    Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            haptics.onSegmentTick()
-                                            onOpenUserProfile(directPartner.userId)
-                                        }
-                                        .padding(vertical = 2.dp, horizontal = 2.dp)
-                                } else {
-                                    Modifier
-                                },
                             ) {
-                                if (directPartner != null) {
-                                    val isFriendOrCouple = directPartner.relationType.equals("friend", ignoreCase = true) ||
-                                        directPartner.relationType.equals("couple", ignoreCase = true)
-                                    FeedAuthorAvatar(
-                                        avatarUrl = directPartner.avatarUrl,
-                                        displayName = directPartner.displayName,
-                                        imageLoader = imageLoader,
-                                        sizeDp = 30,
-                                        showOnlineRing = directPartner.isOnline && isFriendOrCouple,
-                                        onlineRingColor = palette.onlineBadgeColor,
-                                    )
-                                }
-                                Text(
-                                    text = when (validActiveTarget) {
-                                        is ActiveConversationTarget.Direct -> validActiveTarget.partner.displayName
-                                        is ActiveConversationTarget.Group -> validActiveTarget.group.name
-                                        null -> "Tin nhắn"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                when (validActiveTarget) {
-                                    is ActiveConversationTarget.Direct -> {
-                                        if (validActiveTarget.partner.isVerifiedRealUser) {
-                                            VerifiedRealUserBadge(compact = true)
-                                        }
-                                        if (validActiveTarget.partner.sellerTier.equals("pro", ignoreCase = true)) {
-                                            ProSellerBadge(compact = true)
-                                        }
-                                    }
-                                    is ActiveConversationTarget.Group -> {
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.primaryContainer,
-                                            shape = RoundedCornerShape(999.dp),
-                                        ) {
-                                            Text(
-                                                text = "Nhóm · ${validActiveTarget.group.membersCount}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                            )
-                                        }
-                                    }
-                                    null -> Unit
-                                }
-                            }
-                        },
-                        subtitle = if (validActiveTarget != null) {
-                            {
-                                val isDirectOnline = (validActiveTarget as? ActiveConversationTarget.Direct)
-                                    ?.partner?.isOnline == true
-                                val subText = when (validActiveTarget) {
-                                    is ActiveConversationTarget.Direct -> {
-                                        if (isDirectOnline) {
-                                            "● Đang hoạt động"
-                                        } else {
-                                            "@${validActiveTarget.partner.username} · E2EE · Vuốt để trả lời"
-                                        }
-                                    }
-                                    is ActiveConversationTarget.Group -> {
-                                        "Nhóm Chat · ${if (wsConnected) "Trực tuyến" else "Đang kết nối..."}"
-                                    }
-                                }
-                                Text(
-                                    text = subText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (isDirectOnline) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (isDirectOnline) {
-                                        ONLINE_GREEN
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        actions = {
-                            if (validActiveTarget == null) {
-                                IconButton(
-                                    onClick = {
-                                        haptics.onSegmentTick()
-                                        onOpenMessageArchive()
-                                    },
-                                ) {
-                                    if (archivedConversations.isNotEmpty()) {
-                                        BadgedBox(
-                                            badge = {
-                                                Badge {
-                                                    Text("${archivedConversations.size}")
-                                                }
+                                when {
+                                    validActiveTarget != null -> {
+                                        IconButton(
+                                            onClick = {
+                                                haptics.onSegmentTick()
+                                                onClearActiveConversation()
                                             },
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Archive,
-                                                contentDescription = "Kho lưu trữ tin nhắn",
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                contentDescription = "Danh sách hội thoại",
+                                            )
+                                        }
+                                    }
+                                    onBackFromMessages != null -> {
+                                        IconButton(
+                                            onClick = {
+                                                haptics.onSegmentTick()
+                                                onBackFromMessages()
+                                            },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                contentDescription = "Quay lại",
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    val directPartner = (validActiveTarget as? ActiveConversationTarget.Direct)?.partner
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = if (directPartner != null) {
+                                            Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    haptics.onSegmentTick()
+                                                    onOpenUserProfile(directPartner.userId)
+                                                }
+                                                .padding(vertical = 2.dp, horizontal = 2.dp)
+                                        } else {
+                                            Modifier
+                                        },
+                                    ) {
+                                        if (directPartner != null) {
+                                            val isFriendOrCouple = directPartner.relationType.equals("friend", ignoreCase = true) ||
+                                                directPartner.relationType.equals("couple", ignoreCase = true)
+                                            FeedAuthorAvatar(
+                                                avatarUrl = directPartner.avatarUrl,
+                                                displayName = directPartner.displayName,
+                                                imageLoader = imageLoader,
+                                                sizeDp = 30,
+                                                showOnlineRing = directPartner.isOnline && isFriendOrCouple,
+                                                onlineRingColor = palette.onlineBadgeColor,
+                                            )
+                                        }
+                                        Text(
+                                            text = when (validActiveTarget) {
+                                                is ActiveConversationTarget.Direct -> validActiveTarget.partner.displayName
+                                                is ActiveConversationTarget.Group -> validActiveTarget.group.name
+                                                null -> "Tin nhắn"
+                                            },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        when (validActiveTarget) {
+                                            is ActiveConversationTarget.Direct -> {
+                                                if (validActiveTarget.partner.isVerifiedRealUser) {
+                                                    VerifiedRealUserBadge(compact = true)
+                                                }
+                                                if (validActiveTarget.partner.sellerTier.equals("pro", ignoreCase = true)) {
+                                                    ProSellerBadge(compact = true)
+                                                }
+                                            }
+                                            is ActiveConversationTarget.Group -> {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                                    shape = RoundedCornerShape(999.dp),
+                                                ) {
+                                                    Text(
+                                                        text = "Nhóm · ${validActiveTarget.group.membersCount}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                            null -> Unit
+                                        }
+                                    }
+                                    if (validActiveTarget != null) {
+                                        val isDirectOnline = (validActiveTarget as? ActiveConversationTarget.Direct)
+                                            ?.partner?.isOnline == true
+                                        val subText = when (validActiveTarget) {
+                                            is ActiveConversationTarget.Direct -> {
+                                                if (isDirectOnline) {
+                                                    "● Đang hoạt động"
+                                                } else {
+                                                    "@${validActiveTarget.partner.username} · E2EE · Vuốt để trả lời"
+                                                }
+                                            }
+                                            is ActiveConversationTarget.Group -> {
+                                                "Nhóm Chat · ${if (wsConnected) "Trực tuyến" else "Đang kết nối..."}"
+                                            }
+                                        }
+                                        Text(
+                                            text = subText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (isDirectOnline) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (isDirectOnline) {
+                                                ONLINE_GREEN
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (validActiveTarget == null) {
+                                        IconButton(
+                                            onClick = {
+                                                haptics.onSegmentTick()
+                                                onOpenMessageArchive()
+                                            },
+                                        ) {
+                                            if (archivedConversations.isNotEmpty()) {
+                                                BadgedBox(
+                                                    badge = {
+                                                        Badge {
+                                                            Text("${archivedConversations.size}")
+                                                        }
+                                                    },
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Archive,
+                                                        contentDescription = "Kho lưu trữ tin nhắn",
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                }
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Archive,
+                                                    contentDescription = "Kho lưu trữ tin nhắn",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
+                                        }
+                                        FilledTonalIconButton(
+                                            onClick = {
+                                                haptics.onSegmentTick()
+                                                showCreateGroupChatDialog = true
+                                            },
+                                            modifier = Modifier.size(36.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Add,
+                                                contentDescription = "Tạo Nhóm Chat",
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                    } else if (validActiveTarget is ActiveConversationTarget.Direct) {
+                                        IconButton(
+                                            onClick = {
+                                                haptics.onSegmentTick()
+                                                startDirectCall(validActiveTarget.partner, isVideoCall = false)
+                                            },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Call,
+                                                contentDescription = "Gọi thoại",
                                                 tint = MaterialTheme.colorScheme.primary,
                                             )
                                         }
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Archive,
-                                            contentDescription = "Kho lưu trữ tin nhắn",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
-                                }
-                                FilledTonalIconButton(
-                                    onClick = {
-                                        haptics.onSegmentTick()
-                                        showCreateGroupChatDialog = true
-                                    },
-                                    modifier = Modifier.size(36.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Add,
-                                        contentDescription = "Tạo Nhóm Chat",
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(4.dp))
-                            } else if (validActiveTarget is ActiveConversationTarget.Direct) {
-                                IconButton(
-                                    onClick = {
-                                        haptics.onSegmentTick()
-                                        startDirectCall(validActiveTarget.partner, isVideoCall = false)
-                                    },
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Call,
-                                        contentDescription = "Gọi thoại",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        haptics.onSegmentTick()
-                                        startDirectCall(validActiveTarget.partner, isVideoCall = true)
-                                    },
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Videocam,
-                                        contentDescription = "Gọi video",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                            } else if (validActiveTarget is ActiveConversationTarget.Group) {
-                                IconButton(
-                                    onClick = {
-                                        haptics.onSegmentTick()
-                                        showGroupMembersDialog = true
-                                    },
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Group,
-                                        contentDescription = "Thành viên nhóm chat",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                            }
-                            IconButton(onClick = {
-                                haptics.onSegmentTick()
-                                onOpenPinLock()
-                            }) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = "Mở khóa PIN",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                            if (validActiveTarget != null) {
-                                Box {
-                                    IconButton(
-                                        onClick = {
-                                            haptics.onSegmentTick()
-                                            showActiveChatMenu = true
-                                        },
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.MoreVert,
-                                            contentDescription = "Tùy chọn cuộc trò chuyện",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
-                                    DropdownMenu(
-                                        expanded = showActiveChatMenu,
-                                        onDismissRequest = { showActiveChatMenu = false },
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = "Xóa đoạn chat",
-                                                    color = MaterialTheme.colorScheme.error,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Default.DeleteOutline,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.error,
-                                                )
-                                            },
+                                        IconButton(
                                             onClick = {
-                                                showActiveChatMenu = false
-                                                clearConversationError = null
-                                                conversationPendingClear = validActiveTarget
+                                                haptics.onSegmentTick()
+                                                startDirectCall(validActiveTarget.partner, isVideoCall = true)
                                             },
-                                        )
-                                        if (validActiveTarget is ActiveConversationTarget.Direct) {
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        text = "Báo cáo vi phạm",
-                                                        color = MaterialTheme.colorScheme.error,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                    )
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Flag,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.error,
-                                                    )
-                                                },
-                                                onClick = {
-                                                    showActiveChatMenu = false
-                                                    reportDirectTarget = validActiveTarget
-                                                },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Videocam,
+                                                contentDescription = "Gọi video",
+                                                tint = MaterialTheme.colorScheme.primary,
                                             )
+                                        }
+                                    } else if (validActiveTarget is ActiveConversationTarget.Group) {
+                                        IconButton(
+                                            onClick = {
+                                                haptics.onSegmentTick()
+                                                showGroupMembersDialog = true
+                                            },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Group,
+                                                contentDescription = "Thành viên nhóm chat",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = {
+                                        haptics.onSegmentTick()
+                                        onOpenPinLock()
+                                    }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Lock,
+                                            contentDescription = "Mở khóa PIN",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    if (validActiveTarget != null) {
+                                        Box {
+                                            IconButton(
+                                                onClick = {
+                                                    haptics.onSegmentTick()
+                                                    showActiveChatMenu = true
+                                                },
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.MoreVert,
+                                                    contentDescription = "Tùy chọn cuộc trò chuyện",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = showActiveChatMenu,
+                                                onDismissRequest = { showActiveChatMenu = false },
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = "Xóa đoạn chat",
+                                                            color = MaterialTheme.colorScheme.error,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                        )
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = Icons.Default.DeleteOutline,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.error,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        showActiveChatMenu = false
+                                                        clearConversationError = null
+                                                        conversationPendingClear = validActiveTarget
+                                                    },
+                                                )
+                                                if (validActiveTarget is ActiveConversationTarget.Direct) {
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(
+                                                                text = "Báo cáo vi phạm",
+                                                                color = MaterialTheme.colorScheme.error,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                            )
+                                                        },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Flag,
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.error,
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            showActiveChatMenu = false
+                                                            reportDirectTarget = validActiveTarget
+                                                        },
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
-                        },
-                    )
+                        }
+                    }
 
                     // Render message composer when either a 1-1 partner or a Group Chat is active
                     if (validActiveTarget != null) {
