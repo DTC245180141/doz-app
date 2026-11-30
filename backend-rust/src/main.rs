@@ -847,7 +847,6 @@ async fn run() -> AppResult<()> {
 
     // Nhóm API quản trị /api/admin/* được bảo vệ bởi middleware require_admin_auth (ADMIN_MASTER_KEY)
     let admin_api_router = Router::new()
-        .route("/admin", get(admin::serve_admin_dashboard))
         // Tab 1: Tổng quan & Thiết bị
         .route("/api/admin/overview", get(admin::get_admin_overview))
         .route("/api/admin/devices", get(admin::list_admin_devices))
@@ -967,6 +966,7 @@ async fn run() -> AppResult<()> {
 
     let media_music_dir = state.config.media_music_dir.clone();
     let app = Router::new()
+        .route("/admin", get(admin::serve_admin_dashboard))
         .route("/health", get(health_check))
         .route("/api/v1/health", get(health_check))
         .route("/api/v1/device/check", post(reports::check_device))
