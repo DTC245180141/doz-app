@@ -496,6 +496,9 @@ async fn handle_incoming_event(
     };
 
     match event {
+        WsEvent::SessionKickedNewDevice { .. } => {
+            // Legacy desktop client does not handle multi-device session kick events.
+        }
         WsEvent::NewMessage {
             id,
             sender_id,

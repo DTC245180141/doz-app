@@ -17,13 +17,16 @@ use shared_types::{
     CreateAnniversaryRequest, CreateCommentRequest, CreateCoupleMemoryRequest, CreateCoupleRequest,
     CreatePostRequest, CreateSharedMemoryRequest, DeleteAccountRequest, FeedPageResponse,
     FeedPostDto, FriendItemDto, FriendRequestDto, FriendRequestsListDto,
-    HardwareTelemetry, JoinCoupleRequest, LoginRequest, LogoutRequest, LogoutResponse,
+    JoinCoupleRequest, LoginRequest, LogoutRequest, LogoutResponse,
     MarkMessagesReadResponse, MessageHistoryResponse, PostCommentDto, ReactPostRequest,
     ReactPostResponse, RefreshTokenRequest, RegisterRequest, RespondFriendRequestInput,
     RespondFriendRequestResult, SendFriendRequestInput, SharedMemoriesPage, SharedMemoryDto,
-    TelemetryPingRequest, TelemetryPingResponse, UpdateAnniveDateRequest,
+    UpdateAnniveDateRequest,
     UpdateCoupleSettingsRequest, UpdateMoodRequest, UpdateProfileRequest, UploadedMediaResponse,
-    UserContactDto, UserMoodDto, UserProfile, UserSearchResultDto, UserSessionDto, VerifyKeyRequest,
+    UserContactDto, UserMoodDto, UserProfile, UserSearchResultDto, UserSessionDto,
+};
+use crate::device_profiler::{
+    HardwareTelemetry, TelemetryPingRequest, TelemetryPingResponse, VerifyKeyRequest,
     VerifyKeyResponse,
 };
 use thiserror::Error;
@@ -141,7 +144,11 @@ impl ApiClient {
 
     pub async fn refresh_tokens(&self, refresh_token: String) -> ApiResponse<AuthResponse> {
         let path = obfstr!("/api/v1/auth/refresh").to_string();
-        let payload = RefreshTokenRequest { refresh_token };
+        let payload = RefreshTokenRequest {
+            refresh_token,
+            device_id: Some(self.identity.device_id().to_string()),
+            device_model: None,
+        };
         self.send_signed_json_once(reqwest::Method::POST, &path, None, &payload)
             .await
             .1
@@ -240,6 +247,8 @@ impl ApiClient {
             password,
             public_key_x25519: self.identity.public_key_x25519_b64(),
             accepted_terms_version: None,
+            device_id: Some(self.identity.device_id().to_string()),
+            device_model: None,
         };
 
         self.send_signed_json(
@@ -263,6 +272,8 @@ impl ApiClient {
             password,
             public_key_x25519: self.identity.public_key_x25519_b64(),
             accepted_terms_version: None,
+            device_id: Some(self.identity.device_id().to_string()),
+            device_model: None,
         };
 
         self.send_signed_json(

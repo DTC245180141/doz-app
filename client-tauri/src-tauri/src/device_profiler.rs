@@ -1,8 +1,98 @@
 use std::sync::RwLock;
 
-use serde::Serialize;
-use shared_types::{DeviceOptimizationConfig, HardwareTelemetry, PerformanceTier};
+use serde::{Deserialize, Serialize};
 use sysinfo::{MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PerformanceTier {
+    Low,
+    #[default]
+    Balanced,
+    High,
+}
+
+impl PerformanceTier {
+    pub fn from_total_ram_mb(total_ram_mb: i64) -> Self {
+        if total_ram_mb <= 4096 {
+            Self::Low
+        } else if total_ram_mb <= 6144 {
+            Self::Balanced
+        } else {
+            Self::High
+        }
+    }
+
+    pub fn optimization_config(self) -> DeviceOptimizationConfig {
+        match self {
+            Self::Low => DeviceOptimizationConfig {
+                tier: self,
+                max_image_cache_mb: 32,
+                enable_animations: false,
+            },
+            Self::Balanced => DeviceOptimizationConfig {
+                tier: self,
+                max_image_cache_mb: 64,
+                enable_animations: true,
+            },
+            Self::High => DeviceOptimizationConfig {
+                tier: self,
+                max_image_cache_mb: 128,
+                enable_animations: true,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct DeviceOptimizationConfig {
+    pub tier: PerformanceTier,
+    pub max_image_cache_mb: u32,
+    pub enable_animations: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HardwareTelemetry {
+    pub device_model: String,
+    pub manufacturer: String,
+    pub android_sdk: i32,
+    pub total_ram_mb: i64,
+    pub available_ram_mb: i64,
+    pub cpu_cores: i32,
+    pub cpu_arch: String,
+    pub app_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyKeyRequest {
+    pub access_key: String,
+    pub device_id: String,
+    pub hardware_info: Option<HardwareTelemetry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyKeyResponse {
+    pub gate_token: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub tier: PerformanceTier,
+    pub max_image_cache_mb: u32,
+    pub enable_animations: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelemetryPingRequest {
+    pub hardware_info: HardwareTelemetry,
+    pub diagnostic_note: Option<String>,
+    pub ws_latency_ms: Option<u64>,
+    pub ws_connected: bool,
+    pub outbox_pending: u32,
+    pub image_cache_mb: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelemetryPingResponse {
+    pub ok: bool,
+}
 
 const BYTES_PER_MIB: u64 = 1024 * 1024;
 

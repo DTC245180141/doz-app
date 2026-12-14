@@ -16,14 +16,15 @@ use serde::Serialize;
 use shared_types::{
     AnniversaryDto, ApiResponse, BlockedUserDto, ChangePasswordRequest, CoupleInfoDto,
     CoupleStateKind, CreateAnniversaryRequest, CreateCommentRequest, CreateCoupleRequest,
-    CreatePostRequest, CreateSharedMemoryRequest, DeleteAccountRequest, DeviceOptimizationConfig,
+    CreatePostRequest, CreateSharedMemoryRequest, DeleteAccountRequest,
     FeedPostDto, FriendItemDto, FriendRequestDto, FriendRequestsListDto, JoinCoupleRequest,
     MarkMessagesReadResponse, MessageType, PostCommentDto, PostVisibility, ReactPostRequest,
-    ReactPostResponse, ReactionType, RespondFriendRequestResult, TelemetryPingRequest,
-    TelemetryPingResponse, UpdateAnniveDateRequest, UpdateCoupleSettingsRequest, UpdateMoodRequest,
+    ReactPostResponse, ReactionType, RespondFriendRequestResult,
+    UpdateAnniveDateRequest, UpdateCoupleSettingsRequest, UpdateMoodRequest,
     UpdateProfileRequest, UploadedMediaResponse, UserContactDto, UserMoodDto, UserProfile,
     UserSearchResultDto, UserSessionDto, WsClientMessage,
 };
+use crate::device_profiler::{DeviceOptimizationConfig, TelemetryPingRequest, TelemetryPingResponse};
 use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
@@ -2306,6 +2307,7 @@ async fn create_feed_post(
         video_url: None,
         video_thumbnail_url: None,
         media_type,
+        post_kind: "post".to_string(),
         visibility,
         allow_download: false,
         music_id: None,
