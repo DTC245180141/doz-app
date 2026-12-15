@@ -13,10 +13,10 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shared_types::{
-    ApiResponse, BookmarkPostResponse, CreateCommentRequest, DeletePostResponse, FeedPostDto,
-    NotificationKind, PostAuthorDto, PostCommentDto, PostUpdateAction, PostVisibility,
-    ReactCommentResponse, ReactPostRequest, ReactPostResponse, ReactionCountsDto, ReactionType,
-    UploadedMediaResponse, WsEvent,
+    ApiResponse, AttachedProductSummaryDto, BookmarkPostResponse, CreateCommentRequest,
+    DeletePostResponse, FeedPostDto, NotificationKind, PostAuthorDto, PostCommentDto,
+    PostUpdateAction, PostVisibility, ReactCommentResponse, ReactPostRequest, ReactPostResponse,
+    ReactionCountsDto, ReactionType, UploadedMediaResponse, WsEvent,
 };
 use sqlx::{postgres::PgRow, types::Json as SqlxJson, Row};
 use uuid::Uuid;
@@ -70,7 +70,7 @@ pub struct FeedQuery {
     pub lat: Option<f64>,
     #[serde(default)]
     pub lng: Option<f64>,
-    #[serde(default)]
+    #[serde(default, alias = "region_name", alias = "location")]
     pub province: Option<String>,
     #[serde(default, alias = "type", alias = "media_type")]
     pub content_type: Option<String>,
@@ -87,7 +87,7 @@ pub struct CreatePostBody {
     pub image_urls: Vec<String>,
     #[serde(default)]
     pub video_url: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "thumbnail_url")]
     pub video_thumbnail_url: Option<String>,
     #[serde(default, alias = "kind")]
     pub post_kind: Option<String>,
@@ -97,7 +97,7 @@ pub struct CreatePostBody {
     pub lat: Option<f64>,
     #[serde(default)]
     pub lng: Option<f64>,
-    #[serde(default)]
+    #[serde(default, alias = "region_name", alias = "location")]
     pub province: Option<String>,
     #[serde(default)]
     pub allow_download: Option<bool>,
@@ -105,6 +105,8 @@ pub struct CreatePostBody {
     pub music_id: Option<String>,
     #[serde(default)]
     pub has_music: bool,
+    #[serde(default)]
+    pub attached_product_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize)]
@@ -664,10 +666,43 @@ pub async fn create_post(
         payload.allow_download.unwrap_or(true)
     };
 
+    let attached_product_id = payload.attached_product_id;
+    let attached_product: Option<AttachedProductSummaryDto> =
+        if let Some(product_id) = attached_product_id {
+            let prod_row = sqlx::query(
+                "SELECT id, title, price, media_urls \
+                 FROM market_items \
+                 WHERE id = $1 AND COALESCE(status, 'active') <> 'deleted'",
+            )
+            .bind(product_id)
+            .fetch_optional(&state.db.pg_pool)
+            .await?;
+
+            let Some(prod_row) = prod_row else {
+                return Err(AppError::BadRequest(
+                    "Sản phẩm đính kèm không tồn tại hoặc đã bị xóa".to_string(),
+                ));
+            };
+            let media_urls: SqlxJson<Vec<String>> = prod_row.try_get("media_urls")?;
+            let thumbnail_url = media_urls
+                .0
+                .into_iter()
+                .find(|u| !u.trim().is_empty())
+                .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u));
+            Some(AttachedProductSummaryDto {
+                id: prod_row.try_get("id")?,
+                title: prod_row.try_get("title")?,
+                price: prod_row.try_get("price")?,
+                thumbnail_url,
+            })
+        } else {
+            None
+        };
+
     let post_id = Uuid::now_v7();
     let inserted = sqlx::query(
-        "INSERT INTO posts (id, author_id, content, image_urls, video_url, video_thumbnail_url, media_type, post_kind, visibility, latitude, longitude, province, allow_download, music_id, has_music) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
+        "INSERT INTO posts (id, author_id, content, image_urls, video_url, video_thumbnail_url, media_type, post_kind, visibility, latitude, longitude, province, allow_download, music_id, has_music, attached_product_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) \
          RETURNING created_at",
     )
     .bind(post_id)
@@ -685,6 +720,7 @@ pub async fn create_post(
     .bind(allow_download)
     .bind(&music_id)
     .bind(has_music)
+    .bind(attached_product_id)
     .fetch_one(&state.db.pg_pool)
     .await?;
 
@@ -697,7 +733,9 @@ pub async fn create_post(
     .fetch_one(&state.db.pg_pool)
     .await?;
 
-    let post = FeedPostDto {
+        let signed_thumb = video_thumbnail_url
+            .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u));
+        let post = FeedPostDto {
         id: post_id,
         author: PostAuthorDto {
             id: author_row.try_get("id")?,
@@ -712,8 +750,8 @@ pub async fn create_post(
             .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u))
             .collect(),
         video_url: video_url.map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u)),
-        video_thumbnail_url: video_thumbnail_url
-            .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u)),
+        video_thumbnail_url: signed_thumb.clone(),
+        thumbnail_url: signed_thumb,
         media_type: media_type.to_string(),
         post_kind: post_kind.to_string(),
         visibility,
@@ -728,6 +766,8 @@ pub async fn create_post(
         allow_download,
         music_id,
         has_music,
+        attached_product_id,
+        attached_product,
         created_at,
     };
 
@@ -792,7 +832,18 @@ pub async fn get_feed(
     let feed_max_age_days = state.config.feed_max_age_days.max(1);
 
     let requested_tab = query.tab.as_deref().or(query.mode.as_deref());
-    let is_nearby = requested_tab.is_some_and(|m| m.trim().eq_ignore_ascii_case("nearby"));
+    let is_nearby = requested_tab.is_some_and(|m| {
+        matches!(
+            m.trim().to_ascii_lowercase().as_str(),
+            "nearby" | "region" | "area" | "khu_vuc" | "local"
+        )
+    });
+    let explicit_province = query
+        .province
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let normalized_mode = if is_nearby { "nearby" } else { "recommended" };
     let normalized_content_type = normalize_post_type_filter(query.content_type.as_deref());
     let post_kind_filter: Option<&str> = match query
@@ -845,10 +896,10 @@ pub async fn get_feed(
     let (selected_rows, has_more): (Vec<PgRow>, bool) = if is_nearby {
         let rows = if let (Some(before_ts), Some(before_id)) = (query.before_ts, query.before_id) {
             sqlx::query(
-                "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
+                "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, p.attached_product_id, \
                         COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                         u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
-                        COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
+                        COALESCE(NULLIF(TRIM(p.province), ''), NULLIF(TRIM(p.region_name), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN COALESCE(NULLIF(TRIM(ul.city_district), ''), NULLIF(TRIM(ul.region_name), '')) ELSE NULL END) AS eff_province, \
                         CASE \
                             WHEN $6::DOUBLE PRECISION IS NOT NULL AND $7::DOUBLE PRECISION IS NOT NULL \
                              AND COALESCE(p.latitude, CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN ul.latitude ELSE NULL END) IS NOT NULL \
@@ -886,6 +937,10 @@ pub async fn get_feed(
                      )) \
                      OR ($10 <> 'clip' AND COALESCE(p.post_kind, 'post') = $10) \
                  ) \
+                 AND ( \
+                     $11::TEXT IS NULL \
+                     OR LOWER(COALESCE(NULLIF(TRIM(p.province), ''), NULLIF(TRIM(p.region_name), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN COALESCE(NULLIF(TRIM(ul.city_district), ''), NULLIF(TRIM(ul.region_name), '')) ELSE '' END, '')) LIKE '%' || LOWER($11) || '%' \
+                 ) \
                  AND ($3::uuid IS NOT NULL OR p.created_at >= NOW() - MAKE_INTERVAL(days => $9)) \
                  AND (p.created_at, p.id) < ($4, $5) \
                  ORDER BY p.created_at DESC, p.id DESC \
@@ -901,14 +956,15 @@ pub async fn get_feed(
             .bind(fetch_limit)
             .bind(feed_max_age_days)
             .bind(post_kind_filter)
+            .bind(explicit_province.as_deref())
             .fetch_all(&state.db.pg_pool)
             .await?
         } else {
             sqlx::query(
-                "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
+                "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, p.attached_product_id, \
                         COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                         u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
-                        COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
+                        COALESCE(NULLIF(TRIM(p.province), ''), NULLIF(TRIM(p.region_name), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN COALESCE(NULLIF(TRIM(ul.city_district), ''), NULLIF(TRIM(ul.region_name), '')) ELSE NULL END) AS eff_province, \
                         CASE \
                             WHEN $4::DOUBLE PRECISION IS NOT NULL AND $5::DOUBLE PRECISION IS NOT NULL \
                              AND COALESCE(p.latitude, CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN ul.latitude ELSE NULL END) IS NOT NULL \
@@ -946,15 +1002,19 @@ pub async fn get_feed(
                      )) \
                      OR ($9 <> 'clip' AND COALESCE(p.post_kind, 'post') = $9) \
                  ) \
+                 AND ( \
+                     $10::TEXT IS NULL \
+                     OR LOWER(COALESCE(NULLIF(TRIM(p.province), ''), NULLIF(TRIM(p.region_name), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN COALESCE(NULLIF(TRIM(ul.city_district), ''), NULLIF(TRIM(ul.region_name), '')) ELSE '' END, '')) LIKE '%' || LOWER($10) || '%' \
+                 ) \
                  AND ($3::uuid IS NOT NULL OR p.created_at >= NOW() - MAKE_INTERVAL(days => $8)) \
                  ORDER BY \
                      CASE \
+                         WHEN $6::TEXT IS NOT NULL \
+                          AND COALESCE(NULLIF(TRIM(p.province), ''), NULLIF(TRIM(p.region_name), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN COALESCE(NULLIF(TRIM(ul.city_district), ''), NULLIF(TRIM(ul.region_name), '')) ELSE NULL END) IS NOT NULL \
+                          AND LOWER(COALESCE(NULLIF(TRIM(p.province), ''), NULLIF(TRIM(p.region_name), ''), COALESCE(NULLIF(TRIM(ul.city_district), ''), NULLIF(TRIM(ul.region_name), '')))) LIKE '%' || LOWER($6) || '%' THEN 0 \
                          WHEN $4::DOUBLE PRECISION IS NOT NULL AND $5::DOUBLE PRECISION IS NOT NULL \
                           AND COALESCE(p.latitude, CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN ul.latitude ELSE NULL END) IS NOT NULL \
-                          AND COALESCE(p.longitude, CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN ul.longitude ELSE NULL END) IS NOT NULL THEN 0 \
-                         WHEN $6::TEXT IS NOT NULL \
-                          AND COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) IS NOT NULL \
-                          AND LOWER(COALESCE(NULLIF(TRIM(p.province), ''), ul.city_district)) LIKE '%' || LOWER($6) || '%' THEN 1 \
+                          AND COALESCE(p.longitude, CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN ul.longitude ELSE NULL END) IS NOT NULL THEN 1 \
                          ELSE 2 \
                      END ASC, \
                      CASE \
@@ -981,6 +1041,7 @@ pub async fn get_feed(
             .bind(fetch_limit)
             .bind(feed_max_age_days)
             .bind(post_kind_filter)
+            .bind(explicit_province.as_deref())
             .fetch_all(&state.db.pg_pool)
             .await?
         };
@@ -990,7 +1051,7 @@ pub async fn get_feed(
     } else if query.author_id.is_some() {
         let rows = if let (Some(before_ts), Some(before_id)) = (query.before_ts, query.before_id) {
             sqlx::query(
-                "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
+                "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, p.attached_product_id, \
                         COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                         u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
                         COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
@@ -1023,7 +1084,7 @@ pub async fn get_feed(
             .await?
         } else {
             sqlx::query(
-                "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
+                "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, p.attached_product_id, \
                         COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                         u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
                         COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
@@ -1099,7 +1160,7 @@ pub async fn get_feed(
 
         let friend_rows = if let (Some(before_ts), Some(before_id)) = (query.before_ts, query.before_id) {
             sqlx::query(
-                "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
+                "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, p.attached_product_id, \
                         COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                         u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
                         COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
@@ -1155,7 +1216,7 @@ pub async fn get_feed(
             .await?
         } else {
             sqlx::query(
-                "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
+                "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, p.attached_product_id, \
                         COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                         u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
                         COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
@@ -1222,7 +1283,7 @@ pub async fn get_feed(
 
         let mut discover_rows = sqlx::query(
             "WITH eligible_posts AS ( \
-                 SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
+                 SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, p.attached_product_id, \
                         COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                         u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
                         COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
@@ -1272,7 +1333,7 @@ pub async fn get_feed(
                  ORDER BY p.created_at DESC, p.id DESC \
                  LIMIT 300 \
              ) \
-             SELECT ep.id, ep.author_id, ep.content, ep.image_urls, ep.video_url, ep.video_thumbnail_url, \
+             SELECT ep.id, ep.author_id, ep.content, ep.image_urls, ep.video_url, ep.video_thumbnail_url, ep.attached_product_id, \
                     ep.media_type, ep.post_kind, ep.visibility, ep.allow_download, ep.music_id, ep.has_music, ep.created_at, \
                     ep.username, ep.display_name, ep.avatar_url, ep.is_verified_real_user, \
                     ep.eff_province, ep.distance_km, ep.has_interacted, ep.is_recent_72h, \
@@ -1486,7 +1547,7 @@ pub async fn get_post_detail(
     let _ = ensure_post_accessible(&state, post_id, auth.user_id).await?;
 
     let row = sqlx::query(
-        "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
+        "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, p.attached_product_id, \
                 COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                 u.username, u.display_name, u.avatar_url, u.is_verified_real_user \
          FROM posts p \
@@ -1591,6 +1652,43 @@ pub(crate) async fn hydrate_feed_posts_from_rows(
         }
     }
 
+    let mut attached_products_map: HashMap<Uuid, AttachedProductSummaryDto> = HashMap::new();
+    let attached_product_ids: Vec<Uuid> = rows
+        .iter()
+        .filter_map(|r| r.try_get::<Option<Uuid>, _>("attached_product_id").ok().flatten())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if !attached_product_ids.is_empty() {
+        let product_rows = sqlx::query(
+            "SELECT id, title, price, media_urls \
+             FROM market_items \
+             WHERE id = ANY($1) AND COALESCE(status, 'active') <> 'deleted'",
+        )
+        .bind(&attached_product_ids)
+        .fetch_all(&state.db.pg_pool)
+        .await?;
+
+        for pr in product_rows {
+            let pid: Uuid = pr.try_get("id")?;
+            let media_urls: SqlxJson<Vec<String>> = pr.try_get("media_urls")?;
+            let thumb = media_urls
+                .0
+                .into_iter()
+                .find(|u| !u.trim().is_empty())
+                .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u));
+            attached_products_map.insert(
+                pid,
+                AttachedProductSummaryDto {
+                    id: pid,
+                    title: pr.try_get("title")?,
+                    price: pr.try_get("price")?,
+                    thumbnail_url: thumb,
+                },
+            );
+        }
+    }
+
     let mut posts = Vec::with_capacity(rows.len());
     for row in rows {
         let id: Uuid = row.try_get("id")?;
@@ -1626,6 +1724,17 @@ pub(crate) async fn hydrate_feed_posts_from_rows(
             let has_music = row.try_get::<bool, _>("has_music").unwrap_or(false) || music_id.is_some();
             let raw_allow_download = row.try_get::<bool, _>("allow_download").unwrap_or(true);
             let allow_download = if has_music { false } else { raw_allow_download };
+            let signed_thumb = row
+                .try_get::<Option<String>, _>("video_thumbnail_url")
+                .ok()
+                .flatten()
+                .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u));
+            let attached_product_id = row
+                .try_get::<Option<Uuid>, _>("attached_product_id")
+                .ok()
+                .flatten();
+            let attached_product = attached_product_id
+                .and_then(|pid| attached_products_map.get(&pid).cloned());
 
             posts.push(FeedPostDto {
                 id,
@@ -1644,11 +1753,8 @@ pub(crate) async fn hydrate_feed_posts_from_rows(
                     .collect(),
                 video_url: video_url
                     .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u)),
-                video_thumbnail_url: row
-                    .try_get::<Option<String>, _>("video_thumbnail_url")
-                    .ok()
-                    .flatten()
-                    .map(|u| sign_media_url_or_passthrough(&*state.media_storage, &u)),
+                video_thumbnail_url: signed_thumb.clone(),
+                thumbnail_url: signed_thumb,
                 media_type,
                 post_kind: row
                     .try_get::<String, _>("post_kind")
@@ -1667,6 +1773,8 @@ pub(crate) async fn hydrate_feed_posts_from_rows(
                 allow_download,
                 music_id,
                 has_music,
+                attached_product_id,
+                attached_product,
                 created_at: row.try_get("created_at")?,
             });
     }
@@ -1722,7 +1830,7 @@ pub async fn get_my_bookmarks(
     let active_partner_id = find_active_partner_id(&state, auth.user_id).await?;
 
     let rows = sqlx::query(
-        "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
+        "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, p.attached_product_id, \
                 COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                 u.username, u.display_name, u.avatar_url, u.is_verified_real_user \
          FROM post_bookmarks pb \
@@ -1754,7 +1862,7 @@ pub async fn get_my_likes(
     let active_partner_id = find_active_partner_id(&state, auth.user_id).await?;
 
     let rows = sqlx::query(
-        "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
+        "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, p.attached_product_id, \
                 COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                 u.username, u.display_name, u.avatar_url, u.is_verified_real_user \
          FROM post_reactions pr \
@@ -2644,7 +2752,7 @@ pub async fn search_posts(
     };
 
     let candidate_rows = sqlx::query(
-        "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, \
+        "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, p.attached_product_id, \
                 COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                 u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
                 COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \

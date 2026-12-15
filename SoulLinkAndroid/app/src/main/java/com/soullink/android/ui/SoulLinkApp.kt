@@ -3151,6 +3151,29 @@ private fun MainHomeScreen(
                                 scope.launch { refreshDashboardAndFriends() }
                             },
                             onOpenUserProfile = ::navigateToUserProfile,
+                            onInquireAttachedProduct = { post ->
+                                val product = post.attachedProduct
+                                if (product != null && !post.authorId.equals(profile.id, ignoreCase = true)) {
+                                    stateViewModel.updateActiveConversation(
+                                        ActiveConversationTarget.Direct(
+                                            ChatPartnerUiModel(
+                                                userId = post.authorId,
+                                                username = post.authorUsername,
+                                                displayName = post.authorDisplayName.ifBlank { post.authorUsername },
+                                                avatarUrl = post.authorAvatarUrl,
+                                                isOnline = false,
+                                                isVerifiedRealUser = post.authorIsVerifiedRealUser,
+                                                relationType = "market",
+                                            ),
+                                        ),
+                                    )
+                                    stateViewModel.updateShowMessagesScreen(true)
+                                    stateViewModel.inquireAttachedProduct(
+                                        partnerId = post.authorId,
+                                        product = product,
+                                    )
+                                }
+                            },
                         )
 
                         // Tab 1: Video toàn màn hình kiểu TikTok
@@ -3161,6 +3184,29 @@ private fun MainHomeScreen(
                             currentUserUsername = profile.username,
                             bottomBarClearance = navBottomPadding + 56.dp,
                             onOpenUserProfile = ::navigateToUserProfile,
+                            onInquireAttachedProduct = { post ->
+                                val product = post.attachedProduct
+                                if (product != null && !post.authorId.equals(profile.id, ignoreCase = true)) {
+                                    stateViewModel.updateActiveConversation(
+                                        ActiveConversationTarget.Direct(
+                                            ChatPartnerUiModel(
+                                                userId = post.authorId,
+                                                username = post.authorUsername,
+                                                displayName = post.authorDisplayName.ifBlank { post.authorUsername },
+                                                avatarUrl = post.authorAvatarUrl,
+                                                isOnline = false,
+                                                isVerifiedRealUser = post.authorIsVerifiedRealUser,
+                                                relationType = "market",
+                                            ),
+                                        ),
+                                    )
+                                    stateViewModel.updateShowMessagesScreen(true)
+                                    stateViewModel.inquireAttachedProduct(
+                                        partnerId = post.authorId,
+                                        product = product,
+                                    )
+                                }
+                            },
                         )
 
                         // Tab 2: Cửa hàng cộng đồng định danh CCCD

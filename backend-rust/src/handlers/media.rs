@@ -667,6 +667,118 @@ fn parse_single_byte_range(header_val: &str, total_len: u64) -> Result<Option<(u
 /// POST /api/v1/media/video & POST /api/v1/posts/upload-video
 /// Ghi trực tiếp luồng upload (hỗ trợ cả `multipart/form-data` qua `field.chunk()` lẫn raw body stream)
 /// xuống `tokio::fs::File` định dạng `.mp4` chuẩn, tuyệt đối không gom toàn bộ file vào RAM.
+async fn extract_video_thumbnail_with_ffmpeg(
+    video_path: &std::path::Path,
+    thumb_path: &std::path::Path,
+) -> bool {
+    let run_extract = |seek_ts: &str| {
+        tokio::process::Command::new("ffmpeg")
+            .arg("-y")
+            .arg("-ss")
+            .arg(seek_ts)
+            .arg("-i")
+            .arg(video_path)
+            .arg("-vframes")
+            .arg("1")
+            .arg("-q:v")
+            .arg("3")
+            .arg(thumb_path)
+            .output()
+    };
+
+    let ok_at_1s = match run_extract("00:00:01").await {
+        Ok(out) => {
+            out.status.success()
+                && tokio::fs::metadata(thumb_path)
+                    .await
+                    .is_ok_and(|m| m.len() > 0)
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "ffmpeg không khả dụng để tạo thumbnail video");
+            return false;
+        }
+    };
+    if ok_at_1s {
+        return true;
+    }
+
+    match run_extract("00:00:00").await {
+        Ok(out) => {
+            out.status.success()
+                && tokio::fs::metadata(thumb_path)
+                    .await
+                    .is_ok_and(|m| m.len() > 0)
+        }
+        Err(_) => false,
+    }
+}
+
+async fn process_video_with_ffmpeg(
+    video_path: &std::path::Path,
+    thumb_path: &std::path::Path,
+) -> (bool, bool) {
+    let norm_path = video_path.with_extension("norm.mp4");
+    let normalized_ok = match tokio::process::Command::new("ffmpeg")
+        .arg("-y")
+        .arg("-i")
+        .arg(video_path)
+        .arg("-c:v")
+        .arg("libx264")
+        .arg("-preset")
+        .arg("veryfast")
+        .arg("-crf")
+        .arg("26")
+        .arg("-pix_fmt")
+        .arg("yuv420p")
+        .arg("-vf")
+        .arg("scale='min(1080,iw)':-2")
+        .arg("-c:a")
+        .arg("aac")
+        .arg("-b:a")
+        .arg("128k")
+        .arg("-movflags")
+        .arg("+faststart")
+        .arg(&norm_path)
+        .output()
+        .await
+    {
+        Ok(out) if out.status.success() => {
+            if tokio::fs::metadata(&norm_path)
+                .await
+                .is_ok_and(|m| m.len() > 0)
+            {
+                if let Err(err) = tokio::fs::rename(&norm_path, video_path).await {
+                    tracing::warn!(error = %err, "Không thể thay thế video đã chuẩn hóa");
+                    let _ = tokio::fs::remove_file(&norm_path).await;
+                    false
+                } else {
+                    true
+                }
+            } else {
+                let _ = tokio::fs::remove_file(&norm_path).await;
+                false
+            }
+        }
+        Ok(out) => {
+            tracing::warn!(
+                status = %out.status,
+                stderr = %String::from_utf8_lossy(&out.stderr),
+                "ffmpeg chuẩn hóa video thất bại, giữ nguyên file gốc"
+            );
+            let _ = tokio::fs::remove_file(&norm_path).await;
+            false
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "Không thể chạy ffmpeg chuẩn hóa video");
+            let _ = tokio::fs::remove_file(&norm_path).await;
+            false
+        }
+    };
+
+    let thumb_ok = extract_video_thumbnail_with_ffmpeg(video_path, thumb_path).await;
+    (normalized_ok, thumb_ok)
+}
+
 pub async fn upload_video(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthenticatedUser>,
@@ -778,20 +890,54 @@ pub async fn upload_video(
         }
     };
 
+    let thumb_filename = format!("{video_uuid}_thumb.jpg");
+    let thumb_path = dir.join(&thumb_filename);
+    let thumb_object_key = format!("uploads/videos/{thumb_filename}");
+
+    let (normalized_ok, thumb_ok) = process_video_with_ffmpeg(&full_path, &thumb_path).await;
+    let final_size_bytes = if normalized_ok {
+        tokio::fs::metadata(&full_path)
+            .await
+            .ok()
+            .and_then(|m| usize::try_from(m.len()).ok())
+            .unwrap_or(size_bytes)
+    } else {
+        size_bytes
+    };
+    let final_meta = if normalized_ok {
+        let re_inspect = full_path.clone();
+        tokio::task::spawn_blocking(move || inspect_and_validate_mp4_file(&re_inspect))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(meta)
+    } else {
+        meta
+    };
+
     let video_url = state
         .media_storage
         .sign_url(&object_key, DEFAULT_MEDIA_URL_TTL_SECS);
+    let thumbnail_url = if thumb_ok {
+        Some(
+            state
+                .media_storage
+                .sign_url(&thumb_object_key, DEFAULT_MEDIA_URL_TTL_SECS),
+        )
+    } else {
+        None
+    };
 
     Ok((
         StatusCode::CREATED,
         Json(ApiResponse::ok(UploadedVideoResponse {
             video_id: video_uuid.to_string(),
             video_url,
-            thumbnail_url: None,
-            width: meta.width,
-            height: meta.height,
-            duration_ms: meta.duration_ms,
-            size_bytes,
+            thumbnail_url,
+            width: final_meta.width,
+            height: final_meta.height,
+            duration_ms: final_meta.duration_ms,
+            size_bytes: final_size_bytes,
         })),
     ))
 }
@@ -1331,6 +1477,15 @@ pub async fn complete_chunked_video_upload(
         meta.total_size
     };
 
+    let thumb_filename = format!("{video_uuid}_thumb.jpg");
+    let thumb_path = videos_dir.join(&thumb_filename);
+    let thumb_object_key = format!("uploads/videos/{thumb_filename}");
+
+    let mut thumb_ok = false;
+    if !is_masqueraded && needs_server_mask {
+        thumb_ok = extract_video_thumbnail_with_ffmpeg(&part_path, &thumb_path).await;
+    }
+
     if needs_server_mask {
         // Client cũ gửi file thô chưa ngụy trang: stream gắn `DOZ1` + XOR 64 bytes đầu xuống `.bin`
         let mut src = tokio::fs::File::open(&part_path).await.map_err(|err| {
@@ -1397,10 +1552,33 @@ pub async fn complete_chunked_video_upload(
 
     let _ = tokio::fs::remove_file(&meta_path).await;
 
+    let mut final_size_bytes = expected_final_size;
+    if !is_masqueraded && !needs_server_mask {
+        let (normalized_ok, extracted_thumb_ok) =
+            process_video_with_ffmpeg(&final_path, &thumb_path).await;
+        if normalized_ok
+            && let Ok(updated_meta) = tokio::fs::metadata(&final_path).await
+        {
+            final_size_bytes = updated_meta.len();
+        }
+        if extracted_thumb_ok {
+            thumb_ok = true;
+        }
+    }
+
     let object_key = format!("uploads/videos/{filename}");
     let url = state
         .media_storage
         .sign_url(&object_key, DEFAULT_MEDIA_URL_TTL_SECS);
+    let thumbnail_url = if thumb_ok {
+        Some(
+            state
+                .media_storage
+                .sign_url(&thumb_object_key, DEFAULT_MEDIA_URL_TTL_SECS),
+        )
+    } else {
+        None
+    };
 
     Ok((
         StatusCode::CREATED,
@@ -1408,10 +1586,11 @@ pub async fn complete_chunked_video_upload(
             url: url.clone(),
             video_id: video_uuid.to_string(),
             video_url: url,
+            thumbnail_url,
             width: meta.width.unwrap_or(0),
             height: meta.height.unwrap_or(0),
             duration_ms: meta.duration_ms.unwrap_or(0),
-            size_bytes: expected_final_size,
+            size_bytes: final_size_bytes,
         })),
     ))
 }

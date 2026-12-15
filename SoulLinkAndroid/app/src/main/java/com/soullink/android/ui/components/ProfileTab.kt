@@ -1107,6 +1107,28 @@ fun ProfileTabContent(
                     )
                 }
             }
+
+            OutlinedButton(
+                onClick = {
+                    haptics.onSegmentTick()
+                    showEditProfileSheet = true
+                },
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Edit,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Chỉnh sửa hồ sơ",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
 
         // Thanh Tab nội dung thu gọn chỉ hiển thị Icon kiểu TikTok
@@ -2320,19 +2342,19 @@ internal fun ProfilePostsAndVideosCarousels(
                                         }
                                         else -> null
                                     }
-                                    val isLocalVideoFallback = thumbUrl == null &&
+                                    val isVideoFrameFallback = thumbUrl == null &&
                                         thumbMediaId == null &&
                                         fallbackImage == null &&
-                                        (resolvedData is android.net.Uri || resolvedData is java.io.File)
+                                        resolvedData != null
                                     resolvedData?.let { data ->
                                         ImageRequest.Builder(context)
                                             .data(data)
                                             .size(thumbWidthPx, thumbHeightPx)
                                             .precision(coil3.size.Precision.INEXACT)
                                             .apply {
-                                                if (isLocalVideoFallback) {
+                                                if (isVideoFrameFallback) {
                                                     decoderFactory(VideoFrameDecoder.Factory())
-                                                    videoFrameMillis(500)
+                                                    videoFrameMillis(0)
                                                 }
                                             }
                                             .build()

@@ -287,6 +287,23 @@ pub struct UpdateMoodRequest {
     pub status_text: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FriendMoodStatusDto {
+    pub user_id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    pub emoji: String,
+    pub status_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub is_couple: bool,
+    #[serde(default)]
+    pub is_online: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct UpdateProfileRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -908,6 +925,8 @@ pub struct VideoUploadCompleteResponse {
     pub url: String,
     pub video_id: String,
     pub video_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
     pub width: u32,
     pub height: u32,
     pub duration_ms: u64,
@@ -1027,6 +1046,15 @@ fn default_post_kind() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AttachedProductSummaryDto {
+    pub id: Uuid,
+    pub title: String,
+    pub price: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FeedPostDto {
     pub id: Uuid,
     pub author: PostAuthorDto,
@@ -1036,6 +1064,8 @@ pub struct FeedPostDto {
     pub video_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_thumbnail_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
     #[serde(default = "default_post_media_type")]
     pub media_type: String,
     #[serde(default = "default_post_kind")]
@@ -1065,6 +1095,10 @@ pub struct FeedPostDto {
     pub music_id: Option<String>,
     #[serde(default)]
     pub has_music: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attached_product_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attached_product: Option<AttachedProductSummaryDto>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -1084,7 +1118,7 @@ pub struct CreatePostRequest {
     pub image_urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "thumbnail_url", skip_serializing_if = "Option::is_none")]
     pub video_thumbnail_url: Option<String>,
     #[serde(default = "default_post_media_type")]
     pub media_type: String,
@@ -1101,6 +1135,8 @@ pub struct CreatePostRequest {
     pub music_id: Option<String>,
     #[serde(default)]
     pub has_music: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attached_product_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]

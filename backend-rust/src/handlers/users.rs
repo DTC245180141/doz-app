@@ -12,16 +12,18 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use shared_types::{
     ApiResponse, BlockUserRequest, BlockedUserDto, ChangePasswordRequest, DeleteAccountRequest,
-    HandleRateLimitErrorData, PublicUserProfileDto, RevokeCccdRequest, UpdateHandleRequest,
-    UpdateHandleResponse, UpdateMoodRequest, UpdatePrivacyRequest, UpdatePrivacyResponse,
-    UpdateProfileRequest, UploadedMediaResponse, UserContactDto, UserMoodDto, UserProfile,
-    UserSearchResultDto, UserSessionDto, VerifyCccdRequest, VerifyCccdResponse, WsEvent,
+    FriendMoodStatusDto, HandleRateLimitErrorData, PublicUserProfileDto, RevokeCccdRequest,
+    UpdateHandleRequest, UpdateHandleResponse, UpdateMoodRequest, UpdatePrivacyRequest,
+    UpdatePrivacyResponse, UpdateProfileRequest, UploadedMediaResponse, UserContactDto,
+    UserMoodDto, UserProfile, UserSearchResultDto, UserSessionDto, VerifyCccdRequest,
+    VerifyCccdResponse, WsEvent,
 };
 use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{
     error::{AppError, AppResult},
+    storage::sign_media_url_or_passthrough,
     handlers::{
         auth::{
             hash_password_argon2id, row_to_user_profile, validate_password, verify_password_argon2,
@@ -1684,6 +1686,79 @@ pub async fn get_target_user_mood(
 
     let mood = get_user_mood_internal(&state, target_id).await?;
     Ok((StatusCode::OK, Json(ApiResponse::ok(mood))))
+}
+
+/// GET /api/v1/users/moods/friends -> Danh sách trạng thái ghim ngắn (mood/status) của bạn bè & couple
+pub async fn list_friends_moods(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+) -> AppResult<(StatusCode, Json<ApiResponse<Vec<FriendMoodStatusDto>>>)> {
+    let rows = sqlx::query(
+        "WITH related_users AS ( \
+             SELECT CASE WHEN c.user_1_id = $1 THEN c.user_2_id ELSE c.user_1_id END AS peer_id, \
+                    TRUE AS is_couple \
+             FROM couples c \
+             WHERE c.status IN ('ACTIVE', 'MARRIED', 'BREAKUP_PENDING') \
+               AND (c.user_1_id = $1 OR c.user_2_id = $1) \
+             UNION ALL \
+             SELECT CASE WHEN f.requester_id = $1 THEN f.addressee_id ELSE f.requester_id END AS peer_id, \
+                    FALSE AS is_couple \
+             FROM friendships f \
+             WHERE LOWER(f.status) = 'accepted' \
+               AND (f.requester_id = $1 OR f.addressee_id = $1) \
+         ), \
+         dedup AS ( \
+             SELECT peer_id, BOOL_OR(is_couple) AS is_couple \
+             FROM related_users \
+             WHERE peer_id <> $1 \
+             GROUP BY peer_id \
+         ) \
+         SELECT u.id, u.username, u.display_name, u.avatar_url, \
+                COALESCE(u.mood_emoji, '') AS mood_emoji, \
+                COALESCE(u.mood_text, '') AS mood_text, \
+                u.mood_updated_at, \
+                d.is_couple, \
+                (u.last_seen_at IS NOT NULL AND u.last_seen_at >= NOW() - INTERVAL '3 minutes') AS is_online \
+         FROM dedup d \
+         INNER JOIN users u ON u.id = d.peer_id \
+         WHERE COALESCE(u.account_status, 'active') = 'active' \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM user_blocks b \
+               WHERE (b.blocker_id = $1 AND b.blocked_id = u.id) \
+                  OR (b.blocker_id = u.id AND b.blocked_id = $1) \
+           ) \
+         ORDER BY d.is_couple DESC, \
+                  (NULLIF(TRIM(COALESCE(u.mood_text, '')), '') IS NOT NULL OR NULLIF(TRIM(COALESCE(u.mood_emoji, '')), '') IS NOT NULL) DESC, \
+                  u.mood_updated_at DESC NULLS LAST, \
+                  u.last_seen_at DESC NULLS LAST \
+         LIMIT 50",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&state.db.pg_pool)
+    .await?;
+
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let raw_avatar: Option<String> = row.try_get("avatar_url").ok().flatten();
+        let avatar_url = raw_avatar
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| sign_media_url_or_passthrough(&*state.media_storage, s));
+        items.push(FriendMoodStatusDto {
+            user_id: row.try_get("id")?,
+            username: row.try_get("username")?,
+            display_name: row.try_get("display_name")?,
+            avatar_url,
+            emoji: row.try_get("mood_emoji").unwrap_or_default(),
+            status_text: row.try_get("mood_text").unwrap_or_default(),
+            updated_at: row.try_get("mood_updated_at").ok().flatten(),
+            is_couple: row.try_get("is_couple").unwrap_or(false),
+            is_online: row.try_get("is_online").unwrap_or(false),
+        });
+    }
+
+    Ok((StatusCode::OK, Json(ApiResponse::ok(items))))
 }
 
 // ==========================================

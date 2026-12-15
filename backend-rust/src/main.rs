@@ -269,7 +269,19 @@ async fn run() -> AppResult<()> {
         .route("/api/users/{id}", get(users::get_user_profile))
         .route(
             "/api/v1/users/mood",
-            get(users::get_my_mood).post(users::update_my_mood),
+            get(users::get_my_mood)
+                .post(users::update_my_mood)
+                .put(users::update_my_mood),
+        )
+        .route(
+            "/api/v1/users/moods/friends",
+            get(users::list_friends_moods),
+        )
+        .route(
+            "/api/v1/friends/moods",
+            get(users::list_friends_moods)
+                .post(users::update_my_mood)
+                .put(users::update_my_mood),
         )
         .route(
             "/api/v1/users/mood/{user_id}",

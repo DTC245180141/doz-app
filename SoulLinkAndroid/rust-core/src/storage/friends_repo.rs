@@ -540,4 +540,97 @@ impl LocalCacheDb {
         .map(|rows| rows > 0)
         .unwrap_or(false)
     }
+
+    pub fn replace_friends_moods(
+        &self,
+        items: &[crate::FriendMoodStatusRecord],
+    ) -> Result<(), AppError> {
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().map_err(|_| AppError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        let tx = conn.transaction().map_err(|err| AppError::Storage {
+            reason: format!("SQLite transaction error: {err}"),
+        })?;
+
+        tx.execute("DELETE FROM cached_friends_moods", [])
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to clear cached_friends_moods: {err}"),
+            })?;
+
+        for (idx, item) in items.iter().enumerate() {
+            let sort_order = i64::try_from(idx).unwrap_or(i64::MAX);
+            tx.execute(
+                "INSERT INTO cached_friends_moods (
+                     user_id, username, display_name, avatar_url, emoji, status_text,
+                     updated_at, is_couple, is_online, sort_order, cached_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    item.user_id,
+                    item.username,
+                    item.display_name,
+                    item.avatar_url,
+                    item.emoji,
+                    item.status_text,
+                    item.updated_at,
+                    i32::from(item.is_couple),
+                    i32::from(item.is_online),
+                    sort_order,
+                    now,
+                ],
+            )
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to insert cached_friends_moods: {err}"),
+            })?;
+        }
+
+        tx.commit().map_err(|err| AppError::Storage {
+            reason: format!("Failed to commit cached_friends_moods: {err}"),
+        })?;
+        Ok(())
+    }
+
+    pub fn get_cached_friends_moods(&self) -> Result<Vec<crate::FriendMoodStatusRecord>, AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT user_id, username, display_name, avatar_url, emoji, status_text,
+                        updated_at, is_couple, is_online
+                 FROM cached_friends_moods
+                 ORDER BY sort_order ASC",
+            )
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to prepare cached_friends_moods query: {err}"),
+            })?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let is_couple: i32 = row.get(7)?;
+                let is_online: i32 = row.get(8)?;
+                Ok(crate::FriendMoodStatusRecord {
+                    user_id: row.get(0)?,
+                    username: row.get(1)?,
+                    display_name: row.get(2)?,
+                    avatar_url: row.get(3)?,
+                    emoji: row.get(4)?,
+                    status_text: row.get(5)?,
+                    updated_at: row.get(6)?,
+                    is_couple: is_couple != 0,
+                    is_online: is_online != 0,
+                })
+            })
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to query cached_friends_moods: {err}"),
+            })?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|err| AppError::Storage {
+                reason: format!("Failed to decode cached_friends_moods row: {err}"),
+            })?);
+        }
+        Ok(out)
+    }
 }

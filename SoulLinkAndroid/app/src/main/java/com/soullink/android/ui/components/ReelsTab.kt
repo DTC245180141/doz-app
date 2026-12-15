@@ -77,6 +77,7 @@ fun ReelsTabContent(
     currentUserUsername: String,
     bottomBarClearance: Dp,
     onOpenUserProfile: (String) -> Unit,
+    onInquireAttachedProduct: (FeedPostUiModel) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalSoulLinkHaptics.current
@@ -301,6 +302,7 @@ fun ReelsTabContent(
             sharingPost = postItem
         },
         onAuthorClick = onOpenUserProfile,
+        onInquireAttachedProduct = onInquireAttachedProduct,
         onOpenSearch = {
             haptics.onSegmentTick()
             isSearchSheetOpen = true
@@ -483,6 +485,10 @@ fun ReelsTabContent(
                 searchVideoTarget = null
                 onOpenUserProfile(uid)
             },
+            onInquireAttachedProduct = { targetPost ->
+                searchVideoTarget = null
+                onInquireAttachedProduct(targetPost)
+            },
             onOpenSearch = {
                 searchVideoTarget = null
                 isSearchSheetOpen = true
@@ -514,6 +520,7 @@ fun ReelsTabScreen(
     onOpenComments: (FeedPostUiModel) -> Unit,
     onSharePost: (FeedPostUiModel) -> Unit,
     onAuthorClick: (String) -> Unit,
+    onInquireAttachedProduct: (FeedPostUiModel) -> Unit = {},
     onOpenSearch: (() -> Unit)? = null,
     onCreateClip: (() -> Unit)? = null,
     scrollToPostId: String? = null,
@@ -691,6 +698,7 @@ fun ReelsTabScreen(
         onOpenComments = onOpenComments,
         onSharePost = onSharePost,
         onAuthorClick = onAuthorClick,
+        onInquireAttachedProduct = onInquireAttachedProduct,
         onOpenSearch = onOpenSearch,
         onCreateClip = onCreateClip,
         scrollToPostId = scrollToPostId,

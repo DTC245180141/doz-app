@@ -1,7 +1,9 @@
 use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
 
-use crate::{FeedPostRecord, error::SoulLinkError, storage::LocalCacheDb};
+use crate::{
+    AttachedProductSummaryRecord, FeedPostRecord, error::SoulLinkError, storage::LocalCacheDb,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CachedVideoMetaRecord {
@@ -64,14 +66,25 @@ impl LocalCacheDb {
             } else {
                 post.post_kind.trim()
             };
+            let effective_thumb = post
+                .video_thumbnail_url
+                .clone()
+                .or_else(|| post.thumbnail_url.clone());
+            let attached_title = post.attached_product.as_ref().map(|p| p.title.clone());
+            let attached_price = post.attached_product.as_ref().map(|p| p.price);
+            let attached_thumb = post
+                .attached_product
+                .as_ref()
+                .and_then(|p| p.thumbnail_url.clone());
             tx.execute(
                 "INSERT INTO cached_feed_posts (
                      id, bucket, author_id, author_username, author_display_name,
                      author_avatar_url, author_is_verified_real_user, content,
                      image_urls_json, video_url, video_thumbnail_url, video_thumbnail_media_id,
                      media_type, post_kind, visibility, likes_count, comments_count, is_liked, is_bookmarked,
-                     allow_download, music_id, has_music, created_at, sort_order, cached_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+                     allow_download, music_id, has_music, attached_product_id, attached_product_title,
+                     attached_product_price, attached_product_thumbnail_url, created_at, sort_order, cached_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
                 params![
                     post.id,
                     norm_bucket,
@@ -83,7 +96,7 @@ impl LocalCacheDb {
                     post.content,
                     images_json,
                     post.video_url,
-                    post.video_thumbnail_url,
+                    effective_thumb,
                     post.video_thumbnail_media_id,
                     post.media_type,
                     post_kind,
@@ -95,6 +108,10 @@ impl LocalCacheDb {
                     i32::from(post.allow_download),
                     post.music_id,
                     i32::from(post.has_music),
+                    post.attached_product_id,
+                    attached_title,
+                    attached_price,
+                    attached_thumb,
                     post.created_at,
                     sort_order,
                     now,
@@ -136,7 +153,9 @@ impl LocalCacheDb {
                         image_urls_json, video_url, video_thumbnail_url, video_thumbnail_media_id,
                         media_type, COALESCE(NULLIF(post_kind, ''), 'post') AS post_kind,
                         visibility, likes_count, comments_count, is_liked, is_bookmarked,
-                        allow_download, music_id, has_music, created_at
+                        allow_download, music_id, has_music,
+                        attached_product_id, attached_product_title, attached_product_price,
+                        attached_product_thumbnail_url, created_at
                  FROM cached_feed_posts
                  WHERE bucket = ?1
                  ORDER BY sort_order ASC, created_at DESC",
@@ -155,6 +174,20 @@ impl LocalCacheDb {
                 let is_bookmarked: i32 = row.get(17)?;
                 let allow_download: i32 = row.get(18)?;
                 let has_music: i32 = row.get(20)?;
+                let video_thumbnail_url: Option<String> = row.get(9)?;
+                let attached_product_id: Option<String> = row.get(21)?;
+                let attached_title: Option<String> = row.get(22)?;
+                let attached_price: Option<i64> = row.get(23)?;
+                let attached_thumb: Option<String> = row.get(24)?;
+                let attached_product = match (attached_product_id.as_ref(), attached_title) {
+                    (Some(pid), Some(title)) => Some(AttachedProductSummaryRecord {
+                        id: pid.clone(),
+                        title,
+                        price: attached_price.unwrap_or(0),
+                        thumbnail_url: attached_thumb,
+                    }),
+                    _ => None,
+                };
                 Ok(FeedPostRecord {
                     id: row.get(0)?,
                     author_id: row.get(1)?,
@@ -165,7 +198,8 @@ impl LocalCacheDb {
                     content: row.get(6)?,
                     image_urls,
                     video_url: row.get(8)?,
-                    video_thumbnail_url: row.get(9)?,
+                    video_thumbnail_url: video_thumbnail_url.clone(),
+                    thumbnail_url: video_thumbnail_url,
                     video_thumbnail_media_id: row.get(10)?,
                     media_type: row.get(11)?,
                     post_kind: row.get(12)?,
@@ -177,7 +211,9 @@ impl LocalCacheDb {
                     allow_download: allow_download != 0,
                     music_id: row.get(19)?,
                     has_music: has_music != 0,
-                    created_at: row.get(21)?,
+                    attached_product_id,
+                    attached_product,
+                    created_at: row.get(25)?,
                 })
             })
             .map_err(|err| SoulLinkError::Storage {

@@ -1066,6 +1066,7 @@ mod tests {
             image_urls: Vec::new(),
             video_url: None,
             video_thumbnail_url: None,
+            thumbnail_url: None,
             video_thumbnail_media_id: None,
             media_type: "text".to_string(),
             post_kind: "post".to_string(),
@@ -1077,6 +1078,8 @@ mod tests {
             allow_download: true,
             music_id: None,
             has_music: false,
+            attached_product_id: None,
+            attached_product: None,
             created_at: Utc::now().to_rfc3339(),
         };
         db.replace_feed_bucket("FEED", &[post])
@@ -1316,6 +1319,7 @@ mod tests {
                 image_urls: Vec::new(),
                 video_url: None,
                 video_thumbnail_url: None,
+                thumbnail_url: None,
                 media_type: "text".to_string(),
                 post_kind: "clip".to_string(),
                 visibility: shared_types::PostVisibility::Public,
@@ -1333,6 +1337,9 @@ mod tests {
                 user_reaction: None,
                 allow_download: true,
                 music_id: None,
+                has_music: false,
+                attached_product_id: None,
+                attached_product: None,
                 has_music: false,
                 created_at: Utc::now(),
             };
@@ -1392,6 +1399,7 @@ mod tests {
             image_urls: Vec::new(),
             video_url: None,
             video_thumbnail_url: None,
+            thumbnail_url: None,
             video_thumbnail_media_id: None,
             media_type: "text".to_string(),
             post_kind: "clip".to_string(),
@@ -1403,6 +1411,8 @@ mod tests {
             allow_download: true,
             music_id: None,
             has_music: false,
+            attached_product_id: None,
+            attached_product: None,
             created_at: Utc::now().to_rfc3339(),
         };
         db.replace_feed_bucket("FEED", &[initial_post])

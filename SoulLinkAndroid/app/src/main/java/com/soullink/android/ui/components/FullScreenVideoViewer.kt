@@ -14,6 +14,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,10 +60,13 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -999,6 +1003,7 @@ fun VerticalVideoFeedScreen(
     onOpenComments: (FeedPostUiModel) -> Unit,
     onSharePost: ((FeedPostUiModel) -> Unit)? = null,
     onAuthorClick: (String) -> Unit = {},
+    onInquireAttachedProduct: (FeedPostUiModel) -> Unit = {},
     onOpenSearch: (() -> Unit)? = null,
     onCreateClip: (() -> Unit)? = null,
     scrollToPostId: String? = null,
@@ -1587,34 +1592,63 @@ fun VerticalVideoFeedScreen(
                         }
 
                         if (isOwnActivePost) {
-                            val deleteReelInteraction = remember { MutableInteractionSource() }
-                            IconButton(
-                                onClick = {
-                                    haptics.onSegmentTick()
-                                    player.pause()
-                                    deleteErrorMessage = null
-                                    showDeleteConfirmForPost = activePost
-                                },
-                                interactionSource = deleteReelInteraction,
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .iosPressEffect(
-                                        interactionSource = deleteReelInteraction,
-                                        scaleDown = IosPressScale.ICON_OR_SMALL,
-                                    ),
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
+                            var authorMenuExpanded by remember(activePost.id) { mutableStateOf(false) }
+                            val moreReelInteraction = remember { MutableInteractionSource() }
+                            Box {
+                                IconButton(
+                                    onClick = {
+                                        haptics.onSegmentTick()
+                                        authorMenuExpanded = true
+                                    },
+                                    interactionSource = moreReelInteraction,
                                     modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFD32F2F).copy(alpha = 0.85f)),
+                                        .size(42.dp)
+                                        .iosPressEffect(
+                                            interactionSource = moreReelInteraction,
+                                            scaleDown = IosPressScale.ICON_OR_SMALL,
+                                        ),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Xóa video",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp),
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.52f)),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "Tùy chọn clip",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = authorMenuExpanded,
+                                    onDismissRequest = { authorMenuExpanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Xóa clip",
+                                                color = MaterialTheme.colorScheme.error,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                            )
+                                        },
+                                        onClick = {
+                                            authorMenuExpanded = false
+                                            haptics.onSegmentTick()
+                                            player.pause()
+                                            deleteErrorMessage = null
+                                            showDeleteConfirmForPost = activePost
+                                        },
                                     )
                                 }
                             }
@@ -1758,6 +1792,74 @@ fun VerticalVideoFeedScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.clickable { captionExpanded = !captionExpanded },
                                 )
+                            }
+
+                            activePost.attachedProduct?.let { product ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color.Black.copy(alpha = 0.62f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                    modifier = Modifier.fillMaxWidth(0.92f),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        val thumb = product.thumbnailUrl?.takeIf { it.isNotBlank() }
+                                        if (thumb != null) {
+                                            AsyncImage(
+                                                model = ProtectedRemoteImageModel(thumb),
+                                                imageLoader = imageLoader,
+                                                contentDescription = product.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(RoundedCornerShape(8.dp)),
+                                            )
+                                        }
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                                        ) {
+                                            Text(
+                                                text = product.title,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${"%,d".format(product.price).replace(',', '.')} đ",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFFFD54F),
+                                                maxLines = 1,
+                                            )
+                                        }
+                                        if (!isOwnActivePost) {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .clickable {
+                                                        haptics.onSegmentTick()
+                                                        onInquireAttachedProduct(activePost)
+                                                    },
+                                            ) {
+                                                Text(
+                                                    text = "Hỏi mua",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 

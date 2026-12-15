@@ -119,6 +119,7 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Storefront
@@ -229,6 +230,8 @@ import com.soullink.android.ui.media.SoulLinkFilterPreset
 import com.soullink.android.ui.media.rememberFeedCardImageRequest
 import com.soullink.android.ui.model.ActiveConversationTarget
 import com.soullink.android.ui.model.ArchivedConversationUiModel
+import com.soullink.android.ui.model.FriendMoodStatusUiModel
+import com.soullink.android.ui.model.MoodUiModel
 import com.soullink.android.ui.model.ChatMessageType
 import com.soullink.android.ui.model.ChatPartnerUiModel
 import com.soullink.android.ui.model.ConversationFilter
@@ -1051,10 +1054,22 @@ fun MessagesScreen(
                             )
                         }
                         validActiveTarget == null -> {
+                            LaunchedEffect(Unit) {
+                                stateViewModel.refreshFriendsMoods()
+                            }
                             UnifiedConversationPickerList(
                                 partners = visiblePartners,
                                 chatGroups = visibleGroups,
                                 notifications = stateViewModel.notifications,
+                                friendsMoods = stateViewModel.friendsMoods,
+                                myCurrentMood = stateViewModel.coupleState.currentMood,
+                                myDisplayName = stateViewModel.profile.displayName.ifBlank { stateViewModel.profile.username.ifBlank { "Bạn" } },
+                                myAvatarUrl = stateViewModel.profile.avatarUrl,
+                                onUpdateMyMood = { emoji, statusText ->
+                                    scope.launch {
+                                        stateViewModel.updateMyMoodStatus(emoji, statusText)
+                                    }
+                                },
                                 archivedCount = archivedConversations.size,
                                 selectedFilter = selectedFilter,
                                 listState = pickerListState,
@@ -2581,6 +2596,11 @@ private fun UnifiedConversationPickerList(
     partners: List<ChatPartnerUiModel>,
     chatGroups: List<GroupSummaryUiModel>,
     notifications: List<NotificationUiModel>,
+    friendsMoods: List<FriendMoodStatusUiModel>,
+    myCurrentMood: MoodUiModel?,
+    myDisplayName: String,
+    myAvatarUrl: String?,
+    onUpdateMyMood: (String, String) -> Unit,
     archivedCount: Int,
     selectedFilter: ConversationFilter,
     listState: LazyListState,
@@ -2674,12 +2694,186 @@ private fun UnifiedConversationPickerList(
         }
     }
 
+    var showEditMyMoodDialog by remember { mutableStateOf(false) }
+
+    if (showEditMyMoodDialog) {
+        var selectedEmoji by remember { mutableStateOf(myCurrentMood?.emoji?.ifBlank { "✨" } ?: "✨") }
+        var statusInput by remember { mutableStateOf(myCurrentMood?.statusText.orEmpty()) }
+        val presets = remember { listOf("🥰", "✨", "☕", "😴", "💻", "🥺", "🔥", "🎧") }
+        AlertDialog(
+            onDismissRequest = { showEditMyMoodDialog = false },
+            title = { Text("Trạng thái ghim của bạn") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(presets) { emoji ->
+                            val selected = selectedEmoji == emoji
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        haptics.onSegmentTick()
+                                        selectedEmoji = emoji
+                                    },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(text = emoji, style = MaterialTheme.typography.titleMedium)
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = statusInput,
+                        onValueChange = { if (it.length <= 60) statusInput = it },
+                        label = { Text("Ghi chú ngắn (tối đa 60 ký tự)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        haptics.onSegmentTick()
+                        onUpdateMyMood(selectedEmoji, statusInput)
+                        showEditMyMoodDialog = false
+                    },
+                ) {
+                    Text("Lưu")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditMyMoodDialog = false }) {
+                    Text("Hủy")
+                }
+            },
+        )
+    }
+
     LazyColumn(
         state = listState,
         modifier = modifier.background(flatBgColor),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
+        item(key = "friends_mood_status_bar", contentType = "mood_bar") {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(flatBgColor)
+                    .padding(vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                item(key = "my_mood_pill") {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .width(68.dp)
+                            .clickable {
+                                haptics.onSegmentTick()
+                                showEditMyMoodDialog = true
+                            },
+                    ) {
+                        Box(contentAlignment = Alignment.BottomEnd) {
+                            FeedAuthorAvatar(
+                                avatarUrl = myAvatarUrl,
+                                displayName = myDisplayName,
+                                imageLoader = imageLoader,
+                                sizeDp = 52,
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                border = BorderStroke(1.5.dp, flatBgColor),
+                            ) {
+                                Text(
+                                    text = myCurrentMood?.emoji?.ifBlank { "+" } ?: "+",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = myCurrentMood?.statusText?.ifBlank { "Ghim tâm trạng" } ?: "Ghim tâm trạng",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = flatMutedColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                items(friendsMoods, key = { "mood-${it.userId}" }) { moodItem ->
+                    val matchedPartner = partners.firstOrNull {
+                        it.userId.equals(moodItem.userId, ignoreCase = true)
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .width(68.dp)
+                            .clickable {
+                                haptics.onSegmentTick()
+                                if (matchedPartner != null) {
+                                    onSelectPartner(matchedPartner)
+                                } else {
+                                    onSelectPartner(
+                                        ChatPartnerUiModel(
+                                            userId = moodItem.userId,
+                                            username = moodItem.username,
+                                            displayName = moodItem.displayName,
+                                            avatarUrl = moodItem.avatarUrl,
+                                            isOnline = moodItem.isOnline,
+                                            isVerifiedRealUser = false,
+                                            relationType = if (moodItem.isCouple) "couple" else "friend",
+                                        ),
+                                    )
+                                }
+                            },
+                    ) {
+                        Box(contentAlignment = Alignment.BottomEnd) {
+                            FeedAuthorAvatar(
+                                avatarUrl = moodItem.avatarUrl,
+                                displayName = moodItem.displayName,
+                                imageLoader = imageLoader,
+                                sizeDp = 52,
+                                showOnlineRing = moodItem.isOnline,
+                                onlineRingColor = if (moodItem.isCouple) palette.heartColor else palette.onlineBadgeColor,
+                            )
+                            if (moodItem.emoji.isNotBlank()) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.5.dp, flatBgColor),
+                                ) {
+                                    Text(
+                                        text = moodItem.emoji,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = moodItem.statusText.ifBlank { moodItem.displayName },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (moodItem.isCouple) palette.heartColor else flatTextColor,
+                            fontWeight = if (moodItem.isCouple) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = flatDividerColor)
+        }
+
         // 1. Thư mục con cố định: Thông báo tương tác (TikTok Inbox style)
         item(key = "pinned_folder_notifications", contentType = "pinned_folder") {
             Column(
@@ -3059,6 +3253,15 @@ private fun UnifiedConversationPickerList(
                                     },
                                 ),
                         ) {
+                            val hasChatHistory = !partner.lastMessagePreview.isNullOrBlank() ||
+                                partner.lastMessageAtMs > 0L ||
+                                !partner.lastMessageAt.isNullOrBlank() ||
+                                partner.unreadCount > 0
+                            val lastMessageTimeLabel = remember(partner.lastMessageAt) {
+                                partner.lastMessageAt?.takeIf { it.isNotBlank() }?.let {
+                                    uniffi.soullink_core.formatRelativeTimeViShared(it)
+                                }
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -3130,17 +3333,16 @@ private fun UnifiedConversationPickerList(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    val timeSuffix = remember(partner.lastMessageAt) {
-                                        partner.lastMessageAt?.takeIf { it.isNotBlank() }?.let {
-                                            " · ${uniffi.soullink_core.formatRelativeTimeViShared(it)}"
-                                        }.orEmpty()
-                                    }
-                                    val previewLine = partner.lastMessagePreview?.takeIf { it.isNotBlank() }?.let {
-                                        "${sanitizeChatSharePreview(it)}$timeSuffix"
-                                    } ?: buildString {
-                                        append("@${partner.username}")
-                                        if (partner.moodSummary.isNotBlank()) {
-                                            append(" · ${partner.moodSummary}")
+                                    val previewLine = if (hasChatHistory) {
+                                        partner.lastMessagePreview?.takeIf { it.isNotBlank() }
+                                            ?.let { sanitizeChatSharePreview(it) }
+                                            ?: "Nhấn để mở cuộc trò chuyện"
+                                    } else {
+                                        buildString {
+                                            append("@${partner.username}")
+                                            if (partner.moodSummary.isNotBlank()) {
+                                                append(" · ${partner.moodSummary}")
+                                            }
                                         }
                                     }
                                     Text(
@@ -3157,26 +3359,48 @@ private fun UnifiedConversationPickerList(
                                     )
                                 }
 
-                                if (isUnread) {
-                                    Badge(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                                    ) {
-                                        Text(
-                                            text = if (partner.unreadCount > 99) "99+" else "${partner.unreadCount}",
-                                        )
+                                if (hasChatHistory) {
+                                    if (!lastMessageTimeLabel.isNullOrBlank() || isUnread) {
+                                        Column(
+                                            horizontalAlignment = Alignment.End,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            if (!lastMessageTimeLabel.isNullOrBlank()) {
+                                                Text(
+                                                    text = lastMessageTimeLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (isUnread) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                            if (isUnread) {
+                                                Badge(
+                                                    containerColor = MaterialTheme.colorScheme.primary,
+                                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                                ) {
+                                                    Text(
+                                                        text = if (partner.unreadCount > 99) "99+" else "${partner.unreadCount}",
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
-                                }
-
-                                Button(
-                                    onClick = {
-                                        haptics.onSegmentTick()
-                                        onSelectPartner(partner)
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.height(34.dp),
-                                ) {
-                                    Text("Nhắn tin", style = MaterialTheme.typography.labelMedium)
+                                } else {
+                                    Button(
+                                        onClick = {
+                                            haptics.onSegmentTick()
+                                            onSelectPartner(partner)
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.height(34.dp),
+                                    ) {
+                                        Text("Nhắn tin", style = MaterialTheme.typography.labelMedium)
+                                    }
                                 }
                             }
                             HorizontalDivider(thickness = 0.5.dp, color = flatDividerColor)
@@ -3207,6 +3431,11 @@ private fun UnifiedConversationPickerList(
                                     },
                                 ),
                         ) {
+                            val groupTimeLabel = remember(group.lastMessageAt) {
+                                group.lastMessageAt?.takeIf { it.isNotBlank() }?.let {
+                                    uniffi.soullink_core.formatRelativeTimeViShared(it)
+                                }
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -3259,16 +3488,11 @@ private fun UnifiedConversationPickerList(
                                         }
                                     }
 
-                                    val timeSuffix = remember(group.lastMessageAt) {
-                                        group.lastMessageAt?.takeIf { it.isNotBlank() }?.let {
-                                            " · ${uniffi.soullink_core.formatRelativeTimeViShared(it)}"
-                                        }.orEmpty()
-                                    }
                                     val preview = group.lastMessagePreview?.takeIf { it.isNotBlank() }
                                         ?.let { sanitizeChatSharePreview(it) }
                                         ?: "Nhóm chat thời gian thực · Nhấn để nhắn tin"
                                     Text(
-                                        text = "$preview$timeSuffix",
+                                        text = preview,
                                         style = MaterialTheme.typography.bodySmall,
                                         fontWeight = if (isGroupUnread) FontWeight.Bold else FontWeight.Normal,
                                         color = if (isGroupUnread) {
@@ -3281,26 +3505,35 @@ private fun UnifiedConversationPickerList(
                                     )
                                 }
 
-                                if (isGroupUnread) {
-                                    Badge(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                if (!groupTimeLabel.isNullOrBlank() || isGroupUnread) {
+                                    Column(
+                                        horizontalAlignment = Alignment.End,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        Text(
-                                            text = if (group.unreadCount > 99) "99+" else "${group.unreadCount}",
-                                        )
+                                        if (!groupTimeLabel.isNullOrBlank()) {
+                                            Text(
+                                                text = groupTimeLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (isGroupUnread) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (isGroupUnread) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                maxLines = 1,
+                                            )
+                                        }
+                                        if (isGroupUnread) {
+                                            Badge(
+                                                containerColor = MaterialTheme.colorScheme.primary,
+                                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                            ) {
+                                                Text(
+                                                    text = if (group.unreadCount > 99) "99+" else "${group.unreadCount}",
+                                                )
+                                            }
+                                        }
                                     }
-                                }
-
-                                Button(
-                                    onClick = {
-                                        haptics.onSegmentTick()
-                                        onSelectGroup(group)
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.height(34.dp),
-                                ) {
-                                    Text("Mở", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                             HorizontalDivider(thickness = 0.5.dp, color = flatDividerColor)
@@ -4121,6 +4354,21 @@ private fun ChatMessagesLazyList(
                                     onToggleHeart = { onToggleHeart(item.id) },
                                     onClickReplyTarget = onClickReplyTarget,
                                     onOpenReplyStory = onOpenReplyStory,
+                                )
+                            }
+                        }
+                        ChatMessageType.VOICE_OPUS -> {
+                            SwipeableMessageRow(
+                                messageId = item.id,
+                                haptics = haptics,
+                                onSwipeReply = { onSelectReply(item) },
+                            ) {
+                                VoiceOpusMessageBubble(
+                                    message = item,
+                                    showSenderName = showSenderName,
+                                    palette = palette,
+                                    haptics = haptics,
+                                    onLongPressReply = { onLongPressMessage(item) },
                                 )
                             }
                         }
@@ -6171,6 +6419,141 @@ private fun Modifier.dismissKeyboardOnEmptyTap(
                     keyboardController?.hide()
                 }
                 break
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun VoiceOpusMessageBubble(
+    message: MessageUiModel,
+    showSenderName: Boolean,
+    palette: CouplePalette,
+    haptics: SoulLinkHaptics,
+    onLongPressReply: () -> Unit,
+) {
+    val context = LocalContext.current
+    val parsedMeta = remember(message.content) {
+        runCatching { org.json.JSONObject(message.content) }.getOrNull()
+    }
+    val audioUrl = remember(parsedMeta, message.content) {
+        parsedMeta?.optString("audio_url", "")?.trim().orEmpty()
+    }
+    val durationMs = remember(parsedMeta) {
+        parsedMeta?.optLong("duration_ms", 0L)?.coerceAtLeast(0L) ?: 0L
+    }
+    var isPlaying by remember(message.id) { mutableStateOf(false) }
+    val player = remember(message.id, audioUrl) {
+        if (audioUrl.isBlank()) {
+            null
+        } else {
+            ExoPlayer.Builder(context).build().apply {
+                setMediaItem(MediaItem.fromUri(audioUrl))
+                prepare()
+            }
+        }
+    }
+
+    DisposableEffect(player) {
+        if (player == null) {
+            onDispose {}
+        } else {
+            val listener = object : Player.Listener {
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    isPlaying = playing
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_ENDED) {
+                        isPlaying = false
+                        player.seekTo(0L)
+                        player.pause()
+                    }
+                }
+            }
+            player.addListener(listener)
+            onDispose {
+                player.removeListener(listener)
+                player.release()
+            }
+        }
+    }
+
+    val bubbleBg = if (message.isMine) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
+    val bubbleFg = if (message.isMine) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val totalSec = (durationMs / 1000L).coerceAtLeast(0L)
+    val durationLabel = "%d:%02d".format(totalSec / 60L, totalSec % 60L)
+
+    Column(
+        horizontalAlignment = if (message.isMine) Alignment.End else Alignment.Start,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        if (showSenderName && !message.isMine && message.senderName.isNotBlank()) {
+            Text(
+                text = message.senderName,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
+            )
+        }
+        Surface(
+            color = bubbleBg,
+            contentColor = bubbleFg,
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier
+                .widthIn(min = 160.dp, max = 250.dp)
+                .combinedClickable(
+                    onClick = {
+                        haptics.onSegmentTick()
+                        player?.let { p ->
+                            if (p.isPlaying) {
+                                p.pause()
+                            } else {
+                                p.play()
+                            }
+                        }
+                    },
+                    onLongClick = {
+                        haptics.onLongPress()
+                        onLongPressReply()
+                    },
+                ),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isPlaying) "Tạm dừng ghi âm" else "Phát ghi âm",
+                    tint = bubbleFg,
+                    modifier = Modifier.size(22.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Tin nhắn thoại (Opus)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = bubbleFg,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "$durationLabel · ${message.sentAt}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = bubbleFg.copy(alpha = 0.78f),
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

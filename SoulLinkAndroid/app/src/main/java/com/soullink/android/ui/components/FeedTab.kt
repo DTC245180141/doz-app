@@ -97,6 +97,7 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
@@ -300,6 +301,7 @@ fun FeedTabContent(
     onOpenFriendsTab: () -> Unit = {},
     onOpenCoupleTab: () -> Unit = {},
     onOpenUserProfile: (String) -> Unit = {},
+    onInquireAttachedProduct: (FeedPostUiModel) -> Unit = {},
 ) {
     val context = LocalContext.current
     val hardwareProfile = LocalDeviceHardwareProfile.current
@@ -1773,6 +1775,7 @@ fun FeedTabContent(
                     onReportDiagnosticError = { err ->
                         stateViewModel.feedDiagnosticError = err
                     },
+                    onInquireAttachedProduct = { onInquireAttachedProduct(post) },
                     onAuthorClick = onOpenUserProfile,
                     containerShape = feedBlockShape,
                     showBottomDivider = !isLastPost,
@@ -2850,6 +2853,7 @@ internal fun FeedPostCard(
     onRequestDeletePost: () -> Unit,
     onReportDiagnosticError: (AppDiagnosticError) -> Unit = {},
     onAuthorClick: (String) -> Unit = {},
+    onInquireAttachedProduct: () -> Unit = {},
     containerShape: Shape = RectangleShape,
     showBottomDivider: Boolean = true,
 ) {
@@ -2919,51 +2923,55 @@ internal fun FeedPostCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text(
-                            text = post.authorDisplayName.ifBlank { post.authorUsername },
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isDarkTheme) Color(0xFFFFFFFF) else Color(0xFF000000),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .iosPress(
-                                    scaleDown = IosPressScale.BUTTON,
-                                    enabled = post.authorId.isNotBlank(),
-                                ) {
-                                    onAuthorClick(post.authorId)
-                                },
-                        )
-                        if (post.authorIsVerifiedRealUser) {
-                            VerifiedRealUserBadge(compact = true)
-                        }
-                        if (cleanUsername.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             Text(
-                                text = "@$cleanUsername",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = post.authorDisplayName.ifBlank { post.authorUsername },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDarkTheme) Color(0xFFFFFFFF) else Color(0xFF000000),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
+                                modifier = Modifier
+                                    .weight(1.3f, fill = false)
+                                    .iosPress(
+                                        scaleDown = IosPressScale.BUTTON,
+                                        enabled = post.authorId.isNotBlank(),
+                                    ) {
+                                        onAuthorClick(post.authorId)
+                                    },
                             )
+                            if (post.authorIsVerifiedRealUser) {
+                                VerifiedRealUserBadge(compact = true)
+                            }
+                            if (cleanUsername.isNotBlank()) {
+                                Text(
+                                    text = "@$cleanUsername",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                            if (timeLabel.isNotBlank()) {
+                                Text(
+                                    text = "·",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = timeLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
                         }
-                        if (timeLabel.isNotBlank()) {
-                            Text(
-                                text = "·",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = timeLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.weight(1f))
 
                         Box(modifier = Modifier.zIndex(10f)) {
                             val moreInteraction = remember { MutableInteractionSource() }
@@ -3270,6 +3278,86 @@ internal fun FeedPostCard(
                     onOpenFullScreen = { onOpenVideoFullScreen(fullVideoUrl) },
                     onRetry = onRetryVideo,
                 )
+            }
+
+            post.attachedProduct?.let { product ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        val thumb = product.thumbnailUrl?.takeIf { it.isNotBlank() }
+                        if (thumb != null) {
+                            AsyncImage(
+                                model = ProtectedRemoteImageModel(thumb),
+                                imageLoader = feedImageLoader,
+                                contentDescription = product.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(8.dp)),
+                            )
+                        } else {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ShoppingBag,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = product.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${"%,d".format(product.price).replace(',', '.')} đ",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
+                        if (!isOwnPost) {
+                            Button(
+                                onClick = {
+                                    localHaptics.onSegmentTick()
+                                    onInquireAttachedProduct()
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                Text(
+                                    text = "Hỏi mua",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             Row(

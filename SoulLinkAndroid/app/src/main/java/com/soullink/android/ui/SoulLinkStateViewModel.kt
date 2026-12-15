@@ -47,6 +47,8 @@ import com.soullink.android.ui.model.FriendLocationUiModel
 import com.soullink.android.ui.model.GroupSummaryUiModel
 import com.soullink.android.ui.model.HomeFeedMode
 import com.soullink.android.ui.model.JournalMemoryUiModel
+import com.soullink.android.ui.model.AttachedProductSummaryUiModel
+import com.soullink.android.ui.model.FriendMoodStatusUiModel
 import com.soullink.android.ui.model.MarketItemUiModel
 import com.soullink.android.ui.model.MarketSellerUiModel
 import com.soullink.android.ui.model.MessageUiModel
@@ -424,6 +426,7 @@ class SoulLinkStateViewModel(
     var marketItems by mutableStateOf<ImmutableList<MarketItemUiModel>>(persistentListOf())
     var myMarketItems by mutableStateOf<ImmutableList<MarketItemUiModel>>(persistentListOf())
     var selectedMarketItem by mutableStateOf<MarketItemUiModel?>(null)
+    var friendsMoods by mutableStateOf<ImmutableList<FriendMoodStatusUiModel>>(persistentListOf())
 
     private val _feedState = MutableStateFlow(
         FeedStateRecord(
@@ -725,6 +728,121 @@ class SoulLinkStateViewModel(
             }
         }
     }
+
+    fun inquireAttachedProduct(
+        partnerId: String,
+        product: AttachedProductSummaryUiModel,
+    ) {
+        val summaryItem = MarketItemUiModel(
+            id = product.id,
+            sellerId = partnerId,
+            title = product.title,
+            description = "",
+            price = product.price,
+            category = "general",
+            conditionStatus = "used",
+            locationText = null,
+            mediaUrls = listOfNotNull(product.thumbnailUrl).toImmutableList(),
+            status = "active",
+            createdAt = "",
+            updatedAt = "",
+            isMine = false,
+            seller = MarketSellerUiModel(
+                id = partnerId,
+                username = "",
+                displayName = "",
+                avatarUrl = null,
+                isVerified = false,
+            ),
+        )
+        sendDirectProductInquiryMessage(partnerId = partnerId, item = summaryItem)
+    }
+
+    fun sendDirectOpusVoiceMessage(
+        partnerId: String,
+        audioUrl: String,
+        durationMs: Long,
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val previousMeta = snapshotConversationMeta("DIRECT", partnerId)
+        updateConversationMeta(
+            conversationType = "DIRECT",
+            targetId = partnerId,
+            preview = "🎤 Tin nhắn thoại",
+            atIso = Instant.ofEpochMilli(nowMs).toString(),
+            atMs = nowMs,
+            unreadDelta = 0,
+            resetUnread = true,
+        )
+        val payload = JSONObject().apply {
+            put("audio_url", audioUrl)
+            put("duration_ms", durationMs.coerceAtLeast(0L))
+            put("mime_type", "audio/ogg; codecs=opus")
+        }.toString()
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                engine.sendDirectMessage(
+                    peerId = partnerId,
+                    messageType = "VOICE_OPUS",
+                    content = payload,
+                    imageUrls = emptyList(),
+                    videoUrl = null,
+                    videoThumbnailMediaId = null,
+                    replyToId = null,
+                    replyPreview = null,
+                )
+            }
+            res.onSuccess {
+                withContext(Dispatchers.Main.immediate) {
+                    clearNetworkError()
+                    if (chatDiagnosticError?.featureName?.startsWith("Chat_Send") == true) {
+                        chatDiagnosticError = null
+                    }
+                }
+            }.onFailure { err ->
+                reportDirectSendFailure(
+                    targetId = partnerId,
+                    previousMeta = previousMeta,
+                    expectedAtMs = nowMs,
+                    featureName = "Chat_Send_VoiceOpus",
+                    err = err,
+                )
+            }
+        }
+    }
+
+    suspend fun refreshFriendsMoods() {
+        val cached = withContext(Dispatchers.IO) {
+            runCatching { engine.getCachedFriendsMoods().map { it.toUiModel() } }.getOrDefault(emptyList())
+        }
+        if (cached.isNotEmpty() && friendsMoods.isEmpty()) {
+            withContext(Dispatchers.Main.immediate) {
+                friendsMoods = cached.toImmutableList()
+            }
+        }
+        val remote = withContext(Dispatchers.IO) {
+            runCatching { engine.fetchFriendsMoods().map { it.toUiModel() } }.getOrNull()
+        }
+        if (remote != null) {
+            withContext(Dispatchers.Main.immediate) {
+                friendsMoods = remote.toImmutableList()
+            }
+        }
+    }
+
+    suspend fun updateMyMoodStatus(emoji: String, statusText: String): Result<MoodUiModel> =
+        withContext(Dispatchers.IO) {
+            val res = runCatching {
+                engine.updateMyMood(emoji = emoji.trim(), statusText = statusText.trim()).toUiModel()
+            }
+            res.onSuccess { updated ->
+                withContext(Dispatchers.Main.immediate) {
+                    coupleState = coupleState.copy(currentMood = updated)
+                }
+                refreshFriendsMoods()
+            }
+            res
+        }
 
     fun sendGroupTextMessage(groupId: String, text: String, replyTo: MessageUiModel?, onFailure: () -> Unit = {}) {
         val nowMs = System.currentTimeMillis()
@@ -1030,6 +1148,7 @@ class SoulLinkStateViewModel(
 
                 val videoUrl = obj.optNullableString("video_url")
                 val videoThumbUrl = obj.optNullableString("video_thumbnail_url")
+                    ?: obj.optNullableString("thumbnail_url")
                 val thumbMediaId = videoUrl
                     ?.substringAfterLast('/')
                     ?.takeIf { it.endsWith(".mp4", ignoreCase = true) }
@@ -1057,6 +1176,22 @@ class SoulLinkStateViewModel(
                 val allowDownload = obj.optBoolean("allow_download", true)
                 val musicId = obj.optNullableString("music_id")
                 val hasMusic = obj.optBoolean("has_music", !musicId.isNullOrBlank())
+                val attachedProductId = obj.optNullableString("attached_product_id")
+                val attachedProductObj = obj.optJSONObject("attached_product")
+                val attachedProduct = attachedProductObj?.let { pObj ->
+                    val pid = pObj.optNullableString("id") ?: attachedProductId
+                    val pTitle = pObj.optNullableString("title")
+                    if (!pid.isNullOrBlank() && !pTitle.isNullOrBlank()) {
+                        AttachedProductSummaryUiModel(
+                            id = pid,
+                            title = pTitle,
+                            price = pObj.optLong("price", 0L),
+                            thumbnailUrl = pObj.optNullableString("thumbnail_url"),
+                        )
+                    } else {
+                        null
+                    }
+                }
 
                 add(
                     FeedPostUiModel(
@@ -1087,6 +1222,8 @@ class SoulLinkStateViewModel(
                         allowDownload = allowDownload,
                         musicId = musicId,
                         hasMusic = hasMusic,
+                        attachedProductId = attachedProductId,
+                        attachedProduct = attachedProduct,
                     ),
                 )
             }

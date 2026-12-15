@@ -8,10 +8,12 @@ import uniffi.soullink_core.AnniversaryRecord
 import uniffi.soullink_core.ArchivedConversationRecord
 import uniffi.soullink_core.ArchivedMessageSearchHitRecord
 import uniffi.soullink_core.ChatMessageItem
+import uniffi.soullink_core.AttachedProductSummaryRecord
 import uniffi.soullink_core.CoupleDashboardRecord
 import uniffi.soullink_core.CoupleMilestoneRecord
 import uniffi.soullink_core.FeedPostRecord
 import uniffi.soullink_core.FriendLocationInfo
+import uniffi.soullink_core.FriendMoodStatusRecord
 import uniffi.soullink_core.GroupFeedEntryRecord
 import uniffi.soullink_core.GroupMemberRecord
 import uniffi.soullink_core.GroupSummaryRecord
@@ -92,6 +94,7 @@ enum class ChatMessageType {
     CALL_LOG,
     LOCATION,
     PRODUCT_INQUIRY,
+    VOICE_OPUS,
     ;
 
     companion object {
@@ -103,6 +106,7 @@ enum class ChatMessageType {
             "CALL_LOG" -> CALL_LOG
             "LOCATION" -> LOCATION
             "PRODUCT_INQUIRY" -> PRODUCT_INQUIRY
+            "VOICE_OPUS", "VOICE", "AUDIO" -> VOICE_OPUS
             else -> TEXT
         }
     }
@@ -273,6 +277,14 @@ enum class HomeFeedMode(val apiValue: String, val label: String) {
 }
 
 @Immutable
+data class AttachedProductSummaryUiModel(
+    val id: String,
+    val title: String,
+    val price: Long,
+    val thumbnailUrl: String? = null,
+)
+
+@Immutable
 data class FeedPostUiModel(
     val id: String,
     val authorId: String,
@@ -302,6 +314,15 @@ data class FeedPostUiModel(
     val allowDownload: Boolean = true,
     val musicId: String? = null,
     val hasMusic: Boolean = false,
+    val attachedProductId: String? = null,
+    val attachedProduct: AttachedProductSummaryUiModel? = null,
+)
+
+fun AttachedProductSummaryRecord.toUiModel(): AttachedProductSummaryUiModel = AttachedProductSummaryUiModel(
+    id = id,
+    title = title,
+    price = price,
+    thumbnailUrl = thumbnailUrl,
 )
 
 fun FeedPostRecord.toUiModel(): FeedPostUiModel = FeedPostUiModel(
@@ -314,7 +335,7 @@ fun FeedPostRecord.toUiModel(): FeedPostUiModel = FeedPostUiModel(
     content = content,
     imageUrls = imageUrls.toImmutableList(),
     videoUrl = videoUrl,
-    videoThumbnailUrl = videoThumbnailUrl,
+    videoThumbnailUrl = videoThumbnailUrl ?: thumbnailUrl,
     videoThumbnailMediaId = videoThumbnailMediaId,
     mediaType = mediaType,
     postKind = postKind,
@@ -327,6 +348,8 @@ fun FeedPostRecord.toUiModel(): FeedPostUiModel = FeedPostUiModel(
     allowDownload = allowDownload,
     musicId = musicId,
     hasMusic = hasMusic,
+    attachedProductId = attachedProductId,
+    attachedProduct = attachedProduct?.toUiModel(),
 )
 
 @Immutable
@@ -378,6 +401,31 @@ data class MoodUiModel(
     val emoji: String,
     val statusText: String,
     val updatedAt: String,
+)
+
+@Immutable
+data class FriendMoodStatusUiModel(
+    val userId: String,
+    val username: String,
+    val displayName: String,
+    val avatarUrl: String? = null,
+    val emoji: String = "",
+    val statusText: String = "",
+    val updatedAt: String? = null,
+    val isCouple: Boolean = false,
+    val isOnline: Boolean = false,
+)
+
+fun FriendMoodStatusRecord.toUiModel(): FriendMoodStatusUiModel = FriendMoodStatusUiModel(
+    userId = userId,
+    username = username,
+    displayName = displayName,
+    avatarUrl = avatarUrl,
+    emoji = emoji,
+    statusText = statusText,
+    updatedAt = updatedAt,
+    isCouple = isCouple,
+    isOnline = isOnline,
 )
 
 @Immutable

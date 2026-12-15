@@ -69,6 +69,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -146,6 +147,44 @@ fun FeedAutoPlayVideoCard(
     val activePlayer = if (isActive && playbackErrorMessage == null) sharedPlayer else null
     val canControlInline = activePlayer != null
     var showControls by remember(isActive, sharedPlayer) { mutableStateOf(false) }
+    var detectedAspectRatio by remember(videoUrl, videoThumbnailUrl, thumbnailMediaId) {
+        mutableStateOf<Float?>(null)
+    }
+
+    if (activePlayer != null) {
+        DisposableEffect(activePlayer) {
+            val initialSize = activePlayer.videoSize
+            if (initialSize.width > 0 && initialSize.height > 0) {
+                val ratio = (initialSize.width * initialSize.pixelWidthHeightRatio) / initialSize.height
+                if (ratio > 0f) {
+                    detectedAspectRatio = ratio
+                }
+            }
+            val sizeListener = object : Player.Listener {
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        val ratio = (videoSize.width * videoSize.pixelWidthHeightRatio) / videoSize.height
+                        if (ratio > 0f) {
+                            detectedAspectRatio = ratio
+                        }
+                    }
+                }
+            }
+            activePlayer.addListener(sizeListener)
+            onDispose {
+                activePlayer.removeListener(sizeListener)
+            }
+        }
+    }
+
+    val rawAspectRatio = detectedAspectRatio ?: aspectRatio
+    val isVerticalVideo = rawAspectRatio < 1f
+    val containerAspectRatio = rawAspectRatio.coerceIn(4f / 5f, 1.85f)
+    val targetResizeMode = if (isVerticalVideo) {
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+    } else {
+        AspectRatioFrameLayout.RESIZE_MODE_FIT
+    }
 
     val hasCachedThumb by produceState(initialValue = false, key1 = thumbnailMediaId, key2 = engine) {
         value = if (thumbnailMediaId.isNullOrBlank()) {
@@ -159,7 +198,7 @@ fun FeedAutoPlayVideoCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(aspectRatio.coerceIn(0.6f, 1.85f))
+            .aspectRatio(containerAspectRatio)
             .iosPress(
                 scaleDown = IosPressScale.CARD_OR_MEDIA,
                 alphaDown = IosPressScale.ALPHA_DOWN,
@@ -186,12 +225,15 @@ fun FeedAutoPlayVideoCard(
                         useController = false
                         isClickable = false
                         isFocusable = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        resizeMode = targetResizeMode
                         keepScreenOn = true
                         player = activePlayer
                     }
                 },
                 update = { pv ->
+                    if (pv.resizeMode != targetResizeMode) {
+                        pv.resizeMode = targetResizeMode
+                    }
                     if (pv.player !== activePlayer) {
                         pv.player = activePlayer
                     }
@@ -212,6 +254,11 @@ fun FeedAutoPlayVideoCard(
                 hasRemoteThumb = hasRemoteThumb,
                 videoThumbnailUrl = videoThumbnailUrl,
                 imageLoader = imageLoader,
+                onAspectRatioDetected = { ratio ->
+                    if (detectedAspectRatio == null && ratio > 0f) {
+                        detectedAspectRatio = ratio
+                    }
+                },
             )
         }
 
@@ -853,6 +900,7 @@ private fun VideoThumbnailBackdrop(
     hasRemoteThumb: Boolean,
     videoThumbnailUrl: String?,
     imageLoader: ImageLoader,
+    onAspectRatioDetected: (Float) -> Unit = {},
 ) {
     when {
         hasCachedThumb && !thumbnailMediaId.isNullOrBlank() -> {
@@ -865,6 +913,12 @@ private fun VideoThumbnailBackdrop(
                 imageLoader = imageLoader,
                 contentDescription = "Ảnh xem trước video",
                 contentScale = ContentScale.Crop,
+                onSuccess = { state ->
+                    val size = state.painter.intrinsicSize
+                    if (size.width > 0f && size.height > 0f) {
+                        onAspectRatioDetected(size.width / size.height)
+                    }
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -878,6 +932,12 @@ private fun VideoThumbnailBackdrop(
                 imageLoader = imageLoader,
                 contentDescription = "Ảnh xem trước video",
                 contentScale = ContentScale.Crop,
+                onSuccess = { state ->
+                    val size = state.painter.intrinsicSize
+                    if (size.width > 0f && size.height > 0f) {
+                        onAspectRatioDetected(size.width / size.height)
+                    }
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         }

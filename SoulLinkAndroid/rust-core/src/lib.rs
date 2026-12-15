@@ -53,7 +53,8 @@ use shared_types::{
     CloudBackupSyncItem, CloudBackupSyncRequest, CloudBackupSyncResponse, CloudStatusResponse,
     CoupleStatusResponse, CreateCommentRequest, CreateCoupleRequest, CreateGroupFeedEntryRequest,
     CreateGroupRequest, CreatePostRequest, CreateReportRequest, CreateReportResponse,
-    DeviceCheckRequest, FeedPostDto, FriendItemDto, FriendLocationDto, FriendRequestDto,
+    DeviceCheckRequest, FeedPostDto, FriendItemDto, FriendLocationDto, FriendMoodStatusDto,
+    FriendRequestDto,
     FriendRequestsListDto, GroupEntryKind, GroupFeedEntryDto, GroupMemberDto, GroupSummaryDto,
     GroupType, InviteGroupMemberRequest, JoinCoupleRequest,
     JoinGroupByInviteRequest, LoginRequest, MarkNotificationsReadRequest,
@@ -418,6 +419,27 @@ pub struct MediaAuthHeadersDto {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct FriendMoodStatusRecord {
+    pub user_id: String,
+    pub username: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub emoji: String,
+    pub status_text: String,
+    pub updated_at: Option<String>,
+    pub is_couple: bool,
+    pub is_online: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AttachedProductSummaryRecord {
+    pub id: String,
+    pub title: String,
+    pub price: i64,
+    pub thumbnail_url: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct FeedPostRecord {
     pub id: String,
     pub author_id: String,
@@ -429,6 +451,7 @@ pub struct FeedPostRecord {
     pub image_urls: Vec<String>,
     pub video_url: Option<String>,
     pub video_thumbnail_url: Option<String>,
+    pub thumbnail_url: Option<String>,
     pub video_thumbnail_media_id: Option<String>,
     pub media_type: String,
     pub post_kind: String,
@@ -440,6 +463,8 @@ pub struct FeedPostRecord {
     pub allow_download: bool,
     pub music_id: Option<String>,
     pub has_music: bool,
+    pub attached_product_id: Option<String>,
+    pub attached_product: Option<AttachedProductSummaryRecord>,
     pub created_at: String,
 }
 
@@ -2389,6 +2414,36 @@ impl SoulLinkEngine {
         Ok(record)
     }
 
+    pub fn get_cached_friends_moods(&self) -> Vec<FriendMoodStatusRecord> {
+        self.local_cache
+            .get_cached_friends_moods()
+            .unwrap_or_default()
+    }
+
+    pub async fn fetch_friends_moods(&self) -> Result<Vec<FriendMoodStatusRecord>, AppError> {
+        let path = obfstr!("/api/v1/users/moods/friends").to_string();
+        let items: Vec<FriendMoodStatusDto> = self
+            .http_ctx
+            .authenticated_request(reqwest::Method::GET, &path, None::<&()>)
+            .await?;
+        let records: Vec<FriendMoodStatusRecord> = items
+            .into_iter()
+            .map(|m| FriendMoodStatusRecord {
+                user_id: m.user_id.to_string(),
+                username: m.username,
+                display_name: m.display_name,
+                avatar_url: m.avatar_url,
+                emoji: m.emoji,
+                status_text: m.status_text,
+                updated_at: m.updated_at.map(|dt| dt.to_rfc3339()),
+                is_couple: m.is_couple,
+                is_online: m.is_online,
+            })
+            .collect();
+        let _ = self.local_cache.replace_friends_moods(&records);
+        Ok(records)
+    }
+
     /// Returns cached messages ordered newest-first for `LazyColumn(reverseLayout = true)`.
     pub fn get_cached_messages(&self) -> Vec<MessageRecord> {
         self.local_cache
@@ -3123,6 +3178,26 @@ impl SoulLinkEngine {
         video_thumbnail_url: Option<String>,
         post_kind: Option<String>,
     ) -> Result<FeedPostRecord, AppError> {
+        self.create_feed_post_with_product(
+            content,
+            image_urls,
+            video_url,
+            video_thumbnail_url,
+            post_kind,
+            None,
+        )
+        .await
+    }
+
+    pub async fn create_feed_post_with_product(
+        &self,
+        content: String,
+        image_urls: Vec<String>,
+        video_url: Option<String>,
+        video_thumbnail_url: Option<String>,
+        post_kind: Option<String>,
+        attached_product_id: Option<String>,
+    ) -> Result<FeedPostRecord, AppError> {
         let normalized_kind = match post_kind.as_deref().map(str::trim) {
             Some("clip") | Some("clips") | Some("reel") | Some("reels") => "clip".to_string(),
             _ => "post".to_string(),
@@ -3134,6 +3209,16 @@ impl SoulLinkEngine {
         } else {
             "text".to_string()
         };
+        let parsed_product_id = attached_product_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|raw| {
+                Uuid::parse_str(raw).map_err(|_| AppError::InvalidInput {
+                    reason: "attached_product_id không hợp lệ".to_string(),
+                })
+            })
+            .transpose()?;
         let payload = CreatePostRequest {
             content,
             image_urls,
@@ -3145,6 +3230,7 @@ impl SoulLinkEngine {
             allow_download: true,
             music_id: None,
             has_music: false,
+            attached_product_id: parsed_product_id,
         };
         let path = obfstr!("/api/v1/posts").to_string();
         let dto: FeedPostDto = self
@@ -4568,6 +4654,7 @@ fn feed_dto_to_record(dto: FeedPostDto) -> FeedPostRecord {
             .and_then(|fname| fname.strip_suffix(".mp4"))
             .map(|id| format!("vthumb-{id}"))
     });
+    let effective_thumb = dto.video_thumbnail_url.or(dto.thumbnail_url);
 
     FeedPostRecord {
         id: dto.id.to_string(),
@@ -4579,7 +4666,8 @@ fn feed_dto_to_record(dto: FeedPostDto) -> FeedPostRecord {
         content: dto.content,
         image_urls: dto.image_urls,
         video_url: dto.video_url,
-        video_thumbnail_url: dto.video_thumbnail_url,
+        video_thumbnail_url: effective_thumb.clone(),
+        thumbnail_url: effective_thumb,
         video_thumbnail_media_id: thumb_media_id,
         media_type: dto.media_type,
         post_kind: dto.post_kind,
@@ -4591,6 +4679,13 @@ fn feed_dto_to_record(dto: FeedPostDto) -> FeedPostRecord {
         allow_download: dto.allow_download,
         music_id: dto.music_id,
         has_music: dto.has_music,
+        attached_product_id: dto.attached_product_id.map(|id| id.to_string()),
+        attached_product: dto.attached_product.map(|p| AttachedProductSummaryRecord {
+            id: p.id.to_string(),
+            title: p.title,
+            price: p.price,
+            thumbnail_url: p.thumbnail_url,
+        }),
         created_at: dto.created_at.to_rfc3339(),
     }
 }

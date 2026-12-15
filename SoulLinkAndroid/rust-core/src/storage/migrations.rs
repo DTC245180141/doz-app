@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::AppError;
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 8;
+pub const CURRENT_SCHEMA_VERSION: i32 = 9;
 
 /// Applies WAL pragmas and idempotent `PRAGMA user_version` schema migrations.
 pub fn configure_and_migrate(conn: &Connection) -> Result<(), AppError> {
@@ -82,9 +82,17 @@ pub fn configure_and_migrate(conn: &Connection) -> Result<(), AppError> {
 
     if current_version < 8 {
         migrate_to_v8(conn)?;
-        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
+        conn.pragma_update(None, "user_version", 8)
             .map_err(|err| AppError::Storage {
                 reason: format!("Failed to set SQLite user_version=8: {err}"),
+            })?;
+    }
+
+    if current_version < 9 {
+        migrate_to_v9(conn)?;
+        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
+            .map_err(|err| AppError::Storage {
+                reason: format!("Failed to set SQLite user_version=9: {err}"),
             })?;
     }
 
@@ -382,6 +390,51 @@ fn migrate_to_v8(conn: &Connection) -> Result<(), AppError> {
     )
     .map_err(|err| AppError::Storage {
         reason: format!("Failed to migrate SQLite schema to v8: {err}"),
+    })
+}
+
+fn migrate_to_v9(conn: &Connection) -> Result<(), AppError> {
+    ensure_column_exists(
+        conn,
+        "cached_feed_posts",
+        "attached_product_id",
+        "TEXT NULL",
+    )?;
+    ensure_column_exists(
+        conn,
+        "cached_feed_posts",
+        "attached_product_title",
+        "TEXT NULL",
+    )?;
+    ensure_column_exists(
+        conn,
+        "cached_feed_posts",
+        "attached_product_price",
+        "INTEGER NULL",
+    )?;
+    ensure_column_exists(
+        conn,
+        "cached_feed_posts",
+        "attached_product_thumbnail_url",
+        "TEXT NULL",
+    )?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS cached_friends_moods (
+             user_id      TEXT PRIMARY KEY,
+             username     TEXT NOT NULL DEFAULT '',
+             display_name TEXT NOT NULL DEFAULT '',
+             avatar_url   TEXT NULL,
+             emoji        TEXT NOT NULL DEFAULT '',
+             status_text  TEXT NOT NULL DEFAULT '',
+             updated_at   TEXT NULL,
+             is_couple    INTEGER NOT NULL DEFAULT 0,
+             is_online    INTEGER NOT NULL DEFAULT 0,
+             sort_order   INTEGER NOT NULL DEFAULT 0,
+             cached_at    TEXT NOT NULL
+         );",
+    )
+    .map_err(|err| AppError::Storage {
+        reason: format!("Failed to migrate SQLite schema to v9: {err}"),
     })
 }
 

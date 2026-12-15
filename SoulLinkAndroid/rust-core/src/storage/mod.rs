@@ -137,6 +137,7 @@ mod tests {
             image_urls: vec!["/uploads/posts/a.webp".to_string()],
             video_url: Some("/uploads/videos/v1.mp4".to_string()),
             video_thumbnail_url: Some("/uploads/posts/t1.webp".to_string()),
+            thumbnail_url: Some("/uploads/posts/t1.webp".to_string()),
             video_thumbnail_media_id: Some("vthumb-1".to_string()),
             media_type: "video".to_string(),
             post_kind: "post".to_string(),
@@ -148,6 +149,8 @@ mod tests {
             allow_download: true,
             music_id: None,
             has_music: false,
+            attached_product_id: None,
+            attached_product: None,
             created_at: Utc::now().to_rfc3339(),
         };
         db.replace_feed_bucket("BOOKMARK", std::slice::from_ref(&post))
