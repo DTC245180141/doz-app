@@ -1,5 +1,6 @@
 import Combine
 import SwiftUI
+import UIKit
 
 // MARK: - Feed ViewModel (iOS 16.0 ObservableObject)
 
@@ -49,11 +50,23 @@ final class FeedViewModel: ObservableObject {
         errorMessage = nil
 
         do {
-            let fetched = try await engine.fetchFeedPosts()
-            self.posts = fetched
-            seedDefaultReactions(from: fetched)
+            let recommended = try await fetchRecommendedPosts(using: engineManager)
+            if !recommended.isEmpty {
+                self.posts = recommended
+                seedDefaultReactions(from: recommended)
+            } else {
+                let fetched = try await engine.fetchFeedPosts()
+                self.posts = fetched
+                seedDefaultReactions(from: fetched)
+            }
         } catch {
-            self.errorMessage = EngineManager.formatCoreError(error)
+            do {
+                let fetched = try await engine.fetchFeedPosts()
+                self.posts = fetched
+                seedDefaultReactions(from: fetched)
+            } catch let fallbackError {
+                self.errorMessage = EngineManager.formatCoreError(fallbackError)
+            }
         }
         isLoadingFeed = false
 
@@ -63,6 +76,29 @@ final class FeedViewModel: ObservableObject {
             // Keep existing story buckets if story fetch fails temporarily
         }
         isLoadingStories = false
+    }
+
+    private func fetchRecommendedPosts(using engineManager: EngineManager) async throws -> [FeedPostRecord] {
+        let response = try await engineManager.sendSignedJsonRequest(
+            method: "GET",
+            path: "/api/v1/feed/recommended?limit=20"
+        )
+        let data = (response["data"] as? [String: Any]) ?? response
+        let rawPosts = data["posts"] as? [[String: Any]] ?? []
+        var parsedPosts: [FeedPostRecord] = []
+        parsedPosts.reserveCapacity(rawPosts.count)
+
+        for item in rawPosts {
+            guard let record = FeedPostRecord.fromApiJson(item) else { continue }
+            parsedPosts.append(record)
+            if record.isLiked {
+                let reactionStr = (item["user_reaction"] as? String) ?? (item["my_reaction"] as? String)
+                if let kind = FeedReactionKind.from(key: reactionStr) {
+                    userReactions[record.id] = kind
+                }
+            }
+        }
+        return parsedPosts
     }
 
     func refreshStoriesOnly(using engineManager: EngineManager) async {
@@ -128,6 +164,9 @@ final class FeedViewModel: ObservableObject {
         let nextCount = prevLiked ? max(0, prevCount - 1) : prevCount + 1
 
         HapticFeedback.light()
+        if nextLiked {
+            FeedEventTracker.shared.trackLike(post: post)
+        }
         updatePost(id: post.id, isLiked: nextLiked, likesCount: nextCount)
         userReactions[post.id] = nextLiked ? .heart : nil
 
@@ -166,6 +205,9 @@ final class FeedViewModel: ObservableObject {
         }
 
         HapticFeedback.light()
+        if nextLiked {
+            FeedEventTracker.shared.trackLike(post: post)
+        }
         updatePost(id: post.id, isLiked: nextLiked, likesCount: nextCount)
         userReactions[post.id] = nextLiked ? reaction : nil
 
@@ -271,30 +313,20 @@ final class FeedViewModel: ObservableObject {
         isLiked: Bool? = nil,
         isBookmarked: Bool? = nil
     ) -> FeedPostRecord {
-        FeedPostRecord(
-            id: p.id,
-            authorId: p.authorId,
-            authorUsername: p.authorUsername,
-            authorDisplayName: p.authorDisplayName,
-            authorAvatarUrl: p.authorAvatarUrl,
-            authorIsVerifiedRealUser: p.authorIsVerifiedRealUser,
-            content: p.content,
-            imageUrls: p.imageUrls,
-            videoUrl: p.videoUrl,
-            videoThumbnailUrl: p.videoThumbnailUrl,
-            videoThumbnailMediaId: p.videoThumbnailMediaId,
-            mediaType: p.mediaType,
-            visibility: p.visibility,
-            likesCount: likesCount ?? p.likesCount,
-            commentsCount: commentsCount ?? p.commentsCount,
-            isLiked: isLiked ?? p.isLiked,
-            isBookmarked: isBookmarked ?? p.isBookmarked,
-            allowDownload: p.allowDownload,
-            musicId: p.musicId,
-            hasMusic: p.hasMusic,
-            createdAt: p.createdAt
+        p.updating(
+            likesCount: likesCount,
+            commentsCount: commentsCount,
+            isLiked: isLiked,
+            isBookmarked: isBookmarked
         )
     }
+}
+
+private enum FeedTabMode: String, CaseIterable, Identifiable {
+    case feed = "Bảng tin"
+    case clips = "Clips"
+
+    var id: String { rawValue }
 }
 
 // MARK: - FeedTabView
@@ -308,19 +340,26 @@ struct FeedTabView: View {
     let onOpenCouple: () -> Void
     let onOpenCommunityGroups: () -> Void
 
+    @State private var activeTabMode: FeedTabMode = .feed
     @State private var showCreatePostSheet: Bool = false
     @State private var showCreateStorySheet: Bool = false
     @State private var showStoryArchiveSheet: Bool = false
     @State private var activeStoryBucketIndex: Int?
     @State private var commentingPost: FeedPostRecord?
+    @State private var sharingPostText: String?
     @State private var expandedReactionPostId: String?
 
     var body: some View {
         VStack(spacing: 0) {
             feedTopHeader
+            feedModeSwitcherBar
             Divider().opacity(0.45)
 
-            ScrollView {
+            if activeTabMode == .clips {
+                ReelsClipsView(bottomOverlayPadding: layoutMetrics.bottomTabBarClearance)
+                    .environmentObject(engineManager)
+            } else {
+                ScrollView {
                 LazyVStack(spacing: layoutMetrics.sectionSpacing) {
                     feedQuickBar
 
@@ -413,6 +452,15 @@ struct FeedTabView: View {
                                     HapticFeedback.light()
                                     commentingPost = post
                                 },
+                                onSharePost: {
+                                    HapticFeedback.light()
+                                    FeedEventTracker.shared.trackShare(post: post)
+                                    let shareHeader = post.authorDisplayName.isEmpty ? post.authorUsername : post.authorDisplayName
+                                    let snippet = post.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    sharingPostText = snippet.isEmpty
+                                        ? "Xem bài viết của \(shareHeader) trên DoffZuck"
+                                        : "\(shareHeader): \(snippet)"
+                                },
                                 onToggleBookmark: {
                                     Task { await vm.toggleBookmark(post: post, using: engineManager) }
                                 },
@@ -420,6 +468,12 @@ struct FeedTabView: View {
                                     Task { await vm.deletePost(post, using: engineManager) }
                                 }
                             )
+                            .onAppear {
+                                FeedEventTracker.shared.beginImpression(post: post)
+                            }
+                            .onDisappear {
+                                FeedEventTracker.shared.endImpression(postId: post.id)
+                            }
                         }
                     }
                 }
@@ -431,11 +485,17 @@ struct FeedTabView: View {
             .refreshable {
                 await vm.refreshAll(using: engineManager)
             }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppPalette.background.ignoresSafeArea())
         .task {
+            FeedEventTracker.shared.startIfNeeded()
             await vm.loadInitialIfNeeded(using: engineManager)
+        }
+        .onDisappear {
+            FeedEventTracker.shared.endAllImpressions()
+            Task { await FeedEventTracker.shared.flushNow() }
         }
         .onReceive(engineManager.$latestCreatedPost) { created in
             if let created {
@@ -466,9 +526,18 @@ struct FeedTabView: View {
         .sheet(item: $commentingPost) { activePost in
             CommentsSheetView(post: activePost) {
                 vm.incrementCommentCount(postId: activePost.id)
+                FeedEventTracker.shared.trackComment(post: activePost)
             }
             .environmentObject(engineManager)
             .environmentObject(layoutMetrics)
+        }
+        .sheet(isPresented: Binding(
+            get: { sharingPostText != nil },
+            set: { if !$0 { sharingPostText = nil } }
+        )) {
+            if let text = sharingPostText {
+                FeedActivityShareSheet(items: [text])
+            }
         }
         .fullScreenCover(
             isPresented: Binding(
@@ -557,6 +626,36 @@ struct FeedTabView: View {
         .padding(.horizontal, layoutMetrics.horizontalPadding)
         .padding(.vertical, layoutMetrics.isCompact ? 8 : 10)
         .frame(maxWidth: .infinity)
+        .background(AppPalette.canvas)
+    }
+
+    private var feedModeSwitcherBar: some View {
+        HStack(spacing: 8) {
+            ForEach(FeedTabMode.allCases) { mode in
+                let isSelected = activeTabMode == mode
+                Button {
+                    HapticFeedback.light()
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        activeTabMode = mode
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: mode == .feed ? "newspaper.fill" : "play.rectangle.fill")
+                            .font(.caption.weight(.bold))
+                        Text(mode.rawValue)
+                            .font(.caption.weight(.bold))
+                    }
+                    .foregroundColor(isSelected ? .white : AppPalette.textPrimary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(isSelected ? AppPalette.primary : AppPalette.surfaceElevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, layoutMetrics.horizontalPadding)
+        .padding(.bottom, 8)
         .background(AppPalette.canvas)
     }
 
@@ -698,6 +797,7 @@ private struct FeedPostCardView: View {
     let onQuickLike: () -> Void
     let onSelectReaction: (FeedReactionKind) -> Void
     let onOpenComments: () -> Void
+    let onSharePost: () -> Void
     let onToggleBookmark: () -> Void
     let onDeletePost: () -> Void
 
@@ -956,6 +1056,21 @@ private struct FeedPostCardView: View {
             }
             .buttonStyle(.plain)
 
+            Button {
+                onSharePost()
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(AppPalette.textSecondary)
+                    .frame(width: 34, height: 34)
+                    .aspectRatio(1, contentMode: .fit)
+                    .background(AppPalette.surfaceElevated)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Chia sẻ bài viết")
+
             Spacer(minLength: 4)
 
             Button {
@@ -989,4 +1104,14 @@ private struct FeedPostCardView: View {
         default: return "globe.asia.australia.fill"
         }
     }
+}
+
+private struct FeedActivityShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

@@ -47,6 +47,14 @@ struct RootRouterView: View {
                         .zIndex(20)
                 }
 
+                if engineManager.stage == .main && engineManager.isLockedGracePeriod {
+                    GracePeriodView()
+                        .frame(width: boundedWidth)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(.opacity)
+                        .zIndex(25)
+                }
+
                 if let forceUpdate = engineManager.forceUpdateNotice,
                    forceUpdate.minSupportedVersionCode > EngineManager.resolvedAppVersionCode() {
                     forceUpdateBlockingView(notice: forceUpdate, maxWidth: boundedWidth, minHeight: minHeight)

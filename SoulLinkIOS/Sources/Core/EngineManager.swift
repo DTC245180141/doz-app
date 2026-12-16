@@ -31,7 +31,7 @@ final class EngineManager: ObservableObject {
     static let currentTermsVersion = "2026-04-v1"
     static let fallbackAppVersionName = "1.0.35"
     static let fallbackAppVersionCode: Int32 = 35
-    /// Minimum 5-second immunity window after login to ignore stale `SessionExpired` / `GateRequired` events.
+    /// Minimum 5-second immunity window after login to ignore stale `SessionExpired` events.
     static let postLoginGraceWindowSeconds: TimeInterval = 6.0
 
     static func resolvedAppVersionName() -> String {
@@ -113,7 +113,6 @@ final class EngineManager: ObservableObject {
     @Published var biometricPromptEpoch: Int = 0
 
     @Published var sessionExpiredNotice: String?
-    @Published var gateRequiredNotice: String?
     @Published var deviceBannedReason: String?
     @Published var forceUpdateNotice: ForceUpdateNotice?
 
@@ -471,10 +470,8 @@ final class EngineManager: ObservableObject {
             if currentProfile == nil {
                 self.currentProfile = engine.getProfileSnapshot()
             }
-        case "AUTH":
-            self.stage = .auth
         default:
-            self.stage = .gate
+            self.stage = .auth
         }
     }
 
@@ -645,15 +642,24 @@ final class EngineManager: ObservableObject {
                 : reason
             logout(notice: notice)
 
-        case .gateRequired(let reason):
-            guard !isWithinPostLoginGraceWindow else {
+        case .sessionKickedNewDevice(let reason, let newDeviceModel, let kickedAt):
+            guard !sessionExpiryHandled else {
                 return
             }
-            requireGate(
-                reason: reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? "Phiên Developer Gate đã hết hạn hoặc không khớp thiết bị. Vui lòng nhập lại Access Key."
-                    : reason
-            )
+            sessionExpiryHandled = true
+            let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+            var notice = trimmedReason.isEmpty
+                ? "Tài khoản của bạn vừa đăng nhập trên thiết bị mới. Phiên hiện tại đã bị đăng xuất."
+                : trimmedReason
+            let cleanModel = newDeviceModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let cleanTime = kickedAt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !cleanModel.isEmpty && !notice.localizedCaseInsensitiveContains(cleanModel) {
+                notice += " (Thiết bị mới: \(cleanModel))"
+            }
+            if !cleanTime.isEmpty && !notice.contains(cleanTime) {
+                notice += " [\(cleanTime)]"
+            }
+            logout(notice: notice)
 
         case .appVersionOutdated(let minCode, let latestCode, let updateUrl, let message):
             // iOS dùng ngưỡng phiên bản độc lập với Android; không tự động khóa màn hình nếu phiên bản đã hợp lệ
@@ -696,45 +702,6 @@ final class EngineManager: ObservableObject {
         return offset
     }
 
-    // MARK: - Developer Gate
-
-    func verifyAccessKey(_ accessKey: String, serverUrl: String? = nil) async throws {
-        guard let engine else {
-            throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
-        }
-        if let serverUrl, !serverUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            try updateApiBaseUrl(serverUrl)
-        }
-        if let offset = try? await engine.syncServerClock() {
-            self.lastClockOffsetSecs = offset
-        }
-
-        let trimmedKey = accessKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let totalRamMb = Int64(ProcessInfo.processInfo.physicalMemory / (1024 * 1024))
-        let gateToken = try await engine.verifyAccessKey(
-            accessKey: trimmedKey,
-            deviceModel: UIDevice.current.model,
-            manufacturer: "Apple",
-            androidSdk: 0,
-            totalRamMb: totalRamMb
-        )
-        keychain.saveGateToken(gateToken)
-        self.gateRequiredNotice = nil
-        refreshLocalCoreState()
-    }
-
-    func requireGate(reason: String) {
-        if let engine {
-            engine.disconnectRealtimeWs()
-            try? engine.clearGateSession()
-        }
-        keychain.clearGateToken()
-        self.sessionExpiredNotice = nil
-        self.gateRequiredNotice = reason
-        self.isAppLocked = false
-        refreshLocalCoreState()
-    }
-
     // MARK: - Authentication
 
     func acceptCurrentTerms() {
@@ -746,13 +713,11 @@ final class EngineManager: ObservableObject {
             throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
         }
         let cleanUser = Self.normalizeLoginUsername(username)
-        let session = try await executeWithSilentGateRefresh {
-            try await engine.login(
-                username: cleanUser,
-                password: password,
-                acceptedTermsVersion: Self.currentTermsVersion
-            )
-        }
+        let session = try await engine.login(
+            username: cleanUser,
+            password: password,
+            acceptedTermsVersion: Self.currentTermsVersion
+        )
         acceptCurrentTerms()
         completeAuthentication(session: session)
         return session
@@ -764,14 +729,12 @@ final class EngineManager: ObservableObject {
         }
         let cleanUser = Self.normalizeLoginUsername(username)
         let cleanDisplay = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let session = try await executeWithSilentGateRefresh {
-            try await engine.register(
-                username: cleanUser,
-                displayName: cleanDisplay.isEmpty ? cleanUser : cleanDisplay,
-                password: password,
-                acceptedTermsVersion: Self.currentTermsVersion
-            )
-        }
+        let session = try await engine.register(
+            username: cleanUser,
+            displayName: cleanDisplay.isEmpty ? cleanUser : cleanDisplay,
+            password: password,
+            acceptedTermsVersion: Self.currentTermsVersion
+        )
         acceptCurrentTerms()
         completeAuthentication(session: session)
         return session
@@ -787,9 +750,7 @@ final class EngineManager: ObservableObject {
                 detail: "Phiên đăng nhập của @\(account.username) đã hết hạn. Vui lòng nhập lại mật khẩu."
             )
         }
-        let session = try await executeWithSilentGateRefresh {
-            try await engine.loginWithSavedRefreshToken(refreshToken: account.refreshToken)
-        }
+        let session = try await engine.loginWithSavedRefreshToken(refreshToken: account.refreshToken)
         completeAuthentication(session: session, existingAvatarUrl: account.avatarUrl)
         return session
     }
@@ -827,13 +788,11 @@ final class EngineManager: ObservableObject {
             for: account.username,
             challengeB64: challenge.challenge
         )
-        let session = try await executeWithSilentGateRefresh {
-            try await engine.biometricLogin(
-                username: account.username,
-                challengeId: challenge.challengeId,
-                signatureB64: signatureB64
-            )
-        }
+        let session = try await engine.biometricLogin(
+            username: account.username,
+            challengeId: challenge.challengeId,
+            signatureB64: signatureB64
+        )
         completeAuthentication(session: session, existingAvatarUrl: account.avatarUrl)
         return session
     }
@@ -1375,7 +1334,12 @@ final class EngineManager: ObservableObject {
         guard let engine else {
             throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
         }
-        return try await engine.reactivateAccount()
+        let result = try await engine.reactivateAccount()
+        if result.reactivated || result.accountStatus.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "ACTIVE" {
+            self.isLockedGracePeriod = false
+            self.graceExpiresAt = nil
+        }
+        return result
     }
 
     func getFeedStateSnapshot() -> FeedStateRecord? {
@@ -1414,7 +1378,6 @@ final class EngineManager: ObservableObject {
         self.lastAuthenticatedAt = Date()
         self.sessionExpiryHandled = false
         self.sessionExpiredNotice = nil
-        self.gateRequiredNotice = nil
         self.lastSyncErrorMessage = nil
         self.autoReconnectAttempt = 0
         self.wasPreviouslyDisconnected = false
@@ -1443,42 +1406,6 @@ final class EngineManager: ObservableObject {
         reconnectRealtimeNow(triggerFullSync: true)
     }
 
-    private func executeWithSilentGateRefresh<T>(
-        operation: () async throws -> T
-    ) async throws -> T {
-        do {
-            return try await operation()
-        } catch {
-            guard Self.isGateExpiredError(error), let engine else {
-                if Self.isGateRequiredOnlyError(error) {
-                    requireGate(
-                        reason: "Phiên Developer Gate đã hết hạn. Vui lòng nhập lại Developer Access Key."
-                    )
-                }
-                throw error
-            }
-
-            let totalRamMb = Int64(ProcessInfo.processInfo.physicalMemory / (1024 * 1024))
-            do {
-                let freshGate = try await engine.refreshGateSession(
-                    deviceModel: UIDevice.current.model,
-                    manufacturer: "Apple",
-                    androidSdk: 0,
-                    totalRamMb: totalRamMb
-                )
-                keychain.saveGateToken(freshGate)
-                return try await operation()
-            } catch {
-                if Self.isGateExpiredError(error) || Self.isGateRequiredOnlyError(error) {
-                    requireGate(
-                        reason: "Phiên Developer Gate đã hết hạn. Vui lòng nhập lại Developer Access Key."
-                    )
-                }
-                throw error
-            }
-        }
-    }
-
     static func normalizeServerUrlOrDefault(_ raw: String?) -> String {
         let trimmed = (raw ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1497,31 +1424,6 @@ final class EngineManager: ObservableObject {
 
     static func currentEpochMs() -> Int64 {
         Int64(Date().timeIntervalSince1970 * 1000.0)
-    }
-
-    static func isGateExpiredError(_ error: Error) -> Bool {
-        if let coreError = error as? SoulLinkError, case .Api(let code, let detail) = coreError {
-            let upperCode = code.uppercased()
-            let lowerDetail = detail.lowercased()
-            return upperCode == "ERR_GATE_EXPIRED" ||
-                (upperCode == "HTTP_401" && lowerDetail.contains("gate token")) ||
-                (lowerDetail.contains("gate token") && (lowerDetail.contains("expired") || lowerDetail.contains("invalid")))
-        }
-        return false
-    }
-
-    static func isGateRequiredOnlyError(_ error: Error) -> Bool {
-        if let coreError = error as? SoulLinkError {
-            switch coreError {
-            case .Api(let code, _):
-                return code.uppercased() == "ERR_GATE_REQUIRED"
-            case .InvalidInput(let reason):
-                return reason.lowercased().contains("developer gate")
-            default:
-                return false
-            }
-        }
-        return false
     }
 
     static func isTokenExpiredOrRevokedError(_ error: Error) -> Bool {

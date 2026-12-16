@@ -5,7 +5,6 @@ on:
 
 jobs:
   build-ios:
-    if: false # Disabled: focusing all resources on Android
     runs-on: macos-latest
 
     steps:
@@ -30,11 +29,15 @@ jobs:
           workspaces: ". -> target"
 
       - name: Build soullink_core for aarch64-apple-ios (release)
+        env:
+          SOULLINK_HMAC_SECRET: ${{ secrets.SOULLINK_HMAC_SECRET }}
         run: |
           cargo build --manifest-path SoulLinkAndroid/rust-core/Cargo.toml --release --target aarch64-apple-ios
           ls -lh target/aarch64-apple-ios/release/libsoullink_core.a
 
       - name: Generate Swift bindings, header, and modulemap via uniffi-bindgen
+        env:
+          SOULLINK_HMAC_SECRET: ${{ secrets.SOULLINK_HMAC_SECRET }}
         run: |
           mkdir -p SoulLinkIOS/Generated
           if ! cargo run --manifest-path SoulLinkAndroid/rust-core/Cargo.toml --features cli --bin uniffi-bindgen -- \
@@ -55,6 +58,8 @@ jobs:
               --out-dir SoulLinkIOS/Generated
           fi
 
+          test -f SoulLinkIOS/Generated/soullink_core.swift
+
           # Normalize modulemap filename to module.modulemap for XCFramework packaging
           cp SoulLinkIOS/Generated/soullink_coreFFI.modulemap SoulLinkIOS/Generated/module.modulemap
 
@@ -72,6 +77,7 @@ jobs:
 
       - name: Package SoulLinkCore.xcframework
         run: |
+          mkdir -p SoulLinkIOS/Frameworks
           rm -rf SoulLinkIOS/Frameworks/SoulLinkCore.xcframework
           xcodebuild -create-xcframework \
             -library target/aarch64-apple-ios/release/libsoullink_core.a \

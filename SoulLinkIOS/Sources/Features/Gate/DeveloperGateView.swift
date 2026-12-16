@@ -4,14 +4,12 @@ struct DeveloperGateView: View {
     @EnvironmentObject private var engineManager: EngineManager
 
     @State private var apiUrlInput: String = ""
-    @State private var accessKeyInput: String = ""
-    @State private var isAccessKeyVisible: Bool = false
 
     @State private var isSyncingClock: Bool = false
     @State private var clockSyncMessage: String?
     @State private var clockSyncSuccess: Bool = false
 
-    @State private var isVerifying: Bool = false
+    @State private var isProceeding: Bool = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -20,33 +18,28 @@ struct DeveloperGateView: View {
                 VStack(spacing: 18) {
                     headerSection
 
-                    if let gateNotice = engineManager.gateRequiredNotice, !gateNotice.isEmpty {
-                        noticeBanner(text: gateNotice, color: AppPalette.warning, bg: AppPalette.warningSoft)
-                    }
-
                     deviceIdentityCard
                     serverAndClockCard
-                    accessKeyCard
 
                     if let errorMessage, !errorMessage.isEmpty {
                         noticeBanner(text: errorMessage, color: AppPalette.danger, bg: AppPalette.dangerSoft)
                     }
 
                     Button {
-                        Task { await submitVerifyAccessKey() }
+                        proceedToAuth()
                     } label: {
                         HStack(spacing: 10) {
-                            if isVerifying {
+                            if isProceeding {
                                 ProgressView()
                                     .progressViewStyle(CircularProgressViewStyle(tint: .white))
                             } else {
-                                Image(systemName: "lock.open.fill")
+                                Image(systemName: "arrow.right.circle.fill")
                             }
-                            Text(isVerifying ? "Đang xác thực..." : "Mở khóa Zero-Trust Gate")
+                            Text(isProceeding ? "Đang chuyển..." : "Tiếp tục tới Đăng nhập")
                         }
                     }
-                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSubmitDisabled))
-                    .disabled(isSubmitDisabled)
+                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isProceeding || isSyncingClock))
+                    .disabled(isProceeding || isSyncingClock)
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 24)
@@ -59,10 +52,6 @@ struct DeveloperGateView: View {
                 }
             }
         }
-    }
-
-    private var isSubmitDisabled: Bool {
-        isVerifying || accessKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var headerSection: some View {
@@ -159,7 +148,7 @@ struct DeveloperGateView: View {
                 }
             }
             .buttonStyle(SolidSecondaryButtonStyle())
-            .disabled(isSyncingClock || isVerifying)
+            .disabled(isSyncingClock || isProceeding)
 
             if let clockSyncMessage {
                 HStack(spacing: 8) {
@@ -174,42 +163,6 @@ struct DeveloperGateView: View {
                     .font(.caption)
                     .foregroundColor(AppPalette.textSecondary)
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .solidCard()
-    }
-
-    private var accessKeyCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Developer Access Key")
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(AppPalette.textPrimary)
-
-            HStack(spacing: 8) {
-                Group {
-                    if isAccessKeyVisible {
-                        TextField("Nhập Access Key", text: $accessKeyInput)
-                    } else {
-                        SecureField("Nhập Access Key", text: $accessKeyInput)
-                    }
-                }
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-
-                Button {
-                    isAccessKeyVisible.toggle()
-                } label: {
-                    Image(systemName: isAccessKeyVisible ? "eye.slash.fill" : "eye.fill")
-                        .foregroundColor(AppPalette.textSecondary)
-                }
-            }
-            .padding(12)
-            .background(AppPalette.surfaceElevated)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(AppPalette.border.opacity(0.5), lineWidth: 0.75)
-            )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .solidCard()
@@ -251,21 +204,18 @@ struct DeveloperGateView: View {
         }
     }
 
-    private func submitVerifyAccessKey() async {
-        guard !isVerifying else { return }
-        let trimmedKey = accessKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedKey.isEmpty else {
-            errorMessage = "Vui lòng nhập Developer Access Key."
-            return
-        }
-
-        isVerifying = true
+    private func proceedToAuth() {
+        guard !isProceeding else { return }
+        isProceeding = true
         errorMessage = nil
-        defer { isVerifying = false }
+        defer { isProceeding = false }
 
         do {
-            try await engineManager.verifyAccessKey(trimmedKey, serverUrl: apiUrlInput)
-            accessKeyInput = ""
+            if !apiUrlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                try engineManager.updateApiBaseUrl(apiUrlInput)
+            } else {
+                engineManager.refreshLocalCoreState()
+            }
             HapticFeedback.success()
         } catch {
             errorMessage = EngineManager.formatCoreError(error)

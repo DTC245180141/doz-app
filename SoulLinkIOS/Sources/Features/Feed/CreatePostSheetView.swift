@@ -20,6 +20,9 @@ struct CreatePostSheetView: View {
     @State private var exportQuality: VideoExportQualityPreset = .hd720
 
     @State private var showInAppCamera: Bool = false
+    @State private var showMusicPicker: Bool = false
+    @State private var selectedMusic: MusicTrackItem?
+    @State private var publishAsClip: Bool = false
     @State private var editingImageIndex: Int?
     @State private var showFullScreenVideoPreview: Bool = false
 
@@ -54,6 +57,7 @@ struct CreatePostSheetView: View {
                     authorHeader
                     textEditorCard
                     mediaPickerToolbar
+                    selectedMusicBanner
                     mediaPreviewArea
 
                     if isPublishing {
@@ -101,7 +105,13 @@ struct CreatePostSheetView: View {
                 Task { await loadPickedVideo(newItem) }
             }
             .fullScreenCover(isPresented: $showInAppCamera) {
-                InAppCameraSheetView(allowVideo: true) { captured in
+                InAppCameraSheetView(
+                    allowVideo: true,
+                    selectedMusic: selectedMusic,
+                    onMusicSelected: { track in
+                        selectedMusic = track
+                    }
+                ) { captured in
                     errorMessage = nil
                     switch captured {
                     case .photo(let data):
@@ -114,6 +124,11 @@ struct CreatePostSheetView: View {
                         selectedPhotoItems = []
                         pickedVideoUrl = url
                     }
+                }
+            }
+            .sheet(isPresented: $showMusicPicker) {
+                MusicPickerSheetView(selectedTrackId: selectedMusic?.id) { track in
+                    selectedMusic = track
                 }
             }
             .sheet(isPresented: Binding(
@@ -234,6 +249,61 @@ struct CreatePostSheetView: View {
                     )
             }
             .disabled(isPublishing)
+
+            Button {
+                HapticFeedback.light()
+                showMusicPicker = true
+            } label: {
+                Label("Nhạc", systemImage: "music.note")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(selectedMusic != nil ? .white : AppPalette.primary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(selectedMusic != nil ? AppPalette.primary : AppPalette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(AppPalette.border.opacity(0.5), lineWidth: 0.75)
+                    )
+            }
+            .disabled(isPublishing)
+        }
+    }
+
+    @ViewBuilder
+    private var selectedMusicBanner: some View {
+        if let music = selectedMusic {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(AppPalette.primarySoft)
+                        .frame(width: 40, height: 40)
+                    Image(systemName: "music.note")
+                        .foregroundColor(AppPalette.primary)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(music.title)
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(AppPalette.textPrimary)
+                        .lineLimit(1)
+                    Text(music.artist.map { "\($0) · \(music.formattedDuration)" } ?? "Kho nhạc DoffZuck · \(music.formattedDuration)")
+                        .font(.caption2)
+                        .foregroundColor(AppPalette.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Button {
+                    selectedMusic = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                .disabled(isPublishing)
+            }
+            .solidCard(cornerRadius: 14, padding: 10)
         }
     }
 
@@ -282,6 +352,11 @@ struct CreatePostSheetView: View {
                 }
                 .pickerStyle(.segmented)
                 .disabled(isPublishing)
+
+                Toggle("Đăng thành Video Clip (Reels)", isOn: $publishAsClip)
+                    .font(.caption.weight(.semibold))
+                    .tint(AppPalette.primary)
+                    .disabled(isPublishing)
             }
             .solidCard(cornerRadius: 14, padding: 12)
         } else if !pickedImagesData.isEmpty {
@@ -427,12 +502,54 @@ struct CreatePostSheetView: View {
             }
 
             statusLabel = "Đang đăng bài viết..."
-            let created = try await engine.createFeedPost(
-                content: contentText.trimmingCharacters(in: .whitespacesAndNewlines),
-                imageUrls: uploadedImageUrls,
-                videoUrl: uploadedVideoUrl,
-                videoThumbnailUrl: uploadedVideoThumbUrl
-            )
+            let cleanContent = contentText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedKind = (uploadedVideoUrl != nil && publishAsClip) ? "clip" : "post"
+            let created: FeedPostRecord
+
+            if let music = selectedMusic {
+                var body: [String: Any] = [
+                    "content": cleanContent,
+                    "image_urls": uploadedImageUrls,
+                    "media_type": uploadedVideoUrl != nil ? "video" : (!uploadedImageUrls.isEmpty ? "image" : "text"),
+                    "post_kind": resolvedKind,
+                    "visibility": "PUBLIC",
+                    "allow_download": false,
+                    "music_id": music.id,
+                    "has_music": true,
+                ]
+                if let uploadedVideoUrl {
+                    body["video_url"] = uploadedVideoUrl
+                }
+                if let uploadedVideoThumbUrl {
+                    body["video_thumbnail_url"] = uploadedVideoThumbUrl
+                }
+                let response = try await engineManager.sendSignedJsonRequest(
+                    method: "POST",
+                    path: "/api/v1/posts",
+                    jsonObject: body
+                )
+                let postJson = (response["data"] as? [String: Any]) ?? response
+                if let parsed = FeedPostRecord.fromApiJson(postJson) {
+                    created = parsed
+                } else {
+                    created = try await engine.createFeedPost(
+                        content: cleanContent,
+                        imageUrls: uploadedImageUrls,
+                        videoUrl: uploadedVideoUrl,
+                        videoThumbnailUrl: uploadedVideoThumbUrl,
+                        postKind: resolvedKind
+                    )
+                }
+            } else {
+                created = try await engine.createFeedPost(
+                    content: cleanContent,
+                    imageUrls: uploadedImageUrls,
+                    videoUrl: uploadedVideoUrl,
+                    videoThumbnailUrl: uploadedVideoThumbUrl,
+                    postKind: resolvedKind
+                )
+            }
+
             uploadProgress = 1.0
             HapticFeedback.success()
             if isEmbeddedInTab {
@@ -441,6 +558,8 @@ struct CreatePostSheetView: View {
                 selectedVideoItem = nil
                 pickedImagesData = []
                 pickedVideoUrl = nil
+                selectedMusic = nil
+                publishAsClip = false
                 statusLabel = nil
                 uploadProgress = 0
                 onPostCreated(created)

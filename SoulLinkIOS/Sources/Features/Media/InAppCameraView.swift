@@ -345,7 +345,12 @@ struct InAppCameraSheetView: View {
     @StateObject private var camera = InAppCameraController()
 
     var allowVideo: Bool = true
+    var selectedMusic: MusicTrackItem? = nil
+    var onMusicSelected: ((MusicTrackItem?) -> Void)? = nil
     let onCaptured: (InAppCapturedMedia) -> Void
+
+    @State private var showMusicPicker: Bool = false
+    @State private var localSelectedMusic: MusicTrackItem?
 
     var body: some View {
         ZStack {
@@ -381,6 +386,7 @@ struct InAppCameraSheetView: View {
             .padding(.vertical, 14)
         }
         .onAppear {
+            localSelectedMusic = selectedMusic
             camera.start { captured in
                 onCaptured(captured)
                 dismiss()
@@ -388,6 +394,12 @@ struct InAppCameraSheetView: View {
         }
         .onDisappear {
             camera.stop()
+        }
+        .sheet(isPresented: $showMusicPicker) {
+            MusicPickerSheetView(selectedTrackId: localSelectedMusic?.id) { track in
+                localSelectedMusic = track
+                onMusicSelected?(track)
+            }
         }
     }
 
@@ -407,6 +419,27 @@ struct InAppCameraSheetView: View {
             .disabled(camera.isRecording)
 
             Spacer()
+
+            if onMusicSelected != nil {
+                Button {
+                    HapticFeedback.light()
+                    showMusicPicker = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "music.note")
+                            .font(.caption.weight(.bold))
+                        Text(localSelectedMusic?.title ?? "Chọn nhạc")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(localSelectedMusic != nil ? AppPalette.primary.opacity(0.88) : Color.black.opacity(0.68))
+                    .clipShape(Capsule())
+                }
+                .disabled(camera.isRecording)
+            }
 
             if camera.isRecording {
                 HStack(spacing: 6) {

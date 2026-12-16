@@ -134,6 +134,7 @@ struct ProfileView: View {
     @State private var showChangePasswordSheet: Bool = false
     @State private var showMyQrSheet: Bool = false
     @State private var showPublicSelfProfile: Bool = false
+    @State private var showSavedAndLiked: Bool = false
     @State private var showLogoutConfirm: Bool = false
 
     @State private var pickedAvatarItem: PhotosPickerItem?
@@ -276,6 +277,12 @@ struct ProfileView: View {
                 .toolbar(.visible, for: .navigationBar)
                 .toolbar(.hidden, for: .tabBar)
             }
+        }
+        .navigationDestination(isPresented: $showSavedAndLiked) {
+            SavedAndLikedView()
+                .environmentObject(engineManager)
+                .toolbar(.visible, for: .navigationBar)
+                .toolbar(.hidden, for: .tabBar)
         }
         .navigationDestination(isPresented: Binding(
             get: { activeChatTarget != nil },
@@ -631,6 +638,24 @@ struct ProfileView: View {
             } label: {
                 HStack {
                     Label("Đổi mật khẩu tài khoản", systemImage: "key.fill")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.textPrimary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                .padding(.vertical, 3)
+            }
+
+            Divider()
+
+            Button {
+                HapticFeedback.light()
+                showSavedAndLiked = true
+            } label: {
+                HStack {
+                    Label("Bài viết Đã lưu & Đã thích", systemImage: "bookmark.fill")
                         .font(.subheadline)
                         .foregroundColor(AppPalette.textPrimary)
                     Spacer()
