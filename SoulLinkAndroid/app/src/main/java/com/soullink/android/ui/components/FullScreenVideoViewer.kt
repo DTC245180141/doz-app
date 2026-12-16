@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.os.SystemClock
 import android.util.Log
 import android.view.ViewGroup
 import androidx.annotation.OptIn
@@ -141,6 +142,7 @@ import com.soullink.android.ui.diagnostic.isSessionExpiredError
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import com.soullink.android.ui.media.EncryptedMediaModel
 import com.soullink.android.ui.media.ProtectedRemoteImageModel
+import com.soullink.android.ui.media.FeedTracker
 import com.soullink.android.ui.media.MediaSignedUrlRefresher
 import com.soullink.android.ui.media.VideoProcessor
 import com.soullink.android.ui.media.rememberFeedCardImageRequest
@@ -1013,6 +1015,8 @@ fun VerticalVideoFeedScreen(
     singlePostMode: Boolean = false,
     bottomBarClearance: Dp = 0.dp,
     isPlaybackPausedByHost: Boolean = false,
+    feedTracker: FeedTracker? = null,
+    onLoadMore: (() -> Unit)? = null,
 ) {
     if (videoPosts.isEmpty()) {
         LaunchedEffect(initialPostId, initialPositionMs) {
@@ -1046,6 +1050,26 @@ fun VerticalVideoFeedScreen(
 
     val activePageIndex = pagerState.settledPage.coerceIn(0, videoPosts.lastIndex)
     val activePost = videoPosts[activePageIndex]
+
+    LaunchedEffect(activePageIndex, videoPosts.size) {
+        if (videoPosts.isNotEmpty() && activePageIndex >= (videoPosts.size - 4).coerceAtLeast(0)) {
+            onLoadMore?.invoke()
+        }
+    }
+
+    DisposableEffect(feedTracker) {
+        onDispose {
+            feedTracker?.flush()
+        }
+    }
+
+    DisposableEffect(activePost.id, feedTracker) {
+        val watchStartMs = SystemClock.elapsedRealtime()
+        onDispose {
+            val watchDurationMs = (SystemClock.elapsedRealtime() - watchStartMs).coerceAtLeast(0L)
+            feedTracker?.trackWatchDuration(activePost.id, activePost.tags, watchDurationMs)
+        }
+    }
 
     val videoUrlsByPostId = remember(videoPosts, engine) {
         buildMap {
@@ -1169,6 +1193,30 @@ fun VerticalVideoFeedScreen(
                 val dur = player.duration
                 if (dur > 0L) {
                     durationMs = dur
+                }
+                if (playbackState == Player.STATE_ENDED) {
+                    feedTracker?.trackAction(
+                        postId = activePost.id,
+                        tags = activePost.tags,
+                        action = "loop",
+                        watchDurationMs = dur.coerceAtLeast(0L),
+                    )
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                    val dur = player.duration.coerceAtLeast(0L)
+                    feedTracker?.trackAction(
+                        postId = activePost.id,
+                        tags = activePost.tags,
+                        action = "loop",
+                        watchDurationMs = dur,
+                    )
                 }
             }
 

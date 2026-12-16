@@ -33,7 +33,14 @@ val rustCoreDir = rootProject.file("rust-core")
 val uniffiOutDir = layout.buildDirectory.dir("generated/source/uniffi/main/kotlin")
 val debugJniLibsDir = layout.buildDirectory.dir("rustJniLibs/debug")
 val releaseJniLibsDir = layout.buildDirectory.dir("rustJniLibs/release")
-val rustAbisProp: List<String> = listOf("arm64-v8a")
+val rustReleaseAbis: List<String> = (project.findProperty("rustAbis") as? String ?: "arm64-v8a")
+    .split(",")
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+val rustDebugAbis: List<String> = (project.findProperty("rustDebugAbis") as? String ?: "arm64-v8a,x86_64")
+    .split(",")
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
 
 android {
     namespace = "com.soullink.android"
@@ -51,11 +58,6 @@ android {
         versionCode = 67
         versionName = "1.0.67"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-        ndk {
-            abiFilters.clear()
-            abiFilters.add("arm64-v8a")
-        }
     }
 
     signingConfigs {
@@ -94,6 +96,10 @@ android {
             signingConfig = signingConfigs.getByName("shared")
             buildConfigField("Boolean", "ENABLE_VERBOSE_LOGS", "false")
             buildConfigField("boolean", "SHOW_INLINE_DEBUG_ERRORS", "false")
+            ndk {
+                abiFilters.clear()
+                abiFilters.addAll(rustReleaseAbis)
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -104,6 +110,10 @@ android {
             signingConfig = signingConfigs.getByName("shared")
             buildConfigField("Boolean", "ENABLE_VERBOSE_LOGS", "true")
             buildConfigField("boolean", "SHOW_INLINE_DEBUG_ERRORS", "true")
+            ndk {
+                abiFilters.clear()
+                abiFilters.addAll(rustDebugAbis)
+            }
         }
         create("staging") {
             initWith(getByName("release"))
@@ -114,6 +124,10 @@ android {
             matchingFallbacks += listOf("release", "debug")
             buildConfigField("Boolean", "ENABLE_VERBOSE_LOGS", "false")
             buildConfigField("boolean", "SHOW_INLINE_DEBUG_ERRORS", "true")
+            ndk {
+                abiFilters.clear()
+                abiFilters.addAll(rustReleaseAbis)
+            }
         }
     }
 
@@ -234,6 +248,7 @@ baselineProfile {
 fun registerCargoNdkTask(
     name: String,
     isRelease: Boolean,
+    abis: List<String>,
     outputDir: org.gradle.api.provider.Provider<Directory>
 ) = tasks.register<Exec>(name) {
     group = "rust"
@@ -251,7 +266,7 @@ fun registerCargoNdkTask(
     }
 
     val args = mutableListOf("cargo", "ndk")
-    rustAbisProp.forEach { abi ->
+    abis.forEach { abi ->
         args.addAll(listOf("-t", abi))
     }
     args.addAll(
@@ -268,8 +283,18 @@ fun registerCargoNdkTask(
     commandLine(args)
 }
 
-val buildRustDebug = registerCargoNdkTask("buildRustDebug", isRelease = false, outputDir = debugJniLibsDir)
-val buildRustRelease = registerCargoNdkTask("buildRustRelease", isRelease = true, outputDir = releaseJniLibsDir)
+val buildRustDebug = registerCargoNdkTask(
+    "buildRustDebug",
+    isRelease = false,
+    abis = rustDebugAbis,
+    outputDir = debugJniLibsDir
+)
+val buildRustRelease = registerCargoNdkTask(
+    "buildRustRelease",
+    isRelease = true,
+    abis = rustReleaseAbis,
+    outputDir = releaseJniLibsDir
+)
 
 val generateUniffiKotlinBindings = tasks.register<Exec>("generateUniffiKotlinBindings") {
     group = "rust"
@@ -277,7 +302,7 @@ val generateUniffiKotlinBindings = tasks.register<Exec>("generateUniffiKotlinBin
     workingDir = rustCoreDir
     dependsOn(buildRustDebug)
 
-    val primaryAbi = rustAbisProp.firstOrNull() ?: "arm64-v8a"
+    val primaryAbi = rustDebugAbis.firstOrNull() ?: "arm64-v8a"
     val libraryPath = debugJniLibsDir.get().file("$primaryAbi/libsoullink_core.so").asFile.absolutePath
     val outDirPath = uniffiOutDir.get().asFile.absolutePath
 

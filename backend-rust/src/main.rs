@@ -19,7 +19,8 @@ use backend_rust::{
     error::{AppError, AppResult},
     handlers::{
         admin, app_version, auth, biometric, cloud, couple, feed, friends, groups, location,
-        market, media, messages, music, notifications, reports, stories, telemetry, users,
+        market, media, messages, music, notifications, recommendation, reports, stories, telemetry,
+        users,
     },
     middleware::{
         activity_lifecycle::track_activity_and_enforce_grace_period,
@@ -465,6 +466,22 @@ async fn run() -> AppResult<()> {
         .route("/api/v1/clips", get(feed::get_clips))
         .route("/api/v1/feed", get(feed::get_feed))
         .route("/api/feed", get(feed::get_feed))
+        .route(
+            "/api/feed/events",
+            post(recommendation::track_feed_events),
+        )
+        .route(
+            "/api/v1/feed/events",
+            post(recommendation::track_feed_events),
+        )
+        .route(
+            "/api/feed/recommended",
+            get(recommendation::get_recommended_feed),
+        )
+        .route(
+            "/api/v1/feed/recommended",
+            get(recommendation::get_recommended_feed),
+        )
         .route(
             "/api/posts/{post_id}",
             get(feed::get_post_detail).delete(feed::delete_post),

@@ -52,6 +52,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.ImageLoader
 import com.soullink.android.ui.SoulLinkStateViewModel
+import com.soullink.android.ui.media.FeedTracker
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import com.soullink.android.ui.media.BackgroundMediaJobKind
 import com.soullink.android.ui.media.GlobalVideoUploadState
@@ -173,6 +174,9 @@ fun ReelsTabContent(
         }
 
         haptics.onHeartReaction(nextLiked)
+        if (nextLiked) {
+            stateViewModel.feedTracker.trackAction(post.id, post.tags, "like")
+        }
         stateViewModel.applyPostLikeState(
             post = post,
             nextLiked = nextLiked,
@@ -225,6 +229,9 @@ fun ReelsTabContent(
         }
 
         haptics.onHeartReaction(nextLiked)
+        if (nextLiked) {
+            stateViewModel.feedTracker.trackAction(post.id, post.tags, "like")
+        }
         stateViewModel.applyPostLikeState(
             post = post,
             nextLiked = nextLiked,
@@ -299,6 +306,7 @@ fun ReelsTabContent(
         },
         onSharePost = { postItem ->
             haptics.onSegmentTick()
+            stateViewModel.feedTracker.trackAction(postItem.id, postItem.tags, "share")
             sharingPost = postItem
         },
         onAuthorClick = onOpenUserProfile,
@@ -314,6 +322,8 @@ fun ReelsTabContent(
         embeddedInTab = true,
         bottomBarClearance = bottomBarClearance,
         isPlaybackPausedByHost = editingClipDraft != null || searchVideoTarget != null,
+        feedTracker = stateViewModel.feedTracker,
+        onLoadMore = { scope.launch { stateViewModel.loadMoreClipsFeed() } },
     )
 
     commentingPost?.let { activePost ->
@@ -328,6 +338,7 @@ fun ReelsTabContent(
                 onOpenUserProfile(uid)
             },
             onCommentAdded = {
+                stateViewModel.feedTracker.trackAction(activePost.id, activePost.tags, "comment")
                 val updated = stateViewModel.incrementPostCommentCount(activePost.id)
                 val nextActive = updated ?: activePost.copy(commentsCount = activePost.commentsCount + 1)
                 commentingPost = nextActive
@@ -529,6 +540,8 @@ fun ReelsTabScreen(
     embeddedInTab: Boolean = false,
     bottomBarClearance: Dp = 0.dp,
     isPlaybackPausedByHost: Boolean = false,
+    feedTracker: FeedTracker? = null,
+    onLoadMore: (() -> Unit)? = null,
 ) {
     val firstPost = videoPosts.firstOrNull()
     if (firstPost == null) {
@@ -707,5 +720,7 @@ fun ReelsTabScreen(
         embeddedInTab = embeddedInTab,
         bottomBarClearance = bottomBarClearance,
         isPlaybackPausedByHost = isPlaybackPausedByHost,
+        feedTracker = feedTracker,
+        onLoadMore = onLoadMore,
     )
 }

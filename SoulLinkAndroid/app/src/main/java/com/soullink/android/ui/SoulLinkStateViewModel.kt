@@ -120,6 +120,7 @@ class SoulLinkStateViewModel(
     private val appContext = application.applicationContext
 
     val engine: SoulLinkEngine = SoulLinkEngineProvider.get(appContext)
+    val feedTracker = com.soullink.android.ui.media.FeedTracker(engine, viewModelScope)
 
     // -------------------------------------------------------------------------
     // Trạng thái điều hướng (SavedStateHandle -> sống sót sau Process Death)
@@ -1192,6 +1193,15 @@ class SoulLinkStateViewModel(
                         null
                     }
                 }
+                val tagsArray = obj.optJSONArray("tags")
+                val tags = buildList {
+                    if (tagsArray != null) {
+                        for (j in 0 until tagsArray.length()) {
+                            val tag = if (tagsArray.isNull(j)) null else tagsArray.optString(j).trim()
+                            if (!tag.isNullOrEmpty()) add(tag)
+                        }
+                    }
+                }.toImmutableList()
 
                 add(
                     FeedPostUiModel(
@@ -1224,6 +1234,7 @@ class SoulLinkStateViewModel(
                         hasMusic = hasMusic,
                         attachedProductId = attachedProductId,
                         attachedProduct = attachedProduct,
+                        tags = tags,
                     ),
                 )
             }
@@ -1246,8 +1257,13 @@ class SoulLinkStateViewModel(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val currentUserId = profile.id
         runCatching {
-            val querySuffix = buildModeQuerySuffix(mode, lat, lng, province, limit = 10)
-            val rawBytes = engine.fetchProtectedMediaBytes("/api/v1/posts/feed?$querySuffix")
+            val endpointPath = if (mode == HomeFeedMode.RECOMMENDED) {
+                "/api/feed/recommended?limit=20"
+            } else {
+                val querySuffix = buildModeQuerySuffix(mode, lat, lng, province, limit = 10)
+                "/api/v1/posts/feed?$querySuffix"
+            }
+            val rawBytes = engine.fetchProtectedMediaBytes(endpointPath)
             val root = JSONObject(rawBytes.toString(Charsets.UTF_8))
             if (!root.optBoolean("success", false)) {
                 val msg = root.optString("message").ifBlank { "Không thể tải bảng tin" }
@@ -1255,7 +1271,8 @@ class SoulLinkStateViewModel(
             }
             val data = root.optJSONObject("data") ?: JSONObject()
             val mapped = parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId)
-            val hasMore = data.optBoolean("has_more", mapped.size >= 10)
+            val defaultHasMore = if (mode == HomeFeedMode.RECOMMENDED) mapped.isNotEmpty() else mapped.size >= 10
+            val hasMore = data.optBoolean("has_more", defaultHasMore)
             val nextTs = data.optNullableString("next_before_ts") ?: mapped.lastOrNull()?.createdAt
             val nextId = data.optNullableString("next_before_id") ?: mapped.lastOrNull()?.id
             Triple(mapped.toImmutableList(), hasMore, nextTs to nextId)
@@ -1280,14 +1297,27 @@ class SoulLinkStateViewModel(
         try {
             runCatching {
                 val safeLimit = limit.coerceIn(1, 50)
-                val rawBytes = engine.fetchProtectedMediaBytes("/api/v1/posts/clips?limit=$safeLimit")
-                val root = JSONObject(rawBytes.toString(Charsets.UTF_8))
-                if (!root.optBoolean("success", false)) {
-                    val msg = root.optString("message").ifBlank { "Không thể tải danh sách video" }
-                    throw IllegalStateException(msg)
+                val recRawBytes = engine.fetchProtectedMediaBytes("/api/feed/recommended?limit=$safeLimit")
+                val recRoot = JSONObject(recRawBytes.toString(Charsets.UTF_8))
+                val recVideos = if (recRoot.optBoolean("success", false)) {
+                    val recData = recRoot.optJSONObject("data") ?: JSONObject()
+                    parseFeedPostsJsonArray(recData.optJSONArray("posts"), currentUserId)
+                        .filter { !it.videoUrl.isNullOrBlank() }
+                } else {
+                    emptyList()
                 }
-                val data = root.optJSONObject("data") ?: JSONObject()
-                parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId).toImmutableList()
+                if (recVideos.isNotEmpty()) {
+                    recVideos.toImmutableList()
+                } else {
+                    val rawBytes = engine.fetchProtectedMediaBytes("/api/v1/posts/clips?limit=$safeLimit")
+                    val root = JSONObject(rawBytes.toString(Charsets.UTF_8))
+                    if (!root.optBoolean("success", false)) {
+                        val msg = root.optString("message").ifBlank { "Không thể tải danh sách video" }
+                        throw IllegalStateException(msg)
+                    }
+                    val data = root.optJSONObject("data") ?: JSONObject()
+                    parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId).toImmutableList()
+                }
             }.map { mapped ->
                 withContext(Dispatchers.Main.immediate) {
                     clipPosts = mapped
@@ -1298,6 +1328,31 @@ class SoulLinkStateViewModel(
         } finally {
             withContext(Dispatchers.Main.immediate) {
                 isLoadingClips = false
+            }
+        }
+    }
+
+    suspend fun loadMoreClipsFeed(limit: Int = 20): Result<Unit> = withContext(Dispatchers.IO) {
+        if (isLoadingClips) return@withContext Result.success(Unit)
+        val currentUserId = profile.id
+        runCatching {
+            val safeLimit = limit.coerceIn(1, 50)
+            val rawBytes = engine.fetchProtectedMediaBytes("/api/feed/recommended?limit=$safeLimit")
+            val root = JSONObject(rawBytes.toString(Charsets.UTF_8))
+            if (!root.optBoolean("success", false)) {
+                val msg = root.optString("message").ifBlank { "Không thể tải thêm video" }
+                throw IllegalStateException(msg)
+            }
+            val data = root.optJSONObject("data") ?: JSONObject()
+            parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId)
+                .filter { !it.videoUrl.isNullOrBlank() }
+        }.map { incoming ->
+            withContext(Dispatchers.Main.immediate) {
+                val existingIds = clipPosts.asSequence().map { it.id }.toHashSet()
+                val appended = incoming.filterNot { it.id in existingIds }
+                if (appended.isNotEmpty()) {
+                    clipPosts = (clipPosts + appended).toImmutableList()
+                }
             }
         }
     }
@@ -1313,7 +1368,7 @@ class SoulLinkStateViewModel(
         }
         val cursorTs = feedNextBeforeTs ?: feedPosts.lastOrNull()?.createdAt
         val cursorId = feedNextBeforeId ?: feedPosts.lastOrNull()?.id
-        if (cursorTs.isNullOrBlank() || cursorId.isNullOrBlank()) {
+        if (mode != HomeFeedMode.RECOMMENDED && (cursorTs.isNullOrBlank() || cursorId.isNullOrBlank())) {
             hasMoreFeedPosts = false
             return Result.success(Unit)
         }
@@ -1324,16 +1379,21 @@ class SoulLinkStateViewModel(
         try {
             val res = withContext(Dispatchers.IO) {
                 runCatching {
-                    val querySuffix = buildModeQuerySuffix(
-                        mode = mode,
-                        lat = lat,
-                        lng = lng,
-                        province = province,
-                        limit = 10,
-                        beforeTs = cursorTs,
-                        beforeId = cursorId,
-                    )
-                    val rawBytes = engine.fetchProtectedMediaBytes("/api/v1/posts/feed?$querySuffix")
+                    val endpointPath = if (mode == HomeFeedMode.RECOMMENDED) {
+                        "/api/feed/recommended?limit=20"
+                    } else {
+                        val querySuffix = buildModeQuerySuffix(
+                            mode = mode,
+                            lat = lat,
+                            lng = lng,
+                            province = province,
+                            limit = 10,
+                            beforeTs = cursorTs,
+                            beforeId = cursorId,
+                        )
+                        "/api/v1/posts/feed?$querySuffix"
+                    }
+                    val rawBytes = engine.fetchProtectedMediaBytes(endpointPath)
                     val root = JSONObject(rawBytes.toString(Charsets.UTF_8))
                     if (!root.optBoolean("success", false)) {
                         val msg = root.optString("message").ifBlank { "Không thể tải thêm bài viết" }
@@ -1341,7 +1401,8 @@ class SoulLinkStateViewModel(
                     }
                     val data = root.optJSONObject("data") ?: JSONObject()
                     val mapped = parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId)
-                    val hasMore = data.optBoolean("has_more", mapped.size >= 10)
+                    val defaultHasMore = if (mode == HomeFeedMode.RECOMMENDED) mapped.isNotEmpty() else mapped.size >= 10
+                    val hasMore = data.optBoolean("has_more", defaultHasMore)
                     val nextTs = data.optNullableString("next_before_ts") ?: mapped.lastOrNull()?.createdAt
                     val nextId = data.optNullableString("next_before_id") ?: mapped.lastOrNull()?.id
                     Triple(mapped, hasMore, nextTs to nextId)
@@ -1351,11 +1412,15 @@ class SoulLinkStateViewModel(
                 val existingIds = feedPosts.asSequence().map { it.id }.toHashSet()
                 val appended = incoming.filterNot { it.id in existingIds }
                 feedPosts = (feedPosts + appended).toImmutableList()
-                val cursorAdvanced = (nextCursor.first != null && nextCursor.first != cursorTs) ||
-                    (nextCursor.second != null && nextCursor.second != cursorId)
-                hasMoreFeedPosts = hasMore && incoming.isNotEmpty() && (appended.isNotEmpty() || cursorAdvanced)
-                feedNextBeforeTs = nextCursor.first ?: feedNextBeforeTs
-                feedNextBeforeId = nextCursor.second ?: feedNextBeforeId
+                if (mode == HomeFeedMode.RECOMMENDED) {
+                    hasMoreFeedPosts = hasMore && appended.isNotEmpty()
+                } else {
+                    val cursorAdvanced = (nextCursor.first != null && nextCursor.first != cursorTs) ||
+                        (nextCursor.second != null && nextCursor.second != cursorId)
+                    hasMoreFeedPosts = hasMore && incoming.isNotEmpty() && (appended.isNotEmpty() || cursorAdvanced)
+                    feedNextBeforeTs = nextCursor.first ?: feedNextBeforeTs
+                    feedNextBeforeId = nextCursor.second ?: feedNextBeforeId
+                }
                 feedLoadMoreError = null
             }.onFailure { err ->
                 feedLoadMoreError = err.message ?: "Không thể tải thêm bài viết"

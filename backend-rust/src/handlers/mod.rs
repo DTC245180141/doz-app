@@ -15,6 +15,7 @@ pub mod messages;
 pub mod music;
 #[allow(clippy::too_many_arguments)]
 pub mod notifications;
+pub mod recommendation;
 pub mod reports;
 pub mod stories;
 pub mod telemetry;

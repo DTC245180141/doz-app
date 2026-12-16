@@ -316,6 +316,7 @@ data class FeedPostUiModel(
     val hasMusic: Boolean = false,
     val attachedProductId: String? = null,
     val attachedProduct: AttachedProductSummaryUiModel? = null,
+    val tags: ImmutableList<String> = persistentListOf(),
 )
 
 fun AttachedProductSummaryRecord.toUiModel(): AttachedProductSummaryUiModel = AttachedProductSummaryUiModel(

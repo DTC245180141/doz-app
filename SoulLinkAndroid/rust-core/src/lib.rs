@@ -3100,6 +3100,41 @@ impl SoulLinkEngine {
         Ok(bytes)
     }
 
+    pub async fn track_feed_events(&self, events_json: String) -> Result<u32, AppError> {
+        #[derive(Debug, Deserialize, Serialize)]
+        struct FeedEventItemPayload {
+            post_id: String,
+            tags: Vec<String>,
+            action: String,
+            watch_duration_ms: u64,
+        }
+
+        #[derive(Debug, Serialize)]
+        struct TrackFeedEventsPayload {
+            events: Vec<FeedEventItemPayload>,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct TrackFeedEventsResult {
+            processed: usize,
+        }
+
+        let events: Vec<FeedEventItemPayload> =
+            serde_json::from_str(events_json.trim()).map_err(|err| AppError::InvalidInput {
+                reason: format!("Payload sự kiện feed không hợp lệ: {err}"),
+            })?;
+        if events.is_empty() {
+            return Ok(0);
+        }
+        let payload = TrackFeedEventsPayload { events };
+        let path = obfstr!("/api/feed/events").to_string();
+        let resp: TrackFeedEventsResult = self
+            .http_ctx
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+        Ok(u32::try_from(resp.processed).unwrap_or(u32::MAX))
+    }
+
     pub async fn fetch_and_decrypt_chat_file_to_file(
         &self,
         peer_id: Option<String>,

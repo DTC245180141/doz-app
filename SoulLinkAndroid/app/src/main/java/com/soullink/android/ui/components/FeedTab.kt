@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -533,6 +534,51 @@ fun FeedTabContent(
         }
     }
 
+    // Theo dõi thời gian xem bài viết chính trên Home Feed (skip < 1500ms, view >= 5000ms) và flush khi rời màn hình
+    val primaryVisibleFeedPost by remember(displayedPosts) {
+        derivedStateOf {
+            val layoutInfo = feedListState.layoutInfo
+            val viewportStart = layoutInfo.viewportStartOffset
+            val viewportEnd = layoutInfo.viewportEndOffset
+            val visibleItems = layoutInfo.visibleItemsInfo
+            var bestPost: FeedPostUiModel? = null
+            var bestVisiblePx = 0
+            for (info in visibleItems) {
+                val keyStr = info.key as? String ?: continue
+                val post = displayedPosts.firstOrNull { it.id == keyStr } ?: continue
+                val top = maxOf(info.offset, viewportStart)
+                val bottom = minOf(info.offset + info.size, viewportEnd)
+                val visiblePx = (bottom - top).coerceAtLeast(0)
+                if (visiblePx > bestVisiblePx) {
+                    bestVisiblePx = visiblePx
+                    bestPost = post
+                }
+            }
+            bestPost
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            stateViewModel.feedTracker.flush()
+        }
+    }
+
+    DisposableEffect(primaryVisibleFeedPost?.id) {
+        val trackedPost = primaryVisibleFeedPost
+        val watchStartMs = SystemClock.elapsedRealtime()
+        onDispose {
+            if (trackedPost != null) {
+                val watchDurationMs = (SystemClock.elapsedRealtime() - watchStartMs).coerceAtLeast(0L)
+                stateViewModel.feedTracker.trackWatchDuration(
+                    postId = trackedPost.id,
+                    tags = trackedPost.tags,
+                    watchDurationMs = watchDurationMs,
+                )
+            }
+        }
+    }
+
     // Tự động tải ngầm lô 10 bài tiếp theo ở mốc 70% (chạm tới bài thứ 7/10 hoặc còn <= 3 bài cuối)
     LaunchedEffect(
         feedListState,
@@ -1046,6 +1092,9 @@ fun FeedTabContent(
         )
 
         haptics.onHeartReaction(nextLiked)
+        if (nextLiked) {
+            stateViewModel.feedTracker.trackAction(post.id, post.tags, "like")
+        }
         stateViewModel.applyPostLikeState(
             post = post,
             nextLiked = nextLiked,
@@ -1108,6 +1157,9 @@ fun FeedTabContent(
         )
 
         haptics.onHeartReaction(nextLiked)
+        if (nextLiked) {
+            stateViewModel.feedTracker.trackAction(post.id, post.tags, "like")
+        }
         stateViewModel.applyPostLikeState(
             post = post,
             nextLiked = nextLiked,
@@ -1766,6 +1818,7 @@ fun FeedTabContent(
                     },
                     onSharePost = {
                         haptics.onSegmentTick()
+                        stateViewModel.feedTracker.trackAction(post.id, post.tags, "share")
                         sharingPost = post
                     },
                     onRequestDeletePost = {
@@ -2491,6 +2544,7 @@ fun FeedTabContent(
                 onOpenUserProfile(uid)
             },
             onCommentAdded = {
+                stateViewModel.feedTracker.trackAction(activePost.id, activePost.tags, "comment")
                 stateViewModel.feedPosts = posts.map { item ->
                     if (item.id == activePost.id) {
                         val updated = item.copy(commentsCount = item.commentsCount + 1)
