@@ -333,11 +333,36 @@ struct CommentsSheetView: View {
         defer { isSending = false }
 
         do {
-            let created = try await engine.createPostCommentWithParent(
-                postId: post.id,
-                content: content,
-                parentId: targetParentId
-            )
+            let created: PostCommentRecord
+            if let parentId = targetParentId, !parentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let response = try await engineManager.sendSignedJsonRequest(
+                    method: "POST",
+                    path: "/api/v1/posts/\(post.id)/comments",
+                    jsonObject: [
+                        "content": content,
+                        "parent_id": parentId,
+                    ]
+                )
+                let obj = (response["data"] as? [String: Any]) ?? response
+                let author = obj["author"] as? [String: Any] ?? [:]
+                let me = engineManager.currentProfile
+                created = PostCommentRecord(
+                    id: (obj["id"] as? String) ?? UUID().uuidString,
+                    postId: (obj["post_id"] as? String) ?? post.id,
+                    authorId: (author["id"] as? String) ?? me?.id ?? "",
+                    authorUsername: (author["username"] as? String) ?? me?.username ?? "",
+                    authorDisplayName: (author["display_name"] as? String) ?? me?.displayName ?? "",
+                    authorAvatarUrl: (author["avatar_url"] as? String) ?? me?.avatarUrl,
+                    authorIsVerifiedRealUser: (author["is_verified_real_user"] as? Bool) ?? (me?.isVerifiedRealUser ?? false),
+                    content: (obj["content"] as? String) ?? content,
+                    createdAt: (obj["created_at"] as? String) ?? ISO8601DateFormatter().string(from: Date())
+                )
+            } else {
+                created = try await engine.createPostComment(
+                    postId: post.id,
+                    content: content
+                )
+            }
             let newItem = ThreadedCommentItem(record: created, parentId: targetParentId)
             comments.append(newItem)
             draftText = ""

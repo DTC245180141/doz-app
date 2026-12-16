@@ -399,13 +399,21 @@ final class ChatThreadViewModel: ObservableObject {
             guard sizeBytes > 0 && sizeBytes <= 50 * 1024 * 1024 else {
                 throw SoulLinkError.InvalidInput(reason: "Tệp đính kèm phải lớn hơn 0 byte và tối đa 50 MB.")
             }
-            let bytes = try Data(contentsOf: fileUrl)
             let mimeType = UTType(filenameExtension: fileUrl.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            let tempFileUrl = FileManager.default.temporaryDirectory
+                .appendingPathComponent("chat_upload_\(UUID().uuidString)_\(fileName)")
+            if FileManager.default.fileExists(atPath: tempFileUrl.path) {
+                try? FileManager.default.removeItem(at: tempFileUrl)
+            }
+            try FileManager.default.copyItem(at: fileUrl, to: tempFileUrl)
+            defer { try? FileManager.default.removeItem(at: tempFileUrl) }
 
-            let uploaded = try await engine.uploadChatFileBytes(
+            let peerIdForUpload: String? = (target.kind == .direct) ? target.targetId : nil
+            let uploaded = try await engine.uploadChatFileFromPath(
+                peerId: peerIdForUpload,
                 fileName: fileName,
                 mimeType: mimeType,
-                fileBytes: bytes
+                filePath: tempFileUrl.path
             )
             let encodedContent = ChatFileAttachmentInfo.encode(uploaded)
 

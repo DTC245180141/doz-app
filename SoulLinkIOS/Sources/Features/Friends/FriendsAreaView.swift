@@ -732,8 +732,33 @@ final class FriendsAreaViewModel: ObservableObject {
         guard let engine = engineManager.engine else {
             throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
         }
-        let normalized = try engine.normalizeQrInvite(rawQr: rawInput)
+        let normalized = normalizeQrInviteInput(rawInput)
         return try await engine.fetchProfileByLinkOrQr(rawInput: normalized)
+    }
+
+    private func normalizeQrInviteInput(_ raw: String) -> String {
+        var trimmed = raw.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+        if let url = URL(string: trimmed),
+           let scheme = url.scheme?.lowercased(),
+           ["soullink", "doffzuck", "http", "https"].contains(scheme) {
+            if let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+               let idOrUser = queryItems.first(where: { ["user_id", "id", "username", "u", "code"].contains($0.name.lowercased()) })?.value,
+               !idOrUser.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty {
+                return idOrUser.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+            }
+            if let last = url.pathComponents.last(where: { $0 != "/" && !$0.isEmpty }) {
+                return last.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+            }
+            if let host = url.host, !host.isEmpty, !["user", "u", "duanlqd.tech", "api.duanlqd.tech"].contains(host.lowercased()) {
+                return host.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+            }
+        }
+        for prefix in ["soullink://user/", "soullink://u/", "doffzuck://user/", "doffzuck://u/", "soullink:", "doffzuck:"] {
+            if trimmed.lowercased().hasPrefix(prefix) {
+                trimmed = String(trimmed.dropFirst(prefix.count))
+            }
+        }
+        return trimmed.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
     }
 }
 

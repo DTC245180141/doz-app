@@ -1210,12 +1210,28 @@ struct CouplePairingSheet: View {
     }
 
     private func normalizeCoupleQr(_ raw: String) -> String {
-        let base = (try? engineManager.engine?.normalizeQrInvite(rawQr: raw)) ?? raw
-        return base
-            .replacingOccurrences(of: "soullink://couple/", with: "")
-            .replacingOccurrences(of: "SOULLINK://couple/", with: "")
-            .replacingOccurrences(of: "soullink:", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = raw.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+        if let url = URL(string: trimmed),
+           let scheme = url.scheme?.lowercased(),
+           ["soullink", "doffzuck", "http", "https"].contains(scheme) {
+            if let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+               let code = queryItems.first(where: { ["code", "invite", "invite_code"].contains($0.name.lowercased()) })?.value,
+               !code.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty {
+                return code.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+            }
+            if let last = url.pathComponents.last(where: { $0 != "/" && !$0.isEmpty }) {
+                return last.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+            }
+            if let host = url.host, !host.isEmpty, host.lowercased() != "couple", host.lowercased() != "duanlqd.tech" {
+                return host.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+            }
+        }
+        for prefix in ["soullink://couple/", "doffzuck://couple/", "soullink:", "doffzuck:"] {
+            if trimmed.lowercased().hasPrefix(prefix) {
+                trimmed = String(trimmed.dropFirst(prefix.count))
+            }
+        }
+        return trimmed.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
     }
 
     private func submitPair(_ rawValue: String) async {
