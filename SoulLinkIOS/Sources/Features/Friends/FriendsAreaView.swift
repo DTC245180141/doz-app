@@ -373,129 +373,7 @@ struct MyQrInviteSheet: View {
     }
 }
 
-// MARK: - CoreLocation Helper Service
-
-@MainActor
-final class FriendsLocationService: NSObject, ObservableObject, CLLocationManagerDelegate {
-    @Published var authorizationStatus: CLAuthorizationStatus
-    @Published var isLocating: Bool = false
-
-    private let manager = CLLocationManager()
-    private let geocoder = CLGeocoder()
-    private var pendingLocationContinuation: CheckedContinuation<CLLocation, Error>?
-    private var pendingAuthContinuation: CheckedContinuation<CLAuthorizationStatus, Never>?
-
-    override init() {
-        self.authorizationStatus = manager.authorizationStatus
-        super.init()
-        manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
-    }
-
-    var isAuthorized: Bool {
-        authorizationStatus == .authorizedWhenInUse || authorizationStatus == .authorizedAlways
-    }
-
-    var isDenied: Bool {
-        authorizationStatus == .denied || authorizationStatus == .restricted
-    }
-
-    func requestWhenInUseAuthorizationIfNeeded() async -> CLAuthorizationStatus {
-        let current = manager.authorizationStatus
-        self.authorizationStatus = current
-        guard current == .notDetermined else { return current }
-
-        return await withCheckedContinuation { continuation in
-            self.pendingAuthContinuation = continuation
-            self.manager.requestWhenInUseAuthorization()
-        }
-    }
-
-    func fetchCurrentLocationAndArea() async throws -> (latitude: Double, longitude: Double, cityDistrict: String) {
-        let status = await requestWhenInUseAuthorizationIfNeeded()
-        guard status == .authorizedWhenInUse || status == .authorizedAlways else {
-            throw SoulLinkError.InvalidInput(
-                reason: "Cần cấp quyền Vị trí để chia sẻ và tìm bạn bè lân cận."
-            )
-        }
-
-        isLocating = true
-        defer { isLocating = false }
-
-        let location: CLLocation
-        if let recent = manager.location, abs(recent.timestamp.timeIntervalSinceNow) < 45 {
-            location = recent
-        } else {
-            location = try await withCheckedThrowingContinuation { continuation in
-                self.pendingLocationContinuation = continuation
-                self.manager.requestLocation()
-            }
-        }
-
-        let areaName = await reverseGeocodeArea(for: location)
-        return (location.coordinate.latitude, location.coordinate.longitude, areaName)
-    }
-
-    private func reverseGeocodeArea(for location: CLLocation) async -> String {
-        do {
-            let placemarks = try await geocoder.reverseGeocodeLocation(location)
-            if let first = placemarks.first {
-                let parts = [
-                    first.subLocality,
-                    first.subAdministrativeArea,
-                    first.locality,
-                    first.administrativeArea,
-                ]
-                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-
-                var unique: [String] = []
-                for p in parts where !unique.contains(where: { $0.caseInsensitiveCompare(p) == .orderedSame }) {
-                    unique.append(p)
-                }
-                if !unique.isEmpty {
-                    return unique.prefix(2).joined(separator: ", ")
-                }
-            }
-        } catch {
-            // Fallback to coordinates label
-        }
-        return String(format: "%.4f, %.4f", location.coordinate.latitude, location.coordinate.longitude)
-    }
-
-    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        let newStatus = manager.authorizationStatus
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.authorizationStatus = newStatus
-            if newStatus != .notDetermined, let cont = self.pendingAuthContinuation {
-                self.pendingAuthContinuation = nil
-                cont.resume(returning: newStatus)
-            }
-        }
-    }
-
-    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let latest = locations.last else { return }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if let cont = self.pendingLocationContinuation {
-                self.pendingLocationContinuation = nil
-                cont.resume(returning: latest)
-            }
-        }
-    }
-
-    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if let cont = self.pendingLocationContinuation {
-                self.pendingLocationContinuation = nil
-                cont.resume(throwing: error)
-            }
-        }
-    }
-}
+// Background & foreground CoreLocation updates are handled by shared `LocationTrackerService` (`Sources/Core/LocationTrackerService.swift`).
 
 // MARK: - FriendsAreaViewModel (iOS 16.0 ObservableObject)
 
@@ -690,7 +568,7 @@ final class FriendsAreaViewModel: ObservableObject {
     }
 
     func syncLocationAndNearby(
-        locationService: FriendsLocationService,
+        locationService: LocationTrackerService,
         isSharing: Bool,
         using engineManager: EngineManager
     ) async {
@@ -768,7 +646,7 @@ struct FriendsAreaView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
     @StateObject private var vm = FriendsAreaViewModel()
-    @StateObject private var locationService = FriendsLocationService()
+    @ObservedObject private var locationService = LocationTrackerService.shared
 
     @State private var searchQuery: String = ""
     @State private var showMyQrSheet: Bool = false
@@ -1057,6 +935,32 @@ struct FriendsAreaView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
+
+            Toggle(isOn: Binding(
+                get: { locationService.isBackgroundTrackingEnabled && locationService.isAlwaysAuthorized },
+                set: { next in
+                    Task {
+                        let granted = await locationService.setBackgroundTrackingEnabled(next)
+                        if next && !granted {
+                            vm.feedbackIsError = true
+                            vm.feedbackBanner = "Hãy chọn quyền Vị trí 'Luôn cho phép' trong Cài đặt để bật cập nhật nền."
+                        } else if granted {
+                            vm.feedbackIsError = false
+                            vm.feedbackBanner = "Đã bật cập nhật vị trí nền an toàn."
+                        }
+                    }
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Cập nhật vị trí nền (Always)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(AppPalette.textPrimary)
+                    Text("Tự động cập nhật khi di chuyển xa khi app chạy nền")
+                        .font(.caption2)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+            }
+            .tint(AppPalette.primary)
         }
         .solidCard()
     }

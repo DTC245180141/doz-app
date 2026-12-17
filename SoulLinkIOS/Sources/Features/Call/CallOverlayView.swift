@@ -1,90 +1,59 @@
-@preconcurrency import AVFoundation
 import SwiftUI
+import UIKit
+import WebRTC
 
-// MARK: - Local Camera Preview Controller for Video Calls
+// MARK: - Metal-Backed WebRTC Video Renderer (RTCMTLVideoView)
 
-@MainActor
-private final class CallLocalVideoController: ObservableObject {
-    let session = AVCaptureSession()
+private struct RTCVideoTrackView: UIViewRepresentable {
+    let track: RTCVideoTrack?
+    var isMirrored: Bool = false
+    var contentMode: UIView.ContentMode = .scaleAspectFill
 
-    private let queue = DispatchQueue(label: "com.doffzuck.ios.call-video")
-    private let state = WorkerState()
-    @Published var position: AVCaptureDevice.Position = .front
-
-    private final class WorkerState: @unchecked Sendable {
-        var videoInput: AVCaptureDeviceInput?
-        var configured: Bool = false
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
     }
 
-    func start() {
-        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
-        let session = self.session
-        let state = self.state
-        let position = self.position
-        queue.async {
-            if !state.configured {
-                session.beginConfiguration()
-                session.sessionPreset = .medium
-                if let device = Self.device(for: position),
-                   let input = try? AVCaptureDeviceInput(device: device),
-                   session.canAddInput(input) {
-                    session.addInput(input)
-                    state.videoInput = input
-                    state.configured = true
-                }
-                session.commitConfiguration()
+    func makeUIView(context: Context) -> RTCMTLVideoView {
+        let view = RTCMTLVideoView(frame: .zero)
+        view.videoContentMode = contentMode
+        view.clipsToBounds = true
+        view.backgroundColor = .black
+        if isMirrored {
+            view.transform = CGAffineTransform(scaleX: -1, y: 1)
+        }
+        if let track {
+            track.add(view)
+            context.coordinator.attachedTrack = track
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: RTCMTLVideoView, context: Context) {
+        uiView.videoContentMode = contentMode
+        uiView.transform = isMirrored ? CGAffineTransform(scaleX: -1, y: 1) : .identity
+        if context.coordinator.attachedTrack !== track {
+            context.coordinator.attachedTrack?.remove(uiView)
+            if let track {
+                track.add(uiView)
             }
-            if state.configured && !session.isRunning {
-                session.startRunning()
-            }
+            context.coordinator.attachedTrack = track
         }
     }
 
-    func stop() {
-        let session = self.session
-        queue.async {
-            if session.isRunning {
-                session.stopRunning()
-            }
-        }
+    static func dismantleUIView(_ uiView: RTCMTLVideoView, coordinator: Coordinator) {
+        coordinator.attachedTrack?.remove(uiView)
+        coordinator.attachedTrack = nil
     }
 
-    func flipCamera() {
-        let next: AVCaptureDevice.Position = (position == .front) ? .back : .front
-        position = next
-        let session = self.session
-        let state = self.state
-        queue.async {
-            guard state.configured,
-                  let newDev = Self.device(for: next),
-                  let newInput = try? AVCaptureDeviceInput(device: newDev) else {
-                return
-            }
-            session.beginConfiguration()
-            if let old = state.videoInput {
-                session.removeInput(old)
-            }
-            if session.canAddInput(newInput) {
-                session.addInput(newInput)
-                state.videoInput = newInput
-            } else if let old = state.videoInput, session.canAddInput(old) {
-                session.addInput(old)
-            }
-            session.commitConfiguration()
-        }
-    }
-
-    nonisolated private static func device(for position: AVCaptureDevice.Position) -> AVCaptureDevice? {
-        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
-            ?? AVCaptureDevice.default(for: .video)
+    final class Coordinator {
+        weak var attachedTrack: RTCVideoTrack?
     }
 }
 
-// MARK: - Fullscreen Solid In-App Audio/Video Call Overlay
+// MARK: - Fullscreen WebRTC Audio/Video Call Overlay
 
 struct CallOverlayView: View {
     @ObservedObject var callManager: CallSessionManager
-    @StateObject private var localVideo = CallLocalVideoController()
 
     private var formattedDuration: String {
         let mins = callManager.elapsedSeconds / 60
@@ -95,44 +64,90 @@ struct CallOverlayView: View {
     var body: some View {
         if let call = callManager.activeCall {
             ZStack {
-                Color(red: 0.08, green: 0.09, blue: 0.13)
+                Color(red: 0.06, green: 0.07, blue: 0.11)
                     .ignoresSafeArea()
 
-                if call.isVideo && callManager.isLocalVideoEnabled {
-                    CameraSessionPreviewView(session: localVideo.session)
+                if call.isVideo {
+                    if let remoteTrack = callManager.remoteVideoTrack {
+                        RTCVideoTrackView(
+                            track: remoteTrack,
+                            isMirrored: false,
+                            contentMode: .scaleAspectFill
+                        )
+                        .ignoresSafeArea()
+                        .overlay(Color.black.opacity(0.18).ignoresSafeArea())
+                    } else if callManager.isLocalVideoEnabled, let localTrack = callManager.localVideoTrack {
+                        RTCVideoTrackView(
+                            track: localTrack,
+                            isMirrored: callManager.isUsingFrontCamera,
+                            contentMode: .scaleAspectFill
+                        )
                         .ignoresSafeArea()
                         .overlay(Color.black.opacity(0.32).ignoresSafeArea())
+                    }
                 }
 
-                VStack(spacing: 24) {
+                VStack(spacing: 20) {
                     topBadgeBar(call)
+
+                    if call.isVideo && callManager.remoteVideoTrack != nil && callManager.isLocalVideoEnabled,
+                       let localTrack = callManager.localVideoTrack {
+                        HStack {
+                            Spacer()
+                            RTCVideoTrackView(
+                                track: localTrack,
+                                isMirrored: callManager.isUsingFrontCamera,
+                                contentMode: .scaleAspectFill
+                            )
+                            .frame(width: 112, height: 162)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .stroke(Color.white.opacity(0.35), lineWidth: 1)
+                            )
+                            .shadow(color: .black.opacity(0.45), radius: 8)
+                        }
+                    }
 
                     Spacer()
 
-                    VStack(spacing: 14) {
-                        AvatarCircleView(
-                            avatarUrl: call.peerAvatar,
-                            displayName: call.peerName,
-                            size: 96
-                        )
-                        .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 2))
+                    if !call.isVideo || callManager.remoteVideoTrack == nil {
+                        VStack(spacing: 14) {
+                            AvatarCircleView(
+                                avatarUrl: call.peerAvatar,
+                                displayName: call.peerName,
+                                size: 96
+                            )
+                            .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 2))
 
-                        Text(call.peerName)
-                            .font(.title2.bold())
-                            .foregroundColor(.white)
+                            Text(call.peerName)
+                                .font(.title2.bold())
+                                .foregroundColor(.white)
 
-                        Text(phaseSubtitle(for: call))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundColor(Color.white.opacity(0.82))
+                            Text(phaseSubtitle(for: call))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundColor(Color.white.opacity(0.84))
 
-                        if let notice = callManager.statusNotice, !notice.isEmpty {
-                            Text(notice)
-                                .font(.caption)
-                                .foregroundColor(AppPalette.warning)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(Color.black.opacity(0.65))
-                                .clipShape(Capsule())
+                            if let notice = callManager.statusNotice, !notice.isEmpty {
+                                Text(notice)
+                                    .font(.caption)
+                                    .foregroundColor(AppPalette.warning)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Color.black.opacity(0.65))
+                                    .clipShape(Capsule())
+                            }
+                        }
+                    } else {
+                        VStack(spacing: 4) {
+                            Text(call.peerName)
+                                .font(.headline.bold())
+                                .foregroundColor(.white)
+                                .shadow(color: .black.opacity(0.6), radius: 4)
+                            Text(phaseSubtitle(for: call))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundColor(.white.opacity(0.9))
+                                .shadow(color: .black.opacity(0.6), radius: 4)
                         }
                     }
 
@@ -141,23 +156,8 @@ struct CallOverlayView: View {
                     callControlsBar(for: call)
                         .padding(.bottom, 26)
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, 22)
                 .padding(.top, 16)
-            }
-            .onAppear {
-                if call.isVideo {
-                    localVideo.start()
-                }
-            }
-            .onChange(of: callManager.isLocalVideoEnabled) { enabled in
-                if call.isVideo && enabled {
-                    localVideo.start()
-                } else {
-                    localVideo.stop()
-                }
-            }
-            .onDisappear {
-                localVideo.stop()
             }
         }
     }
@@ -168,7 +168,7 @@ struct CallOverlayView: View {
                 Image(systemName: call.isVideo ? "video.fill" : "phone.fill")
                     .font(.caption.bold())
                     .foregroundColor(AppPalette.primary)
-                Text(call.isVideo ? "Video Call · E2EE" : "Audio Call · E2EE")
+                Text(call.isVideo ? "WebRTC Video · E2EE" : "WebRTC Audio · E2EE")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(.white)
             }
@@ -182,7 +182,7 @@ struct CallOverlayView: View {
             if call.isVideo && callManager.isLocalVideoEnabled {
                 Button {
                     HapticFeedback.light()
-                    localVideo.flipCamera()
+                    callManager.flipCamera()
                 } label: {
                     Image(systemName: "arrow.triangle.2.circlepath.camera.fill")
                         .font(.subheadline)
@@ -203,7 +203,7 @@ struct CallOverlayView: View {
         case .incomingRinging:
             return call.isVideo ? "Cuộc gọi video đến" : "Cuộc gọi thoại đến"
         case .connecting:
-            return "Đang kết nối..."
+            return "Đang kết nối WebRTC..."
         case .connected:
             return formattedDuration
         case .ended(let reason):
@@ -300,11 +300,11 @@ struct CallOverlayView: View {
                     .frame(width: size, height: size)
                     .background(bgColor)
                     .clipShape(Circle())
-
                 Text(label)
                     .font(.caption2.weight(.medium))
-                    .foregroundColor(Color.white.opacity(0.88))
+                    .foregroundColor(Color.white.opacity(0.9))
             }
         }
+        .buttonStyle(.plain)
     }
 }

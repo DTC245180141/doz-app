@@ -1,6 +1,9 @@
 import Combine
 import SwiftUI
 import UIKit
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 // MARK: - Mood Presets
 
@@ -52,7 +55,9 @@ final class CoupleViewModel: ObservableObject {
                         self.pendingCelebration = celebration
                     }
                     if let engine = engineManager.engine {
-                        self.widgetSnapshot = engine.getCoupleWidgetSnapshot()
+                        let snap = engine.getCoupleWidgetSnapshot()
+                        self.widgetSnapshot = snap
+                        Self.persistSnapshotToAppGroup(snap)
                     }
                 case .coupleLifecycleNotified(_, let message):
                     if let message, !message.isEmpty {
@@ -72,7 +77,9 @@ final class CoupleViewModel: ObservableObject {
     func loadInitialIfNeeded(using engineManager: EngineManager) async {
         bindEvents(from: engineManager)
         if widgetSnapshot == nil, let engine = engineManager.engine {
-            widgetSnapshot = engine.getCoupleWidgetSnapshot()
+            let snap = engine.getCoupleWidgetSnapshot()
+            widgetSnapshot = snap
+            Self.persistSnapshotToAppGroup(snap)
         }
         guard !hasLoadedOnce else { return }
         hasLoadedOnce = true
@@ -89,6 +96,7 @@ final class CoupleViewModel: ObservableObject {
             let state = try await engine.fetchCoupleDashboardState()
             self.dashboard = state.dashboard
             self.widgetSnapshot = state.widgetSnapshot
+            Self.persistSnapshotToAppGroup(state.widgetSnapshot)
             self.pendingCelebration = state.pendingCelebration
         } catch {
             self.errorMessage = EngineManager.formatCoreError(error)
@@ -166,7 +174,9 @@ final class CoupleViewModel: ObservableObject {
                 requirePartnerConfirm: requirePartnerConfirm
             )
             self.dashboard = updated
-            self.widgetSnapshot = engine.getCoupleWidgetSnapshot()
+            let snap = engine.getCoupleWidgetSnapshot()
+            self.widgetSnapshot = snap
+            Self.persistSnapshotToAppGroup(snap)
             HapticFeedback.success()
             feedbackIsError = false
             feedbackMessage = updated.statusMessage
@@ -189,7 +199,9 @@ final class CoupleViewModel: ObservableObject {
         do {
             let updated = try await engine.requestCoupleBreakup()
             self.dashboard = updated
-            self.widgetSnapshot = engine.getCoupleWidgetSnapshot()
+            let snap = engine.getCoupleWidgetSnapshot()
+            self.widgetSnapshot = snap
+            Self.persistSnapshotToAppGroup(snap)
             HapticFeedback.medium()
             feedbackIsError = false
             feedbackMessage = updated.statusMessage ?? "Đã chuyển sang trạng thái tạm dừng 30 ngày."
@@ -209,7 +221,9 @@ final class CoupleViewModel: ObservableObject {
         do {
             let updated = try await engine.confirmPermanentBreakup(cancel: cancel)
             self.dashboard = updated
-            self.widgetSnapshot = engine.getCoupleWidgetSnapshot()
+            let snap = engine.getCoupleWidgetSnapshot()
+            self.widgetSnapshot = snap
+            Self.persistSnapshotToAppGroup(snap)
             HapticFeedback.success()
             feedbackIsError = false
             feedbackMessage = updated.statusMessage
@@ -230,7 +244,9 @@ final class CoupleViewModel: ObservableObject {
         do {
             let updated = try await engine.reuniteCouple()
             self.dashboard = updated
-            self.widgetSnapshot = engine.getCoupleWidgetSnapshot()
+            let snap = engine.getCoupleWidgetSnapshot()
+            self.widgetSnapshot = snap
+            Self.persistSnapshotToAppGroup(snap)
             HapticFeedback.success()
             feedbackIsError = false
             feedbackMessage = updated.statusMessage ?? "Chào mừng hai bạn quay lại bên nhau!"
@@ -239,6 +255,33 @@ final class CoupleViewModel: ObservableObject {
             feedbackIsError = true
             feedbackMessage = EngineManager.formatCoreError(error)
         }
+    }
+
+    static func persistSnapshotToAppGroup(_ snapshot: CoupleWidgetSnapshotRecord?) {
+        guard let snapshot else { return }
+        let shared = SharedCoupleWidgetSnapshot(
+            isPaired: snapshot.isPaired,
+            coupleStatus: snapshot.coupleStatus,
+            loveStartDate: snapshot.loveStartDate,
+            loveDaysCount: snapshot.loveDaysCount,
+            frozenDays: snapshot.frozenDays,
+            myDisplayName: snapshot.myDisplayName,
+            partnerName: snapshot.partnerName,
+            myInitials: snapshot.myInitials,
+            partnerInitials: snapshot.partnerInitials,
+            displayHeadline: snapshot.displayHeadline,
+            milestoneBadgeText: snapshot.milestoneBadgeText,
+            milestoneEmoji: snapshot.milestoneEmoji,
+            milestoneTitle: snapshot.milestoneTitle,
+            milestoneDays: snapshot.milestoneDays,
+            nextMilestoneDays: snapshot.nextMilestoneDays,
+            daysToNextMilestone: snapshot.daysToNextMilestone,
+            updatedAt: snapshot.updatedAt
+        )
+        CoupleWidgetSharedStore.save(shared)
+#if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+#endif
     }
 }
 
@@ -251,6 +294,7 @@ struct CoupleView: View {
 
     let onOpenMessages: () -> Void
     let onOpenFriendsTab: () -> Void
+    var initialPairingCode: String? = nil
 
     @State private var showPairingSheet: Bool = false
     @State private var showAlbumView: Bool = false
@@ -340,11 +384,14 @@ struct CoupleView: View {
                 nicknameInput = engineManager.currentProfile?.nicknameForPartner ?? ""
                 didSeedNickname = true
             }
+            if let code = initialPairingCode, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                showPairingSheet = true
+            }
             await vm.loadInitialIfNeeded(using: engineManager)
         }
         .sheet(isPresented: $showPairingSheet) {
             CouplePairingSheet(
-                initialInviteCode: vm.dashboard?.inviteCode,
+                initialInviteCode: initialPairingCode ?? vm.dashboard?.inviteCode,
                 onPairedOrSent: { msg in
                     vm.feedbackIsError = false
                     vm.feedbackMessage = msg

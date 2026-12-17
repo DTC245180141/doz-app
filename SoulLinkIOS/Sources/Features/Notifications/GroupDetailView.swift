@@ -72,6 +72,8 @@ struct CommunityGroupsBrowserView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @StateObject private var vm = CommunityGroupsViewModel()
 
+    var initialGroupOrInvite: String? = nil
+
     @State private var searchQuery: String = ""
     @State private var selectedSegment: Int = 0
     @State private var showCreateGroupSheet: Bool = false
@@ -199,6 +201,27 @@ struct CommunityGroupsBrowserView: View {
         }
         .task {
             await vm.loadAll(query: searchQuery, using: engineManager)
+            if let target = initialGroupOrInvite?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !target.isEmpty {
+                let matched = vm.myGroups.first(where: {
+                    $0.id.caseInsensitiveCompare(target) == .orderedSame ||
+                        $0.inviteCode.caseInsensitiveCompare(target) == .orderedSame
+                }) ?? vm.discoveredGroups.first(where: {
+                    $0.id.caseInsensitiveCompare(target) == .orderedSame ||
+                        $0.inviteCode.caseInsensitiveCompare(target) == .orderedSame
+                })
+                if let matched {
+                    if matched.isMember {
+                        selectedGroup = matched
+                    } else if let joined = await vm.joinGroup(matched, using: engineManager) {
+                        selectedGroup = joined
+                    }
+                } else {
+                    selectedSegment = 1
+                    searchQuery = target
+                    await vm.loadAll(query: target, using: engineManager)
+                }
+            }
         }
     }
 

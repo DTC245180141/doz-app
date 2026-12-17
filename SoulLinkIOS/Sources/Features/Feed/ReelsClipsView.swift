@@ -1,6 +1,20 @@
 import AVFoundation
+import Photos
 import SwiftUI
 import UIKit
+
+// MARK: - Media Download Eligibility
+
+private func canDownloadReelMedia(_ clip: FeedPostRecord) -> Bool {
+    let hasMusicTrack = clip.hasMusic || !(clip.musicId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    return clip.allowDownload && !hasMusicTrack
+}
+
+private struct FloatingHeartBurst: Identifiable {
+    let id = UUID()
+    let location: CGPoint
+    let rotationDegrees: Double
+}
 
 // MARK: - Reels ViewModel
 
@@ -8,9 +22,12 @@ import UIKit
 private final class ReelsClipsViewModel: ObservableObject {
     @Published var clips: [FeedPostRecord] = []
     @Published var isLoading: Bool = false
+    @Published var isLoadingMore: Bool = false
     @Published var errorMessage: String?
+    @Published var downloadNotice: String?
 
     private var hasLoadedOnce = false
+    private var hasMoreClips = true
 
     func loadInitialIfNeeded() async {
         guard !hasLoadedOnce else { return }
@@ -22,6 +39,7 @@ private final class ReelsClipsViewModel: ObservableObject {
         guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
+        hasMoreClips = true
         defer { isLoading = false }
 
         do {
@@ -41,8 +59,91 @@ private final class ReelsClipsViewModel: ObservableObject {
                 }
             }
             clips = loaded
+            hasMoreClips = loaded.count >= 10
         } catch {
             errorMessage = EngineManager.formatCoreError(error)
+        }
+    }
+
+    func prefetchMoreIfNeeded(activeId: String?) {
+        guard let activeId, !clips.isEmpty, !isLoading, !isLoadingMore, hasMoreClips else { return }
+        guard let idx = clips.firstIndex(where: { $0.id == activeId }) else { return }
+        let threshold = max(0, Int(floor(Double(clips.count) * 0.7)) - 1)
+        guard idx >= threshold else { return }
+
+        isLoadingMore = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isLoadingMore = false }
+            do {
+                let response = try await EngineManager.shared.sendSignedJsonRequest(
+                    method: "GET",
+                    path: "/api/v1/feed/recommended?limit=20"
+                )
+                let data = (response["data"] as? [String: Any]) ?? response
+                let rawPosts = data["posts"] as? [[String: Any]] ?? []
+                let existingIds = Set(self.clips.map { $0.id })
+                var appended: [FeedPostRecord] = []
+                for item in rawPosts {
+                    if let record = FeedPostRecord.fromApiJson(item),
+                       !existingIds.contains(record.id),
+                       let vUrl = record.videoUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !vUrl.isEmpty {
+                        appended.append(record)
+                    }
+                }
+                if !appended.isEmpty {
+                    self.clips.append(contentsOf: appended)
+                } else {
+                    self.hasMoreClips = false
+                }
+            } catch {
+                // Silent prefetch failure
+            }
+        }
+    }
+
+    func downloadClipToPhotos(_ clip: FeedPostRecord) async {
+        guard canDownloadReelMedia(clip) else {
+            HapticFeedback.error()
+            downloadNotice = clip.hasMusic || !(clip.musicId?.isEmpty ?? true)
+                ? "Video có nhạc bản quyền hệ thống nên không thể tải xuống."
+                : "Tác giả đã tắt quyền tải xuống video này."
+            return
+        }
+        guard let rawPath = clip.videoUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawPath.isEmpty else {
+            return
+        }
+
+        let authStatus = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard authStatus == .authorized || authStatus == .limited else {
+            HapticFeedback.error()
+            downloadNotice = "Vui lòng cấp quyền lưu vào Thư viện ảnh trong Cài đặt."
+            return
+        }
+
+        do {
+            let item = try await ProtectedVideoLoader.preparePlayableItem(
+                for: rawPath,
+                using: EngineManager.shared
+            )
+            guard let urlAsset = item.asset as? AVURLAsset else {
+                throw VideoPlaybackError.playerFailed("Không tìm thấy tệp video cục bộ để lưu.")
+            }
+            let localUrl = urlAsset.url
+            if localUrl.isFileURL {
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: localUrl)
+                }
+                HapticFeedback.success()
+                downloadNotice = "Đã lưu video vào Thư viện ảnh."
+            } else {
+                throw VideoPlaybackError.playerFailed("Định dạng luồng phát trực tiếp không hỗ trợ lưu ngoại tuyến.")
+            }
+        } catch {
+            HapticFeedback.error()
+            downloadNotice = ProtectedVideoLoader.formatPlaybackError(error)
         }
     }
 
@@ -202,6 +303,9 @@ struct ReelsClipsView: View {
                                     onToggleBookmark: {
                                         Task { await vm.toggleBookmark(for: clip) }
                                     },
+                                    onDownload: {
+                                        Task { await vm.downloadClipToPhotos(clip) }
+                                    },
                                     onShare: {
                                         HapticFeedback.light()
                                         FeedEventTracker.shared.trackShare(post: clip)
@@ -222,6 +326,27 @@ struct ReelsClipsView: View {
                         .rotationEffect(.degrees(90), anchor: .topLeading)
                         .offset(x: width)
                         .tabViewStyle(.page(indexDisplayMode: .never))
+                    }
+                }
+            }
+
+            if let notice = vm.downloadNotice, !notice.isEmpty {
+                VStack {
+                    Text(notice)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.black.opacity(0.78))
+                        .clipShape(Capsule())
+                        .padding(.top, 14)
+                    Spacer()
+                }
+                .transition(.opacity)
+                .task(id: notice) {
+                    try? await Task.sleep(nanoseconds: 2_600_000_000)
+                    if vm.downloadNotice == notice {
+                        vm.downloadNotice = nil
                     }
                 }
             }
@@ -247,6 +372,7 @@ struct ReelsClipsView: View {
                 FeedEventTracker.shared.beginImpression(post: clip)
             }
             previousActivePostId = nextId
+            vm.prefetchMoreIfNeeded(activeId: nextId)
         }
         .onDisappear {
             FeedEventTracker.shared.endAllImpressions()
@@ -272,9 +398,11 @@ struct ReelsClipsView: View {
     }
 }
 
-// MARK: - Single Full-Screen Reel Page
+// MARK: - Single Full-Screen OLED Reel Page (Vertical + Horizontal + 3 TikTok Gestures)
 
 private struct ReelClipPageView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+
     let clip: FeedPostRecord
     let isActive: Bool
     @Binding var isMuted: Bool
@@ -284,99 +412,177 @@ private struct ReelClipPageView: View {
     let onToggleLike: () -> Void
     let onOpenComments: () -> Void
     let onToggleBookmark: () -> Void
+    let onDownload: () -> Void
     let onShare: () -> Void
 
     @State private var player: AVPlayer?
     @State private var loopObserver: NSObjectProtocol?
+    @State private var timeObserverToken: Any?
     @State private var isHoldPaused: Bool = false
-    @State private var showDoubleTapHeart: Bool = false
+    @State private var isManuallyPaused: Bool = false
+
+    @State private var floatingHearts: [FloatingHeartBurst] = []
+    @State private var lastTapDate: Date = .distantPast
+    @State private var lastLongPressEndedAt: Date = .distantPast
+    @State private var pendingSingleTapTask: Task<Void, Never>?
+
+    @State private var currentSeconds: Double = 0
+    @State private var durationSeconds: Double = 0
+    @State private var isScrubbing: Bool = false
+    @State private var scrubSeconds: Double = 0
+    @State private var scrubStartSeconds: Double = 0
+    @State private var isHorizontalScrubbing: Bool = false
+    @State private var showSeekbarOverlay: Bool = false
+    @State private var seekbarAutoHideTask: Task<Void, Never>?
+    @State private var captionExpanded: Bool = false
 
     private var authorName: String {
         clip.authorDisplayName.isEmpty ? clip.authorUsername : clip.authorDisplayName
     }
 
+    private var isOwnClip: Bool {
+        guard let myId = engineManager.currentProfile?.id, !myId.isEmpty else { return false }
+        return clip.authorId.caseInsensitiveCompare(myId) == .orderedSame
+    }
+
+    private var isAuthorVerified: Bool {
+        isOwnClip ? (engineManager.currentProfile?.isVerifiedRealUser ?? clip.authorIsVerifiedRealUser) : clip.authorIsVerifiedRealUser
+    }
+
     var body: some View {
-        ZStack {
-            Color.black
+        GeometryReader { geo in
+            ZStack {
+                Color.black
 
-            if let player {
-                ReelAVPlayerLayerView(player: player)
-                    .ignoresSafeArea()
-            } else if let thumb = clip.videoThumbnailUrl ?? clip.thumbnailUrl, !thumb.isEmpty {
-                ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
-                    .ignoresSafeArea()
-            }
-
-            // Subtle bottom gradient for readable caption & controls
-            VStack {
-                Spacer()
-                LinearGradient(
-                    colors: [.clear, Color.black.opacity(0.75)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 240)
-            }
-            .allowsHitTesting(false)
-
-            if isHoldPaused {
-                HStack(spacing: 6) {
-                    Image(systemName: "pause.fill")
-                    Text("Đang tạm dừng")
-                        .font(.caption.weight(.semibold))
+                if let player {
+                    ReelAVPlayerLayerView(player: player)
+                        .ignoresSafeArea()
+                } else if let thumb = clip.videoThumbnailUrl ?? clip.thumbnailUrl, !thumb.isEmpty {
+                    ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fit)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.black)
+                        .ignoresSafeArea()
                 }
-                .foregroundColor(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(Color.black.opacity(0.65))
-                .clipShape(Capsule())
+
+                // Bottom OLED readability gradient
+                VStack {
+                    Spacer()
+                    LinearGradient(
+                        colors: [.clear, Color.black.opacity(0.45), Color.black.opacity(0.84)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 250)
+                }
                 .allowsHitTesting(false)
-            }
 
-            if showDoubleTapHeart {
-                Image(systemName: "heart.fill")
-                    .font(.system(size: 86, weight: .bold))
-                    .foregroundColor(AppPalette.primary)
-                    .shadow(color: .black.opacity(0.35), radius: 10)
-                    .transition(.scale.combined(with: .opacity))
-                    .allowsHitTesting(false)
-            }
-
-            // Gesture surface (double-tap to like, hold to pause, tap to mute/unmute)
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    triggerDoubleTapHeart()
-                    onDoubleTapLike()
-                }
-                .onTapGesture(count: 1) {
-                    HapticFeedback.light()
-                    isMuted.toggle()
-                    player?.isMuted = isMuted
-                }
-                .onLongPressGesture(
-                    minimumDuration: 0.25,
-                    maximumDistance: 30,
-                    pressing: { isPressing in
-                        if !isPressing && isHoldPaused {
-                            isHoldPaused = false
-                            syncPlayback()
-                        }
-                    },
-                    perform: {
-                        HapticFeedback.light()
-                        isHoldPaused = true
-                        player?.pause()
+                // Center Play/Pause status indicator
+                if isHoldPaused {
+                    HStack(spacing: 6) {
+                        Image(systemName: "pause.fill")
+                        Text("Đang tạm dừng")
+                            .font(.caption.weight(.semibold))
                     }
-                )
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.65))
+                    .clipShape(Capsule())
+                    .allowsHitTesting(false)
+                } else if isManuallyPaused {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 46, weight: .bold))
+                        .foregroundColor(.white.opacity(0.85))
+                        .shadow(color: .black.opacity(0.5), radius: 10)
+                        .allowsHitTesting(false)
+                }
 
-            // Foreground HUD overlay
-            VStack {
-                Spacer()
-                HStack(alignment: .bottom, spacing: 14) {
-                    bottomCaptionInfo
-                    Spacer(minLength: 8)
-                    rightActionRail
+                // 3 TikTok Gesture Layer:
+                // 1) Long press -> pause, release -> resume
+                // 2) Double / multi-tap -> floating heart burst at finger position + like API
+                // 3) Horizontal drag -> fast scrub seekbar (auto-hide after 2s)
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onLongPressGesture(
+                        minimumDuration: 0.22,
+                        maximumDistance: 28,
+                        pressing: { isPressing in
+                            if !isPressing && isHoldPaused {
+                                isHoldPaused = false
+                                lastLongPressEndedAt = Date()
+                                syncPlayback()
+                            }
+                        },
+                        perform: {
+                            pendingSingleTapTask?.cancel()
+                            HapticFeedback.light()
+                            isHoldPaused = true
+                            player?.pause()
+                        }
+                    )
+                    .simultaneousGesture(
+                        SpatialTapGesture(count: 1)
+                            .onEnded { value in
+                                guard Date().timeIntervalSince(lastLongPressEndedAt) > 0.2 else { return }
+                                handleTap(at: value.location)
+                            }
+                    )
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                            .onChanged { value in
+                                guard !isHoldPaused else { return }
+                                let dx = value.translation.width
+                                let dy = value.translation.height
+                                if !isHorizontalScrubbing {
+                                    guard abs(dx) > abs(dy) * 1.35, durationSeconds > 0.5 else { return }
+                                    isHorizontalScrubbing = true
+                                    isScrubbing = true
+                                    scrubStartSeconds = currentSeconds
+                                    revealSeekbarOverlay(autoHide: false)
+                                }
+                                let span = max(geo.size.width, 220)
+                                let delta = Double(dx / span) * min(max(durationSeconds, 10), 90)
+                                scrubSeconds = max(0, min(durationSeconds, scrubStartSeconds + delta))
+                            }
+                            .onEnded { _ in
+                                guard isHorizontalScrubbing else { return }
+                                isHorizontalScrubbing = false
+                                seekPlayer(toSeconds: scrubSeconds)
+                                isScrubbing = false
+                                revealSeekbarOverlay(autoHide: true)
+                            }
+                    )
+
+                // Floating hearts spawned at exact tap coordinates
+                ForEach(floatingHearts) { burst in
+                    FloatingHeartBurstView(burst: burst)
+                        .allowsHitTesting(false)
+                }
+
+                // Foreground HUD overlay (clean shadow icons, zero heavy circles)
+                VStack(spacing: 8) {
+                    Spacer()
+
+                    if isHorizontalScrubbing {
+                        Text("\(formatMediaTime(scrubSeconds)) / \(formatMediaTime(durationSeconds))")
+                            .font(.subheadline.bold().monospacedDigit())
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(Color.black.opacity(0.75))
+                            .clipShape(Capsule())
+                    }
+
+                    HStack(alignment: .bottom, spacing: 14) {
+                        bottomCaptionInfo
+                        Spacer(minLength: 8)
+                        rightActionRail
+                    }
+
+                    if (showSeekbarOverlay || isScrubbing) && durationSeconds > 0.2 {
+                        reelsThinSeekbar(trackWidth: max(120, geo.size.width - 32))
+                            .transition(.opacity)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, bottomOverlayPadding)
@@ -387,38 +593,48 @@ private struct ReelClipPageView: View {
             syncPlayback()
         }
         .onChange(of: isActive) { _ in
+            if !isActive {
+                isManuallyPaused = false
+                isHoldPaused = false
+                showSeekbarOverlay = false
+                seekbarAutoHideTask?.cancel()
+            }
             syncPlayback()
         }
         .onChange(of: isMuted) { muted in
             player?.isMuted = muted
         }
         .onDisappear {
+            pendingSingleTapTask?.cancel()
+            seekbarAutoHideTask?.cancel()
             teardownPlayer()
         }
     }
 
     private var bottomCaptionInfo: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 AvatarCircleView(
                     avatarUrl: clip.authorAvatarUrl,
                     displayName: authorName,
-                    size: 38
+                    size: 36
                 )
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Text(authorName)
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(.white)
+                            .shadow(color: .black.opacity(0.7), radius: 3, x: 0, y: 1)
                             .lineLimit(1)
-                        if clip.authorIsVerifiedRealUser {
+                        if isAuthorVerified {
                             VerifiedRealUserStarBadge(compact: true)
                         }
                     }
                     if !clip.authorUsername.isEmpty {
                         Text("@\(clip.authorUsername)")
                             .font(.caption2)
-                            .foregroundColor(.white.opacity(0.78))
+                            .foregroundColor(.white.opacity(0.84))
+                            .shadow(color: .black.opacity(0.7), radius: 3, x: 0, y: 1)
                     }
                 }
             }
@@ -427,30 +643,33 @@ private struct ReelClipPageView: View {
                 Text(clip.content)
                     .font(.subheadline)
                     .foregroundColor(.white)
-                    .lineLimit(3)
+                    .shadow(color: .black.opacity(0.7), radius: 3, x: 0, y: 1)
+                    .lineLimit(captionExpanded ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            captionExpanded.toggle()
+                        }
+                    }
             }
 
-            if clip.hasMusic || (clip.musicId?.isEmpty == false) {
+            if clip.hasMusic || !(clip.musicId?.isEmpty ?? true) {
                 HStack(spacing: 6) {
                     Image(systemName: "music.note")
-                        .font(.caption.bold())
+                        .font(.caption2.bold())
                     Text("Âm thanh từ Kho nhạc DoffZuck")
                         .font(.caption2.weight(.semibold))
                         .lineLimit(1)
                 }
                 .foregroundColor(.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Color.black.opacity(0.5))
-                .clipShape(Capsule())
+                .shadow(color: .black.opacity(0.7), radius: 3, x: 0, y: 1)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var rightActionRail: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 16) {
             railButton(
                 icon: clip.isLiked ? "heart.fill" : "heart",
                 tint: clip.isLiked ? AppPalette.primary : .white,
@@ -469,6 +688,14 @@ private struct ReelClipPageView: View {
                 label: clip.isBookmarked ? "Đã lưu" : "Lưu",
                 action: onToggleBookmark
             )
+            if canDownloadReelMedia(clip) {
+                railButton(
+                    icon: "arrow.down.to.line",
+                    tint: .white,
+                    label: "Tải về",
+                    action: onDownload
+                )
+            }
             railButton(
                 icon: "square.and.arrow.up.fill",
                 tint: .white,
@@ -478,7 +705,7 @@ private struct ReelClipPageView: View {
             railButton(
                 icon: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                 tint: .white,
-                label: isMuted ? "Tắt tiếng" : "Âm thanh",
+                label: isMuted ? "Tắt loa" : "Âm thanh",
                 action: {
                     HapticFeedback.light()
                     isMuted.toggle()
@@ -495,54 +722,215 @@ private struct ReelClipPageView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: 4) {
+            VStack(spacing: 3) {
                 Image(systemName: icon)
                     .font(.system(size: 24, weight: .semibold))
                     .foregroundColor(tint)
-                    .shadow(color: .black.opacity(0.45), radius: 4)
+                    .shadow(color: .black.opacity(0.68), radius: 4, x: 0, y: 1)
                 Text(label)
                     .font(.caption2.weight(.semibold))
                     .foregroundColor(.white)
-                    .shadow(color: .black.opacity(0.45), radius: 3)
+                    .shadow(color: .black.opacity(0.68), radius: 3, x: 0, y: 1)
             }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
         }
         .buttonStyle(.plain)
     }
 
+    private func reelsThinSeekbar(trackWidth: CGFloat) -> some View {
+        let displaySec = isScrubbing ? scrubSeconds : currentSeconds
+        let safeDuration = max(durationSeconds, 0.1)
+        let fraction = max(0, min(1, displaySec / safeDuration))
+
+        return VStack(spacing: 4) {
+            HStack {
+                Spacer()
+                Text("\(formatMediaTime(displaySec)) / \(formatMediaTime(durationSeconds))")
+                    .font(.caption2.bold().monospacedDigit())
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.68))
+                    .clipShape(Capsule())
+            }
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.28))
+                    .frame(height: isScrubbing ? 4.5 : 2.5)
+
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: max(0, trackWidth * fraction), height: isScrubbing ? 4.5 : 2.5)
+
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: isScrubbing ? 12 : 8, height: isScrubbing ? 12 : 8)
+                    .offset(x: max(0, min(trackWidth - (isScrubbing ? 12 : 8), trackWidth * fraction - (isScrubbing ? 6 : 4))))
+            }
+            .frame(height: 24)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        isScrubbing = true
+                        revealSeekbarOverlay(autoHide: false)
+                        let pct = max(0, min(1, Double(value.location.x / trackWidth)))
+                        scrubSeconds = pct * safeDuration
+                    }
+                    .onEnded { _ in
+                        seekPlayer(toSeconds: scrubSeconds)
+                        isScrubbing = false
+                        revealSeekbarOverlay(autoHide: true)
+                    }
+            )
+        }
+    }
+
+    // MARK: - Gestures & Seekbar Helpers
+
+    private func handleTap(at location: CGPoint) {
+        let now = Date()
+        if now.timeIntervalSince(lastTapDate) <= 0.28 {
+            pendingSingleTapTask?.cancel()
+            lastTapDate = now
+            spawnHeart(at: location)
+            HapticFeedback.medium()
+            onDoubleTapLike()
+        } else {
+            lastTapDate = now
+            pendingSingleTapTask?.cancel()
+            pendingSingleTapTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 270_000_000)
+                guard !Task.isCancelled else { return }
+                togglePlayPauseAndRevealSeekbar()
+            }
+        }
+    }
+
+    private func togglePlayPauseAndRevealSeekbar() {
+        HapticFeedback.light()
+        isManuallyPaused.toggle()
+        syncPlayback()
+        revealSeekbarOverlay(autoHide: true)
+    }
+
+    private func revealSeekbarOverlay(autoHide: Bool) {
+        withAnimation(.easeInOut(duration: 0.16)) {
+            showSeekbarOverlay = true
+        }
+        seekbarAutoHideTask?.cancel()
+        guard autoHide else { return }
+        seekbarAutoHideTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, !isScrubbing, !isHorizontalScrubbing else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                showSeekbarOverlay = false
+            }
+        }
+    }
+
+    private func spawnHeart(at location: CGPoint) {
+        if floatingHearts.count >= 12 {
+            floatingHearts.removeFirst()
+        }
+        let burst = FloatingHeartBurst(
+            location: location,
+            rotationDegrees: Double.random(in: -18...18)
+        )
+        floatingHearts.append(burst)
+        let burstId = burst.id
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 780_000_000)
+            floatingHearts.removeAll { $0.id == burstId }
+        }
+    }
+
+    private func seekPlayer(toSeconds target: Double) {
+        guard let player else { return }
+        let clamped = max(0, min(durationSeconds, target))
+        currentSeconds = clamped
+        let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
+        player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private func formatMediaTime(_ seconds: Double) -> String {
+        guard seconds.isFinite && seconds >= 0 else { return "00:00" }
+        let total = Int(seconds.rounded(.down))
+        let mins = total / 60
+        let secs = total % 60
+        return String(format: "%02d:%02d", mins, secs)
+    }
+
+    // MARK: - Player Lifecycle
+
     private func preparePlayerIfNeeded() {
         guard player == nil,
               let rawVideo = clip.videoUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawVideo.isEmpty,
-              let item = EngineManager.shared.makeProtectedPlayerItem(for: rawVideo) else {
+              !rawVideo.isEmpty else {
             return
         }
 
-        let created = AVPlayer(playerItem: item)
-        created.isMuted = isMuted
-        created.actionAtItemEnd = .none
+        Task { @MainActor in
+            let item: AVPlayerItem
+            if let prepared = try? await ProtectedVideoLoader.preparePlayableItem(
+                for: rawVideo,
+                using: EngineManager.shared
+            ) {
+                item = prepared
+            } else if let fallback = EngineManager.shared.makeProtectedPlayerItem(for: rawVideo) {
+                item = fallback
+            } else {
+                return
+            }
 
-        loopObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { [weak created] _ in
-            Task { @MainActor in
-                guard let created else { return }
-                FeedEventTracker.shared.trackLoop(post: clip)
-                created.seek(to: .zero)
-                if isActive && !isHoldPaused {
-                    created.play()
+            guard player == nil else { return }
+            let created = AVPlayer(playerItem: item)
+            created.isMuted = isMuted
+            created.actionAtItemEnd = .none
+
+            let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+            timeObserverToken = created.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
+                Task { @MainActor in
+                    let sec = CMTimeGetSeconds(time)
+                    if sec.isFinite && sec >= 0 && !isScrubbing {
+                        currentSeconds = sec
+                    }
+                    if let durTime = created.currentItem?.duration, durTime.isNumeric {
+                        let durSec = CMTimeGetSeconds(durTime)
+                        if durSec.isFinite && durSec > 0 {
+                            durationSeconds = durSec
+                        }
+                    }
                 }
             }
-        }
 
-        self.player = created
+            loopObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { [weak created] _ in
+                Task { @MainActor in
+                    guard let created else { return }
+                    FeedEventTracker.shared.trackLoop(post: clip)
+                    created.seek(to: .zero)
+                    currentSeconds = 0
+                    if isActive && !isHoldPaused && !isManuallyPaused {
+                        created.play()
+                    }
+                }
+            }
+
+            self.player = created
+            syncPlayback()
+        }
     }
 
     private func syncPlayback() {
-        if isActive && !isHoldPaused {
+        if isActive && !isHoldPaused && !isManuallyPaused {
             preparePlayerIfNeeded()
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+            ProtectedVideoLoader.configurePlaybackAudioSession()
             player?.isMuted = isMuted
             player?.play()
         } else {
@@ -551,6 +939,10 @@ private struct ReelClipPageView: View {
     }
 
     private func teardownPlayer() {
+        if let token = timeObserverToken, let p = player {
+            p.removeTimeObserver(token)
+            timeObserverToken = nil
+        }
         if let loopObserver {
             NotificationCenter.default.removeObserver(loopObserver)
             self.loopObserver = nil
@@ -558,30 +950,46 @@ private struct ReelClipPageView: View {
         player?.pause()
         player = nil
     }
+}
 
-    private func triggerDoubleTapHeart() {
-        HapticFeedback.medium()
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.65)) {
-            showDoubleTapHeart = true
-        }
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 650_000_000)
-            withAnimation(.easeOut(duration: 0.2)) {
-                showDoubleTapHeart = false
+private struct FloatingHeartBurstView: View {
+    let burst: FloatingHeartBurst
+
+    @State private var scale: CGFloat = 0.35
+    @State private var opacity: Double = 0.95
+    @State private var yOffset: CGFloat = 0
+
+    var body: some View {
+        Image(systemName: "heart.fill")
+            .font(.system(size: 74, weight: .bold))
+            .foregroundColor(AppPalette.primary)
+            .shadow(color: .black.opacity(0.42), radius: 8)
+            .rotationEffect(.degrees(burst.rotationDegrees))
+            .scaleEffect(scale)
+            .opacity(opacity)
+            .position(x: burst.location.x, y: burst.location.y + yOffset)
+            .onAppear {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.58)) {
+                    scale = 1.15
+                }
+                withAnimation(.easeOut(duration: 0.72)) {
+                    yOffset = -56
+                    opacity = 0
+                }
             }
-        }
     }
 }
 
-// MARK: - AVPlayerLayer Container
+// MARK: - AVPlayerLayer Container (Supports both Vertical 9:16 and Horizontal 16:9 on OLED Black)
 
 private struct ReelAVPlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
 
     func makeUIView(context: Context) -> PlayerLayerHostView {
         let view = PlayerLayerHostView()
+        view.backgroundColor = .black
         view.playerLayer.player = player
-        view.playerLayer.videoGravity = .resizeAspectFill
+        view.playerLayer.videoGravity = .resizeAspect
         return view
     }
 

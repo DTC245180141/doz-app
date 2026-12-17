@@ -3,6 +3,7 @@ import UIKit
 
 @main
 struct DoffZuckApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var engineManager = EngineManager.shared
     @StateObject private var layoutMetrics = DeviceLayoutMetrics.shared
 

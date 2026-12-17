@@ -23,6 +23,10 @@ struct StoryViewerView: View {
     @State private var isPreparingVideo: Bool = false
     @State private var videoLoadError: String?
     @State private var videoLoadTask: Task<Void, Never>?
+    @State private var replyText: String = ""
+    @State private var isSendingReply: Bool = false
+    @State private var replyStatusNotice: String?
+    @FocusState private var isReplyFieldFocused: Bool
 
     private let tickTimer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
     private let photoStoryDurationSeconds: Double = 5.5
@@ -116,10 +120,28 @@ struct StoryViewerView: View {
                     if !story.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         captionBox(story: story)
                     }
+                    if let notice = replyStatusNotice, !notice.isEmpty {
+                        Text(notice)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Color.black.opacity(0.72))
+                            .clipShape(Capsule())
+                            .task(id: notice) {
+                                try? await Task.sleep(nanoseconds: 2_200_000_000)
+                                if replyStatusNotice == notice {
+                                    replyStatusNotice = nil
+                                }
+                            }
+                    }
+                    if !story.isMine {
+                        storyReplyBar(bucket: bucket, story: story)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
-                .padding(.bottom, 24)
+                .padding(.bottom, 18)
             } else {
                 VStack(spacing: 12) {
                     Text("Không có Story để hiển thị")
@@ -144,7 +166,7 @@ struct StoryViewerView: View {
             teardownVideo()
         }
         .onReceive(tickTimer) { _ in
-            guard !isPaused, let story = activeStory else { return }
+            guard !isPaused && !isReplyFieldFocused && !isSendingReply, let story = activeStory else { return }
             if story.mediaType.lowercased() == "video" {
                 updateVideoProgress()
             } else {
@@ -154,6 +176,13 @@ struct StoryViewerView: View {
                 } else {
                     progress += step
                 }
+            }
+        }
+        .onChange(of: isReplyFieldFocused) { focused in
+            if focused {
+                videoPlayer?.pause()
+            } else if !isPaused {
+                videoPlayer?.play()
             }
         }
     }
@@ -269,6 +298,72 @@ struct StoryViewerView: View {
             .padding(.vertical, 10)
             .background(Color.black.opacity(0.68))
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func storyReplyBar(bucket: StoryAuthorBucketRecord, story: StoryRecord) -> some View {
+        let cleanText = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return HStack(spacing: 8) {
+            TextField(
+                "Trả lời tin của \(bucket.authorDisplayName.isEmpty ? bucket.authorUsername : bucket.authorDisplayName)...",
+                text: $replyText
+            )
+            .focused($isReplyFieldFocused)
+            .font(.subheadline)
+            .foregroundColor(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color.white.opacity(0.16))
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(Color.white.opacity(0.32), lineWidth: 0.75))
+            .disabled(isSendingReply)
+
+            Button {
+                Task { await sendStoryReply(story: story) }
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(cleanText.isEmpty || isSendingReply ? Color.white.opacity(0.22) : AppPalette.primary)
+                        .frame(width: 40, height: 40)
+                    if isSendingReply {
+                        ProgressView()
+                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                    } else {
+                        Image(systemName: "paperplane.fill")
+                            .font(.subheadline.bold())
+                            .foregroundColor(.white)
+                    }
+                }
+            }
+            .disabled(cleanText.isEmpty || isSendingReply)
+        }
+    }
+
+    private func sendStoryReply(story: StoryRecord) async {
+        let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSendingReply, let engine = engineManager.engine else { return }
+        isSendingReply = true
+        defer { isSendingReply = false }
+
+        do {
+            _ = try await engine.sendStoryReplyMessage(
+                peerId: story.authorId,
+                content: trimmed,
+                replyPreview: story.caption.isEmpty ? "Story" : story.caption,
+                storyId: story.id,
+                storyMediaUrl: story.mediaUrl,
+                storyMediaType: story.mediaType,
+                storyCaption: story.caption,
+                storyThumbnailUrl: story.thumbnailUrl,
+                storyExpiresAtMs: story.expiresAtMs
+            )
+            replyText = ""
+            isReplyFieldFocused = false
+            HapticFeedback.success()
+            replyStatusNotice = "Đã gửi phản hồi Story vào tin nhắn."
+        } catch {
+            HapticFeedback.error()
+            replyStatusNotice = EngineManager.formatCoreError(error)
+        }
     }
 
     // MARK: - Playback & Navigation

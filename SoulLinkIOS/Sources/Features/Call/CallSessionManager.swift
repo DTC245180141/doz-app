@@ -3,6 +3,7 @@ import CallKit
 import Combine
 import Foundation
 import UIKit
+import WebRTC
 
 // MARK: - Active Call Session State
 
@@ -30,30 +31,52 @@ struct ActiveCallSession: Identifiable, Equatable {
     var id: String { callId }
 }
 
-// MARK: - CallSessionManager (CallKit + AVAudioSession + Rust Core Signaling)
+// MARK: - CallSessionManager (WebRTC RTCPeerConnection + CallKit + AVAudioSession)
 
-/// Coordinates `CoreEvent.callSignalingReceived` and `sendWsCall*` methods in `SoulLinkEngine`
-/// with native iOS `CallKit` (`CXProvider` / `CXCallController`) and `AVAudioSession`.
 @MainActor
 final class CallSessionManager: NSObject, ObservableObject {
     static let shared = CallSessionManager()
+
+    private static let sslInitOnce: Void = {
+        RTCInitializeSSL()
+    }()
 
     @Published var activeCall: ActiveCallSession?
     @Published var isMuted: Bool = false
     @Published var isSpeakerEnabled: Bool = false
     @Published var isLocalVideoEnabled: Bool = true
+    @Published var isUsingFrontCamera: Bool = true
     @Published var elapsedSeconds: Int = 0
     @Published var statusNotice: String?
+    @Published var localVideoTrack: RTCVideoTrack?
+    @Published var remoteVideoTrack: RTCVideoTrack?
 
     private let provider: CXProvider
     private let callController = CXCallController()
+    private let rtcFactory: RTCPeerConnectionFactory
+
+    private var peerConnection: RTCPeerConnection?
+    private var localAudioTrack: RTCAudioTrack?
+    private var videoSource: RTCVideoSource?
+    private var videoCapturer: RTCCameraVideoCapturer?
+
     private var callIdByUuid: [UUID: String] = [:]
+    private var pendingIceCandidates: [String: [RTCIceCandidate]] = [:]
+    private var remoteDescriptionSet: Bool = false
     private var cancellables: Set<AnyCancellable> = []
     private var durationTimer: Timer?
     private var autoDismissTask: Task<Void, Never>?
     private var isBoundToEvents: Bool = false
 
     private override init() {
+        _ = Self.sslInitOnce
+        let encoderFactory = RTCDefaultVideoEncoderFactory()
+        let decoderFactory = RTCDefaultVideoDecoderFactory()
+        self.rtcFactory = RTCPeerConnectionFactory(
+            encoderFactory: encoderFactory,
+            decoderFactory: decoderFactory
+        )
+
         let config = CXProviderConfiguration()
         config.supportsVideo = true
         config.maximumCallGroups = 1
@@ -61,6 +84,8 @@ final class CallSessionManager: NSObject, ObservableObject {
         config.supportedHandleTypes = [.generic]
         self.provider = CXProvider(configuration: config)
         super.init()
+
+        RTCAudioSession.sharedInstance().useManualAudio = true
         self.provider.setDelegate(self, queue: DispatchQueue.main)
     }
 
@@ -90,7 +115,7 @@ final class CallSessionManager: NSObject, ObservableObject {
             statusNotice = "Đang có cuộc gọi khác hoạt động."
             return
         }
-        guard let engine = EngineManager.shared.engine else {
+        guard EngineManager.shared.engine != nil else {
             statusNotice = "Rust Core chưa sẵn sàng cho cuộc gọi."
             return
         }
@@ -105,8 +130,11 @@ final class CallSessionManager: NSObject, ObservableObject {
         isMuted = false
         isSpeakerEnabled = isVideo
         isLocalVideoEnabled = isVideo
+        isUsingFrontCamera = true
         elapsedSeconds = 0
         statusNotice = nil
+        remoteDescriptionSet = false
+        pendingIceCandidates.removeAll()
         autoDismissTask?.cancel()
 
         activeCall = ActiveCallSession(
@@ -123,14 +151,12 @@ final class CallSessionManager: NSObject, ObservableObject {
         requestMediaPermissionsIfNeeded(isVideo: isVideo)
         configureAudioSession(isVideo: isVideo, speaker: isVideo)
 
-        // Register outgoing call with native iOS CallKit
         let handle = CXHandle(type: .generic, value: cleanName)
         let startAction = CXStartCallAction(call: uuid, handle: handle)
         startAction.isVideo = isVideo
         startAction.contactIdentifier = cleanName
 
-        let transaction = CXTransaction(action: startAction)
-        callController.request(transaction) { [weak self] error in
+        callController.request(CXTransaction(action: startAction)) { [weak self] error in
             Task { @MainActor [weak self] in
                 if let error {
                     self?.statusNotice = "CallKit: \(error.localizedDescription)"
@@ -138,27 +164,124 @@ final class CallSessionManager: NSObject, ObservableObject {
             }
         }
 
-        let offerSdp = Self.buildMinimalSignalingSdp(isVideo: isVideo, isOffer: true)
-        do {
-            try engine.sendWsCallInvite(
-                targetUserId: peerId,
+        Task { @MainActor [weak self] in
+            await self?.beginOutgoingPeerConnection(
                 callId: callId,
+                peerId: peerId,
                 isVideo: isVideo,
-                sdpOffer: offerSdp
-            )
-            provider.reportOutgoingCall(with: uuid, startedConnectingAt: Date())
-            HapticFeedback.medium()
-        } catch {
-            let formatted = EngineManager.formatCoreError(error)
-            terminateLocalCall(
-                reasonText: formatted,
-                callKitReason: .failed,
-                sendRemoteSignal: false
+                uuid: uuid
             )
         }
     }
 
-    // MARK: - User Actions (Accept / Reject / End / Mute / Speaker)
+    private func beginOutgoingPeerConnection(
+        callId: String,
+        peerId: String,
+        isVideo: Bool,
+        uuid: UUID
+    ) async {
+        guard let engine = EngineManager.shared.engine,
+              activeCall?.callId.caseInsensitiveCompare(callId) == .orderedSame else {
+            return
+        }
+
+        let iceServers = await fetchIceServers()
+        guard activeCall?.callId.caseInsensitiveCompare(callId) == .orderedSame else { return }
+
+        guard let pc = createPeerConnection(iceServers: iceServers, isVideo: isVideo) else {
+            terminateLocalCall(
+                reasonText: "Không thể khởi tạo kết nối WebRTC.",
+                callKitReason: .failed,
+                sendRemoteSignal: false
+            )
+            return
+        }
+        self.peerConnection = pc
+        engine.setActiveCallId(callId: callId)
+
+        let constraints = RTCMediaConstraints(
+            mandatoryConstraints: [
+                "OfferToReceiveAudio": "true",
+                "OfferToReceiveVideo": isVideo ? "true" : "false",
+            ],
+            optionalConstraints: nil
+        )
+
+        pc.offer(for: constraints) { [weak self, weak pc] sdp, error in
+            guard let sdp, let pc else {
+                Task { @MainActor [weak self] in
+                    self?.terminateLocalCall(
+                        reasonText: error?.localizedDescription ?? "Không thể tạo SDP Offer.",
+                        callKitReason: .failed,
+                        sendRemoteSignal: false
+                    )
+                }
+                return
+            }
+
+            pc.setLocalDescription(sdp) { [weak self] setErr in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let setErr {
+                        self.terminateLocalCall(
+                            reasonText: setErr.localizedDescription,
+                            callKitReason: .failed,
+                            sendRemoteSignal: false
+                        )
+                        return
+                    }
+                    guard self.activeCall?.callId.caseInsensitiveCompare(callId) == .orderedSame,
+                          let engine = EngineManager.shared.engine else {
+                        return
+                    }
+                    do {
+                        try engine.sendWsCallInvite(
+                            targetUserId: peerId,
+                            callId: callId,
+                            isVideo: isVideo,
+                            sdpOffer: sdp.sdp
+                        )
+                        self.provider.reportOutgoingCall(with: uuid, startedConnectingAt: Date())
+                        HapticFeedback.medium()
+                    } catch {
+                        self.terminateLocalCall(
+                            reasonText: EngineManager.formatCoreError(error),
+                            callKitReason: .failed,
+                            sendRemoteSignal: false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Incoming PushKit VoIP Call
+
+    func presentIncomingVoipPushCall(
+        callId: String,
+        peerId: String,
+        peerName: String,
+        peerAvatar: String?,
+        isVideo: Bool,
+        sdpOffer: String?
+    ) {
+        let signal = CallSignalRecord(
+            signalType: "call_invite",
+            callId: callId,
+            peerId: peerId,
+            peerName: peerName,
+            peerAvatar: peerAvatar,
+            isVideo: isVideo,
+            sdp: sdpOffer,
+            candidate: nil,
+            sdpMid: nil,
+            sdpMlineIndex: nil,
+            durationSec: 0
+        )
+        presentIncomingCall(from: signal)
+    }
+
+    // MARK: - User Actions
 
     func answerActiveIncomingCall() {
         guard let call = activeCall, call.phase == .incomingRinging else { return }
@@ -191,7 +314,7 @@ final class CallSessionManager: NSObject, ObservableObject {
         callController.request(CXTransaction(action: action)) { [weak self] error in
             Task { @MainActor [weak self] in
                 if error != nil {
-                    self?.isMuted = nextMuted
+                    self?.applyMuteState(nextMuted)
                 }
             }
         }
@@ -205,19 +328,15 @@ final class CallSessionManager: NSObject, ObservableObject {
 
     func toggleLocalVideo() {
         isLocalVideoEnabled.toggle()
+        localVideoTrack?.isEnabled = isLocalVideoEnabled
         HapticFeedback.light()
     }
 
-    /// Sends a local ICE candidate over `SoulLinkEngine.sendWsCallIceCandidate` when WebRTC trickles candidates.
-    func sendLocalIceCandidate(candidate: String, sdpMid: String?, sdpMlineIndex: Int32) {
-        guard let call = activeCall, let engine = EngineManager.shared.engine else { return }
-        _ = try? engine.sendWsCallIceCandidate(
-            targetUserId: call.peerId,
-            callId: call.callId,
-            candidate: candidate,
-            sdpMid: sdpMid,
-            sdpMlineIndex: sdpMlineIndex
-        )
+    func flipCamera() {
+        guard activeCall?.isVideo == true, let capturer = videoCapturer else { return }
+        isUsingFrontCamera.toggle()
+        startCameraCapture(capturer: capturer, front: isUsingFrontCamera)
+        HapticFeedback.light()
     }
 
     // MARK: - Incoming Rust Core Signaling Handling
@@ -239,13 +358,9 @@ final class CallSessionManager: NSObject, ObservableObject {
                 return
             }
             current.remoteSdp = signal.sdp
-            current.phase = .connected
-            current.connectedAt = Date()
+            current.phase = .connecting
             activeCall = current
-            provider.reportOutgoingCall(with: current.callKitUuid, connectedAt: current.connectedAt)
-            configureAudioSession(isVideo: current.isVideo, speaker: isSpeakerEnabled)
-            startDurationTimer()
-            HapticFeedback.success()
+            applyRemoteAnswerSdp(signal.sdp, callId: current.callId, callKitUuid: current.callKitUuid)
 
         case "call_ice_candidate":
             guard var current = activeCall,
@@ -254,6 +369,22 @@ final class CallSessionManager: NSObject, ObservableObject {
             }
             current.receivedIceCount += 1
             activeCall = current
+
+            if let candSdp = signal.candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !candSdp.isEmpty {
+                let ice = RTCIceCandidate(
+                    sdp: candSdp,
+                    sdpMLineIndex: signal.sdpMlineIndex ?? 0,
+                    sdpMid: signal.sdpMid
+                )
+                if remoteDescriptionSet, let pc = peerConnection {
+                    pc.add(ice) { _ in }
+                } else {
+                    var queued = pendingIceCandidates[current.callId] ?? []
+                    queued.append(ice)
+                    pendingIceCandidates[current.callId] = queued
+                }
+            }
 
         case "call_reject":
             guard let current = activeCall,
@@ -315,8 +446,10 @@ final class CallSessionManager: NSObject, ObservableObject {
         isMuted = false
         isSpeakerEnabled = signal.isVideo
         isLocalVideoEnabled = signal.isVideo
+        isUsingFrontCamera = true
         elapsedSeconds = 0
         statusNotice = nil
+        remoteDescriptionSet = false
         autoDismissTask?.cancel()
 
         let bufferedOffer = signal.sdp ?? EngineManager.shared.engine?.consumeIncomingCallOffer(callId: signal.callId)
@@ -351,35 +484,263 @@ final class CallSessionManager: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Internal State Transitions
+    // MARK: - Internal WebRTC Answer & ICE Helpers
 
     private func performAnswerInternal() {
         guard var current = activeCall, let engine = EngineManager.shared.engine else { return }
         requestMediaPermissionsIfNeeded(isVideo: current.isVideo)
         configureAudioSession(isVideo: current.isVideo, speaker: current.isVideo)
 
-        _ = engine.consumeIncomingCallOffer(callId: current.callId)
+        let offerSdp = current.remoteSdp ?? engine.consumeIncomingCallOffer(callId: current.callId)
+        current.remoteSdp = offerSdp
+        current.phase = .connecting
+        activeCall = current
         engine.setActiveCallId(callId: current.callId)
 
-        let answerSdp = Self.buildMinimalSignalingSdp(isVideo: current.isVideo, isOffer: false)
-        do {
-            try engine.sendWsCallAnswer(
-                targetUserId: current.peerId,
-                callId: current.callId,
-                sdpAnswer: answerSdp
-            )
-            current.phase = .connected
-            current.connectedAt = Date()
-            activeCall = current
-            startDurationTimer()
-            HapticFeedback.success()
-        } catch {
-            terminateLocalCall(
-                reasonText: EngineManager.formatCoreError(error),
-                callKitReason: .failed,
-                sendRemoteSignal: false
-            )
+        Task { @MainActor [weak self] in
+            await self?.beginIncomingPeerConnection(call: current, offerSdp: offerSdp)
         }
+    }
+
+    private func beginIncomingPeerConnection(call: ActiveCallSession, offerSdp: String?) async {
+        guard activeCall?.callId.caseInsensitiveCompare(call.callId) == .orderedSame else { return }
+        guard let cleanOffer = offerSdp?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cleanOffer.isEmpty else {
+            terminateLocalCall(
+                reasonText: "Thiếu dữ liệu SDP Offer từ người gọi.",
+                callKitReason: .failed,
+                sendRemoteSignal: true
+            )
+            return
+        }
+
+        let iceServers = await fetchIceServers()
+        guard activeCall?.callId.caseInsensitiveCompare(call.callId) == .orderedSame else { return }
+
+        guard let pc = createPeerConnection(iceServers: iceServers, isVideo: call.isVideo) else {
+            terminateLocalCall(
+                reasonText: "Không thể khởi tạo kết nối WebRTC.",
+                callKitReason: .failed,
+                sendRemoteSignal: true
+            )
+            return
+        }
+        self.peerConnection = pc
+
+        let remoteDesc = RTCSessionDescription(type: .offer, sdp: cleanOffer)
+        pc.setRemoteDescription(remoteDesc) { [weak self, weak pc] setRemoteErr in
+            Task { @MainActor [weak self] in
+                guard let self, let pc else { return }
+                if let setRemoteErr {
+                    self.terminateLocalCall(
+                        reasonText: setRemoteErr.localizedDescription,
+                        callKitReason: .failed,
+                        sendRemoteSignal: true
+                    )
+                    return
+                }
+                self.remoteDescriptionSet = true
+                self.flushPendingIceCandidates(callId: call.callId, pc: pc)
+
+                let constraints = RTCMediaConstraints(
+                    mandatoryConstraints: [
+                        "OfferToReceiveAudio": "true",
+                        "OfferToReceiveVideo": call.isVideo ? "true" : "false",
+                    ],
+                    optionalConstraints: nil
+                )
+
+                pc.answer(for: constraints) { [weak self, weak pc] answerSdp, ansErr in
+                    guard let answerSdp, let pc else {
+                        Task { @MainActor [weak self] in
+                            self?.terminateLocalCall(
+                                reasonText: ansErr?.localizedDescription ?? "Không thể tạo SDP Answer.",
+                                callKitReason: .failed,
+                                sendRemoteSignal: true
+                            )
+                        }
+                        return
+                    }
+                    pc.setLocalDescription(answerSdp) { [weak self] localErr in
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            if let localErr {
+                                self.terminateLocalCall(
+                                    reasonText: localErr.localizedDescription,
+                                    callKitReason: .failed,
+                                    sendRemoteSignal: true
+                                )
+                                return
+                            }
+                            guard var latest = self.activeCall,
+                                  latest.callId.caseInsensitiveCompare(call.callId) == .orderedSame,
+                                  let engine = EngineManager.shared.engine else {
+                                return
+                            }
+                            do {
+                                try engine.sendWsCallAnswer(
+                                    targetUserId: call.peerId,
+                                    callId: call.callId,
+                                    sdpAnswer: answerSdp.sdp
+                                )
+                                latest.phase = .connected
+                                latest.connectedAt = Date()
+                                self.activeCall = latest
+                                self.startDurationTimer()
+                                HapticFeedback.success()
+                            } catch {
+                                self.terminateLocalCall(
+                                    reasonText: EngineManager.formatCoreError(error),
+                                    callKitReason: .failed,
+                                    sendRemoteSignal: false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func applyRemoteAnswerSdp(_ rawSdp: String?, callId: String, callKitUuid: UUID) {
+        guard let cleanAnswer = rawSdp?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cleanAnswer.isEmpty,
+              let pc = peerConnection else {
+            return
+        }
+        let remoteAnswer = RTCSessionDescription(type: .answer, sdp: cleanAnswer)
+        pc.setRemoteDescription(remoteAnswer) { [weak self, weak pc] err in
+            Task { @MainActor [weak self] in
+                guard let self, let pc else { return }
+                if let err {
+                    self.terminateLocalCall(
+                        reasonText: err.localizedDescription,
+                        callKitReason: .failed,
+                        sendRemoteSignal: true
+                    )
+                    return
+                }
+                self.remoteDescriptionSet = true
+                self.flushPendingIceCandidates(callId: callId, pc: pc)
+                if var current = self.activeCall,
+                   current.callId.caseInsensitiveCompare(callId) == .orderedSame {
+                    current.phase = .connected
+                    current.connectedAt = current.connectedAt ?? Date()
+                    self.activeCall = current
+                    self.provider.reportOutgoingCall(with: callKitUuid, connectedAt: current.connectedAt)
+                    self.configureAudioSession(isVideo: current.isVideo, speaker: self.isSpeakerEnabled)
+                    self.startDurationTimer()
+                    HapticFeedback.success()
+                }
+            }
+        }
+    }
+
+    private func flushPendingIceCandidates(callId: String, pc: RTCPeerConnection) {
+        guard let queued = pendingIceCandidates.removeValue(forKey: callId), !queued.isEmpty else {
+            return
+        }
+        for candidate in queued {
+            pc.add(candidate) { _ in }
+        }
+    }
+
+    private func createPeerConnection(iceServers: [RTCIceServer], isVideo: Bool) -> RTCPeerConnection? {
+        disposePeerResources()
+
+        let config = RTCConfiguration()
+        config.iceServers = iceServers
+        config.sdpSemantics = .unifiedPlan
+        config.continualGatheringPolicy = .gatherContinually
+
+        let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        guard let pc = rtcFactory.peerConnection(with: config, constraints: constraints, delegate: self) else {
+            return nil
+        }
+
+        let audioSource = rtcFactory.audioSource(
+            with: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        )
+        let audioTrack = rtcFactory.audioTrack(with: audioSource, trackId: "doffzuck-audio-0")
+        audioTrack.isEnabled = !isMuted
+        pc.add(audioTrack, streamIds: ["doffzuck-media"])
+        self.localAudioTrack = audioTrack
+
+        if isVideo {
+            let vSource = rtcFactory.videoSource()
+            let capturer = RTCCameraVideoCapturer(delegate: vSource)
+            let vTrack = rtcFactory.videoTrack(with: vSource, trackId: "doffzuck-video-0")
+            vTrack.isEnabled = isLocalVideoEnabled
+            pc.add(vTrack, streamIds: ["doffzuck-media"])
+
+            self.videoSource = vSource
+            self.videoCapturer = capturer
+            self.localVideoTrack = vTrack
+            startCameraCapture(capturer: capturer, front: isUsingFrontCamera)
+        }
+
+        return pc
+    }
+
+    private func startCameraCapture(capturer: RTCCameraVideoCapturer, front: Bool) {
+        let desiredPosition: AVCaptureDevice.Position = front ? .front : .back
+        let devices = RTCCameraVideoCapturer.captureDevices()
+        guard let device = devices.first(where: { $0.position == desiredPosition }) ?? devices.first else {
+            return
+        }
+
+        let formats = RTCCameraVideoCapturer.supportedFormats(for: device)
+        let preferredFormat = formats
+            .sorted { lhs, rhs in
+                let lDim = CMVideoFormatDescriptionGetDimensions(lhs.formatDescription)
+                let rDim = CMVideoFormatDescriptionGetDimensions(rhs.formatDescription)
+                return abs(Int(lDim.width) - 640) < abs(Int(rDim.width) - 640)
+            }
+            .first
+
+        guard let format = preferredFormat else { return }
+        let maxFps = format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 30
+        let targetFps = max(15, min(30, Int(maxFps)))
+        capturer.startCapture(with: device, format: format, fps: targetFps)
+    }
+
+    private func fetchIceServers() async -> [RTCIceServer] {
+        var result: [RTCIceServer] = []
+        if let raw = try? await EngineManager.shared.sendSignedJsonRequest(
+            method: "GET",
+            path: "/api/v1/calls/ice-servers"
+        ) {
+            let dataObj = (raw["data"] as? [String: Any]) ?? raw
+            let list = (dataObj["iceServers"] as? [[String: Any]]) ?? (dataObj["ice_servers"] as? [[String: Any]]) ?? []
+            for entry in list {
+                let urls = (entry["urls"] as? [String])?.filter { !$0.isEmpty } ?? []
+                guard !urls.isEmpty else { continue }
+                let user = entry["username"] as? String
+                let cred = entry["credential"] as? String
+                if let user, !user.isEmpty, let cred, !cred.isEmpty {
+                    result.append(RTCIceServer(urlStrings: urls, username: user, credential: cred))
+                } else {
+                    result.append(RTCIceServer(urlStrings: urls))
+                }
+            }
+        }
+
+        if result.isEmpty {
+            result.append(RTCIceServer(urlStrings: [
+                "stun:stun.l.google.com:19302",
+                "stun:stun1.l.google.com:19302",
+                "stun:stun.cloudflare.com:3478",
+            ]))
+            result.append(RTCIceServer(
+                urlStrings: [
+                    "turn:openrelay.metered.ca:80",
+                    "turn:openrelay.metered.ca:443?transport=tcp",
+                ],
+                username: "openrelayproject",
+                credential: "openrelayproject"
+            ))
+        }
+        return result
     }
 
     private func performEndOrRejectInternal() {
@@ -422,12 +783,14 @@ final class CallSessionManager: NSObject, ObservableObject {
             EngineManager.shared.engine?.setActiveCallId(callId: nil)
             provider.reportCall(with: current.callKitUuid, endedAt: Date(), reason: callKitReason)
             callIdByUuid.removeValue(forKey: current.callKitUuid)
+            pendingIceCandidates.removeValue(forKey: current.callId)
 
             var endedSession = current
             endedSession.phase = .ended(reasonText)
             activeCall = endedSession
         }
 
+        disposePeerResources()
         deactivateAudioSession()
         HapticFeedback.light()
 
@@ -440,6 +803,23 @@ final class CallSessionManager: NSObject, ObservableObject {
                 self.elapsedSeconds = 0
             }
         }
+    }
+
+    private func disposePeerResources() {
+        videoCapturer?.stopCapture()
+        videoCapturer = nil
+        videoSource = nil
+        localAudioTrack = nil
+        localVideoTrack = nil
+        remoteVideoTrack = nil
+        remoteDescriptionSet = false
+        peerConnection?.close()
+        peerConnection = nil
+    }
+
+    private func applyMuteState(_ muted: Bool) {
+        isMuted = muted
+        localAudioTrack?.isEnabled = !muted
     }
 
     private func startDurationTimer() {
@@ -455,29 +835,34 @@ final class CallSessionManager: NSObject, ObservableObject {
     // MARK: - AVAudioSession & Permissions
 
     private func configureAudioSession(isVideo: Bool, speaker: Bool) {
-        let session = AVAudioSession.sharedInstance()
+        let rtcAudio = RTCAudioSession.sharedInstance()
+        rtcAudio.lockForConfiguration()
+        defer { rtcAudio.unlockForConfiguration() }
+
         do {
 #if compiler(>=6.2)
             let categoryOptions: AVAudioSession.CategoryOptions = [.allowBluetoothHFP, .allowBluetoothA2DP]
 #else
             let categoryOptions: AVAudioSession.CategoryOptions = [.allowBluetooth, .allowBluetoothA2DP]
 #endif
-            try session.setCategory(
-                .playAndRecord,
-                mode: isVideo ? .videoChat : .voiceChat,
-                options: categoryOptions
+            try rtcAudio.setCategory(
+                AVAudioSession.Category.playAndRecord.rawValue,
+                with: categoryOptions
             )
-            try session.setActive(true)
-            try session.overrideOutputAudioPort(speaker ? .speaker : .none)
+            try rtcAudio.setMode((isVideo ? AVAudioSession.Mode.videoChat : AVAudioSession.Mode.voiceChat).rawValue)
+            try rtcAudio.setActive(true)
+            try rtcAudio.overrideOutputAudioPort(speaker ? .speaker : .none)
         } catch {
-            // Audio session routing is best-effort on simulator / restricted routes
+            // Audio routing best-effort on simulator / restricted routes
         }
     }
 
     private func deactivateAudioSession() {
-        let session = AVAudioSession.sharedInstance()
-        try? session.overrideOutputAudioPort(.none)
-        try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+        let rtcAudio = RTCAudioSession.sharedInstance()
+        rtcAudio.lockForConfiguration()
+        try? rtcAudio.overrideOutputAudioPort(.none)
+        try? rtcAudio.setActive(false)
+        rtcAudio.unlockForConfiguration()
     }
 
     private func requestMediaPermissionsIfNeeded(isVideo: Bool) {
@@ -488,27 +873,78 @@ final class CallSessionManager: NSObject, ObservableObject {
             AVCaptureDevice.requestAccess(for: .video) { _ in }
         }
     }
+}
 
-    private static func buildMinimalSignalingSdp(isVideo: Bool, isOffer: Bool) -> String {
-        let sessionId = Int(Date().timeIntervalSince1970)
-        var lines = [
-            "v=0",
-            "o=doffzuck-ios \(sessionId) 2 IN IP4 127.0.0.1",
-            "s=DoffZuck \(isOffer ? "Offer" : "Answer")",
-            "t=0 0",
-            "m=audio 9 UDP/TLS/RTP/SAVPF 111",
-            "c=IN IP4 0.0.0.0",
-            "a=rtpmap:111 opus/48000/2",
-            "a=sendrecv",
-        ]
-        if isVideo {
-            lines.append("m=video 9 UDP/TLS/RTP/SAVPF 96")
-            lines.append("c=IN IP4 0.0.0.0")
-            lines.append("a=rtpmap:96 H264/90000")
-            lines.append("a=sendrecv")
+// MARK: - RTCPeerConnectionDelegate
+
+extension CallSessionManager: RTCPeerConnectionDelegate {
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
+        if let firstVideo = stream.videoTracks.first {
+            Task { @MainActor [weak self] in
+                self?.remoteVideoTrack = firstVideo
+            }
         }
-        return lines.joined(separator: "\r\n") + "\r\n"
     }
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
+
+    nonisolated func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            switch newState {
+            case .connected, .completed:
+                if var current = self.activeCall, current.phase != .connected {
+                    current.phase = .connected
+                    current.connectedAt = current.connectedAt ?? Date()
+                    self.activeCall = current
+                    self.startDurationTimer()
+                }
+            case .failed:
+                self.statusNotice = "Kết nối WebRTC ICE gặp sự cố."
+            default:
+                break
+            }
+        }
+    }
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
+        Task { @MainActor [weak self] in
+            guard let self,
+                  let call = self.activeCall,
+                  let engine = EngineManager.shared.engine else {
+                return
+            }
+            _ = try? engine.sendWsCallIceCandidate(
+                targetUserId: call.peerId,
+                callId: call.callId,
+                candidate: candidate.sdp,
+                sdpMid: candidate.sdpMid,
+                sdpMlineIndex: candidate.sdpMLineIndex
+            )
+        }
+    }
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
+
+    nonisolated func peerConnection(
+        _ peerConnection: RTCPeerConnection,
+        didAdd rtpReceiver: RTCRtpReceiver,
+        streams mediaStreams: [RTCMediaStream]
+    ) {
+        if let track = rtpReceiver.track as? RTCVideoTrack {
+            Task { @MainActor [weak self] in
+                self?.remoteVideoTrack = track
+            }
+        }
+    }
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
 }
 
 // MARK: - CXProviderDelegate
@@ -518,8 +954,10 @@ extension CallSessionManager: CXProviderDelegate {
         Task { @MainActor [weak self] in
             self?.durationTimer?.invalidate()
             self?.durationTimer = nil
+            self?.disposePeerResources()
             self?.activeCall = nil
             self?.callIdByUuid.removeAll()
+            self?.pendingIceCandidates.removeAll()
             self?.deactivateAudioSession()
             EngineManager.shared.engine?.setActiveCallId(callId: nil)
         }
@@ -560,13 +998,14 @@ extension CallSessionManager: CXProviderDelegate {
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
         Task { @MainActor [weak self] in
-            self?.isMuted = action.isMuted
+            self?.applyMuteState(action.isMuted)
             HapticFeedback.light()
             action.fulfill()
         }
     }
 
     nonisolated func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+        RTCAudioSession.sharedInstance().audioSessionDidActivate(audioSession)
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.configureAudioSession(
@@ -577,6 +1016,7 @@ extension CallSessionManager: CXProviderDelegate {
     }
 
     nonisolated func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+        RTCAudioSession.sharedInstance().audioSessionDidDeactivate(audioSession)
         Task { @MainActor [weak self] in
             self?.deactivateAudioSession()
         }

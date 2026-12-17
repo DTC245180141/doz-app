@@ -69,7 +69,7 @@ final class FeedEventTracker {
         let elapsedMs = max(0, Int(Date().timeIntervalSince(record.startedAt) * 1000.0))
         if elapsedMs < Self.skipThresholdMs {
             enqueue(postId: postId, tags: record.tags, action: "skip", watchDurationMs: elapsedMs)
-        } else if elapsedMs > Self.viewThresholdMs {
+        } else if elapsedMs >= Self.viewThresholdMs {
             enqueue(postId: postId, tags: record.tags, action: "view", watchDurationMs: elapsedMs)
         }
     }
@@ -202,10 +202,14 @@ extension FeedPostRecord {
         guard let id = json["id"] as? String, !id.isEmpty else { return nil }
         let author = json["author"] as? [String: Any] ?? [:]
         let authorId = (author["id"] as? String) ?? ""
-        let authorUsername = (author["username"] as? String) ?? ""
+        let authorHandle = (author["handle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let authorUsername = !authorHandle.isEmpty ? authorHandle : ((author["username"] as? String) ?? "")
         let authorDisplayName = (author["display_name"] as? String) ?? authorUsername
         let authorAvatarUrl = author["avatar_url"] as? String
-        let authorVerified = (author["is_verified_real_user"] as? Bool) ?? false
+        let authorVerified = (author["is_verified_real_user"] as? Bool)
+            ?? (author["is_verified"] as? Bool)
+            ?? (json["author_is_verified_real_user"] as? Bool)
+            ?? false
 
         let content = (json["content"] as? String) ?? ""
         let imageUrls = json["image_urls"] as? [String] ?? []
@@ -248,6 +252,12 @@ extension FeedPostRecord {
             )
         }()
 
+        let parsedMusicId = ((json["music_id"] as? String) ?? (json["music_track_id"] as? String))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveMusicId = (parsedMusicId?.isEmpty == false) ? parsedMusicId : nil
+        let effectiveHasMusic = ((json["has_music"] as? Bool) ?? false) || (effectiveMusicId != nil)
+        let allowDownload = (json["allow_download"] as? Bool) ?? true
+
         return FeedPostRecord(
             id: id,
             authorId: authorId,
@@ -268,9 +278,9 @@ extension FeedPostRecord {
             commentsCount: commentsCount,
             isLiked: isLiked,
             isBookmarked: (json["is_bookmarked"] as? Bool) ?? false,
-            allowDownload: (json["allow_download"] as? Bool) ?? true,
-            musicId: json["music_id"] as? String,
-            hasMusic: (json["has_music"] as? Bool) ?? false,
+            allowDownload: allowDownload,
+            musicId: effectiveMusicId,
+            hasMusic: effectiveHasMusic,
             attachedProductId: json["attached_product_id"] as? String,
             attachedProduct: attachedProduct,
             createdAt: (json["created_at"] as? String) ?? ""

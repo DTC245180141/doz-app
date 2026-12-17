@@ -55,6 +55,9 @@ struct MainHomeView: View {
     @State private var showCloudStorageSettings: Bool = false
     @State private var showPinSettingsSheet: Bool = false
     @State private var openCccdOnProfileAppear: Bool = false
+    @State private var deepLinkProfileUserId: String?
+    @State private var deepLinkGroupTarget: String?
+    @State private var deepLinkCoupleCode: String?
 
     var body: some View {
         NavigationStack {
@@ -155,7 +158,8 @@ struct MainHomeView: View {
                     onOpenFriendsTab: {
                         showCoupleSubScreen = false
                         showFriendsSubScreen = true
-                    }
+                    },
+                    initialPairingCode: deepLinkCoupleCode
                 )
                 .environmentObject(engineManager)
                 .environmentObject(layoutMetrics)
@@ -163,7 +167,7 @@ struct MainHomeView: View {
                 .toolbar(.hidden, for: .tabBar)
             }
             .navigationDestination(isPresented: $showCommunityGroupsSubScreen) {
-                CommunityGroupsBrowserView()
+                CommunityGroupsBrowserView(initialGroupOrInvite: deepLinkGroupTarget)
                     .environmentObject(engineManager)
                     .environmentObject(layoutMetrics)
                     .toolbar(.visible, for: .navigationBar)
@@ -181,6 +185,48 @@ struct MainHomeView: View {
             PinSecuritySettingsSheet()
                 .environmentObject(engineManager)
                 .environmentObject(layoutMetrics)
+        }
+        .sheet(isPresented: Binding(
+            get: { deepLinkProfileUserId != nil },
+            set: { if !$0 { deepLinkProfileUserId = nil } }
+        )) {
+            if let uid = deepLinkProfileUserId {
+                NavigationStack {
+                    PublicUserProfileView(userId: uid) { _ in
+                        deepLinkProfileUserId = nil
+                        selectTab(.chat)
+                    }
+                    .environmentObject(engineManager)
+                    .environmentObject(layoutMetrics)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Đóng") { deepLinkProfileUserId = nil }
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear {
+            processPendingDeepLink()
+        }
+        .onReceive(engineManager.$pendingDeepLink) { next in
+            if next != nil {
+                processPendingDeepLink()
+            }
+        }
+    }
+
+    private func processPendingDeepLink() {
+        guard let dest = engineManager.consumePendingDeepLink() else { return }
+        switch dest {
+        case .profile(let userId):
+            deepLinkProfileUserId = userId
+        case .group(let groupIdOrCode):
+            deepLinkGroupTarget = groupIdOrCode
+            showCommunityGroupsSubScreen = true
+        case .couple(let codeOrId):
+            deepLinkCoupleCode = codeOrId
+            showCoupleSubScreen = true
         }
     }
 

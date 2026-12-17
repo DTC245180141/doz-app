@@ -5,6 +5,20 @@ import Network
 import SwiftUI
 import UIKit
 
+enum DeepLinkDestination: Equatable, Identifiable {
+    case profile(userId: String)
+    case group(groupIdOrCode: String)
+    case couple(codeOrId: String?)
+
+    var id: String {
+        switch self {
+        case .profile(let id): return "profile:\(id)"
+        case .group(let id): return "group:\(id)"
+        case .couple(let code): return "couple:\(code ?? "")"
+        }
+    }
+}
+
 enum AppStage: Equatable {
     case loading
     case gate
@@ -20,6 +34,13 @@ struct ForceUpdateNotice: Equatable {
     let message: String
 }
 
+struct SessionKickedNotice: Equatable {
+    let reason: String
+    let newDeviceModel: String?
+    let kickedAtIso: String?
+    let formattedMessage: String
+}
+
 /// Process-wide singleton managing the unique `SoulLinkEngine` instance,
 /// UniFFI event dispatch on `@MainActor`, Keychain persistence, PIN lock lifecycle,
 /// and the post-login anti-loop grace window.
@@ -29,8 +50,8 @@ final class EngineManager: ObservableObject {
 
     static let defaultApiBaseUrl = "https://api.duanlqd.tech"
     static let currentTermsVersion = "2026-04-v1"
-    static let fallbackAppVersionName = "1.0.35"
-    static let fallbackAppVersionCode: Int32 = 35
+    static let fallbackAppVersionName = "1.0.67"
+    static let fallbackAppVersionCode: Int32 = 67
     /// Minimum 5-second immunity window after login to ignore stale `SessionExpired` events.
     static let postLoginGraceWindowSeconds: TimeInterval = 6.0
 
@@ -66,6 +87,7 @@ final class EngineManager: ObservableObject {
     private var listenerId: UInt64?
     private var lastAuthenticatedAt: Date?
     private var sessionExpiryHandled = false
+    private var sessionKickedHandled = false
     private var wasBackgrounded = false
     private var autoReconnectTask: Task<Void, Never>?
     private var autoReconnectAttempt: Int = 0
@@ -113,8 +135,14 @@ final class EngineManager: ObservableObject {
     @Published var biometricPromptEpoch: Int = 0
 
     @Published var sessionExpiredNotice: String?
+    @Published var sessionKickedNotice: SessionKickedNotice?
+    @Published var pendingLoginUsernamePrefill: String?
     @Published var deviceBannedReason: String?
     @Published var forceUpdateNotice: ForceUpdateNotice?
+
+    @Published var publicHandle: String = ""
+    @Published var handleUpdatedAt: Date?
+    @Published var nextHandleAvailableAt: Date?
 
     @Published var unreadNotificationsCount: Int = 0
     @Published var unreadMessagesCount: Int = 0
@@ -129,6 +157,7 @@ final class EngineManager: ObservableObject {
     @Published var sensitiveChangeLockedUntil: String?
     @Published var preferredAppearance: AppAppearanceMode = .system
     @Published var latestCreatedPost: FeedPostRecord?
+    @Published var pendingDeepLink: DeepLinkDestination?
 
     var hasAcceptedCurrentTerms: Bool {
         UserDefaults.standard.string(forKey: Self.acceptedTermsDefaultsKey) == Self.currentTermsVersion
@@ -470,6 +499,9 @@ final class EngineManager: ObservableObject {
             if currentProfile == nil {
                 self.currentProfile = engine.getProfileSnapshot()
             }
+            if publicHandle.isEmpty, let uname = currentProfile?.username, !uname.isEmpty {
+                self.publicHandle = uname
+            }
         default:
             self.stage = .auth
         }
@@ -508,7 +540,16 @@ final class EngineManager: ObservableObject {
            let savedRefresh = keychain.loadRefreshToken()?.trimmingCharacters(in: .whitespacesAndNewlines),
            !savedRefresh.isEmpty {
             if let restored = try? await engine.loginWithSavedRefreshToken(refreshToken: savedRefresh) {
-                completeAuthentication(session: restored)
+                let matchedSlot = savedQuickAccounts.first {
+                    $0.userId.caseInsensitiveCompare(restored.userId) == .orderedSame ||
+                        $0.username.caseInsensitiveCompare(restored.username) == .orderedSame
+                }
+                completeAuthentication(
+                    session: restored,
+                    loginUsername: matchedSlot?.loginUsername,
+                    existingAvatarUrl: matchedSlot?.avatarUrl,
+                    existingVerified: matchedSlot?.isVerifiedRealUser ?? false
+                )
                 return
             }
         }
@@ -524,6 +565,9 @@ final class EngineManager: ObservableObject {
             engine.connectRealtimeWs()
             self.wsState = engine.getWsConnectionState()
             triggerFullRealtimeSync(force: true)
+            CoupleViewModel.persistSnapshotToAppGroup(engine.getCoupleWidgetSnapshot())
+            PushNotificationManager.shared.syncPushTokensToServerIfNeeded()
+            LocationTrackerService.shared.restoreTrackingIfAuthorized()
         }
     }
 
@@ -643,23 +687,18 @@ final class EngineManager: ObservableObject {
             logout(notice: notice)
 
         case .sessionKickedNewDevice(let reason, let newDeviceModel, let kickedAt):
-            guard !sessionExpiryHandled else {
+            guard stage == .main || !sessionKickedHandled else {
                 return
             }
+            sessionKickedHandled = true
             sessionExpiryHandled = true
-            let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-            var notice = trimmedReason.isEmpty
-                ? "Tài khoản của bạn vừa đăng nhập trên thiết bị mới. Phiên hiện tại đã bị đăng xuất."
-                : trimmedReason
-            let cleanModel = newDeviceModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let cleanTime = kickedAt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !cleanModel.isEmpty && !notice.localizedCaseInsensitiveContains(cleanModel) {
-                notice += " (Thiết bị mới: \(cleanModel))"
-            }
-            if !cleanTime.isEmpty && !notice.contains(cleanTime) {
-                notice += " [\(cleanTime)]"
-            }
-            logout(notice: notice)
+            let noticeObj = Self.buildSessionKickedNotice(
+                reason: reason,
+                newDeviceModel: newDeviceModel,
+                kickedAtIso: kickedAt
+            )
+            self.sessionKickedNotice = noticeObj
+            logout(notice: noticeObj.formattedMessage)
 
         case .appVersionOutdated(let minCode, let latestCode, let updateUrl, let message):
             // iOS dùng ngưỡng phiên bản độc lập với Android; không tự động khóa màn hình nếu phiên bản đã hợp lệ
@@ -674,9 +713,72 @@ final class EngineManager: ObservableObject {
             self.deviceBannedReason = reason
             logout(notice: nil)
 
+        case .coupleDashboardUpdated:
+            CoupleViewModel.persistSnapshotToAppGroup(engine?.getCoupleWidgetSnapshot())
+
         default:
             break
         }
+    }
+
+    // MARK: - Deep Links & Push Notification Routing
+
+    func handleIncomingDeepLink(_ url: URL) {
+        let scheme = (url.scheme ?? "").lowercased()
+        let parts: [String]
+        if scheme == "doffzuck" || scheme == "soullink" {
+            let host = (url.host ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let pathSegs = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+            parts = (host.isEmpty ? [] : [host]) + pathSegs
+        } else if scheme == "https" || scheme == "http" {
+            parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+        } else {
+            return
+        }
+
+        let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let queryCode = queryItems.first(where: {
+            ["code", "invite", "id", "user_id", "group_id"].contains($0.name.lowercased())
+        })?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard let route = parts.first?.lowercased() else { return }
+        let arg = parts.dropFirst().first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? queryCode
+
+        switch route {
+        case "profile", "user", "u":
+            if let uid = arg, !uid.isEmpty {
+                pendingDeepLink = .profile(userId: uid)
+            }
+        case "group", "groups":
+            if let gid = arg, !gid.isEmpty {
+                pendingDeepLink = .group(groupIdOrCode: gid)
+            }
+        case "couple":
+            pendingDeepLink = .couple(codeOrId: (arg?.isEmpty == false ? arg : nil))
+        default:
+            break
+        }
+    }
+
+    func handlePushNotificationTap(userInfo: [AnyHashable: Any]) {
+        if let rawUrl = (userInfo["deep_link"] as? String) ?? (userInfo["url"] as? String),
+           let parsedUrl = URL(string: rawUrl) {
+            handleIncomingDeepLink(parsedUrl)
+            return
+        }
+        if let profileId = (userInfo["profile_id"] as? String) ?? (userInfo["user_id"] as? String),
+           !profileId.isEmpty {
+            pendingDeepLink = .profile(userId: profileId)
+        } else if let groupId = userInfo["group_id"] as? String, !groupId.isEmpty {
+            pendingDeepLink = .group(groupIdOrCode: groupId)
+        } else if let coupleCode = userInfo["couple_code"] as? String {
+            pendingDeepLink = .couple(codeOrId: coupleCode.isEmpty ? nil : coupleCode)
+        }
+    }
+
+    func consumePendingDeepLink() -> DeepLinkDestination? {
+        defer { pendingDeepLink = nil }
+        return pendingDeepLink
     }
 
     // MARK: - Server URL & Clock Sync
@@ -708,18 +810,32 @@ final class EngineManager: ObservableObject {
         UserDefaults.standard.set(Self.currentTermsVersion, forKey: Self.acceptedTermsDefaultsKey)
     }
 
+    func dismissSessionKickedNotice() {
+        sessionKickedNotice = nil
+    }
+
+    func consumePendingLoginUsernamePrefill() -> String? {
+        defer { pendingLoginUsernamePrefill = nil }
+        return pendingLoginUsernamePrefill
+    }
+
     func login(username: String, password: String) async throws -> AuthSessionDto {
         guard let engine else {
             throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
         }
         let cleanUser = Self.normalizeLoginUsername(username)
+        guard cleanUser.count >= 3 && cleanUser.count <= 32 else {
+            throw SoulLinkError.InvalidInput(
+                reason: "Tên đăng nhập phải từ 3 đến 32 ký tự chữ thường không dấu và chữ số (a-z, 0-9)."
+            )
+        }
         let session = try await engine.login(
             username: cleanUser,
             password: password,
             acceptedTermsVersion: Self.currentTermsVersion
         )
         acceptCurrentTerms()
-        completeAuthentication(session: session)
+        completeAuthentication(session: session, loginUsername: cleanUser)
         return session
     }
 
@@ -728,6 +844,11 @@ final class EngineManager: ObservableObject {
             throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
         }
         let cleanUser = Self.normalizeLoginUsername(username)
+        guard cleanUser.count >= 3 && cleanUser.count <= 32 else {
+            throw SoulLinkError.InvalidInput(
+                reason: "Tên đăng nhập phải từ 3 đến 32 ký tự chữ thường không dấu và chữ số (a-z, 0-9)."
+            )
+        }
         let cleanDisplay = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let session = try await engine.register(
             username: cleanUser,
@@ -736,7 +857,7 @@ final class EngineManager: ObservableObject {
             acceptedTermsVersion: Self.currentTermsVersion
         )
         acceptCurrentTerms()
-        completeAuthentication(session: session)
+        completeAuthentication(session: session, loginUsername: cleanUser)
         return session
     }
 
@@ -751,8 +872,41 @@ final class EngineManager: ObservableObject {
             )
         }
         let session = try await engine.loginWithSavedRefreshToken(refreshToken: account.refreshToken)
-        completeAuthentication(session: session, existingAvatarUrl: account.avatarUrl)
+        completeAuthentication(
+            session: session,
+            loginUsername: account.loginUsername,
+            existingAvatarUrl: account.avatarUrl,
+            existingVerified: account.isVerifiedRealUser
+        )
         return session
+    }
+
+    /// Switches directly to another saved account slot from `ProfileView`, or falls back to `AuthView`
+    /// with a pre-filled login username if the saved refresh token has expired or been revoked.
+    func switchToSavedAccount(_ account: SavedAccountSlot) async throws {
+        let refresh = account.refreshToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if refresh.isEmpty {
+            pendingLoginUsernamePrefill = account.loginUsername
+            logout(notice: "Phiên đăng nhập của @\(account.username) đã hết hạn. Vui lòng đăng nhập lại bằng tên đăng nhập và mật khẩu.")
+            return
+        }
+        do {
+            _ = try await quickLogin(account: account)
+        } catch {
+            if Self.isTokenExpiredOrRevokedError(error) {
+                invalidateSavedQuickAccountToken(account)
+                pendingLoginUsernamePrefill = account.loginUsername
+                logout(notice: "Phiên đăng nhập của @\(account.username) đã hết hạn hoặc bị thu hồi. Vui lòng nhập lại mật khẩu.")
+                return
+            }
+            throw error
+        }
+    }
+
+    /// Logs out cleanly to `AuthView` while keeping all saved account slots so the user can add another account (up to 3).
+    func beginAddAnotherAccount() {
+        pendingLoginUsernamePrefill = nil
+        logout(notice: nil)
     }
 
     func removeSavedQuickAccount(_ account: SavedAccountSlot) {
@@ -763,16 +917,10 @@ final class EngineManager: ObservableObject {
     }
 
     func invalidateSavedQuickAccountToken(_ account: SavedAccountSlot) {
-        let cleared = SavedAccountSlot(
+        self.savedQuickAccounts = keychain.clearSavedAccountSlotTokens(
             userId: account.userId,
-            username: account.username,
-            displayName: account.displayName,
-            avatarUrl: account.avatarUrl,
-            accessToken: "",
-            refreshToken: "",
-            updatedAtMs: Self.currentEpochMs()
+            username: account.username
         )
-        self.savedQuickAccounts = keychain.upsertSavedAccountSlot(cleared)
     }
 
     func biometricLogin(account: BiometricAccountEntry) async throws -> AuthSessionDto {
@@ -793,7 +941,16 @@ final class EngineManager: ObservableObject {
             challengeId: challenge.challengeId,
             signatureB64: signatureB64
         )
-        completeAuthentication(session: session, existingAvatarUrl: account.avatarUrl)
+        let matchedSlot = savedQuickAccounts.first {
+            $0.userId.caseInsensitiveCompare(session.userId) == .orderedSame ||
+                $0.username.caseInsensitiveCompare(account.username) == .orderedSame
+        }
+        completeAuthentication(
+            session: session,
+            loginUsername: matchedSlot?.loginUsername,
+            existingAvatarUrl: account.avatarUrl ?? matchedSlot?.avatarUrl,
+            existingVerified: matchedSlot?.isVerifiedRealUser ?? false
+        )
         return session
     }
 
@@ -887,25 +1044,107 @@ final class EngineManager: ObservableObject {
 
     func refreshProfile() async {
         guard let engine, stage == .main else { return }
+        await fetchHandleMetadata()
         if let profile = try? await engine.fetchMyProfile() {
             self.currentProfile = profile
-            // Sync avatar & displayName into saved quick account slot
-            if let existing = savedQuickAccounts.first(where: {
-                $0.userId.caseInsensitiveCompare(profile.id) == .orderedSame ||
-                    $0.username.caseInsensitiveCompare(profile.username) == .orderedSame
-            }) {
-                let updated = SavedAccountSlot(
-                    userId: profile.id,
-                    username: profile.username,
-                    displayName: profile.displayName.isEmpty ? existing.displayName : profile.displayName,
-                    avatarUrl: profile.avatarUrl ?? existing.avatarUrl,
-                    accessToken: existing.accessToken,
-                    refreshToken: engine.getCurrentRefreshToken() ?? existing.refreshToken,
-                    updatedAtMs: Self.currentEpochMs()
-                )
-                self.savedQuickAccounts = keychain.upsertSavedAccountSlot(updated)
+            if publicHandle.isEmpty {
+                self.publicHandle = profile.username
             }
+            syncCurrentAccountSlot(profile: profile)
         }
+    }
+
+    func syncCurrentAccountSlot(profile: UserProfileRecord) {
+        guard let engine else { return }
+        let existing = savedQuickAccounts.first(where: {
+            (!profile.id.isEmpty && $0.userId.caseInsensitiveCompare(profile.id) == .orderedSame) ||
+                $0.username.caseInsensitiveCompare(profile.username) == .orderedSame
+        })
+        let resolvedHandle = publicHandle.isEmpty ? profile.username : publicHandle
+        let access = (try? engine.getMediaAuthHeaders(pathOrUrl: "/api/v1/users/me"))?.authorization
+            .replacingOccurrences(of: "Bearer ", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let refresh = engine.getCurrentRefreshToken() ?? ""
+        let updated = SavedAccountSlot(
+            userId: profile.id,
+            username: resolvedHandle.isEmpty ? (existing?.username ?? "") : resolvedHandle,
+            loginUsername: existing?.loginUsername,
+            displayName: profile.displayName.isEmpty ? (existing?.displayName ?? profile.username) : profile.displayName,
+            avatarUrl: profile.avatarUrl ?? existing?.avatarUrl,
+            isVerifiedRealUser: profile.isVerifiedRealUser,
+            accessToken: access.isEmpty ? (existing?.accessToken ?? "") : access,
+            refreshToken: refresh.isEmpty ? (existing?.refreshToken ?? "") : refresh,
+            updatedAtMs: existing?.updatedAtMs ?? Self.currentEpochMs()
+        )
+        self.savedQuickAccounts = keychain.upsertSavedAccountSlot(updated)
+    }
+
+    /// Fetches public `@handle` and `handle_updated_at` via `GET /api/v1/users/me`
+    /// using `sendSignedJsonRequest` so Rust Core UniFFI bindings remain untouched.
+    func fetchHandleMetadata() async {
+        guard stage == .main else { return }
+        do {
+            let response = try await sendSignedJsonRequest(method: "GET", path: "/api/v1/users/me")
+            let data = (response["data"] as? [String: Any]) ?? response
+            let rawHandle = ((data["handle"] as? String) ?? (data["username"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "@", with: "")
+                .lowercased()
+            if !rawHandle.isEmpty {
+                self.publicHandle = rawHandle
+            } else if let uname = currentProfile?.username, !uname.isEmpty {
+                self.publicHandle = uname
+            }
+
+            if let updatedStr = data["handle_updated_at"] as? String,
+               let updatedDate = Self.parseIso8601Date(updatedStr) {
+                self.handleUpdatedAt = updatedDate
+                self.nextHandleAvailableAt = Calendar.current.date(byAdding: .day, value: 7, to: updatedDate)
+            } else {
+                self.handleUpdatedAt = nil
+                self.nextHandleAvailableAt = nil
+            }
+        } catch {
+            // Keep existing cached handle metadata if network temporarily fails
+        }
+    }
+
+    /// Updates the user's public `@handle` via `PUT /api/v1/users/me/handle` (3–15 chars `[a-z0-9_]`, 7-day cooldown).
+    @discardableResult
+    func updatePublicHandle(_ rawHandle: String) async throws -> Date {
+        let clean = Self.normalizePublicHandle(rawHandle)
+        guard clean.count >= 3 && clean.count <= 15 else {
+            throw SoulLinkError.InvalidInput(
+                reason: "@handle phải có độ dài từ 3 đến 15 ký tự (chữ thường không dấu, số và dấu gạch dưới _)."
+            )
+        }
+
+        let response = try await sendSignedJsonRequest(
+            method: "PUT",
+            path: "/api/v1/users/me/handle",
+            jsonObject: ["new_handle": clean]
+        )
+        let data = (response["data"] as? [String: Any]) ?? response
+        let savedHandle = ((data["handle"] as? String) ?? clean)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "@", with: "")
+            .lowercased()
+        let updatedAt = Self.parseIso8601Date(data["handle_updated_at"] as? String) ?? Date()
+        let nextAt = Self.parseIso8601Date(data["next_available_at"] as? String)
+            ?? Calendar.current.date(byAdding: .day, value: 7, to: updatedAt)
+            ?? updatedAt.addingTimeInterval(7 * 24 * 3600)
+
+        self.publicHandle = savedHandle
+        self.handleUpdatedAt = updatedAt
+        self.nextHandleAvailableAt = nextAt
+
+        if let engine, let fresh = try? await engine.fetchMyProfile() {
+            self.currentProfile = fresh
+            syncCurrentAccountSlot(profile: fresh)
+        } else if let existing = currentProfile {
+            syncCurrentAccountSlot(profile: existing)
+        }
+        return nextAt
     }
 
     func logout(notice: String? = nil) {
@@ -920,8 +1159,12 @@ final class EngineManager: ObservableObject {
             try? engine.logout()
         }
         keychain.clearAuthTokens()
+        ImageMemoryCache.shared.clearAll()
         self.lastAuthenticatedAt = nil
         self.currentProfile = nil
+        self.publicHandle = ""
+        self.handleUpdatedAt = nil
+        self.nextHandleAvailableAt = nil
         self.isAppLocked = false
         self.isLockedGracePeriod = false
         self.graceExpiresAt = nil
@@ -1374,16 +1617,25 @@ final class EngineManager: ObservableObject {
 
     // MARK: - Helpers
 
-    private func completeAuthentication(session: AuthSessionDto, existingAvatarUrl: String? = nil) {
+    private func completeAuthentication(
+        session: AuthSessionDto,
+        loginUsername: String? = nil,
+        existingAvatarUrl: String? = nil,
+        existingVerified: Bool = false
+    ) {
         self.lastAuthenticatedAt = Date()
         self.sessionExpiryHandled = false
+        self.sessionKickedHandled = false
+        self.sessionKickedNotice = nil
         self.sessionExpiredNotice = nil
+        self.pendingLoginUsernamePrefill = nil
         self.lastSyncErrorMessage = nil
         self.autoReconnectAttempt = 0
         self.wasPreviouslyDisconnected = false
         self.isLockedGracePeriod = session.isLockedGracePeriod
         self.graceExpiresAt = session.graceExpiresAt
         self.sensitiveChangeLockedUntil = session.sensitiveChangeLockedUntil ?? engine?.getSensitiveChangeLockedUntil()
+        self.publicHandle = session.username
 
         let refreshToken = engine?.getCurrentRefreshToken() ?? ""
         keychain.saveSessionTokens(
@@ -1394,8 +1646,10 @@ final class EngineManager: ObservableObject {
         let slot = SavedAccountSlot(
             userId: session.userId,
             username: session.username,
+            loginUsername: loginUsername,
             displayName: session.displayName.isEmpty ? session.username : session.displayName,
             avatarUrl: existingAvatarUrl,
+            isVerifiedRealUser: existingVerified,
             accessToken: session.accessToken,
             refreshToken: refreshToken,
             updatedAtMs: Self.currentEpochMs()
@@ -1404,6 +1658,9 @@ final class EngineManager: ObservableObject {
 
         refreshLocalCoreState()
         reconnectRealtimeNow(triggerFullSync: true)
+        CoupleViewModel.persistSnapshotToAppGroup(engine?.getCoupleWidgetSnapshot())
+        PushNotificationManager.shared.syncPushTokensToServerIfNeeded(force: true)
+        LocationTrackerService.shared.restoreTrackingIfAuthorized()
     }
 
     static func normalizeServerUrlOrDefault(_ raw: String?) -> String {
@@ -1419,7 +1676,70 @@ final class EngineManager: ObservableObject {
     static func normalizeLoginUsername(_ raw: String) -> String {
         let lowered = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789")
-        return String(lowered.unicodeScalars.filter { allowed.contains($0) })
+        return String(String(lowered.unicodeScalars.filter { allowed.contains($0) }).prefix(32))
+    }
+
+    static func normalizePublicHandle(_ raw: String) -> String {
+        let lowered = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "@", with: "")
+            .lowercased()
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789_")
+        return String(String(lowered.unicodeScalars.filter { allowed.contains($0) }).prefix(15))
+    }
+
+    static func parseIso8601Date(_ raw: String?) -> Date? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = isoFrac.date(from: trimmed) {
+            return d
+        }
+        let isoPlain = ISO8601DateFormatter()
+        isoPlain.formatOptions = [.withInternetDateTime]
+        return isoPlain.date(from: trimmed)
+    }
+
+    static func formatLocalDateTime(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "vi_VN")
+        formatter.dateFormat = "HH:mm dd/MM/yyyy"
+        return formatter.string(from: date)
+    }
+
+    static func buildSessionKickedNotice(
+        reason: String,
+        newDeviceModel: String?,
+        kickedAtIso: String?
+    ) -> SessionKickedNotice {
+        let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanModel = newDeviceModel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanKicked = kickedAtIso?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let formattedTime = parseIso8601Date(cleanKicked).map { formatLocalDateTime($0) }
+
+        let message: String
+        switch (cleanModel?.isEmpty == false ? cleanModel : nil, formattedTime) {
+        case (let model?, let time?):
+            message = "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác (\(model)) lúc \(time), nên phiên trên thiết bị này đã bị đăng xuất."
+        case (let model?, nil):
+            message = "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác (\(model)), nên phiên trên thiết bị này đã bị đăng xuất."
+        case (nil, let time?):
+            message = "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác lúc \(time), nên phiên trên thiết bị này đã bị đăng xuất."
+        case (nil, nil):
+            message = cleanReason.isEmpty
+                ? "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác. Phiên trên thiết bị này đã bị đăng xuất."
+                : cleanReason
+        }
+
+        return SessionKickedNotice(
+            reason: cleanReason.isEmpty ? message : cleanReason,
+            newDeviceModel: cleanModel?.isEmpty == false ? cleanModel : nil,
+            kickedAtIso: cleanKicked?.isEmpty == false ? cleanKicked : nil,
+            formattedMessage: message
+        )
     }
 
     static func currentEpochMs() -> Int64 {

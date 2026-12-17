@@ -2,8 +2,8 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-/// Horizontal 24h Story strip shown at the top of the Home feed, with `+` story creator
-/// and Story Archive entry point.
+/// Compact horizontal 24h Story strip shown at the top of the Home feed, with `+` story creator
+/// and tight circular rings around avatars (X-style compact layout).
 struct StoryBarView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
@@ -12,68 +12,55 @@ struct StoryBarView: View {
     let isLoading: Bool
     let onSelectBucket: (Int) -> Void
     let onCreateStoryTap: () -> Void
-    let onOpenArchiveTap: () -> Void
+    var onOpenArchiveTap: (() -> Void)? = nil
 
     private var myDisplayName: String {
         let name = engineManager.currentProfile?.displayName ?? ""
         return name.isEmpty ? (engineManager.currentProfile?.username ?? "Bạn") : name
     }
 
+    private var compactAvatarSize: CGFloat {
+        layoutMetrics.isCompact ? 46 : 50
+    }
+
+    private var compactRingSize: CGFloat {
+        compactAvatarSize + 6
+    }
+
+    private var compactItemWidth: CGFloat {
+        layoutMetrics.isCompact ? 56 : 60
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text("Khoảnh khắc 24h")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundColor(AppPalette.textPrimary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                Spacer(minLength: 6)
-                Button {
-                    HapticFeedback.light()
-                    onOpenArchiveTap()
-                } label: {
-                    Label("Kho lưu trữ", systemImage: "archivebox.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(AppPalette.primary)
-                        .lineLimit(1)
-                        .padding(.horizontal, layoutMetrics.isCompact ? 8 : 10)
-                        .padding(.vertical, 5)
-                        .background(AppPalette.primarySoft)
-                        .clipShape(Capsule())
-                }
-                .fixedSize(horizontal: true, vertical: false)
-            }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: layoutMetrics.isCompact ? 10 : 12) {
+                createStoryButton
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: layoutMetrics.isCompact ? 10 : 12) {
-                    createStoryButton
-
-                    if isLoading && buckets.isEmpty {
-                        ForEach(0..<4, id: \.self) { _ in
-                            VStack(spacing: 6) {
-                                Circle()
-                                    .fill(AppPalette.surfaceElevated)
-                                    .frame(width: layoutMetrics.storyAvatarSize + 4, height: layoutMetrics.storyAvatarSize + 4)
-                                    .aspectRatio(1, contentMode: .fit)
-                                RoundedRectangle(cornerRadius: 4)
-                                    .fill(AppPalette.surfaceElevated)
-                                    .frame(width: 52, height: 10)
-                            }
+                if isLoading && buckets.isEmpty {
+                    ForEach(0..<4, id: \.self) { _ in
+                        VStack(spacing: 4) {
+                            Circle()
+                                .fill(AppPalette.surfaceElevated)
+                                .frame(width: compactRingSize, height: compactRingSize)
+                                .aspectRatio(1, contentMode: .fit)
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(AppPalette.surfaceElevated)
+                                .frame(width: 44, height: 9)
                         }
-                    } else {
-                        ForEach(Array(buckets.enumerated()), id: \.element.authorId) { index, bucket in
-                            storyBucketItem(bucket: bucket) {
-                                HapticFeedback.light()
-                                onSelectBucket(index)
-                            }
+                    }
+                } else {
+                    ForEach(Array(buckets.enumerated()), id: \.element.authorId) { index, bucket in
+                        storyBucketItem(bucket: bucket) {
+                            HapticFeedback.light()
+                            onSelectBucket(index)
                         }
                     }
                 }
-                .padding(.vertical, 2)
             }
+            .padding(.horizontal, layoutMetrics.horizontalPadding)
+            .padding(.vertical, 8)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .solidCard(cornerRadius: 16, padding: layoutMetrics.cardPadding)
+        .background(AppPalette.canvas)
     }
 
     private var createStoryButton: some View {
@@ -81,14 +68,14 @@ struct StoryBarView: View {
             HapticFeedback.light()
             onCreateStoryTap()
         } label: {
-            VStack(spacing: 6) {
+            VStack(spacing: 4) {
                 ZStack(alignment: .bottomTrailing) {
                     AvatarCircleView(
                         avatarUrl: engineManager.currentProfile?.avatarUrl,
                         displayName: myDisplayName,
-                        size: layoutMetrics.storyAvatarSize
+                        size: compactAvatarSize
                     )
-                    .padding(3)
+                    .frame(width: compactRingSize, height: compactRingSize)
                     .overlay(
                         Circle()
                             .stroke(AppPalette.border.opacity(0.6), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
@@ -97,24 +84,23 @@ struct StoryBarView: View {
                     ZStack {
                         Circle()
                             .fill(AppPalette.primary)
-                            .frame(width: 22, height: 22)
+                            .frame(width: 19, height: 19)
                             .aspectRatio(1, contentMode: .fit)
                             .overlay(
                                 Circle()
-                                    .stroke(AppPalette.surface, lineWidth: 2)
+                                    .stroke(AppPalette.canvas, lineWidth: 2)
                             )
                         Image(systemName: "plus")
-                            .font(.system(size: 11, weight: .bold))
+                            .font(.system(size: 10, weight: .bold))
                             .foregroundColor(.white)
                     }
-                    .offset(x: 2, y: 2)
                 }
 
                 Text("Tạo tin")
                     .font(.caption2.weight(.semibold))
                     .foregroundColor(AppPalette.textPrimary)
                     .lineLimit(1)
-                    .frame(width: layoutMetrics.storyItemWidth)
+                    .frame(width: compactItemWidth)
             }
         }
         .buttonStyle(.plain)
@@ -124,26 +110,34 @@ struct StoryBarView: View {
         let label = bucket.isMine
             ? "Tin của bạn"
             : (bucket.authorDisplayName.isEmpty ? bucket.authorUsername : bucket.authorDisplayName)
-        let ringColor: Color = bucket.hasUnviewed ? AppPalette.primary : AppPalette.border
 
         return Button(action: action) {
-            VStack(spacing: 6) {
+            VStack(spacing: 4) {
                 AvatarCircleView(
                     avatarUrl: bucket.authorAvatarUrl,
                     displayName: label,
-                    size: layoutMetrics.storyAvatarSize
+                    size: compactAvatarSize
                 )
-                .padding(3)
+                .frame(width: compactRingSize, height: compactRingSize)
                 .overlay(
                     Circle()
-                        .stroke(ringColor, lineWidth: bucket.hasUnviewed ? 2.5 : 1.5)
+                        .stroke(
+                            bucket.hasUnviewed
+                                ? AnyShapeStyle(LinearGradient(
+                                    colors: [AppPalette.primary, AppPalette.secondary],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ))
+                                : AnyShapeStyle(AppPalette.border.opacity(0.55)),
+                            lineWidth: bucket.hasUnviewed ? 2.2 : 1.3
+                        )
                 )
 
                 Text(label)
                     .font(.caption2.weight(bucket.hasUnviewed ? .semibold : .regular))
                     .foregroundColor(AppPalette.textPrimary)
                     .lineLimit(1)
-                    .frame(width: layoutMetrics.storyItemWidth)
+                    .frame(width: compactItemWidth)
             }
         }
         .buttonStyle(.plain)

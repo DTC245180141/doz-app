@@ -11,8 +11,19 @@ struct ThreadedCommentItem: Identifiable, Equatable {
     let content: String
     let createdAt: String
     let parentId: String?
+    var likesCount: Int64
+    var isLiked: Bool
+    var userReaction: String?
+    var reactionsCount: [String: Int64]
 
-    init(record: PostCommentRecord, parentId: String? = nil) {
+    init(
+        record: PostCommentRecord,
+        parentId: String? = nil,
+        likesCount: Int64 = 0,
+        isLiked: Bool = false,
+        userReaction: String? = nil,
+        reactionsCount: [String: Int64] = [:]
+    ) {
         self.id = record.id
         self.postId = record.postId
         self.authorId = record.authorId
@@ -23,10 +34,60 @@ struct ThreadedCommentItem: Identifiable, Equatable {
         self.content = record.content
         self.createdAt = record.createdAt
         self.parentId = parentId
+        self.likesCount = likesCount
+        self.isLiked = isLiked
+        self.userReaction = userReaction
+        self.reactionsCount = reactionsCount
+    }
+
+    static func fromApiJson(_ obj: [String: Any], fallbackPostId: String) -> ThreadedCommentItem? {
+        guard let id = (obj["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !id.isEmpty else {
+            return nil
+        }
+        let author = obj["author"] as? [String: Any] ?? [:]
+        let rawParent = (obj["parent_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parentId = (rawParent?.isEmpty == false) ? rawParent : nil
+
+        var rxMap: [String: Int64] = [:]
+        if let rawCounts = obj["reactions_count"] as? [String: Any] {
+            for (k, v) in rawCounts {
+                if let num = (v as? NSNumber)?.int64Value, num > 0 {
+                    rxMap[k.lowercased()] = num
+                }
+            }
+        }
+        let rawUserRx = (obj["user_reaction"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let userReaction = (rawUserRx?.isEmpty == false) ? rawUserRx : nil
+        let likesCount = (obj["likes_count"] as? NSNumber)?.int64Value ?? rxMap.values.reduce(0, +)
+        let isLiked = (obj["is_liked"] as? Bool) ?? (userReaction != nil)
+
+        let record = PostCommentRecord(
+            id: id,
+            postId: (obj["post_id"] as? String) ?? fallbackPostId,
+            authorId: (author["id"] as? String) ?? "",
+            authorUsername: (author["username"] as? String) ?? "",
+            authorDisplayName: (author["display_name"] as? String) ?? "",
+            authorAvatarUrl: author["avatar_url"] as? String,
+            authorIsVerifiedRealUser: (author["is_verified_real_user"] as? Bool) ?? false,
+            content: (obj["content"] as? String) ?? "",
+            createdAt: (obj["created_at"] as? String) ?? ""
+        )
+        return ThreadedCommentItem(
+            record: record,
+            parentId: parentId,
+            likesCount: max(0, likesCount),
+            isLiked: isLiked,
+            userReaction: userReaction,
+            reactionsCount: rxMap
+        )
     }
 }
 
-/// Hierarchical post comments sheet backed by `fetchPostComments` and `createPostCommentWithParent`.
+/// Hierarchical post comments sheet supporting:
+/// - `@mention` friend autocomplete suggestions
+/// - Nested comment replies (`parent_id`)
+/// - Multi-reaction picker (`❤️`, `👍`, `😂`, `😮`, `😢`, `😡`) synced via `/api/v1/comments/{id}/react`
 struct CommentsSheetView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @Environment(\.dismiss) private var dismiss
@@ -35,11 +96,50 @@ struct CommentsSheetView: View {
     let onCommentAdded: () -> Void
 
     @State private var comments: [ThreadedCommentItem] = []
+    @State private var friends: [FriendLocationInfo] = []
     @State private var isLoading: Bool = false
     @State private var isSending: Bool = false
     @State private var errorMessage: String?
     @State private var draftText: String = ""
     @State private var replyingTo: ThreadedCommentItem?
+    @State private var openReactionPickerCommentId: String?
+
+    private var activeMentionMatch: (rangeStart: String.Index, query: String)? {
+        let pattern = "(?:^|\\s)@([A-Za-z0-9_]*)$"
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(
+                in: draftText,
+                options: [],
+                range: NSRange(draftText.startIndex..<draftText.endIndex, in: draftText)
+              ),
+              let atRange = draftText.range(of: "@", options: .backwards) else {
+            return nil
+        }
+        let query: String
+        if match.numberOfRanges > 1, let qRange = Range(match.range(at: 1), in: draftText) {
+            query = String(draftText[qRange])
+        } else {
+            query = ""
+        }
+        return (atRange.lowerBound, query)
+    }
+
+    private var mentionSuggestions: [FriendLocationInfo] {
+        guard let active = activeMentionMatch else { return [] }
+        let query = active.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let myId = engineManager.currentProfile?.id ?? ""
+        return friends
+            .filter { friend in
+                guard friend.userId.caseInsensitiveCompare(myId) != .orderedSame else { return false }
+                let handle = friend.username.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !handle.isEmpty else { return false }
+                if query.isEmpty { return true }
+                return handle.localizedCaseInsensitiveContains(query) ||
+                    friend.displayName.localizedCaseInsensitiveContains(query)
+            }
+            .prefix(8)
+            .map { $0 }
+    }
 
     private var orderedDisplayItems: [(comment: ThreadedCommentItem, depth: Int)] {
         let validIds = Set(comments.map { $0.id })
@@ -77,6 +177,7 @@ struct CommentsSheetView: View {
             VStack(spacing: 0) {
                 contentListArea
                 Divider()
+                mentionSuggestionsTray
                 replyBannerArea
                 composerBar
             }
@@ -89,6 +190,7 @@ struct CommentsSheetView: View {
                 }
             }
             .task {
+                await loadFriendsForMentions()
                 await loadComments()
             }
         }
@@ -129,9 +231,10 @@ struct CommentsSheetView: View {
                 Text("Chưa có bình luận nào")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(AppPalette.textPrimary)
-                Text("Hãy là người đầu tiên bình luận về bài viết này.")
+                Text("Hãy là người đầu tiên bình luận về bài viết này. Gõ @ để nhắc bạn bè.")
                     .font(.caption)
                     .foregroundColor(AppPalette.textSecondary)
+                    .multilineTextAlignment(.center)
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -159,16 +262,24 @@ struct CommentsSheetView: View {
 
     private func commentRow(comment: ThreadedCommentItem, depth: Int) -> some View {
         let displayName = comment.authorDisplayName.isEmpty ? comment.authorUsername : comment.authorDisplayName
-        let indent = CGFloat(depth) * 28.0
+        let indent = CGFloat(depth) * 26.0
+        let activeRx = comment.isLiked ? (FeedReactionKind.from(key: comment.userReaction) ?? .heart) : nil
 
         return HStack(alignment: .top, spacing: 10) {
+            if depth > 0 {
+                Rectangle()
+                    .fill(AppPalette.border.opacity(0.45))
+                    .frame(width: 1.5)
+                    .padding(.vertical, 4)
+            }
+
             AvatarCircleView(
                 avatarUrl: comment.authorAvatarUrl,
                 displayName: displayName,
                 size: depth > 0 ? 28 : 34
             )
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 5) {
                         Text(displayName)
@@ -184,9 +295,8 @@ struct CommentsSheetView: View {
                             .foregroundColor(AppPalette.textSecondary)
                     }
 
-                    Text(comment.content)
+                    Text(highlightedCommentText(comment.content))
                         .font(.subheadline)
-                        .foregroundColor(AppPalette.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 12)
@@ -198,26 +308,154 @@ struct CommentsSheetView: View {
                         .stroke(AppPalette.border.opacity(0.4), lineWidth: 0.75)
                 )
 
-                HStack(spacing: 14) {
+                if openReactionPickerCommentId == comment.id {
+                    HStack(spacing: 8) {
+                        ForEach(FeedReactionKind.allCases) { rx in
+                            let isSelected = activeRx == rx
+                            Button {
+                                openReactionPickerCommentId = nil
+                                Task { await reactToComment(comment, selected: rx) }
+                            } label: {
+                                VStack(spacing: 1) {
+                                    Text(rx.emoji)
+                                        .font(.title3)
+                                    Text(rx.label)
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .foregroundColor(isSelected ? rx.tintColor : AppPalette.textSecondary)
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                                .background(isSelected ? rx.tintColor.opacity(0.14) : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(AppPalette.canvas)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(AppPalette.border.opacity(0.5), lineWidth: 0.75))
+                }
+
+                HStack(spacing: 12) {
+                    Button {
+                        Task { await toggleQuickCommentHeart(comment) }
+                    } label: {
+                        HStack(spacing: 3) {
+                            if let activeRx {
+                                Text(activeRx.emoji)
+                                    .font(.caption)
+                                Text(activeRx.label)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(activeRx.tintColor)
+                            } else {
+                                Text("Thích")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(AppPalette.textSecondary)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .simultaneousGesture(
+                        LongPressGesture(minimumDuration: 0.32).onEnded { _ in
+                            HapticFeedback.medium()
+                            openReactionPickerCommentId = openReactionPickerCommentId == comment.id ? nil : comment.id
+                        }
+                    )
+
+                    Button {
+                        HapticFeedback.light()
+                        openReactionPickerCommentId = openReactionPickerCommentId == comment.id ? nil : comment.id
+                    } label: {
+                        Image(systemName: "face.smiling")
+                            .font(.caption)
+                            .foregroundColor(openReactionPickerCommentId == comment.id ? AppPalette.primary : AppPalette.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Chọn cảm xúc bình luận")
+
                     Button {
                         HapticFeedback.light()
                         replyingTo = comment
+                        if !comment.authorUsername.isEmpty && draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            draftText = "@\(comment.authorUsername) "
+                        }
                     } label: {
                         Text("Trả lời")
                             .font(.caption.weight(.semibold))
                             .foregroundColor(AppPalette.primary)
                     }
+                    .buttonStyle(.plain)
 
-                    if !comment.authorUsername.isEmpty {
-                        Text("@\(comment.authorUsername)")
-                            .font(.caption2)
-                            .foregroundColor(AppPalette.textSecondary)
+                    Spacer(minLength: 4)
+
+                    if comment.likesCount > 0 {
+                        let topEmojis = topReactionEmojis(for: comment)
+                        HStack(spacing: 3) {
+                            ForEach(topEmojis, id: \.self) { emoji in
+                                Text(emoji)
+                                    .font(.caption2)
+                            }
+                            Text("\(comment.likesCount)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(AppPalette.textSecondary)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(AppPalette.surfaceElevated)
+                        .clipShape(Capsule())
                     }
                 }
-                .padding(.leading, 6)
+                .padding(.horizontal, 6)
             }
         }
         .padding(.leading, indent)
+    }
+
+    @ViewBuilder
+    private var mentionSuggestionsTray: some View {
+        if !mentionSuggestions.isEmpty {
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(mentionSuggestions, id: \.userId) { friend in
+                        let handle = friend.username.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let displayName = friend.displayName.isEmpty ? handle : friend.displayName
+                        Button {
+                            HapticFeedback.light()
+                            insertMentionHandle(handle)
+                        } label: {
+                            HStack(spacing: 10) {
+                                AvatarCircleView(avatarUrl: friend.avatarUrl, displayName: displayName, size: 30)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    HStack(spacing: 4) {
+                                        Text(displayName)
+                                            .font(.caption.weight(.bold))
+                                            .foregroundColor(AppPalette.textPrimary)
+                                            .lineLimit(1)
+                                        if friend.isVerifiedRealUser {
+                                            VerifiedRealUserStarBadge(compact: true)
+                                        }
+                                    }
+                                    Text("@\(handle)")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundColor(AppPalette.primary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.plain)
+                        Divider()
+                            .background(AppPalette.border.opacity(0.35))
+                    }
+                }
+            }
+            .frame(maxHeight: 170)
+            .background(AppPalette.surfaceElevated)
+        }
     }
 
     @ViewBuilder
@@ -246,7 +484,7 @@ struct CommentsSheetView: View {
     private var composerBar: some View {
         HStack(spacing: 10) {
             TextField(
-                replyingTo == nil ? "Viết bình luận..." : "Viết câu trả lời...",
+                replyingTo == nil ? "Viết bình luận (gõ @ để nhắc bạn)..." : "Viết câu trả lời...",
                 text: $draftText,
                 axis: .vertical
             )
@@ -289,7 +527,59 @@ struct CommentsSheetView: View {
         !isSending && !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    // MARK: - Helpers
+
+    private func insertMentionHandle(_ handle: String) {
+        guard let active = activeMentionMatch else { return }
+        let prefix = String(draftText[..<active.rangeStart])
+        draftText = "\(prefix)@\(handle) "
+    }
+
+    private func highlightedCommentText(_ raw: String) -> AttributedString {
+        var attr = AttributedString(raw)
+        attr.foregroundColor = AppPalette.textPrimary
+        if let regex = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,20}") {
+            let nsRange = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+            for match in regex.matches(in: raw, options: [], range: nsRange) {
+                if let swiftRange = Range(match.range, in: raw),
+                   let attrStart = AttributedString.Index(swiftRange.lowerBound, within: attr),
+                   let attrEnd = AttributedString.Index(swiftRange.upperBound, within: attr) {
+                    attr[attrStart..<attrEnd].foregroundColor = AppPalette.primary
+                    attr[attrStart..<attrEnd].font = .subheadline.weight(.semibold)
+                }
+            }
+        }
+        return attr
+    }
+
+    private func topReactionEmojis(for comment: ThreadedCommentItem) -> [String] {
+        let sorted = comment.reactionsCount
+            .filter { $0.value > 0 }
+            .sorted { $0.value > $1.value }
+            .compactMap { FeedReactionKind.from(key: $0.key)?.emoji }
+        if !sorted.isEmpty {
+            return Array(sorted.prefix(3))
+        }
+        if let active = FeedReactionKind.from(key: comment.userReaction) {
+            return [active.emoji]
+        }
+        return ["❤️"]
+    }
+
     // MARK: - Networking
+
+    private func loadFriendsForMentions() async {
+        guard let engine = engineManager.engine else { return }
+        let cached = engine.getCachedFriendsByArea(areaFilter: nil)
+        if !cached.isEmpty {
+            friends = cached
+        } else {
+            let fetched = await engine.getFriendsByArea(areaFilter: nil)
+            if !fetched.isEmpty {
+                friends = fetched
+            }
+        }
+    }
 
     private func loadComments() async {
         guard let engine = engineManager.engine else { return }
@@ -298,28 +588,91 @@ struct CommentsSheetView: View {
         defer { isLoading = false }
 
         do {
-            let coreRecords = try await engine.fetchPostComments(postId: post.id)
-            var parentMap: [String: String] = [:]
-
-            // Enrich parent_id hierarchy via signed GET /api/v1/posts/{id}/comments
             if let raw = try? await engineManager.sendSignedJsonRequest(
                 method: "GET",
                 path: "/api/v1/posts/\(post.id)/comments"
             ), let items = raw["data"] as? [[String: Any]] {
-                for obj in items {
-                    if let cid = obj["id"] as? String,
-                       let pid = obj["parent_id"] as? String,
-                       !pid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        parentMap[cid] = pid
-                    }
-                }
+                let parsed = items.compactMap { ThreadedCommentItem.fromApiJson($0, fallbackPostId: post.id) }
+                self.comments = parsed
+                return
             }
 
-            self.comments = coreRecords.map { rec in
-                ThreadedCommentItem(record: rec, parentId: parentMap[rec.id])
-            }
+            let coreRecords = try await engine.fetchPostComments(postId: post.id)
+            self.comments = coreRecords.map { ThreadedCommentItem(record: $0) }
         } catch {
             errorMessage = EngineManager.formatCoreError(error)
+        }
+    }
+
+    private func toggleQuickCommentHeart(_ comment: ThreadedCommentItem) async {
+        let current = comment.isLiked ? (FeedReactionKind.from(key: comment.userReaction) ?? .heart) : nil
+        await reactToComment(comment, selected: current ?? .heart)
+    }
+
+    private func reactToComment(_ comment: ThreadedCommentItem, selected: FeedReactionKind) async {
+        guard let idx = comments.firstIndex(where: { $0.id == comment.id }) else { return }
+        let prev = comments[idx]
+        let isSame = prev.isLiked && (FeedReactionKind.from(key: prev.userReaction) ?? .heart) == selected
+        let nextKey: String? = isSame ? nil : selected.rawValue
+        let nextLiked = !isSame
+
+        var nextMap = prev.reactionsCount
+        if prev.isLiked, let prevKey = (FeedReactionKind.from(key: prev.userReaction)?.rawValue ?? "heart") as String? {
+            let cur = nextMap[prevKey] ?? 0
+            if cur <= 1 { nextMap.removeValue(forKey: prevKey) } else { nextMap[prevKey] = cur - 1 }
+        }
+        if let nextKey {
+            nextMap[nextKey, default: 0] += 1
+        }
+        let nextTotal: Int64
+        if isSame {
+            nextTotal = max(0, prev.likesCount - 1)
+        } else if prev.isLiked {
+            nextTotal = prev.likesCount
+        } else {
+            nextTotal = prev.likesCount + 1
+        }
+
+        HapticFeedback.light()
+        comments[idx].isLiked = nextLiked
+        comments[idx].userReaction = nextKey
+        comments[idx].likesCount = nextTotal
+        comments[idx].reactionsCount = nextMap
+
+        do {
+            let response: [String: Any]
+            if let nextKey {
+                response = try await engineManager.sendSignedJsonRequest(
+                    method: "POST",
+                    path: "/api/v1/comments/\(comment.id)/react",
+                    jsonObject: ["reaction_type": nextKey]
+                )
+            } else {
+                response = try await engineManager.sendSignedJsonRequest(
+                    method: "DELETE",
+                    path: "/api/v1/comments/\(comment.id)/react"
+                )
+            }
+            let dataObj = (response["data"] as? [String: Any]) ?? response
+            if let latestIdx = comments.firstIndex(where: { $0.id == comment.id }) {
+                var updatedMap: [String: Int64] = [:]
+                if let rawCounts = dataObj["reactions_count"] as? [String: Any] {
+                    for (k, v) in rawCounts {
+                        if let num = (v as? NSNumber)?.int64Value, num > 0 {
+                            updatedMap[k.lowercased()] = num
+                        }
+                    }
+                }
+                let serverUserRx = (dataObj["user_reaction"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                comments[latestIdx].reactionsCount = updatedMap
+                comments[latestIdx].userReaction = (serverUserRx?.isEmpty == false) ? serverUserRx : nil
+                comments[latestIdx].likesCount = (dataObj["likes_count"] as? NSNumber)?.int64Value ?? updatedMap.values.reduce(0, +)
+                comments[latestIdx].isLiked = (dataObj["is_liked"] as? Bool) ?? (comments[latestIdx].userReaction != nil)
+            }
+        } catch {
+            if let revertIdx = comments.firstIndex(where: { $0.id == comment.id }) {
+                comments[revertIdx] = prev
+            }
         }
     }
 
@@ -333,37 +686,36 @@ struct CommentsSheetView: View {
         defer { isSending = false }
 
         do {
-            let created: PostCommentRecord
-            if let parentId = targetParentId, !parentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let response = try await engineManager.sendSignedJsonRequest(
-                    method: "POST",
-                    path: "/api/v1/posts/\(post.id)/comments",
-                    jsonObject: [
-                        "content": content,
-                        "parent_id": parentId,
-                    ]
-                )
-                let obj = (response["data"] as? [String: Any]) ?? response
-                let author = obj["author"] as? [String: Any] ?? [:]
-                let me = engineManager.currentProfile
-                created = PostCommentRecord(
-                    id: (obj["id"] as? String) ?? UUID().uuidString,
-                    postId: (obj["post_id"] as? String) ?? post.id,
-                    authorId: (author["id"] as? String) ?? me?.id ?? "",
-                    authorUsername: (author["username"] as? String) ?? me?.username ?? "",
-                    authorDisplayName: (author["display_name"] as? String) ?? me?.displayName ?? "",
-                    authorAvatarUrl: (author["avatar_url"] as? String) ?? me?.avatarUrl,
-                    authorIsVerifiedRealUser: (author["is_verified_real_user"] as? Bool) ?? (me?.isVerifiedRealUser ?? false),
-                    content: (obj["content"] as? String) ?? content,
-                    createdAt: (obj["created_at"] as? String) ?? ISO8601DateFormatter().string(from: Date())
-                )
+            let newItem: ThreadedCommentItem
+            let response = try await engineManager.sendSignedJsonRequest(
+                method: "POST",
+                path: "/api/v1/posts/\(post.id)/comments",
+                jsonObject: targetParentId.map {
+                    ["content": content, "parent_id": $0]
+                } ?? ["content": content]
+            )
+            let obj = (response["data"] as? [String: Any]) ?? response
+            if let parsed = ThreadedCommentItem.fromApiJson(obj, fallbackPostId: post.id) {
+                newItem = parsed
+            } else if targetParentId == nil {
+                let rec = try await engine.createPostComment(postId: post.id, content: content)
+                newItem = ThreadedCommentItem(record: rec)
             } else {
-                created = try await engine.createPostComment(
+                let me = engineManager.currentProfile
+                let rec = PostCommentRecord(
+                    id: (obj["id"] as? String) ?? UUID().uuidString,
                     postId: post.id,
-                    content: content
+                    authorId: me?.id ?? "",
+                    authorUsername: me?.username ?? "",
+                    authorDisplayName: me?.displayName ?? "",
+                    authorAvatarUrl: me?.avatarUrl,
+                    authorIsVerifiedRealUser: me?.isVerifiedRealUser ?? false,
+                    content: content,
+                    createdAt: ISO8601DateFormatter().string(from: Date())
                 )
+                newItem = ThreadedCommentItem(record: rec, parentId: targetParentId)
             }
-            let newItem = ThreadedCommentItem(record: created, parentId: targetParentId)
+
             comments.append(newItem)
             draftText = ""
             replyingTo = nil

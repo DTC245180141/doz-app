@@ -22,6 +22,7 @@ struct ConversationListItem: Identifiable, Hashable {
     let lastPreview: String
     let lastAtIso: String
     let unreadCount: Int
+    let isCouple: Bool
 
     var id: String { target.conversationKey }
 }
@@ -241,6 +242,14 @@ final class MessagesViewModel: ObservableObject {
         return created
     }
 
+    func onlineFriends(myUserId: String) -> [FriendLocationInfo] {
+        friends.filter { f in
+            f.isOnline &&
+                !f.userId.isEmpty &&
+                f.userId.caseInsensitiveCompare(myUserId) != .orderedSame
+        }
+    }
+
     func buildConversations(
         filter: MessagesFilter,
         query: String,
@@ -271,9 +280,10 @@ final class MessagesViewModel: ObservableObject {
                 items.append(
                     ConversationListItem(
                         target: target,
-                        lastPreview: meta?.preview ?? "Nhấn để nhắn tin E2EE",
+                        lastPreview: meta?.preview ?? "Chưa có tin nhắn",
                         lastAtIso: meta?.atIso ?? "",
-                        unreadCount: meta?.unread ?? 0
+                        unreadCount: meta?.unread ?? 0,
+                        isCouple: f.relationType.caseInsensitiveCompare("couple") == .orderedSame
                     )
                 )
             }
@@ -292,13 +302,14 @@ final class MessagesViewModel: ObservableObject {
                 )
                 guard !archivedKeys.contains(target.conversationKey) else { continue }
                 let meta = previewByKey[target.conversationKey]
-                let fallbackPreview = formatPreview(g.lastMessagePreview ?? "Chưa có tin nhắn nhóm")
+                let fallbackPreview = formatPreview(g.lastMessagePreview ?? "Chưa có tin nhắn")
                 items.append(
                     ConversationListItem(
                         target: target,
-                        lastPreview: meta?.preview ?? fallbackPreview,
+                        lastPreview: meta?.preview ?? (fallbackPreview.isEmpty ? "Chưa có tin nhắn" : fallbackPreview),
                         lastAtIso: meta?.atIso ?? (g.lastMessageAt ?? g.createdAt),
-                        unreadCount: meta?.unread ?? 0
+                        unreadCount: meta?.unread ?? 0,
+                        isCouple: false
                     )
                 )
             }
@@ -314,8 +325,19 @@ final class MessagesViewModel: ObservableObject {
         }
 
         return items.sorted { lhs, rhs in
+            let lTs = VietnameseTimeFormatter.parseDate(lhs.lastAtIso)?.timeIntervalSince1970 ?? 0
+            let rTs = VietnameseTimeFormatter.parseDate(rhs.lastAtIso)?.timeIntervalSince1970 ?? 0
+            if lTs != rTs {
+                return lTs > rTs
+            }
             if lhs.lastAtIso != rhs.lastAtIso {
                 return lhs.lastAtIso > rhs.lastAtIso
+            }
+            if (lhs.unreadCount > 0) != (rhs.unreadCount > 0) {
+                return lhs.unreadCount > 0
+            }
+            if lhs.isCouple != rhs.isCouple {
+                return lhs.isCouple
             }
             return lhs.target.title.localizedCaseInsensitiveCompare(rhs.target.title) == .orderedAscending
         }
@@ -324,23 +346,44 @@ final class MessagesViewModel: ObservableObject {
     private func seedPreviewsFromCache(using engine: SoulLinkEngine) {
         for f in friends {
             let key = "DIRECT:\(f.userId.lowercased())"
-            if let thread = try? engine.getChatThreadState(conversationType: "DIRECT", targetId: f.userId),
-               let preview = thread.lastMessagePreview, !preview.isEmpty {
-                previewByKey[key] = (formatPreview(preview), thread.lastMessageAt ?? "", Int(thread.unreadCount))
+            if let thread = try? engine.getChatThreadState(conversationType: "DIRECT", targetId: f.userId) {
+                if let preview = thread.lastMessagePreview, !preview.isEmpty {
+                    previewByKey[key] = (formatPreview(preview), thread.lastMessageAt ?? "", Int(thread.unreadCount))
+                } else if let newest = thread.messages.first {
+                    let preview = newest.isRecalled ? "Tin nhắn đã bị thu hồi" : formatThreadItemPreview(newest)
+                    let text = newest.isMine ? "Bạn: \(preview)" : preview
+                    previewByKey[key] = (text, newest.sentAt, Int(thread.unreadCount))
+                }
             }
         }
         for g in chatGroups {
             let key = "GROUP:\(g.id.lowercased())"
-            if let thread = try? engine.getChatThreadState(conversationType: "GROUP", targetId: g.id),
-               let preview = thread.lastMessagePreview, !preview.isEmpty {
-                previewByKey[key] = (formatPreview(preview), thread.lastMessageAt ?? "", Int(thread.unreadCount))
+            if let thread = try? engine.getChatThreadState(conversationType: "GROUP", targetId: g.id) {
+                if let preview = thread.lastMessagePreview, !preview.isEmpty {
+                    previewByKey[key] = (formatPreview(preview), thread.lastMessageAt ?? "", Int(thread.unreadCount))
+                } else if let newest = thread.messages.first {
+                    let preview = newest.isRecalled ? "Tin nhắn đã bị thu hồi" : formatThreadItemPreview(newest)
+                    let text = newest.senderName.isEmpty ? preview : "\(newest.senderName): \(preview)"
+                    previewByKey[key] = (text, newest.sentAt, Int(thread.unreadCount))
+                }
             }
         }
+    }
+
+    private func formatThreadItemPreview(_ item: ChatMessageItem) -> String {
+        let base = formatPreview(item.content)
+        if !base.isEmpty { return base }
+        if !(item.videoUrl?.isEmpty ?? true) { return "🎬 Video" }
+        if !item.imageMediaIds.isEmpty { return "📷 Hình ảnh" }
+        return "Tin nhắn"
     }
 
     private func formatPreview(_ raw: String) -> String {
         if let file = ChatFileAttachmentInfo.parse(from: raw) {
             return "📎 \(file.fileName)"
+        }
+        if raw.contains("[[SOULLINK_POST_SHARE]]") || (raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") && raw.contains("\"post_share\"")) {
+            return "📝 Đã chia sẻ bài viết"
         }
         return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -362,6 +405,12 @@ struct MessagesView: View {
     @State private var showCreateGroupSheet: Bool = false
     @State private var showCloudBackupScreen: Bool = false
 
+    private static let onlineGreen = Color(red: 0.13, green: 0.77, blue: 0.37)
+
+    private var onlineFriendsList: [FriendLocationInfo] {
+        vm.onlineFriends(myUserId: engineManager.currentProfile?.id ?? "")
+    }
+
     private var visibleConversations: [ConversationListItem] {
         vm.buildConversations(
             filter: selectedFilter,
@@ -371,12 +420,20 @@ struct MessagesView: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            wsStatusHeader
+        VStack(spacing: 8) {
+            if engineManager.isNetworkOffline || !engineManager.connectionBadgeStatus.isConnected {
+                wsStatusHeader
+            }
             searchAndFilterBar
 
             ScrollView {
-                LazyVStack(spacing: 10) {
+                LazyVStack(spacing: 0) {
+                    if !onlineFriendsList.isEmpty {
+                        onlineFriendsStrip
+                        Divider()
+                            .background(AppPalette.border.opacity(0.45))
+                    }
+
                     if let errorMsg = vm.errorMessage, !errorMsg.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
@@ -402,6 +459,8 @@ struct MessagesView: View {
                         .padding(12)
                         .background(AppPalette.dangerSoft)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
                     }
 
                     if !vm.archivedConversations.isEmpty {
@@ -412,7 +471,7 @@ struct MessagesView: View {
                             HStack(spacing: 10) {
                                 Image(systemName: "archivebox.fill")
                                     .foregroundColor(AppPalette.secondary)
-                                Text("Kho lưu trữ hội thoại (\(vm.archivedConversations.count))")
+                                Text("Kho lưu trữ (\(vm.archivedConversations.count))")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundColor(AppPalette.textPrimary)
                                 Spacer()
@@ -420,9 +479,13 @@ struct MessagesView: View {
                                     .font(.caption)
                                     .foregroundColor(AppPalette.textSecondary)
                             }
-                            .solidCard(cornerRadius: 14, padding: 12)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                            .background(AppPalette.canvas)
                         }
                         .buttonStyle(.plain)
+                        Divider()
+                            .background(AppPalette.border.opacity(0.45))
                     }
 
                     if vm.isLoading && visibleConversations.isEmpty {
@@ -436,28 +499,28 @@ struct MessagesView: View {
                             Text("Chưa có cuộc trò chuyện nào")
                                 .font(.headline)
                                 .foregroundColor(AppPalette.textPrimary)
-                            Text("Kết bạn hoặc tạo nhóm chat để bắt đầu nhắn tin E2EE thời gian thực.")
-                                .font(.footnote)
-                                .foregroundColor(AppPalette.textSecondary)
-                                .multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 24)
-                        .solidCard()
+                        .padding(.vertical, 32)
                     } else {
-                        ForEach(visibleConversations) { item in
+                        ForEach(Array(visibleConversations.enumerated()), id: \.element.id) { index, item in
                             conversationRow(item)
+                            if index < visibleConversations.count - 1 {
+                                Divider()
+                                    .background(AppPalette.border.opacity(0.42))
+                                    .padding(.leading, 76)
+                            }
                         }
                     }
                 }
-                .padding(.horizontal, 14)
                 .padding(.bottom, 16)
             }
+            .background(AppPalette.canvas)
             .refreshable {
                 await vm.refreshAll(using: engineManager)
             }
         }
-        .background(AppPalette.background.ignoresSafeArea())
+        .background(AppPalette.canvas.ignoresSafeArea())
         .navigationTitle("Tin nhắn")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -640,6 +703,59 @@ struct MessagesView: View {
         .padding(.horizontal, 14)
     }
 
+    private var onlineFriendsStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 14) {
+                ForEach(onlineFriendsList, id: \.userId) { friend in
+                    let displayName = friend.displayName.isEmpty ? friend.username : friend.displayName
+                    Button {
+                        HapticFeedback.light()
+                        pendingScrollMessageId = nil
+                        activeTarget = ChatConversationTarget(
+                            kind: .direct,
+                            targetId: friend.userId,
+                            title: displayName,
+                            subtitle: "@\(friend.username)",
+                            avatarUrl: friend.avatarUrl,
+                            isOnline: friend.isOnline,
+                            isVerified: friend.isVerifiedRealUser
+                        )
+                    } label: {
+                        VStack(spacing: 5) {
+                            ZStack(alignment: .bottomTrailing) {
+                                AvatarCircleView(
+                                    avatarUrl: friend.avatarUrl,
+                                    displayName: displayName,
+                                    size: 50
+                                )
+                                .overlay(
+                                    Circle()
+                                        .stroke(Self.onlineGreen, lineWidth: 2.5)
+                                        .padding(-2.5)
+                                )
+                                Circle()
+                                    .fill(Self.onlineGreen)
+                                    .frame(width: 13, height: 13)
+                                    .overlay(Circle().stroke(AppPalette.canvas, lineWidth: 2))
+                            }
+                            .padding(.top, 3)
+
+                            Text(displayName)
+                                .font(.caption2.weight(.medium))
+                                .foregroundColor(AppPalette.textPrimary)
+                                .lineLimit(1)
+                        }
+                        .frame(width: 62)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+        .background(AppPalette.canvas)
+    }
+
     private func conversationRow(_ item: ConversationListItem) -> some View {
         let draft = draftStore.draft(for: item.target.conversationKey)
         return Button {
@@ -652,13 +768,21 @@ struct MessagesView: View {
                     AvatarCircleView(
                         avatarUrl: item.target.avatarUrl,
                         displayName: item.target.title,
-                        size: 48
+                        size: 50
                     )
+                    .overlay {
+                        if item.target.kind == .direct && item.target.isOnline {
+                            Circle()
+                                .stroke(Self.onlineGreen, lineWidth: 2.2)
+                                .padding(-2)
+                        }
+                    }
+
                     if item.target.kind == .direct && item.target.isOnline {
                         Circle()
-                            .fill(Color(red: 0.13, green: 0.77, blue: 0.37))
+                            .fill(Self.onlineGreen)
                             .frame(width: 13, height: 13)
-                            .overlay(Circle().stroke(AppPalette.surface, lineWidth: 2))
+                            .overlay(Circle().stroke(AppPalette.canvas, lineWidth: 2))
                     } else if item.target.kind == .group {
                         ZStack {
                             Circle()
@@ -672,7 +796,7 @@ struct MessagesView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Text(item.target.title)
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(AppPalette.textPrimary)
@@ -680,12 +804,21 @@ struct MessagesView: View {
                         if item.target.isVerified {
                             VerifiedRealUserStarBadge(compact: true)
                         }
-                        Spacer()
+                        if item.isCouple {
+                            Text("Người thương")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(AppPalette.primary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(AppPalette.primarySoft)
+                                .clipShape(Capsule())
+                        }
+                        Spacer(minLength: 4)
                         let timeText = VietnameseTimeFormatter.relative(from: item.lastAtIso)
                         if !timeText.isEmpty {
                             Text(timeText)
                                 .font(.caption2)
-                                .foregroundColor(AppPalette.textSecondary)
+                                .foregroundColor(item.unreadCount > 0 ? AppPalette.primary : AppPalette.textSecondary)
                         }
                     }
 
@@ -702,7 +835,7 @@ struct MessagesView: View {
                                 .fontWeight(item.unreadCount > 0 ? .semibold : .regular)
                                 .lineLimit(1)
                         }
-                        Spacer()
+                        Spacer(minLength: 4)
                         if item.unreadCount > 0 {
                             Text(item.unreadCount > 99 ? "99+" : "\(item.unreadCount)")
                                 .font(.caption2.bold())
@@ -715,7 +848,9 @@ struct MessagesView: View {
                     }
                 }
             }
-            .solidCard(cornerRadius: 14, padding: 12)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .background(AppPalette.canvas)
         }
         .buttonStyle(.plain)
         .contextMenu {

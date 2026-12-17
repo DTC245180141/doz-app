@@ -5,15 +5,70 @@ import Security
 
 struct SavedAccountSlot: Codable, Identifiable, Equatable {
     let userId: String
+    /// Public `@handle` (or fallback username returned by backend).
     let username: String
+    /// Private login username (`^[a-z0-9]{3,32}$`), distinct from public `@handle`.
+    let loginUsername: String?
     let displayName: String
     let avatarUrl: String?
+    let isVerifiedRealUser: Bool
     let accessToken: String
     let refreshToken: String
     let updatedAtMs: Int64
 
     var id: String {
         userId.isEmpty ? username.lowercased() : userId.lowercased()
+    }
+
+    init(
+        userId: String,
+        username: String,
+        loginUsername: String? = nil,
+        displayName: String,
+        avatarUrl: String?,
+        isVerifiedRealUser: Bool = false,
+        accessToken: String,
+        refreshToken: String,
+        updatedAtMs: Int64
+    ) {
+        self.userId = userId
+        self.username = username
+        let cleanLogin = loginUsername?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.loginUsername = (cleanLogin?.isEmpty == false) ? cleanLogin : nil
+        self.displayName = displayName
+        self.avatarUrl = avatarUrl
+        self.isVerifiedRealUser = isVerifiedRealUser
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+        self.updatedAtMs = updatedAtMs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case userId
+        case username
+        case loginUsername
+        case displayName
+        case avatarUrl
+        case isVerifiedRealUser
+        case accessToken
+        case refreshToken
+        case updatedAtMs
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
+        self.username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        let rawLogin = try c.decodeIfPresent(String.self, forKey: .loginUsername)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        self.loginUsername = (rawLogin?.isEmpty == false) ? rawLogin : nil
+        self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? self.username
+        self.avatarUrl = try c.decodeIfPresent(String.self, forKey: .avatarUrl)
+        self.isVerifiedRealUser = try c.decodeIfPresent(Bool.self, forKey: .isVerifiedRealUser) ?? false
+        self.accessToken = try c.decodeIfPresent(String.self, forKey: .accessToken) ?? ""
+        self.refreshToken = try c.decodeIfPresent(String.self, forKey: .refreshToken) ?? ""
+        self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
     }
 }
 
@@ -104,6 +159,8 @@ final class KeychainStore: @unchecked Sendable {
         static let savedAccounts = "auth.saved_account_slots"
         static let biometricAccounts = "auth.biometric_accounts"
         static let chatBackupKeyPrefix = "chat.backup.passphrase."
+        static let apnsDeviceToken = "push.apns_device_token"
+        static let voipPushToken = "push.voip_device_token"
     }
 
     /// Standard ASN.1 DER SubjectPublicKeyInfo prefix for uncompressed ECDSA P-256 (secp256r1) public key (65 bytes).
@@ -270,54 +327,128 @@ final class KeychainStore: @unchecked Sendable {
         return (saltB64, verifierHex)
     }
 
-    // MARK: - Saved Quick-Login Accounts
+    // MARK: - Saved Quick-Login Accounts (Max 3 per device)
+
+    static let maxSavedAccountSlots = 3
 
     func loadSavedAccountSlots() -> [SavedAccountSlot] {
         lock.lock()
         defer { lock.unlock() }
-        guard let data = loadDataUnlocked(for: AccountKey.savedAccounts) else { return [] }
-        return (try? JSONDecoder().decode([SavedAccountSlot].self, from: data)) ?? []
+        return normalizeSavedSlots(loadRawSavedSlotsUnlocked())
     }
 
     @discardableResult
     func upsertSavedAccountSlot(_ slot: SavedAccountSlot) -> [SavedAccountSlot] {
         lock.lock()
         defer { lock.unlock() }
-        var slots: [SavedAccountSlot] = {
-            guard let data = loadDataUnlocked(for: AccountKey.savedAccounts) else { return [] }
-            return (try? JSONDecoder().decode([SavedAccountSlot].self, from: data)) ?? []
-        }()
+        var slots = loadRawSavedSlotsUnlocked()
 
-        slots.removeAll { existing in
-            (!slot.userId.isEmpty && existing.userId.caseInsensitiveCompare(slot.userId) == .orderedSame) ||
-                existing.username.caseInsensitiveCompare(slot.username) == .orderedSame
-        }
-        slots.insert(slot, at: 0)
-        if slots.count > 5 {
-            slots = Array(slots.prefix(5))
-        }
-        if let encoded = try? JSONEncoder().encode(slots) {
+        let existing = slots.first { isSameSlot($0, userId: slot.userId, username: slot.username) }
+        slots.removeAll { isSameSlot($0, userId: slot.userId, username: slot.username) }
+
+        let mergedLogin = slot.loginUsername ?? existing?.loginUsername
+        let mergedAvatar = (slot.avatarUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? slot.avatarUrl
+            : existing?.avatarUrl
+        let mergedAccess = slot.accessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (existing?.accessToken ?? "")
+            : slot.accessToken
+        let mergedRefresh = slot.refreshToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (existing?.refreshToken ?? "")
+            : slot.refreshToken
+
+        let merged = SavedAccountSlot(
+            userId: slot.userId.isEmpty ? (existing?.userId ?? "") : slot.userId,
+            username: slot.username.isEmpty ? (existing?.username ?? "") : slot.username,
+            loginUsername: mergedLogin,
+            displayName: slot.displayName.isEmpty ? (existing?.displayName ?? slot.username) : slot.displayName,
+            avatarUrl: mergedAvatar,
+            isVerifiedRealUser: slot.isVerifiedRealUser,
+            accessToken: mergedAccess,
+            refreshToken: mergedRefresh,
+            updatedAtMs: slot.updatedAtMs
+        )
+        slots.insert(merged, at: 0)
+        let normalized = normalizeSavedSlots(slots)
+        if let encoded = try? JSONEncoder().encode(normalized) {
             saveDataUnlocked(encoded, for: AccountKey.savedAccounts)
         }
-        return slots
+        return normalized
+    }
+
+    @discardableResult
+    func clearSavedAccountSlotTokens(userId: String, username: String) -> [SavedAccountSlot] {
+        lock.lock()
+        defer { lock.unlock() }
+        var slots = loadRawSavedSlotsUnlocked()
+        slots = slots.map { item in
+            guard isSameSlot(item, userId: userId, username: username) else { return item }
+            return SavedAccountSlot(
+                userId: item.userId,
+                username: item.username,
+                loginUsername: item.loginUsername,
+                displayName: item.displayName,
+                avatarUrl: item.avatarUrl,
+                isVerifiedRealUser: item.isVerifiedRealUser,
+                accessToken: "",
+                refreshToken: "",
+                updatedAtMs: item.updatedAtMs
+            )
+        }
+        let normalized = normalizeSavedSlots(slots)
+        if let encoded = try? JSONEncoder().encode(normalized) {
+            saveDataUnlocked(encoded, for: AccountKey.savedAccounts)
+        }
+        return normalized
     }
 
     @discardableResult
     func removeSavedAccountSlot(userId: String, username: String) -> [SavedAccountSlot] {
         lock.lock()
         defer { lock.unlock() }
-        var slots: [SavedAccountSlot] = {
-            guard let data = loadDataUnlocked(for: AccountKey.savedAccounts) else { return [] }
-            return (try? JSONDecoder().decode([SavedAccountSlot].self, from: data)) ?? []
-        }()
-        slots.removeAll { existing in
-            (!userId.isEmpty && existing.userId.caseInsensitiveCompare(userId) == .orderedSame) ||
-                existing.username.caseInsensitiveCompare(username) == .orderedSame
-        }
-        if let encoded = try? JSONEncoder().encode(slots) {
+        var slots = loadRawSavedSlotsUnlocked()
+        slots.removeAll { isSameSlot($0, userId: userId, username: username) }
+        let normalized = normalizeSavedSlots(slots)
+        if let encoded = try? JSONEncoder().encode(normalized) {
             saveDataUnlocked(encoded, for: AccountKey.savedAccounts)
         }
-        return slots
+        return normalized
+    }
+
+    private func loadRawSavedSlotsUnlocked() -> [SavedAccountSlot] {
+        guard let data = loadDataUnlocked(for: AccountKey.savedAccounts) else { return [] }
+        return (try? JSONDecoder().decode([SavedAccountSlot].self, from: data)) ?? []
+    }
+
+    private func isSameSlot(_ existing: SavedAccountSlot, userId: String, username: String) -> Bool {
+        let cleanUserId = userId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUsername = username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !cleanUserId.isEmpty && !existing.userId.isEmpty &&
+            existing.userId.caseInsensitiveCompare(cleanUserId) == .orderedSame {
+            return true
+        }
+        if !cleanUsername.isEmpty && existing.username.lowercased() == cleanUsername {
+            return true
+        }
+        if !cleanUsername.isEmpty && existing.loginUsername?.lowercased() == cleanUsername {
+            return true
+        }
+        return false
+    }
+
+    private func normalizeSavedSlots(_ raw: [SavedAccountSlot]) -> [SavedAccountSlot] {
+        var seen: Set<String> = []
+        let sorted = raw.sorted { $0.updatedAtMs > $1.updatedAtMs }
+        var result: [SavedAccountSlot] = []
+        for slot in sorted {
+            let key = slot.id
+            guard !key.isEmpty, seen.insert(key).inserted else { continue }
+            result.append(slot)
+            if result.count >= Self.maxSavedAccountSlots {
+                break
+            }
+        }
+        return result
     }
 
     // MARK: - Biometric Secret & ECDSA P-256 Keypair
@@ -344,6 +475,36 @@ final class KeychainStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         deleteUnlocked(for: biometricSecretPrefix + normalized)
+    }
+
+    // MARK: - APNs & VoIP PushKit Tokens
+
+    func saveApnsToken(_ token: String) {
+        let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        saveStringUnlocked(clean, for: AccountKey.apnsDeviceToken)
+    }
+
+    func loadApnsToken() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return loadStringUnlocked(for: AccountKey.apnsDeviceToken)
+    }
+
+    func saveVoipPushToken(_ token: String) {
+        let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        saveStringUnlocked(clean, for: AccountKey.voipPushToken)
+    }
+
+    func loadVoipPushToken() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return loadStringUnlocked(for: AccountKey.voipPushToken)
     }
 
     func availableBiometricKind() -> DeviceBiometricKind {

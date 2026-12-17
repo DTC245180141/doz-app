@@ -50,6 +50,9 @@ struct AuthView: View {
                 if engineManager.hasAcceptedCurrentTerms {
                     termsAccepted = true
                 }
+                if let prefill = engineManager.consumePendingLoginUsernamePrefill(), !prefill.isEmpty {
+                    usernameInput = prefill
+                }
             }
             .sheet(isPresented: $showForgotPasswordSheet) {
                 ForgotPasswordSheet(initialUsername: usernameInput)
@@ -102,32 +105,46 @@ struct AuthView: View {
 
     private var savedAccountsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Tài khoản đã lưu trên thiết bị")
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(AppPalette.textPrimary)
+            HStack {
+                Text("Tài khoản đã lưu trên thiết bị (\(engineManager.savedQuickAccounts.count)/\(KeychainStore.maxSavedAccountSlots))")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                Spacer()
+            }
 
             ForEach(engineManager.savedQuickAccounts) { account in
+                let displayLabel = account.displayName.isEmpty ? account.username : account.displayName
+                let needsReauth = account.refreshToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 HStack(spacing: 12) {
                     Button {
                         HapticFeedback.light()
                         Task { await handleQuickLogin(account) }
                     } label: {
                         HStack(spacing: 12) {
-                            avatarCircle(name: account.displayName)
+                            AvatarCircleView(
+                                avatarUrl: account.avatarUrl,
+                                displayName: displayLabel,
+                                size: 40
+                            )
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(account.displayName)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundColor(AppPalette.textPrimary)
-                                    .lineLimit(1)
-                                Text("@\(account.username)")
+                                HStack(spacing: 5) {
+                                    Text(displayLabel)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(AppPalette.textPrimary)
+                                        .lineLimit(1)
+                                    if account.isVerifiedRealUser {
+                                        VerifiedRealUserStarBadge(compact: true)
+                                    }
+                                }
+                                Text(needsReauth ? "@\(account.username) · Cần nhập lại mật khẩu" : "@\(account.username)")
                                     .font(.caption)
-                                    .foregroundColor(AppPalette.textSecondary)
+                                    .foregroundColor(needsReauth ? AppPalette.warning : AppPalette.textSecondary)
                                     .lineLimit(1)
                             }
                             Spacer()
-                            Image(systemName: "arrow.right.circle.fill")
+                            Image(systemName: needsReauth ? "key.fill" : "arrow.right.circle.fill")
                                 .font(.title3)
-                                .foregroundColor(AppPalette.primary)
+                                .foregroundColor(needsReauth ? AppPalette.warning : AppPalette.primary)
                         }
                     }
                     .disabled(isLoading)
@@ -211,10 +228,10 @@ struct AuthView: View {
     private var credentialsCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Tên đăng nhập")
+                Text("Tên đăng nhập (riêng tư)")
                     .font(.caption.weight(.medium))
                     .foregroundColor(AppPalette.textSecondary)
-                TextField("chữ thường và số", text: $usernameInput)
+                TextField("chữ thường không dấu và số (3–32 ký tự)", text: $usernameInput)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.asciiCapable)
@@ -227,6 +244,9 @@ struct AuthView: View {
                     .padding(12)
                     .background(AppPalette.surfaceElevated)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                Text("Chỉ gồm a-z, 0-9, dùng riêng để đăng nhập và tách biệt với @handle công khai.")
+                    .font(.caption2)
+                    .foregroundColor(AppPalette.textSecondary)
             }
 
             if isRegisterMode {
@@ -238,6 +258,9 @@ struct AuthView: View {
                         .padding(12)
                         .background(AppPalette.surfaceElevated)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Text("@handle công khai (3–15 ký tự) sẽ được cấp tự động và có thể đổi trong Hồ sơ (7 ngày/lần).")
+                        .font(.caption2)
+                        .foregroundColor(AppPalette.textSecondary)
                 }
             }
 
@@ -389,19 +412,22 @@ struct AuthView: View {
     }
 
     private func passwordStrengthView(password: String) -> some View {
-        let hasMinLen = password.count >= 8
+        let hasValidLen = password.count >= 8 && password.count <= 64
         let hasUpper = password.contains(where: { $0.isUppercase })
         let hasLower = password.contains(where: { $0.isLowercase })
         let hasDigit = password.contains(where: { $0.isNumber })
         let hasSpecial = password.contains(where: { !$0.isLetter && !$0.isNumber })
-        let score = [hasMinLen, hasUpper, hasLower, hasDigit, hasSpecial].filter { $0 }.count
+        let score = [hasValidLen, hasUpper, hasLower, hasDigit, hasSpecial].filter { $0 }.count
         let progress = password.isEmpty ? 0.0 : Double(score) / 5.0
 
         let (label, color): (String, Color) = {
             if password.isEmpty {
-                return ("Tối thiểu 8 ký tự (hoa, thường, số, ký tự đặc biệt)", AppPalette.textSecondary)
+                return ("8–64 ký tự chuẩn (hoa, thường, số, ký tự đặc biệt ASCII)", AppPalette.textSecondary)
             }
-            if !hasMinLen || score <= 2 {
+            if password.count > 64 {
+                return ("Quá dài (tối đa 64 ký tự)", AppPalette.danger)
+            }
+            if !hasValidLen || score <= 2 {
                 return ("Yếu (cần tối thiểu 8 ký tự)", AppPalette.danger)
             }
             if score == 3 {
@@ -426,9 +452,11 @@ struct AuthView: View {
 
     private var isSubmitDisabled: Bool {
         let hasTerms = engineManager.hasAcceptedCurrentTerms || termsAccepted
+        let cleanUser = EngineManager.normalizeLoginUsername(usernameInput)
+        let pwdValid = isRegisterMode ? (passwordInput.count >= 8 && passwordInput.count <= 64) : !passwordInput.isEmpty
         return isLoading ||
-            usernameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-            passwordInput.isEmpty ||
+            cleanUser.count < 3 ||
+            !pwdValid ||
             !hasTerms
     }
 
@@ -467,9 +495,12 @@ struct AuthView: View {
 
     private func handleQuickLogin(_ account: SavedAccountSlot) async {
         guard !isLoading else { return }
+        let prefillUser = account.loginUsername ?? EngineManager.normalizeLoginUsername(account.username)
         if account.refreshToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            usernameInput = EngineManager.normalizeLoginUsername(account.username)
-            quickLoginNotice = "Phiên đăng nhập của @\(account.username) đã hết hạn. Vui lòng nhập lại mật khẩu."
+            if !prefillUser.isEmpty {
+                usernameInput = prefillUser
+            }
+            quickLoginNotice = "Phiên đăng nhập của @\(account.username) đã hết hạn. Vui lòng nhập tên đăng nhập và mật khẩu."
             HapticFeedback.error()
             return
         }
@@ -485,7 +516,9 @@ struct AuthView: View {
         } catch {
             HapticFeedback.error()
             if EngineManager.isTokenExpiredOrRevokedError(error) {
-                usernameInput = EngineManager.normalizeLoginUsername(account.username)
+                if !prefillUser.isEmpty {
+                    usernameInput = prefillUser
+                }
                 engineManager.invalidateSavedQuickAccountToken(account)
                 quickLoginNotice = "Phiên đăng nhập của @\(account.username) đã hết hạn hoặc bị thu hồi. Vui lòng nhập lại mật khẩu."
             } else {

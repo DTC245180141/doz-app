@@ -79,8 +79,21 @@ struct RootRouterView: View {
         .onAppear {
             callManager.startObserving(engineManager: engineManager)
         }
+        .onOpenURL { url in
+            engineManager.handleIncomingDeepLink(url)
+        }
         .onChange(of: scenePhase) { newPhase in
             engineManager.handleScenePhaseChange(newPhase)
+        }
+        .alert("Tài khoản đã đăng nhập ở nơi khác", isPresented: Binding(
+            get: { engineManager.sessionKickedNotice != nil },
+            set: { if !$0 { engineManager.dismissSessionKickedNotice() } }
+        )) {
+            Button("Đã hiểu", role: .cancel) {
+                engineManager.dismissSessionKickedNotice()
+            }
+        } message: {
+            Text(engineManager.sessionKickedNotice?.formattedMessage ?? "")
         }
     }
 

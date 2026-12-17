@@ -13,6 +13,11 @@ settings:
     CLANG_ENABLE_MODULES: YES
     ENABLE_BITCODE: NO
 
+packages:
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    from: 159.0.0
+
 targets:
   DoffZuck:
     type: application
@@ -21,20 +26,33 @@ targets:
     sources:
       # Recursively includes all subfolders under Sources (including Sources/Features/Media)
       - path: Sources
+      - path: Shared
       - path: Generated
         includes:
           - "*.swift"
       - path: Resources
         excludes:
           - "Info.plist"
+          - "DoffZuck.entitlements"
     info:
       path: Resources/Info.plist
       properties:
         CFBundleDisplayName: DoffZuck
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: com.doffzuck.ios
+            CFBundleURLSchemes:
+              - doffzuck
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIRequiresFullScreen: false
         UIApplicationSupportsIndirectInputEvents: true
+        UIBackgroundModes:
+          - voip
+          - audio
+          - remote-notification
+          - fetch
+          - location
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         UISupportedInterfaceOrientations~ipad:
@@ -47,6 +65,7 @@ targets:
         NSPhotoLibraryUsageDescription: "DoffZuck cần quyền truy cập Thư viện ảnh để chọn ảnh và video chia sẻ."
         NSPhotoLibraryAddUsageDescription: "DoffZuck cần quyền lưu ảnh và video kỷ niệm về Thư viện ảnh của bạn."
         NSLocationWhenInUseUsageDescription: "DoffZuck sử dụng vị trí khi bạn bật tính năng chia sẻ vị trí với bạn bè."
+        NSLocationAlwaysAndWhenInUseUsageDescription: "DoffZuck sử dụng vị trí nền khi bạn bật tính năng chia sẻ vị trí liên tục với bạn bè và người thương."
         NSFaceIDUsageDescription: "DoffZuck sử dụng Face ID để mở khóa ứng dụng và bảo mật phiên đăng nhập."
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
@@ -60,9 +79,10 @@ targets:
       base:
         PRODUCT_NAME: DoffZuck
         PRODUCT_BUNDLE_IDENTIFIER: com.doffzuck.ios
-        MARKETING_VERSION: "1.0.35"
-        CURRENT_PROJECT_VERSION: "35"
+        MARKETING_VERSION: "1.0.67"
+        CURRENT_PROJECT_VERSION: "67"
         INFOPLIST_FILE: Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Resources/DoffZuck.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: Generated/DoffZuck-Bridging-Header.h
@@ -74,6 +94,10 @@ targets:
       - framework: Frameworks/SoulLinkCore.xcframework
         link: true
         embed: false
+      - package: WebRTC
+      - target: DoffZuckWidget
+        embed: true
+        codeSign: false
       - sdk: Security.framework
       - sdk: LocalAuthentication.framework
       - sdk: Network.framework
@@ -81,9 +105,46 @@ targets:
       - sdk: AVFoundation.framework
       - sdk: AVKit.framework
       - sdk: CallKit.framework
+      - sdk: PushKit.framework
+      - sdk: UserNotifications.framework
+      - sdk: WidgetKit.framework
       - sdk: CoreImage.framework
       - sdk: CoreLocation.framework
       - sdk: libresolv.tbd
+
+  DoffZuckWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: WidgetExtension
+        excludes:
+          - "Info.plist"
+          - "DoffZuckWidget.entitlements"
+      - path: Shared
+    info:
+      path: WidgetExtension/Info.plist
+      properties:
+        CFBundleDisplayName: DoffZuck Couple
+        CFBundlePackageType: "$(PRODUCT_BUNDLE_PACKAGE_TYPE)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_NAME: DoffZuckWidget
+        PRODUCT_BUNDLE_IDENTIFIER: com.doffzuck.ios.widget
+        MARKETING_VERSION: "1.0.67"
+        CURRENT_PROJECT_VERSION: "67"
+        INFOPLIST_FILE: WidgetExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: WidgetExtension/DoffZuckWidget.entitlements
+        SWIFT_VERSION: "5.0"
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
 
 schemes:
   DoffZuck:

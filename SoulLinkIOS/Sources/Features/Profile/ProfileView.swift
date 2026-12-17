@@ -21,6 +21,8 @@ final class ProfileViewModel: ObservableObject {
         do {
             let fresh = try await engine.fetchMyProfile()
             engineManager.currentProfile = fresh
+            engineManager.syncCurrentAccountSlot(profile: fresh)
+            await engineManager.fetchHandleMetadata()
             engineManager.refreshLocalCoreState()
         } catch {
             bannerIsError = true
@@ -131,6 +133,8 @@ struct ProfileView: View {
     @State private var showCccdSheet: Bool = false
     @State private var showRevokeCccdSheet: Bool = false
     @State private var showEditProfileSheet: Bool = false
+    @State private var showChangeHandleSheet: Bool = false
+    @State private var showAccountSwitcherSheet: Bool = false
     @State private var showChangePasswordSheet: Bool = false
     @State private var showMyQrSheet: Bool = false
     @State private var showPublicSelfProfile: Bool = false
@@ -147,8 +151,14 @@ struct ProfileView: View {
 
     private var resolvedDisplayName: String {
         if let dn = profile?.displayName, !dn.isEmpty { return dn }
-        if let un = profile?.username, !un.isEmpty { return un }
+        if !resolvedPublicHandle.isEmpty { return resolvedPublicHandle }
         return "Người dùng DoffZuck"
+    }
+
+    private var resolvedPublicHandle: String {
+        let h = engineManager.publicHandle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !h.isEmpty { return h }
+        return profile?.username.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
     var body: some View {
@@ -183,6 +193,8 @@ struct ProfileView: View {
         .task {
             if engineManager.currentProfile == nil {
                 await vm.refreshMyProfile(using: engineManager)
+            } else {
+                await engineManager.fetchHandleMetadata()
             }
             if openCccdOnAppear {
                 openCccdOnAppear = false
@@ -218,6 +230,28 @@ struct ProfileView: View {
                 onVerified: { msg in
                     vm.bannerIsError = false
                     vm.bannerText = msg
+                    if let current = engineManager.currentProfile {
+                        let optimistic = UserProfileRecord(
+                            id: current.id,
+                            username: current.username,
+                            displayName: current.displayName,
+                            avatarUrl: current.avatarUrl,
+                            coverUrl: current.coverUrl,
+                            bio: current.bio,
+                            moodStatus: current.moodStatus,
+                            nicknameForPartner: current.nicknameForPartner,
+                            birthday: current.birthday,
+                            gender: current.gender,
+                            profileTheme: current.profileTheme,
+                            isOnline: current.isOnline,
+                            isVerifiedRealUser: true,
+                            isPrivate: current.isPrivate,
+                            lastSeenAt: current.lastSeenAt,
+                            createdAt: current.createdAt
+                        )
+                        engineManager.currentProfile = optimistic
+                        engineManager.syncCurrentAccountSlot(profile: optimistic)
+                    }
                     Task { await vm.refreshMyProfile(using: engineManager) }
                 }
             )
@@ -228,6 +262,28 @@ struct ProfileView: View {
                 onRevoked: { msg in
                     vm.bannerIsError = false
                     vm.bannerText = msg
+                    if let current = engineManager.currentProfile {
+                        let optimistic = UserProfileRecord(
+                            id: current.id,
+                            username: current.username,
+                            displayName: current.displayName,
+                            avatarUrl: current.avatarUrl,
+                            coverUrl: current.coverUrl,
+                            bio: current.bio,
+                            moodStatus: current.moodStatus,
+                            nicknameForPartner: current.nicknameForPartner,
+                            birthday: current.birthday,
+                            gender: current.gender,
+                            profileTheme: current.profileTheme,
+                            isOnline: current.isOnline,
+                            isVerifiedRealUser: false,
+                            isPrivate: current.isPrivate,
+                            lastSeenAt: current.lastSeenAt,
+                            createdAt: current.createdAt
+                        )
+                        engineManager.currentProfile = optimistic
+                        engineManager.syncCurrentAccountSlot(profile: optimistic)
+                    }
                     Task { await vm.refreshMyProfile(using: engineManager) }
                 }
             )
@@ -238,8 +294,28 @@ struct ProfileView: View {
                 initialProfile: profile,
                 onSaved: { updated in
                     engineManager.currentProfile = updated
+                    engineManager.syncCurrentAccountSlot(profile: updated)
                     vm.bannerIsError = false
                     vm.bannerText = "Đã lưu thay đổi hồ sơ."
+                }
+            )
+            .environmentObject(engineManager)
+        }
+        .sheet(isPresented: $showChangeHandleSheet) {
+            ChangeHandleSheet(
+                currentHandle: resolvedPublicHandle,
+                onUpdated: { newHandle in
+                    vm.bannerIsError = false
+                    vm.bannerText = "Đã cập nhật @handle công khai thành @\(newHandle)."
+                }
+            )
+            .environmentObject(engineManager)
+        }
+        .sheet(isPresented: $showAccountSwitcherSheet) {
+            AccountSwitcherSheet(
+                onNotice: { msg, isErr in
+                    vm.bannerIsError = isErr
+                    vm.bannerText = msg
                 }
             )
             .environmentObject(engineManager)
@@ -254,12 +330,12 @@ struct ProfileView: View {
             .environmentObject(engineManager)
         }
         .sheet(isPresented: $showMyQrSheet) {
-            let username = profile?.username ?? ""
-            let payload = username.isEmpty ? "soullink://user/\(profile?.id ?? "")" : "soullink://user/\(username)"
+            let handle = resolvedPublicHandle
+            let payload = handle.isEmpty ? "soullink://user/\(profile?.id ?? "")" : "soullink://user/\(handle)"
             MyQrInviteSheet(
                 title: "Mã QR cá nhân",
                 payloadText: payload,
-                subtitle: "\(resolvedDisplayName) (@\(username))"
+                subtitle: "\(resolvedDisplayName) (@\(handle))"
             )
             .environmentObject(engineManager)
         }
@@ -370,10 +446,37 @@ struct ProfileView: View {
                     }
                 }
 
-                if let uname = profile?.username, !uname.isEmpty {
-                    Text("@\(uname)")
-                        .font(.subheadline)
-                        .foregroundColor(AppPalette.textSecondary)
+                if !resolvedPublicHandle.isEmpty {
+                    HStack(spacing: 8) {
+                        Text("@\(resolvedPublicHandle)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.primary)
+
+                        Button {
+                            UIPasteboard.general.string = "@\(resolvedPublicHandle)"
+                            HapticFeedback.success()
+                            vm.bannerIsError = false
+                            vm.bannerText = "Đã sao chép @\(resolvedPublicHandle)."
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.caption)
+                                .foregroundColor(AppPalette.textSecondary)
+                        }
+                        .accessibilityLabel("Sao chép @handle")
+
+                        Button {
+                            HapticFeedback.light()
+                            showChangeHandleSheet = true
+                        } label: {
+                            Label("Đổi @handle", systemImage: "pencil")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(AppPalette.primary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(AppPalette.primarySoft)
+                                .clipShape(Capsule())
+                        }
+                    }
                 }
 
                 if profile?.isVerifiedRealUser == true {
@@ -535,6 +638,51 @@ struct ProfileView: View {
             Text("Bảo mật, Quyền riêng tư & Tiện ích")
                 .font(.subheadline.weight(.bold))
                 .foregroundColor(AppPalette.textPrimary)
+
+            Button {
+                HapticFeedback.light()
+                showAccountSwitcherSheet = true
+            } label: {
+                HStack {
+                    Label("Chuyển đổi tài khoản nhanh", systemImage: "person.2.fill")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.textPrimary)
+                    Spacer()
+                    Text("\(engineManager.savedQuickAccounts.count)/\(KeychainStore.maxSavedAccountSlots)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(AppPalette.primary)
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                .padding(.vertical, 3)
+            }
+
+            Divider()
+
+            Button {
+                HapticFeedback.light()
+                showChangeHandleSheet = true
+            } label: {
+                HStack {
+                    Label("Đổi @handle công khai", systemImage: "at")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.textPrimary)
+                    Spacer()
+                    if !resolvedPublicHandle.isEmpty {
+                        Text("@\(resolvedPublicHandle)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(AppPalette.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                .padding(.vertical, 3)
+            }
+
+            Divider()
 
             Button {
                 HapticFeedback.light()
@@ -1116,6 +1264,329 @@ private struct RevokeCccdSheet: View {
     }
 }
 
+// MARK: - Change Public @handle & Account Switcher Sheets
+
+private struct ChangeHandleSheet: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    let currentHandle: String
+    let onUpdated: (String) -> Void
+
+    @State private var handleInput: String = ""
+    @State private var isSaving: Bool = false
+    @State private var errorMessage: String?
+
+    private var isCooldownActive: Bool {
+        guard let nextAt = engineManager.nextHandleAvailableAt else { return false }
+        return nextAt > Date()
+    }
+
+    private var nextAvailableFormatted: String? {
+        guard let nextAt = engineManager.nextHandleAvailableAt else { return nil }
+        return EngineManager.formatLocalDateTime(nextAt)
+    }
+
+    private var normalizedInput: String {
+        EngineManager.normalizePublicHandle(handleInput)
+    }
+
+    private var isValidToSubmit: Bool {
+        !isSaving &&
+            !isCooldownActive &&
+            normalizedInput.count >= 3 &&
+            normalizedInput.count <= 15 &&
+            normalizedInput != currentHandle.lowercased()
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("@handle hiển thị công khai")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(AppPalette.textPrimary)
+
+                        Text("@handle dùng để hiển thị trên hồ sơ, bài viết và tìm kiếm (3–15 ký tự: a-z, 0-9, _). Tên đăng nhập riêng tư của bạn vẫn giữ nguyên không thay đổi.")
+                            .font(.caption)
+                            .foregroundColor(AppPalette.textSecondary)
+
+                        HStack(spacing: 6) {
+                            Text("@")
+                                .font(.headline)
+                                .foregroundColor(AppPalette.primary)
+                            TextField("handle_cua_ban", text: $handleInput)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .keyboardType(.asciiCapable)
+                                .disabled(isSaving || isCooldownActive)
+                                .onChange(of: handleInput) { raw in
+                                    let filtered = EngineManager.normalizePublicHandle(raw)
+                                    if filtered != raw {
+                                        handleInput = filtered
+                                    }
+                                    errorMessage = nil
+                                }
+                            Text("\(normalizedInput.count)/15")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(AppPalette.textSecondary)
+                        }
+                        .padding(12)
+                        .background(AppPalette.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                        Text("Giới hạn đổi @handle: tối đa 7 ngày một lần.")
+                            .font(.caption2)
+                            .foregroundColor(AppPalette.textSecondary)
+
+                        if isCooldownActive, let formatted = nextAvailableFormatted {
+                            HStack(spacing: 6) {
+                                Image(systemName: "clock.fill")
+                                    .foregroundColor(AppPalette.warning)
+                                Text("Bạn có thể đổi lại @handle vào: \(formatted)")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(AppPalette.warning)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(AppPalette.warningSoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                    .solidCard()
+
+                    if let errorMessage, !errorMessage.isEmpty {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundColor(AppPalette.danger)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(AppPalette.dangerSoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
+                    Button {
+                        Task { await submitHandle() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isSaving {
+                                ProgressView()
+                                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                            }
+                            Text(isSaving ? "Đang cập nhật..." : "Lưu @handle mới")
+                        }
+                    }
+                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: !isValidToSubmit))
+                    .disabled(!isValidToSubmit)
+                }
+                .padding(16)
+            }
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle("Đổi @handle định danh")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { dismiss() }
+                        .disabled(isSaving)
+                }
+            }
+            .onAppear {
+                handleInput = EngineManager.normalizePublicHandle(currentHandle)
+            }
+            .task {
+                await engineManager.fetchHandleMetadata()
+            }
+        }
+    }
+
+    private func submitHandle() async {
+        guard isValidToSubmit else { return }
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+
+        do {
+            _ = try await engineManager.updatePublicHandle(normalizedInput)
+            HapticFeedback.success()
+            onUpdated(normalizedInput)
+            dismiss()
+        } catch {
+            HapticFeedback.error()
+            errorMessage = EngineManager.formatCoreError(error)
+        }
+    }
+}
+
+private struct AccountSwitcherSheet: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    let onNotice: (String, Bool) -> Void
+
+    @State private var isSwitching: Bool = false
+    @State private var localMessage: String?
+    @State private var localIsError: Bool = false
+
+    private var slots: [SavedAccountSlot] {
+        engineManager.savedQuickAccounts
+    }
+
+    private var canAddMore: Bool {
+        slots.count < KeychainStore.maxSavedAccountSlots
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Label(
+                                "Tài khoản trên thiết bị (\(slots.count)/\(KeychainStore.maxSavedAccountSlots))",
+                                systemImage: "person.2.fill"
+                            )
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(AppPalette.textPrimary)
+                            Spacer()
+                        }
+
+                        Text("Lưu tối đa 3 phiên tài khoản trong iOS Keychain để chuyển đổi qua lại 1 chạm không cần gõ lại mật khẩu.")
+                            .font(.caption)
+                            .foregroundColor(AppPalette.textSecondary)
+
+                        ForEach(slots) { slot in
+                            let currentId = engineManager.currentProfile?.id ?? ""
+                            let currentHandle = engineManager.publicHandle.isEmpty
+                                ? (engineManager.currentProfile?.username ?? "")
+                                : engineManager.publicHandle
+                            let isCurrent = (!currentId.isEmpty && slot.userId.caseInsensitiveCompare(currentId) == .orderedSame) ||
+                                (!currentHandle.isEmpty && slot.username.caseInsensitiveCompare(currentHandle) == .orderedSame)
+                            let displayLabel = slot.displayName.isEmpty ? slot.username : slot.displayName
+
+                            HStack(spacing: 12) {
+                                Button {
+                                    guard !isCurrent && !isSwitching else { return }
+                                    Task { await switchTo(slot) }
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        AvatarCircleView(
+                                            avatarUrl: slot.avatarUrl,
+                                            displayName: displayLabel,
+                                            size: 40
+                                        )
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 5) {
+                                                Text(displayLabel)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundColor(AppPalette.textPrimary)
+                                                    .lineLimit(1)
+                                                if slot.isVerifiedRealUser {
+                                                    VerifiedRealUserStarBadge(compact: true)
+                                                }
+                                            }
+                                            Text("@\(slot.username)" + (isCurrent ? " · Đang sử dụng" : " · Chạm để chuyển"))
+                                                .font(.caption)
+                                                .foregroundColor(isCurrent ? AppPalette.primary : AppPalette.textSecondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                    }
+                                }
+                                .disabled(isCurrent || isSwitching)
+
+                                if isCurrent {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.title3)
+                                        .foregroundColor(AppPalette.primary)
+                                } else {
+                                    Button {
+                                        HapticFeedback.light()
+                                        engineManager.removeSavedQuickAccount(slot)
+                                        localIsError = false
+                                        localMessage = "Đã xóa @\(slot.username) khỏi thiết bị."
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.caption.bold())
+                                            .foregroundColor(AppPalette.textSecondary)
+                                            .padding(8)
+                                    }
+                                    .disabled(isSwitching)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(isCurrent ? AppPalette.primarySoft : AppPalette.surfaceElevated)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(isCurrent ? AppPalette.primary : AppPalette.border.opacity(0.4), lineWidth: isCurrent ? 1.2 : 0.75)
+                            )
+                        }
+
+                        Button {
+                            guard canAddMore && !isSwitching else { return }
+                            HapticFeedback.light()
+                            dismiss()
+                            engineManager.beginAddAnotherAccount()
+                        } label: {
+                            Label(
+                                canAddMore
+                                    ? "Thêm tài khoản (\(slots.count)/\(KeychainStore.maxSavedAccountSlots))"
+                                    : "Đã đạt giới hạn 3/3 tài khoản",
+                                systemImage: "plus.circle.fill"
+                            )
+                        }
+                        .buttonStyle(SolidSecondaryButtonStyle())
+                        .disabled(!canAddMore || isSwitching)
+
+                        if !canAddMore {
+                            Text("Thiết bị đã lưu tối đa 3/3 tài khoản. Hãy bấm nút X để xóa bớt trước khi thêm tài khoản mới.")
+                                .font(.caption2)
+                                .foregroundColor(AppPalette.danger)
+                        }
+
+                        if let localMessage, !localMessage.isEmpty {
+                            Text(localMessage)
+                                .font(.caption)
+                                .foregroundColor(localIsError ? AppPalette.danger : AppPalette.primary)
+                        }
+                    }
+                    .solidCard()
+                }
+                .padding(16)
+            }
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle("Chuyển tài khoản")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                        .disabled(isSwitching)
+                }
+            }
+        }
+    }
+
+    private func switchTo(_ slot: SavedAccountSlot) async {
+        guard !isSwitching else { return }
+        isSwitching = true
+        localMessage = nil
+        defer { isSwitching = false }
+
+        do {
+            try await engineManager.switchToSavedAccount(slot)
+            HapticFeedback.success()
+            onNotice("Đã chuyển sang tài khoản @\(slot.username).", false)
+            dismiss()
+        } catch {
+            HapticFeedback.error()
+            localIsError = true
+            localMessage = EngineManager.formatCoreError(error)
+        }
+    }
+}
+
 // MARK: - Edit Profile & Change Password Sheets
 
 private struct EditProfileSheet: View {
@@ -1494,7 +1965,7 @@ struct PublicUserProfileView: View {
                     Text(effectiveName)
                         .font(.title3.bold())
                         .foregroundColor(AppPalette.textPrimary)
-                    if loaded.isVerified {
+                    if loaded.isVerified || (relationUpper == "SELF" && engineManager.currentProfile?.isVerifiedRealUser == true) {
                         VerifiedRealUserStarBadge(compact: false)
                     }
                 }
@@ -1618,7 +2089,8 @@ struct PublicUserProfileView: View {
                                     Text(post.authorDisplayName.isEmpty ? post.authorUsername : post.authorDisplayName)
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundColor(AppPalette.textPrimary)
-                                    if post.authorIsVerifiedRealUser {
+                                    let isOwn = post.authorId.caseInsensitiveCompare(engineManager.currentProfile?.id ?? "") == .orderedSame
+                                    if isOwn ? (engineManager.currentProfile?.isVerifiedRealUser ?? post.authorIsVerifiedRealUser) : post.authorIsVerifiedRealUser {
                                         VerifiedRealUserStarBadge(compact: true)
                                     }
                                 }

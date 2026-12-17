@@ -131,17 +131,62 @@ struct ChatFileAttachmentInfo {
     }
 }
 
+// MARK: - Story Reply Context Parsing (Android-Compatible JSON)
+
+struct ChatStoryReplyQuote: Identifiable, Equatable {
+    let storyId: String
+    let mediaUrl: String
+    let mediaType: String
+    let caption: String
+    let thumbnailUrl: String?
+    let expiresAtMs: Int64
+
+    var id: String { storyId.isEmpty ? mediaUrl : storyId }
+    var isVideo: Bool { mediaType.caseInsensitiveCompare("VIDEO") == .orderedSame }
+    var isExpired: Bool {
+        guard expiresAtMs > 0 else { return false }
+        return Int64(Date().timeIntervalSince1970 * 1000) >= expiresAtMs
+    }
+
+    static func parse(from rawJson: String?) -> ChatStoryReplyQuote? {
+        guard let clean = rawJson?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !clean.isEmpty,
+              let data = clean.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+        let storyId = (obj["reply_to_story_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let mediaUrl = (obj["reply_to_story_media_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !storyId.isEmpty || !mediaUrl.isEmpty else { return nil }
+
+        let rawType = (obj["reply_to_story_media_type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "PHOTO"
+        let caption = (obj["reply_to_story_caption"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let thumb = (obj["reply_to_story_thumbnail_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expiresMs = (obj["reply_to_story_expires_at_ms"] as? NSNumber)?.int64Value ?? 0
+
+        return ChatStoryReplyQuote(
+            storyId: storyId,
+            mediaUrl: mediaUrl,
+            mediaType: rawType.isEmpty ? "PHOTO" : rawType,
+            caption: caption,
+            thumbnailUrl: thumb?.isEmpty == false ? thumb : nil,
+            expiresAtMs: max(0, expiresMs)
+        )
+    }
+}
+
 // MARK: - ChatThreadViewModel
 
 @MainActor
 final class ChatThreadViewModel: ObservableObject {
     @Published var messages: [ChatMessageItem] = [] // chronological oldest -> newest
-    @Published var reactionsByMessageId: [String: String] = [:]
+    @Published var reactionsByMessageId: [String: [MessageReactionRecord]] = [:]
     @Published var isLoading: Bool = false
     @Published var isSending: Bool = false
     @Published var typingLabel: String?
     @Published var isPeerOnline: Bool
     @Published var errorMessage: String?
+    @Published var spamBlockedUntil: Date?
 
     let target: ChatConversationTarget
 
@@ -151,6 +196,11 @@ final class ChatThreadViewModel: ObservableObject {
     private var isSendingTypingNow: Bool = false
 
     static let quickReactionEmojis = ["❤️", "😆", "😮", "😢", "😡", "👍"]
+
+    var isSpamLocked: Bool {
+        guard let until = spamBlockedUntil else { return false }
+        return Date() < until
+    }
 
     init(target: ChatConversationTarget) {
         self.target = target
@@ -195,20 +245,25 @@ final class ChatThreadViewModel: ObservableObject {
             errorMessage = EngineManager.formatCoreError(error)
         }
 
+        await refreshReactions(using: engine)
+        isLoading = false
+    }
+
+    func refreshReactions(using engine: SoulLinkEngine) async {
         if let reactionUpdates = try? await engine.fetchConversationReactions(
             conversationType: target.kind.rawValue,
             targetId: target.targetId
         ) {
             var nextMap = reactionsByMessageId
             for item in reactionUpdates {
-                if let latest = item.reactions.last?.emoji, !latest.isEmpty {
-                    nextMap[item.messageId] = latest
+                if item.reactions.isEmpty {
+                    nextMap.removeValue(forKey: item.messageId)
+                } else {
+                    nextMap[item.messageId] = item.reactions
                 }
             }
             reactionsByMessageId = nextMap
         }
-
-        isLoading = false
     }
 
     func stop(using engineManager: EngineManager) {
@@ -242,7 +297,7 @@ final class ChatThreadViewModel: ObservableObject {
         replyTo: ChatMessageItem?,
         using engineManager: EngineManager
     ) async -> Bool {
-        guard let engine = engineManager.engine, !isSending else { return false }
+        guard let engine = engineManager.engine, !isSending, !isSpamLocked else { return false }
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
@@ -294,30 +349,31 @@ final class ChatThreadViewModel: ObservableObject {
             return true
         } catch {
             markOptimisticFailed(localId: localId)
-            errorMessage = "Gửi tin nhắn thất bại: \(EngineManager.formatCoreError(error))"
+            handleSendError(error, prefix: "Gửi tin nhắn thất bại")
             HapticFeedback.error()
             return false
         }
     }
 
-    func sendPhoto(
-        imageData: Data,
+    func sendPhotos(
+        imagesData: [Data],
         caption: String,
         replyTo: ChatMessageItem?,
         using engineManager: EngineManager
     ) async {
-        guard let engine = engineManager.engine, !isSending else { return }
+        guard let engine = engineManager.engine, !isSending, !isSpamLocked, !imagesData.isEmpty else { return }
         isSending = true
         errorMessage = nil
         defer { isSending = false }
 
+        let batch = Array(imagesData.prefix(10))
         let cleanCaption = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         let replyPreviewText = replyTo.map { sanitizePreview($0.content) }
         let localId = "local-pending-\(UUID().uuidString)"
         let optimistic = makeOptimisticMessage(
             localId: localId,
             messageType: "IMAGE_GROUP",
-            content: cleanCaption.isEmpty ? "📷 Đang gửi ảnh..." : cleanCaption,
+            content: cleanCaption.isEmpty ? "📷 Đang gửi \(batch.count) ảnh..." : cleanCaption,
             imageUrls: [],
             replyTo: replyTo,
             replyPreview: replyPreviewText,
@@ -326,8 +382,13 @@ final class ChatThreadViewModel: ObservableObject {
         messages.append(optimistic)
 
         do {
-            let compressed = LocalMediaProcessor.compressImageForUpload(data: imageData) ?? imageData
-            let uploadedUrl = try await engine.uploadPostImageBytes(imageBytes: compressed)
+            var uploadedUrls: [String] = []
+            uploadedUrls.reserveCapacity(batch.count)
+            for rawData in batch {
+                let compressed = LocalMediaProcessor.compressImageForUpload(data: rawData) ?? rawData
+                let uploadedUrl = try await engine.uploadPostImageBytes(imageBytes: compressed)
+                uploadedUrls.append(uploadedUrl)
+            }
 
             switch target.kind {
             case .direct:
@@ -335,7 +396,7 @@ final class ChatThreadViewModel: ObservableObject {
                     peerId: target.targetId,
                     messageType: "IMAGE_GROUP",
                     content: cleanCaption,
-                    imageUrls: [uploadedUrl],
+                    imageUrls: uploadedUrls,
                     videoUrl: nil,
                     videoThumbnailMediaId: nil,
                     replyToId: replyTo?.id,
@@ -346,7 +407,7 @@ final class ChatThreadViewModel: ObservableObject {
                 let sentEntry = try await engineManager.sendGroupChatMessage(
                     groupId: target.targetId,
                     content: cleanCaption,
-                    imageUrls: [uploadedUrl],
+                    imageUrls: uploadedUrls,
                     videoUrl: nil,
                     videoThumbnailUrl: nil,
                     replyToId: replyTo?.id,
@@ -357,7 +418,7 @@ final class ChatThreadViewModel: ObservableObject {
             HapticFeedback.success()
         } catch {
             markOptimisticFailed(localId: localId)
-            errorMessage = "Gửi ảnh thất bại: \(EngineManager.formatCoreError(error))"
+            handleSendError(error, prefix: "Gửi ảnh thất bại")
             HapticFeedback.error()
         }
     }
@@ -367,7 +428,7 @@ final class ChatThreadViewModel: ObservableObject {
         replyTo: ChatMessageItem?,
         using engineManager: EngineManager
     ) async {
-        guard let engine = engineManager.engine, !isSending else { return }
+        guard let engine = engineManager.engine, !isSending, !isSpamLocked else { return }
         isSending = true
         errorMessage = nil
         defer { isSending = false }
@@ -445,9 +506,38 @@ final class ChatThreadViewModel: ObservableObject {
             HapticFeedback.success()
         } catch {
             markOptimisticFailed(localId: localId)
-            errorMessage = "Gửi tệp thất bại: \(EngineManager.formatCoreError(error))"
+            handleSendError(error, prefix: "Gửi tệp thất bại")
             HapticFeedback.error()
         }
+    }
+
+    func myReactionEmoji(for message: ChatMessageItem, myUserId: String) -> String? {
+        if let list = reactionsByMessageId[message.id] {
+            if !myUserId.isEmpty,
+               let mine = list.first(where: { $0.userId.caseInsensitiveCompare(myUserId) == .orderedSame }) {
+                return mine.emoji
+            }
+        }
+        return message.isLiked ? "❤️" : nil
+    }
+
+    func groupedReactions(for message: ChatMessageItem) -> [(emoji: String, count: Int)] {
+        let list = reactionsByMessageId[message.id] ?? []
+        if !list.isEmpty {
+            var order: [String] = []
+            var counts: [String: Int] = [:]
+            for r in list where !r.emoji.isEmpty {
+                if counts[r.emoji] == nil {
+                    order.append(r.emoji)
+                }
+                counts[r.emoji, default: 0] += 1
+            }
+            return order.map { ($0, counts[$0] ?? 1) }
+        }
+        if message.isLiked {
+            return [("❤️", 1)]
+        }
+        return []
     }
 
     func toggleMessageHeart(
@@ -458,16 +548,114 @@ final class ChatThreadViewModel: ObservableObject {
         guard let engine = engineManager.engine else { return }
         HapticFeedback.light()
 
-        let currentEmoji = reactionsByMessageId[messageId]
-        let nextEmoji: String? = (currentEmoji == emoji) ? nil : emoji
-        reactionsByMessageId[messageId] = nextEmoji
+        let myId = engineManager.currentProfile?.id ?? ""
+        var currentList = reactionsByMessageId[messageId] ?? []
+        let myCurrentEmoji = currentList.first(where: {
+            !myId.isEmpty && $0.userId.caseInsensitiveCompare(myId) == .orderedSame
+        })?.emoji
+        let nextEmoji: String? = (myCurrentEmoji == emoji) ? nil : emoji
+
+        if !myId.isEmpty {
+            currentList.removeAll { $0.userId.caseInsensitiveCompare(myId) == .orderedSame }
+            if let nextEmoji, !nextEmoji.isEmpty {
+                currentList.append(MessageReactionRecord(userId: myId, emoji: nextEmoji, createdAt: nil))
+            }
+            if currentList.isEmpty {
+                reactionsByMessageId.removeValue(forKey: messageId)
+            } else {
+                reactionsByMessageId[messageId] = currentList
+            }
+        }
 
         _ = try? engine.toggleMessageLikeLocally(messageId: messageId)
         refreshFromLocalThreadState(using: engine)
 
-        if let serverReactions = try? await engine.sendMessageReaction(messageId: messageId, emoji: nextEmoji) {
-            reactionsByMessageId[messageId] = serverReactions.last?.emoji ?? nextEmoji
+        do {
+            let serverReactions = try await engine.sendMessageReaction(messageId: messageId, emoji: nextEmoji)
+            if serverReactions.isEmpty {
+                reactionsByMessageId.removeValue(forKey: messageId)
+            } else {
+                reactionsByMessageId[messageId] = serverReactions
+            }
+        } catch {
+            // Fallback via signed JSON endpoint if Core reaction wrapper hits transient error
+            if let resp = try? await engineManager.sendSignedJsonRequest(
+                method: nextEmoji == nil ? "DELETE" : "POST",
+                path: "/api/v1/messages/\(messageId)/reactions",
+                jsonObject: nextEmoji.map { ["emoji": $0, "reaction_type": $0] }
+            ) {
+                let dataObj = (resp["data"] as? [String: Any]) ?? resp
+                if let arr = dataObj["reactions"] as? [[String: Any]] {
+                    let parsed: [MessageReactionRecord] = arr.compactMap { item in
+                        guard let uid = item["user_id"] as? String,
+                              let em = item["emoji"] as? String, !em.isEmpty else {
+                            return nil
+                        }
+                        return MessageReactionRecord(
+                            userId: uid,
+                            emoji: em,
+                            createdAt: item["created_at"] as? String
+                        )
+                    }
+                    if parsed.isEmpty {
+                        reactionsByMessageId.removeValue(forKey: messageId)
+                    } else {
+                        reactionsByMessageId[messageId] = parsed
+                    }
+                }
+            }
         }
+    }
+
+    func downloadAndShareFile(
+        _ info: ChatFileAttachmentInfo,
+        using engineManager: EngineManager
+    ) async -> URL? {
+        guard let engine = engineManager.engine else { return nil }
+        do {
+            let bytes = try await engine.fetchProtectedMediaBytes(pathOrUrl: info.fileUrl)
+            let safeName = info.fileName.replacingOccurrences(of: "/", with: "_")
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("dl_\(UUID().uuidString)_\(safeName)")
+            try bytes.write(to: dest, options: .atomic)
+            HapticFeedback.success()
+            return dest
+        } catch {
+            errorMessage = "Không thể tải tệp: \(EngineManager.formatCoreError(error))"
+            HapticFeedback.error()
+            return nil
+        }
+    }
+
+    private func handleSendError(_ error: Error, prefix: String) {
+        let formatted = EngineManager.formatCoreError(error)
+        let lower = formatted.lowercased()
+        if lower.contains("429") ||
+            lower.contains("too_many") ||
+            lower.contains("rate limit") ||
+            lower.contains("quá nhanh") ||
+            lower.contains("khóa trong 5 phút") ||
+            lower.contains("lặp lại nội dung") {
+            let remainingSecs = Self.extractCooldownSeconds(from: formatted) ?? 300
+            spamBlockedUntil = Date().addingTimeInterval(TimeInterval(remainingSecs))
+            errorMessage = nil
+        } else {
+            errorMessage = "\(prefix): \(formatted)"
+        }
+    }
+
+    private static func extractCooldownSeconds(from text: String) -> Int? {
+        guard let regex = try? NSRegularExpression(pattern: "còn\\s+(\\d+)\\s+giây", options: .caseInsensitive) else {
+            return nil
+        }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, options: [], range: range),
+              match.numberOfRanges > 1,
+              let secRange = Range(match.range(at: 1), in: text),
+              let secs = Int(text[secRange]) else {
+            return nil
+        }
+        return max(10, min(600, secs))
     }
 
     func recallMessage(messageId: String, using engineManager: EngineManager) async {
@@ -700,7 +888,10 @@ final class ChatThreadViewModel: ObservableObject {
                         self.refreshFromLocalThreadState(using: engine)
                         self.mergeDirectMessageRecord(msg)
                         if !msg.isMine {
-                            Task { _ = try? await engine.markDirectMessagesRead(peerId: self.target.targetId) }
+                            Task {
+                                _ = try? await engine.markDirectMessagesRead(peerId: self.target.targetId)
+                                await self.refreshReactions(using: engine)
+                            }
                         }
                     }
 
@@ -710,6 +901,7 @@ final class ChatThreadViewModel: ObservableObject {
                        let engine = engineManager.engine {
                         self.refreshFromLocalThreadState(using: engine)
                         self.mergeGroupEntryRecord(entry, myUserId: engineManager.currentProfile?.id)
+                        Task { await self.refreshReactions(using: engine) }
                     }
 
                 case .typingChanged(let convType, let targetId, let senderName, let isTyping):
@@ -762,6 +954,7 @@ final class ChatThreadViewModel: ObservableObject {
                                 _ = try? await engine.fetchGroupFeed(groupId: self.target.targetId)
                             }
                             self.refreshFromLocalThreadState(using: engine)
+                            await self.refreshReactions(using: engine)
                         }
                     }
 
@@ -784,10 +977,16 @@ struct ChatThreadView: View {
 
     @State private var draftText: String = ""
     @State private var replyingTo: ChatMessageItem?
-    @State private var pickedPhotoItem: PhotosPickerItem?
+    @State private var pickedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter: Bool = false
     @State private var didPerformInitialScroll: Bool = false
     @State private var reactionPickerMessageId: String?
+    @State private var highlightedMessageId: String?
+    @State private var highlightClearTask: Task<Void, Never>?
+    @State private var previewImagePath: String?
+    @State private var viewingReplyStory: ChatStoryReplyQuote?
+    @State private var sharedFileUrl: URL?
+    @State private var isDownloadingFile: Bool = false
 
     init(target: ChatConversationTarget, initialScrollMessageId: String? = nil) {
         self.initialScrollMessageId = initialScrollMessageId
@@ -798,6 +997,10 @@ struct ChatThreadView: View {
         VStack(spacing: 0) {
             if engineManager.isNetworkOffline || !engineManager.isWsConnected {
                 connectionBanner
+            }
+
+            if let until = vm.spamBlockedUntil {
+                spamCooldownBanner(until: until)
             }
 
             if let errorMsg = vm.errorMessage, !errorMsg.isEmpty {
@@ -918,6 +1121,7 @@ struct ChatThreadView: View {
             draftText = draftStore.draft(for: vm.target.conversationKey)
         }
         .onDisappear {
+            highlightClearTask?.cancel()
             draftStore.setDraft(draftText, for: vm.target.conversationKey)
             vm.stop(using: engineManager)
         }
@@ -928,12 +1132,19 @@ struct ChatThreadView: View {
             draftStore.setDraft(newText, for: vm.target.conversationKey)
             vm.notifyDraftChanged(newText, using: engineManager)
         }
-        .onChange(of: pickedPhotoItem) { newItem in
-            guard let newItem else { return }
+        .onChange(of: pickedPhotoItems) { newItems in
+            guard !newItems.isEmpty else { return }
             Task {
-                if let data = try? await newItem.loadTransferable(type: Data.self) {
-                    await vm.sendPhoto(
-                        imageData: data,
+                var imagesData: [Data] = []
+                imagesData.reserveCapacity(newItems.count)
+                for item in newItems.prefix(10) {
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        imagesData.append(data)
+                    }
+                }
+                if !imagesData.isEmpty {
+                    await vm.sendPhotos(
+                        imagesData: imagesData,
                         caption: draftText,
                         replyTo: replyingTo,
                         using: engineManager
@@ -941,19 +1152,91 @@ struct ChatThreadView: View {
                     draftText = ""
                     replyingTo = nil
                 }
-                pickedPhotoItem = nil
+                pickedPhotoItems = []
             }
         }
         .fileImporter(
             isPresented: $showFileImporter,
             allowedContentTypes: [.item],
-            allowsMultipleSelection: false
+            allowsMultipleSelection: true
         ) { result in
-            if case .success(let urls) = result, let firstUrl = urls.first {
+            if case .success(let urls) = result, !urls.isEmpty {
                 Task {
-                    await vm.sendFile(fileUrl: firstUrl, replyTo: replyingTo, using: engineManager)
+                    let currentReply = replyingTo
+                    for url in urls.prefix(5) {
+                        await vm.sendFile(fileUrl: url, replyTo: currentReply, using: engineManager)
+                    }
                     replyingTo = nil
                 }
+            }
+        }
+        .fullScreenCover(isPresented: Binding(
+            get: { previewImagePath != nil },
+            set: { if !$0 { previewImagePath = nil } }
+        )) {
+            if let path = previewImagePath {
+                ZStack(alignment: .topTrailing) {
+                    Color.black.ignoresSafeArea()
+                    ProtectedAsyncImage(urlOrPath: path, contentMode: .fit)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Button {
+                        previewImagePath = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.headline.bold())
+                            .foregroundColor(.white)
+                            .frame(width: 38, height: 38)
+                            .background(Color.black.opacity(0.65))
+                            .clipShape(Circle())
+                    }
+                    .padding(18)
+                }
+            }
+        }
+        .fullScreenCover(item: $viewingReplyStory) { story in
+            ChatStoryReplyPreviewSheet(story: story)
+                .environmentObject(engineManager)
+        }
+        .sheet(isPresented: Binding(
+            get: { sharedFileUrl != nil },
+            set: {
+                if !$0 {
+                    if let url = sharedFileUrl {
+                        try? FileManager.default.removeItem(at: url)
+                    }
+                    sharedFileUrl = nil
+                }
+            }
+        )) {
+            if let url = sharedFileUrl {
+                ChatFileShareSheet(items: [url])
+            }
+        }
+    }
+
+    private func spamCooldownBanner(until: Date) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let remaining = max(0, Int(until.timeIntervalSince(context.date).rounded(.down)))
+            let mins = remaining / 60
+            let secs = remaining % 60
+            if remaining > 0 {
+                HStack(spacing: 10) {
+                    Image(systemName: "clock.badge.exclamationmark.fill")
+                        .foregroundColor(AppPalette.danger)
+                    Text(String(format: "Tạm khóa gửi tin nhắn do gửi quá nhanh (chống spam). Mở khóa sau %02d:%02d.", mins, secs))
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(AppPalette.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(AppPalette.dangerSoft)
+            } else {
+                Color.clear
+                    .frame(height: 0)
+                    .onAppear {
+                        vm.spamBlockedUntil = nil
+                    }
             }
         }
     }
@@ -1016,7 +1299,7 @@ struct ChatThreadView: View {
                     ScrollView {
                         LazyVStack(spacing: 10) {
                             ForEach(vm.messages, id: \.id) { msg in
-                                messageBubbleRow(msg)
+                                messageBubbleRow(msg, scrollProxy: proxy)
                                     .id(msg.id)
                                     .onAppear {
                                         draftStore.saveScrollMessageId(msg.id, for: vm.target.conversationKey)
@@ -1055,11 +1338,59 @@ struct ChatThreadView: View {
         }
     }
 
-    private func messageBubbleRow(_ msg: ChatMessageItem) -> some View {
-        let activeEmoji = vm.reactionsByMessageId[msg.id] ?? (msg.isLiked ? "❤️" : nil)
-        let filePayload = msg.isRecalled ? nil : ChatFileAttachmentInfo.parse(from: msg.content)
+    private func scrollToAndHighlightMessage(_ targetId: String, scrollProxy: ScrollViewProxy) {
+        let cleanId = targetId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty,
+              let matched = vm.messages.first(where: { $0.id.caseInsensitiveCompare(cleanId) == .orderedSame }) else {
+            return
+        }
+        HapticFeedback.light()
+        withAnimation(.easeInOut(duration: 0.25)) {
+            scrollProxy.scrollTo(matched.id, anchor: .center)
+        }
+        highlightClearTask?.cancel()
+        highlightedMessageId = matched.id
+        highlightClearTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            if highlightedMessageId == matched.id {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    highlightedMessageId = nil
+                }
+            }
+        }
+    }
 
-        return VStack(alignment: msg.isMine ? .trailing : .leading, spacing: 4) {
+    private func messageBubbleRow(_ msg: ChatMessageItem, scrollProxy: ScrollViewProxy) -> some View {
+        let myUserId = engineManager.currentProfile?.id ?? ""
+        let myReaction = vm.myReactionEmoji(for: msg, myUserId: myUserId)
+        let groupedRx = vm.groupedReactions(for: msg)
+        let filePayload = msg.isRecalled ? nil : ChatFileAttachmentInfo.parse(from: msg.content)
+        let storyQuote = msg.isRecalled ? nil : ChatStoryReplyQuote.parse(from: msg.replyToStoryJson)
+        let isHighlighted = highlightedMessageId == msg.id
+
+        if msg.messageType.uppercased() == "CALL_LOG" {
+            return AnyView(
+                HStack(spacing: 8) {
+                    Image(systemName: "phone.fill")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                    Text(msg.content.isEmpty ? "Nhật ký cuộc gọi" : msg.content)
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                    Text("· \(VietnameseTimeFormatter.relative(from: msg.sentAt))")
+                        .font(.caption2)
+                        .foregroundColor(AppPalette.textSecondary.opacity(0.8))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(AppPalette.surface)
+                .clipShape(Capsule())
+                .frame(maxWidth: .infinity)
+            )
+        }
+
+        return AnyView(VStack(alignment: msg.isMine ? .trailing : .leading, spacing: 4) {
             if reactionPickerMessageId == msg.id {
                 HStack(spacing: 8) {
                     ForEach(ChatThreadViewModel.quickReactionEmojis, id: \.self) { emoji in
@@ -1070,7 +1401,7 @@ struct ChatThreadView: View {
                             Text(emoji)
                                 .font(.title3)
                                 .padding(6)
-                                .background(activeEmoji == emoji ? AppPalette.primarySoft : AppPalette.surface)
+                                .background(myReaction == emoji ? AppPalette.primarySoft : AppPalette.surface)
                                 .clipShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -1097,20 +1428,30 @@ struct ChatThreadView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
-                        if let replyPreview = msg.replyPreview, !replyPreview.isEmpty, !msg.isRecalled {
-                            HStack(spacing: 6) {
-                                Rectangle()
-                                    .fill(msg.isMine ? Color.white.opacity(0.85) : AppPalette.primary)
-                                    .frame(width: 3)
-                                Text(vm.sanitizePreview(replyPreview))
-                                    .font(.caption2)
-                                    .foregroundColor(msg.isMine ? Color.white.opacity(0.9) : AppPalette.textSecondary)
-                                    .lineLimit(2)
+                        if let storyQuote {
+                            storyReplyContextCard(storyQuote, isMine: msg.isMine)
+                        } else if let replyPreview = msg.replyPreview, !replyPreview.isEmpty, !msg.isRecalled {
+                            Button {
+                                if let replyId = msg.replyToId, !replyId.isEmpty {
+                                    scrollToAndHighlightMessage(replyId, scrollProxy: scrollProxy)
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Rectangle()
+                                        .fill(msg.isMine ? Color.white.opacity(0.85) : AppPalette.primary)
+                                        .frame(width: 3)
+                                    Text("↩ \(vm.sanitizePreview(replyPreview))")
+                                        .font(.caption2)
+                                        .foregroundColor(msg.isMine ? Color.white.opacity(0.92) : AppPalette.textSecondary)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(msg.isMine ? Color.black.opacity(0.18) : AppPalette.surfaceElevated)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(msg.isMine ? Color.black.opacity(0.18) : AppPalette.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .buttonStyle(.plain)
                         }
 
                         if msg.isRecalled {
@@ -1137,33 +1478,77 @@ struct ChatThreadView: View {
                                 .frame(maxWidth: 230)
                             }
 
-                            if !msg.imageMediaIds.isEmpty {
-                                ForEach(msg.imageMediaIds, id: \.self) { imgPath in
-                                    ProtectedAsyncImage(urlOrPath: imgPath, contentMode: .fill)
-                                        .id(imgPath)
-                                        .frame(width: 210, height: 180)
+                            if msg.imageMediaIds.count == 1, let singleImg = msg.imageMediaIds.first {
+                                Button {
+                                    HapticFeedback.light()
+                                    previewImagePath = singleImg
+                                } label: {
+                                    ProtectedAsyncImage(urlOrPath: singleImg, contentMode: .fill)
+                                        .id(singleImg)
+                                        .frame(width: 215, height: 180)
                                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 }
+                                .buttonStyle(.plain)
+                            } else if msg.imageMediaIds.count > 1 {
+                                LazyVGrid(
+                                    columns: [
+                                        GridItem(.flexible(), spacing: 4),
+                                        GridItem(.flexible(), spacing: 4),
+                                    ],
+                                    spacing: 4
+                                ) {
+                                    ForEach(Array(msg.imageMediaIds.enumerated()), id: \.offset) { _, imgPath in
+                                        Button {
+                                            HapticFeedback.light()
+                                            previewImagePath = imgPath
+                                        } label: {
+                                            ProtectedAsyncImage(urlOrPath: imgPath, contentMode: .fill)
+                                                .id(imgPath)
+                                                .frame(height: 108)
+                                                .frame(maxWidth: .infinity)
+                                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .frame(width: 224)
                             }
 
                             if let filePayload {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "doc.fill")
-                                        .font(.title3)
-                                        .foregroundColor(msg.isMine ? .white : AppPalette.primary)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(filePayload.fileName)
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundColor(msg.isMine ? .white : AppPalette.textPrimary)
-                                            .lineLimit(2)
-                                        Text(filePayload.formattedSize)
-                                            .font(.caption2)
-                                            .foregroundColor(msg.isMine ? Color.white.opacity(0.8) : AppPalette.textSecondary)
+                                Button {
+                                    guard !isDownloadingFile else { return }
+                                    isDownloadingFile = true
+                                    Task {
+                                        defer { isDownloadingFile = false }
+                                        if let url = await vm.downloadAndShareFile(filePayload, using: engineManager) {
+                                            sharedFileUrl = url
+                                        }
                                     }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        if isDownloadingFile {
+                                            ProgressView()
+                                                .tint(msg.isMine ? .white : AppPalette.primary)
+                                        } else {
+                                            Image(systemName: "doc.fill")
+                                                .font(.title3)
+                                                .foregroundColor(msg.isMine ? .white : AppPalette.primary)
+                                        }
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(filePayload.fileName)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundColor(msg.isMine ? .white : AppPalette.textPrimary)
+                                                .lineLimit(2)
+                                            Text("\(filePayload.formattedSize) · Nhấn để tải")
+                                                .font(.caption2)
+                                                .foregroundColor(msg.isMine ? Color.white.opacity(0.8) : AppPalette.textSecondary)
+                                        }
+                                    }
+                                    .padding(8)
+                                    .background(msg.isMine ? Color.black.opacity(0.18) : AppPalette.surfaceElevated)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 }
-                                .padding(8)
-                                .background(msg.isMine ? Color.black.opacity(0.18) : AppPalette.surfaceElevated)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .buttonStyle(.plain)
                             } else if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 Text(msg.content)
                                     .font(.subheadline)
@@ -1193,7 +1578,10 @@ struct ChatThreadView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(msg.isMine ? Color.clear : AppPalette.border.opacity(0.45), lineWidth: 0.75)
+                            .stroke(
+                                isHighlighted ? AppPalette.warning : (msg.isMine ? Color.clear : AppPalette.border.opacity(0.45)),
+                                lineWidth: isHighlighted ? 2.2 : 0.75
+                            )
                     )
                     .onTapGesture(count: 2) {
                         guard !msg.isRecalled else { return }
@@ -1216,7 +1604,7 @@ struct ChatThreadView: View {
                             Button {
                                 Task { await vm.toggleMessageHeart(messageId: msg.id, emoji: "❤️", using: engineManager) }
                             } label: {
-                                Label(activeEmoji != nil ? "Bỏ tim" : "Thả tim ❤️", systemImage: "heart")
+                                Label(myReaction != nil ? "Bỏ cảm xúc" : "Thả tim ❤️", systemImage: "heart")
                             }
                         }
 
@@ -1235,21 +1623,98 @@ struct ChatThreadView: View {
                         }
                     }
 
-                    if let activeEmoji, !msg.isRecalled {
-                        Text(activeEmoji)
-                            .font(.caption)
+                    if !groupedRx.isEmpty && !msg.isRecalled {
+                        Button {
+                            Task {
+                                await vm.toggleMessageHeart(
+                                    messageId: msg.id,
+                                    emoji: myReaction ?? groupedRx.first?.emoji ?? "❤️",
+                                    using: engineManager
+                                )
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                ForEach(groupedRx, id: \.emoji) { entry in
+                                    Text(entry.count > 1 ? "\(entry.emoji)\(entry.count)" : entry.emoji)
+                                        .font(.caption2.weight(.semibold))
+                                }
+                            }
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
-                            .background(AppPalette.canvas)
+                            .background(myReaction != nil ? AppPalette.primarySoft : AppPalette.canvas)
                             .clipShape(Capsule())
-                            .overlay(Capsule().stroke(AppPalette.border.opacity(0.5), lineWidth: 0.75))
-                            .offset(y: -4)
+                            .overlay(
+                                Capsule().stroke(
+                                    myReaction != nil ? AppPalette.primary.opacity(0.45) : AppPalette.border.opacity(0.5),
+                                    lineWidth: 0.75
+                                )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .offset(y: -4)
                     }
                 }
 
                 if !msg.isMine {
                     Spacer(minLength: 48)
                 }
+            }
+        })
+    }
+
+    @ViewBuilder
+    private func storyReplyContextCard(_ storyQuote: ChatStoryReplyQuote, isMine: Bool) -> some View {
+        let header = isMine ? "Bạn đã trả lời tin" : "Đã trả lời tin của bạn"
+        VStack(alignment: .leading, spacing: 4) {
+            Text(header)
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(isMine ? Color.white.opacity(0.85) : AppPalette.textSecondary)
+
+            if storyQuote.storyId.isEmpty || storyQuote.isExpired {
+                Text("Tin (Story) này không còn khả dụng")
+                    .font(.caption2.italic())
+                    .foregroundColor(isMine ? Color.white.opacity(0.8) : AppPalette.textSecondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(isMine ? Color.black.opacity(0.18) : AppPalette.surfaceElevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else {
+                let thumb = storyQuote.thumbnailUrl ?? storyQuote.mediaUrl
+                Button {
+                    HapticFeedback.light()
+                    viewingReplyStory = storyQuote
+                } label: {
+                    HStack(spacing: 8) {
+                        ZStack {
+                            if !thumb.isEmpty {
+                                ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
+                                    .frame(width: 48, height: 68)
+                                    .clipped()
+                            } else {
+                                Color.black.opacity(0.25)
+                                    .frame(width: 48, height: 68)
+                            }
+                            if storyQuote.isVideo {
+                                Image(systemName: "play.circle.fill")
+                                    .font(.title3)
+                                    .foregroundColor(.white)
+                                    .shadow(radius: 2)
+                            }
+                        }
+                        .frame(width: 48, height: 68)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        Text(storyQuote.caption.isEmpty ? (storyQuote.isVideo ? "Video Story" : "Ảnh Story") : storyQuote.caption)
+                            .font(.caption2)
+                            .foregroundColor(isMine ? .white : AppPalette.textPrimary)
+                            .lineLimit(3)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .padding(6)
+                    .background(isMine ? Color.black.opacity(0.22) : AppPalette.surfaceElevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -1286,8 +1751,13 @@ struct ChatThreadView: View {
 
     private var composerBar: some View {
         HStack(spacing: 8) {
-            PhotosPicker(selection: $pickedPhotoItem, matching: .images, photoLibrary: .shared()) {
-                Image(systemName: "photo.fill")
+            PhotosPicker(
+                selection: $pickedPhotoItems,
+                maxSelectionCount: 10,
+                matching: .images,
+                photoLibrary: .shared()
+            ) {
+                Image(systemName: "photo.on.rectangle.angled")
                     .font(.body)
                     .foregroundColor(AppPalette.primary)
                     .frame(width: 36, height: 36)
@@ -1296,7 +1766,7 @@ struct ChatThreadView: View {
                     .clipShape(Circle())
             }
             .fixedSize()
-            .disabled(vm.isSending)
+            .disabled(vm.isSending || vm.isSpamLocked)
 
             Button {
                 HapticFeedback.light()
@@ -1311,19 +1781,23 @@ struct ChatThreadView: View {
                     .clipShape(Circle())
             }
             .fixedSize()
-            .disabled(vm.isSending)
+            .disabled(vm.isSending || vm.isSpamLocked)
 
-            TextField("Nhắn tin E2EE...", text: $draftText, axis: .vertical)
-                .lineLimit(1...4)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(AppPalette.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(AppPalette.border.opacity(0.5), lineWidth: 0.75)
-                )
-                .disabled(vm.isSending)
+            TextField(
+                vm.isSpamLocked ? "Đang tạm khóa chống spam..." : "Nhắn tin E2EE...",
+                text: $draftText,
+                axis: .vertical
+            )
+            .lineLimit(1...4)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(AppPalette.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(AppPalette.border.opacity(0.5), lineWidth: 0.75)
+            )
+            .disabled(vm.isSending || vm.isSpamLocked)
 
             Button {
                 Task {
@@ -1358,7 +1832,7 @@ struct ChatThreadView: View {
     }
 
     private var canSendText: Bool {
-        !vm.isSending && !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !vm.isSending && !vm.isSpamLocked && !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func deliveryLabel(_ status: String) -> String {
@@ -1370,4 +1844,69 @@ struct ChatThreadView: View {
         default: return "Đã gửi"
         }
     }
+}
+
+private struct ChatStoryReplyPreviewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let story: ChatStoryReplyQuote
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if story.isVideo && !story.mediaUrl.isEmpty {
+                FeedVideoPlayerView(
+                    videoPath: story.mediaUrl,
+                    thumbnailUrl: story.thumbnailUrl,
+                    thumbnailMediaId: nil,
+                    height: 460
+                )
+                .padding(.horizontal, 12)
+            } else if !story.mediaUrl.isEmpty {
+                ProtectedAsyncImage(urlOrPath: story.mediaUrl, contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let thumb = story.thumbnailUrl, !thumb.isEmpty {
+                ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            VStack {
+                HStack {
+                    Spacer()
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.headline.bold())
+                            .foregroundColor(.white)
+                            .frame(width: 38, height: 38)
+                            .background(Color.black.opacity(0.65))
+                            .clipShape(Circle())
+                    }
+                    .padding(18)
+                }
+                Spacer()
+                if !story.caption.isEmpty {
+                    Text(story.caption)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Color.black.opacity(0.72))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(.bottom, 26)
+                        .padding(.horizontal, 16)
+                }
+            }
+        }
+    }
+}
+
+private struct ChatFileShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

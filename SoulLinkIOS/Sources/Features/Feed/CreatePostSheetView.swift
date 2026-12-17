@@ -8,6 +8,8 @@ struct CreatePostSheetView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @Environment(\.dismiss) private var dismiss
 
+    private static let maxImagesCount = 10
+
     var isEmbeddedInTab: Bool = false
     let onPostCreated: (FeedPostRecord) -> Void
 
@@ -23,6 +25,7 @@ struct CreatePostSheetView: View {
     @State private var showMusicPicker: Bool = false
     @State private var selectedMusic: MusicTrackItem?
     @State private var publishAsClip: Bool = false
+    @State private var allowDownload: Bool = true
     @State private var editingImageIndex: Int?
     @State private var showFullScreenVideoPreview: Bool = false
 
@@ -59,6 +62,7 @@ struct CreatePostSheetView: View {
                     mediaPickerToolbar
                     selectedMusicBanner
                     mediaPreviewArea
+                    allowDownloadCard
 
                     if isPublishing {
                         VStack(alignment: .leading, spacing: 8) {
@@ -115,13 +119,13 @@ struct CreatePostSheetView: View {
                     errorMessage = nil
                     switch captured {
                     case .photo(let data):
-                        pickedVideoUrl = nil
-                        selectedVideoItem = nil
-                        pickedImagesData.append(data)
-                        editingImageIndex = pickedImagesData.count - 1
+                        if pickedImagesData.count < Self.maxImagesCount {
+                            pickedImagesData.append(data)
+                            editingImageIndex = pickedImagesData.count - 1
+                        } else {
+                            errorMessage = "Chỉ có thể đính kèm tối đa \(Self.maxImagesCount) ảnh trong 1 bài đăng."
+                        }
                     case .video(let url):
-                        pickedImagesData = []
-                        selectedPhotoItems = []
                         pickedVideoUrl = url
                     }
                 }
@@ -213,13 +217,15 @@ struct CreatePostSheetView: View {
 
             PhotosPicker(
                 selection: $selectedPhotoItems,
-                maxSelectionCount: 6,
+                maxSelectionCount: max(1, Self.maxImagesCount - pickedImagesData.count),
                 matching: .images,
                 photoLibrary: .shared()
             ) {
-                Label("Chọn ảnh", systemImage: "photo.on.rectangle")
+                Label("Ảnh (\(pickedImagesData.count)/10)", systemImage: "photo.on.rectangle")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(AppPalette.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
                     .background(AppPalette.surface)
@@ -229,7 +235,7 @@ struct CreatePostSheetView: View {
                             .stroke(AppPalette.border.opacity(0.5), lineWidth: 0.75)
                     )
             }
-            .disabled(isPublishing)
+            .disabled(isPublishing || pickedImagesData.count >= Self.maxImagesCount)
 
             PhotosPicker(
                 selection: $selectedVideoItem,
@@ -307,104 +313,156 @@ struct CreatePostSheetView: View {
         }
     }
 
+    private var effectiveAllowDownload: Bool {
+        allowDownload && selectedMusic == nil
+    }
+
     @ViewBuilder
-    private var mediaPreviewArea: some View {
-        if let videoUrl = pickedVideoUrl {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
-                    Button {
-                        HapticFeedback.light()
-                        showFullScreenVideoPreview = true
-                    } label: {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(AppPalette.primarySoft)
-                                .frame(width: 52, height: 52)
-                            Image(systemName: "play.fill")
-                                .font(.title3)
-                                .foregroundColor(AppPalette.primary)
-                        }
+    private var allowDownloadCard: some View {
+        if pickedVideoUrl != nil || !pickedImagesData.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: Binding(
+                    get: { effectiveAllowDownload },
+                    set: { next in
+                        allowDownload = next
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Video đính kèm (Nén MP4 & Chunked Upload)")
-                            .font(.caption.weight(.bold))
-                            .foregroundColor(AppPalette.textPrimary)
-                        Text(videoUrl.lastPathComponent)
-                            .font(.caption2)
-                            .foregroundColor(AppPalette.textSecondary)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    Button {
-                        pickedVideoUrl = nil
-                        selectedVideoItem = nil
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundColor(AppPalette.textSecondary)
-                    }
-                    .disabled(isPublishing)
+                )) {
+                    Label("Cho phép người khác tải ảnh/video này", systemImage: "arrow.down.circle.fill")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(AppPalette.textPrimary)
                 }
+                .tint(AppPalette.primary)
+                .disabled(isPublishing || selectedMusic != nil)
 
-                Picker("Chất lượng nén video", selection: $exportQuality) {
-                    ForEach(VideoExportQualityPreset.allCases) { preset in
-                        Text(preset.label).tag(preset)
-                    }
+                if selectedMusic != nil {
+                    Text("Bài viết có ghép nhạc bản quyền hệ thống sẽ tự động khóa tính năng tải xuống.")
+                        .font(.caption2)
+                        .foregroundColor(AppPalette.warning)
                 }
-                .pickerStyle(.segmented)
-                .disabled(isPublishing)
-
-                Toggle("Đăng thành Video Clip (Reels)", isOn: $publishAsClip)
-                    .font(.caption.weight(.semibold))
-                    .tint(AppPalette.primary)
-                    .disabled(isPublishing)
             }
             .solidCard(cornerRadius: 14, padding: 12)
-        } else if !pickedImagesData.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Chạm vào ảnh để chỉnh bộ lọc màu CoreImage")
-                    .font(.caption2)
-                    .foregroundColor(AppPalette.textSecondary)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(Array(pickedImagesData.enumerated()), id: \.offset) { index, imgData in
-                            if let uiImg = UIImage(data: imgData) {
-                                ZStack(alignment: .topTrailing) {
-                                    Button {
-                                        HapticFeedback.light()
-                                        editingImageIndex = index
-                                    } label: {
-                                        ZStack(alignment: .bottomLeading) {
-                                            Image(uiImage: uiImg)
-                                                .resizable()
-                                                .scaledToFill()
-                                                .frame(width: 110, height: 110)
-                                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
 
-                                            Image(systemName: "wand.and.stars")
-                                                .font(.caption2.bold())
-                                                .foregroundColor(.white)
-                                                .padding(5)
-                                                .background(Color.black.opacity(0.68))
-                                                .clipShape(Circle())
-                                                .padding(6)
+    @ViewBuilder
+    private var mediaPreviewArea: some View {
+        if pickedVideoUrl != nil || !pickedImagesData.isEmpty {
+            VStack(spacing: 12) {
+                if let videoUrl = pickedVideoUrl {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 12) {
+                            Button {
+                                HapticFeedback.light()
+                                showFullScreenVideoPreview = true
+                            } label: {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(AppPalette.primarySoft)
+                                        .frame(width: 52, height: 52)
+                                    Image(systemName: "play.fill")
+                                        .font(.title3)
+                                        .foregroundColor(AppPalette.primary)
+                                }
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Video đính kèm (1/1 · Nén MP4)")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(AppPalette.textPrimary)
+                                Text(videoUrl.lastPathComponent)
+                                    .font(.caption2)
+                                    .foregroundColor(AppPalette.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Button {
+                                pickedVideoUrl = nil
+                                selectedVideoItem = nil
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(AppPalette.textSecondary)
+                            }
+                            .disabled(isPublishing)
+                        }
+
+                        Picker("Chất lượng nén video", selection: $exportQuality) {
+                            ForEach(VideoExportQualityPreset.allCases) { preset in
+                                Text(preset.label).tag(preset)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(isPublishing)
+
+                        if pickedImagesData.isEmpty {
+                            Toggle("Đăng thành Video Clip (Reels)", isOn: $publishAsClip)
+                                .font(.caption.weight(.semibold))
+                                .tint(AppPalette.primary)
+                                .disabled(isPublishing)
+                        } else {
+                            Text("Bài viết kết hợp video và ảnh sẽ được đăng ở dạng bài viết bảng tin.")
+                                .font(.caption2)
+                                .foregroundColor(AppPalette.textSecondary)
+                        }
+                    }
+                    .solidCard(cornerRadius: 14, padding: 12)
+                }
+
+                if !pickedImagesData.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Ảnh đính kèm (\(pickedImagesData.count)/10)")
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(AppPalette.textPrimary)
+                            Spacer()
+                            Text("Chạm ảnh để chỉnh bộ lọc")
+                                .font(.caption2)
+                                .foregroundColor(AppPalette.textSecondary)
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(Array(pickedImagesData.enumerated()), id: \.offset) { index, imgData in
+                                    if let uiImg = UIImage(data: imgData) {
+                                        ZStack(alignment: .topTrailing) {
+                                            Button {
+                                                HapticFeedback.light()
+                                                editingImageIndex = index
+                                            } label: {
+                                                ZStack(alignment: .bottomLeading) {
+                                                    Image(uiImage: uiImg)
+                                                        .resizable()
+                                                        .scaledToFill()
+                                                        .frame(width: 104, height: 104)
+                                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                                                    Image(systemName: "wand.and.stars")
+                                                        .font(.caption2.bold())
+                                                        .foregroundColor(.white)
+                                                        .padding(5)
+                                                        .background(Color.black.opacity(0.68))
+                                                        .clipShape(Circle())
+                                                        .padding(6)
+                                                }
+                                            }
+                                            .buttonStyle(.plain)
+                                            .disabled(isPublishing)
+
+                                            Button {
+                                                HapticFeedback.light()
+                                                pickedImagesData.remove(at: index)
+                                            } label: {
+                                                Image(systemName: "xmark.circle.fill")
+                                                    .foregroundColor(.white)
+                                                    .background(Circle().fill(Color.black.opacity(0.72)))
+                                            }
+                                            .padding(6)
+                                            .disabled(isPublishing)
                                         }
                                     }
-                                    .buttonStyle(.plain)
-                                    .disabled(isPublishing)
-
-                                    Button {
-                                        pickedImagesData.remove(at: index)
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .foregroundColor(.white)
-                                            .background(Circle().fill(Color.black.opacity(0.7)))
-                                    }
-                                    .padding(6)
-                                    .disabled(isPublishing)
                                 }
                             }
                         }
                     }
+                    .solidCard(cornerRadius: 14, padding: 12)
                 }
             }
         }
@@ -414,23 +472,21 @@ struct CreatePostSheetView: View {
 
     private func loadPickedImages(_ items: [PhotosPickerItem]) async {
         guard !items.isEmpty else { return }
-        pickedVideoUrl = nil
-        selectedVideoItem = nil
         errorMessage = nil
 
-        var loaded: [Data] = []
+        var combined = pickedImagesData
         for item in items {
+            if combined.count >= Self.maxImagesCount { break }
             if let data = try? await item.loadTransferable(type: Data.self) {
-                loaded.append(data)
+                combined.append(data)
             }
         }
-        pickedImagesData = loaded
+        pickedImagesData = Array(combined.prefix(Self.maxImagesCount))
+        selectedPhotoItems = []
     }
 
     private func loadPickedVideo(_ item: PhotosPickerItem?) async {
         guard let item else { return }
-        pickedImagesData = []
-        selectedPhotoItems = []
         errorMessage = nil
 
         if let movie = try? await item.loadTransferable(type: PickedMovieFile.self) {
@@ -452,13 +508,17 @@ struct CreatePostSheetView: View {
             var uploadedVideoUrl: String? = nil
             var uploadedVideoThumbUrl: String? = nil
 
+            let hasVideo = pickedVideoUrl != nil
+            let hasImages = !pickedImagesData.isEmpty
+
             if let videoUrl = pickedVideoUrl {
                 statusLabel = "Đang nén & tối ưu video MP4 (\(exportQuality.label))..."
                 let preparedUrl = (try? await NativeVideoExporter.exportStandardMp4(
                     sourceUrl: videoUrl,
                     quality: exportQuality,
                     onProgress: { p in
-                        self.uploadProgress = max(0.05, min(0.32, 0.05 + p * 0.27))
+                        let cap = hasImages ? 0.25 : 0.32
+                        self.uploadProgress = max(0.05, min(cap, 0.05 + p * (cap - 0.05)))
                     }
                 )) ?? videoUrl
                 defer {
@@ -473,8 +533,9 @@ struct CreatePostSheetView: View {
                 let reader = FileVideoChunkStreamReader(fileUrl: preparedUrl)
                 let listener = ClosureVideoUploadProgressListener { uploaded, total, chunkIdx, totalChunks in
                     let fraction = total > 0 ? Double(uploaded) / Double(total) : 0
-                    self.uploadProgress = max(0.34, min(0.94, 0.34 + fraction * 0.60))
-                    self.statusLabel = "Đang tải lên mảnh \(chunkIdx + 1)/\(max(1, totalChunks))..."
+                    let upper = hasImages ? 0.72 : 0.94
+                    self.uploadProgress = max(0.28, min(upper, 0.28 + fraction * (upper - 0.28)))
+                    self.statusLabel = "Đang tải video mảnh \(chunkIdx + 1)/\(max(1, totalChunks))..."
                 }
                 let resumeKey = "ios-post-\(preparedUrl.lastPathComponent)-\(meta.fileSize)"
                 let videoRec = try await engine.uploadVideoFromStream(
@@ -490,63 +551,85 @@ struct CreatePostSheetView: View {
                 )
                 uploadedVideoUrl = videoRec.videoUrl
                 uploadedVideoThumbUrl = videoRec.thumbnailUrl
-            } else if !pickedImagesData.isEmpty {
-                let total = pickedImagesData.count
-                for (index, rawData) in pickedImagesData.enumerated() {
+            }
+
+            if !pickedImagesData.isEmpty {
+                let imagesToUpload = Array(pickedImagesData.prefix(Self.maxImagesCount))
+                let total = imagesToUpload.count
+                let baseProg = hasVideo ? 0.74 : 0.08
+                let spanProg = hasVideo ? 0.20 : 0.84
+                for (index, rawData) in imagesToUpload.enumerated() {
                     statusLabel = "Đang nén & tải ảnh \(index + 1)/\(total)..."
                     let compressed = LocalMediaProcessor.compressImageForUpload(data: rawData) ?? rawData
                     let url = try await engine.uploadPostImageBytes(imageBytes: compressed)
                     uploadedImageUrls.append(url)
-                    uploadProgress = Double(index + 1) / Double(total + 1)
+                    uploadProgress = baseProg + (Double(index + 1) / Double(total)) * spanProg
                 }
             }
 
             statusLabel = "Đang đăng bài viết..."
             let cleanContent = contentText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedKind = (uploadedVideoUrl != nil && publishAsClip) ? "clip" : "post"
-            let created: FeedPostRecord
+            let resolvedKind = (uploadedVideoUrl != nil && uploadedImageUrls.isEmpty && publishAsClip) ? "clip" : "post"
+            let finalAllowDownload = effectiveAllowDownload
 
+            var body: [String: Any] = [
+                "content": cleanContent,
+                "image_urls": uploadedImageUrls,
+                "media_type": uploadedVideoUrl != nil ? "video" : (!uploadedImageUrls.isEmpty ? "image" : "text"),
+                "post_kind": resolvedKind,
+                "visibility": "PUBLIC",
+                "allow_download": finalAllowDownload,
+            ]
+            if let uploadedVideoUrl {
+                body["video_url"] = uploadedVideoUrl
+            }
+            if let uploadedVideoThumbUrl {
+                body["video_thumbnail_url"] = uploadedVideoThumbUrl
+            }
             if let music = selectedMusic {
-                var body: [String: Any] = [
-                    "content": cleanContent,
-                    "image_urls": uploadedImageUrls,
-                    "media_type": uploadedVideoUrl != nil ? "video" : (!uploadedImageUrls.isEmpty ? "image" : "text"),
-                    "post_kind": resolvedKind,
-                    "visibility": "PUBLIC",
-                    "allow_download": false,
-                    "music_id": music.id,
-                    "has_music": true,
-                ]
-                if let uploadedVideoUrl {
-                    body["video_url"] = uploadedVideoUrl
-                }
-                if let uploadedVideoThumbUrl {
-                    body["video_thumbnail_url"] = uploadedVideoThumbUrl
-                }
-                let response = try await engineManager.sendSignedJsonRequest(
-                    method: "POST",
-                    path: "/api/v1/posts",
-                    jsonObject: body
-                )
-                let postJson = (response["data"] as? [String: Any]) ?? response
-                if let parsed = FeedPostRecord.fromApiJson(postJson) {
-                    created = parsed
-                } else {
-                    created = try await engine.createFeedPost(
-                        content: cleanContent,
-                        imageUrls: uploadedImageUrls,
-                        videoUrl: uploadedVideoUrl,
-                        videoThumbnailUrl: uploadedVideoThumbUrl,
-                        postKind: resolvedKind
-                    )
-                }
+                body["music_id"] = music.id
+                body["has_music"] = true
             } else {
-                created = try await engine.createFeedPost(
+                body["has_music"] = false
+            }
+
+            let response = try await engineManager.sendSignedJsonRequest(
+                method: "POST",
+                path: "/api/v1/posts",
+                jsonObject: body
+            )
+            let postJson = (response["data"] as? [String: Any]) ?? response
+            let created: FeedPostRecord
+            if let parsed = FeedPostRecord.fromApiJson(postJson) {
+                created = parsed
+            } else {
+                let me = engineManager.currentProfile
+                created = FeedPostRecord(
+                    id: (postJson["id"] as? String) ?? UUID().uuidString,
+                    authorId: me?.id ?? "",
+                    authorUsername: engineManager.publicHandle.isEmpty ? (me?.username ?? "") : engineManager.publicHandle,
+                    authorDisplayName: me?.displayName ?? "",
+                    authorAvatarUrl: me?.avatarUrl,
+                    authorIsVerifiedRealUser: me?.isVerifiedRealUser ?? false,
                     content: cleanContent,
                     imageUrls: uploadedImageUrls,
                     videoUrl: uploadedVideoUrl,
                     videoThumbnailUrl: uploadedVideoThumbUrl,
-                    postKind: resolvedKind
+                    thumbnailUrl: uploadedVideoThumbUrl,
+                    videoThumbnailMediaId: nil,
+                    mediaType: uploadedVideoUrl != nil ? "video" : (!uploadedImageUrls.isEmpty ? "image" : "text"),
+                    postKind: resolvedKind,
+                    visibility: "PUBLIC",
+                    likesCount: 0,
+                    commentsCount: 0,
+                    isLiked: false,
+                    isBookmarked: false,
+                    allowDownload: finalAllowDownload,
+                    musicId: selectedMusic?.id,
+                    hasMusic: selectedMusic != nil,
+                    attachedProductId: nil,
+                    attachedProduct: nil,
+                    createdAt: ISO8601DateFormatter().string(from: Date())
                 )
             }
 
@@ -560,6 +643,7 @@ struct CreatePostSheetView: View {
                 pickedVideoUrl = nil
                 selectedMusic = nil
                 publishAsClip = false
+                allowDownload = true
                 statusLabel = nil
                 uploadProgress = 0
                 onPostCreated(created)
