@@ -172,6 +172,18 @@ object DozMediaPlaybackController {
         }
     }
 
+    /**
+     * Tạm dừng trình phát nhạc nền khi có video có tiếng phát trong app,
+     * giữ nguyên mediaItem và vị trí để người dùng có thể phát lại từ thông báo hoặc DynamicMediaPill.
+     */
+    fun pauseIfPlaying() {
+        val controller = mediaController ?: return
+        if (controller.isPlaying || controller.playWhenReady) {
+            controller.pause()
+            _state.update { it.copy(isPlaying = false) }
+        }
+    }
+
     fun seekTo(positionMs: Long) {
         mediaController?.seekTo(positionMs.coerceAtLeast(0L))
         _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }

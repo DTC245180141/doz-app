@@ -234,7 +234,7 @@ fun FullScreenVideoViewer(
             preferSoftwareDecoders = preferSoftwareDecoder,
         ).apply {
             repeatMode = Player.REPEAT_MODE_ONE
-            volume = 1f
+            VideoProcessor.applyVideoAudioFocus(this, isMuted = isMuted)
         }
     }
 
@@ -287,6 +287,9 @@ fun FullScreenVideoViewer(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (playing && !isMuted) {
+                    DozMediaPlaybackController.pauseIfPlaying()
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -351,7 +354,10 @@ fun FullScreenVideoViewer(
         if (seekTargetMs > 0L) {
             player.seekTo(seekTargetMs)
         }
-        player.volume = if (isMuted) 0f else 1f
+        VideoProcessor.applyVideoAudioFocus(player, isMuted = isMuted)
+        if (!isMuted) {
+            DozMediaPlaybackController.pauseIfPlaying()
+        }
         player.prepare()
         player.playWhenReady = true
 
@@ -376,7 +382,10 @@ fun FullScreenVideoViewer(
     }
 
     LaunchedEffect(player, isMuted) {
-        player.volume = if (isMuted) 0f else 1f
+        VideoProcessor.applyVideoAudioFocus(player, isMuted = isMuted)
+        if (!isMuted && (player.isPlaying || player.playWhenReady)) {
+            DozMediaPlaybackController.pauseIfPlaying()
+        }
     }
 
     // Đồng bộ currentPosition & duration mỗi 250ms khi player đang phát (tạm dừng khi người dùng kéo tua)
@@ -1125,7 +1134,7 @@ fun VerticalVideoFeedScreen(
             preferSoftwareDecoders = preferSoftware,
         ).apply {
             repeatMode = Player.REPEAT_MODE_ONE
-            volume = if (isMuted) 0f else 1f
+            VideoProcessor.applyVideoAudioFocus(this, isMuted = isMuted)
         }
     }
 
@@ -1171,6 +1180,7 @@ fun VerticalVideoFeedScreen(
     val dozMediaState by DozMediaPlaybackController.state.collectAsState()
     val isThisPostBackgroundAudio =
         dozMediaState.isBackgroundAudioOnly && dozMediaState.isActive && dozMediaState.mediaId == activePost.id
+    val latestIsThisPostBackgroundAudio by androidx.compose.runtime.rememberUpdatedState(isThisPostBackgroundAudio)
 
     LaunchedEffect(isThisPostBackgroundAudio) {
         if (isThisPostBackgroundAudio) {
@@ -1283,6 +1293,9 @@ fun VerticalVideoFeedScreen(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (playing && !isMuted && !latestIsThisPostBackgroundAudio) {
+                    DozMediaPlaybackController.pauseIfPlaying()
+                }
             }
 
             override fun onRenderedFirstFrame() {
@@ -1353,9 +1366,13 @@ fun VerticalVideoFeedScreen(
         if (startPosMs > 0L) {
             player.seekTo(startPosMs)
         }
-        player.volume = if (isMuted) 0f else 1f
+        val shouldStartPlaying = !isPlaybackPausedByHost && !latestIsThisPostBackgroundAudio
+        VideoProcessor.applyVideoAudioFocus(player, isMuted = isMuted || !shouldStartPlaying)
+        if (shouldStartPlaying && !isMuted) {
+            DozMediaPlaybackController.pauseIfPlaying()
+        }
         player.prepare()
-        player.playWhenReady = !isPlaybackPausedByHost
+        player.playWhenReady = shouldStartPlaying
 
         onDispose {
             isDisposed = true
@@ -1396,15 +1413,25 @@ fun VerticalVideoFeedScreen(
         }
     }
 
-    LaunchedEffect(player, isMuted) {
-        player.volume = if (isMuted) 0f else 1f
+    LaunchedEffect(player, isMuted, isThisPostBackgroundAudio) {
+        if (isThisPostBackgroundAudio) {
+            VideoProcessor.applyVideoAudioFocus(player, isMuted = true)
+        } else {
+            VideoProcessor.applyVideoAudioFocus(player, isMuted = isMuted)
+            if (!isMuted && (player.isPlaying || player.playWhenReady)) {
+                DozMediaPlaybackController.pauseIfPlaying()
+            }
+        }
     }
 
     LaunchedEffect(player, isPlaybackPausedByHost) {
         if (isPlaybackPausedByHost) {
             runCatching { player.pause() }
-        } else if (!isManuallyPaused && playbackError == null) {
+        } else if (!isManuallyPaused && !isThisPostBackgroundAudio && playbackError == null) {
             runCatching {
+                if (!isMuted) {
+                    DozMediaPlaybackController.pauseIfPlaying()
+                }
                 player.playWhenReady = true
                 player.play()
             }

@@ -1,5 +1,6 @@
 package com.soullink.android.ui.components
 
+import com.soullink.android.service.DozMediaPlaybackController
 import android.util.Log
 import android.view.ViewGroup
 import androidx.annotation.OptIn
@@ -687,10 +688,13 @@ fun SoulLinkVideoPlayerCard(
             }
         }
         player.addListener(listener)
-        player.volume = if (isMuted) 0f else 1f
+        VideoProcessor.applyVideoAudioFocus(player, isMuted = isMuted)
         player.setMediaItem(MediaItem.fromUri(targetUrl))
         if (savedPositionMs > 0L) {
             player.seekTo(savedPositionMs)
+        }
+        if (!isMuted) {
+            DozMediaPlaybackController.pauseIfPlaying()
         }
         player.prepare()
         player.playWhenReady = true
@@ -739,7 +743,11 @@ fun SoulLinkVideoPlayerCard(
     }
 
     LaunchedEffect(playerInstance, isMuted) {
-        playerInstance?.volume = if (isMuted) 0f else 1f
+        val active = playerInstance ?: return@LaunchedEffect
+        VideoProcessor.applyVideoAudioFocus(active, isMuted = isMuted)
+        if (!isMuted && (active.isPlaying || active.playWhenReady)) {
+            DozMediaPlaybackController.pauseIfPlaying()
+        }
     }
 
     Box(

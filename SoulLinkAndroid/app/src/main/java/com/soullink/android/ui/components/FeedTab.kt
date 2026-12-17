@@ -1,5 +1,6 @@
 package com.soullink.android.ui.components
 
+import com.soullink.android.service.DozMediaPlaybackController
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -468,7 +469,11 @@ fun FeedTabContent(
     val isPlaybackSuppressed = !isLifecycleActive || isModalOverlayOpen
 
     LaunchedEffect(activeFeedExoPlayer, isFeedVideoMuted) {
-        activeFeedExoPlayer?.volume = if (isFeedVideoMuted) 0f else 1f
+        val player = activeFeedExoPlayer ?: return@LaunchedEffect
+        VideoProcessor.applyVideoAudioFocus(player, isMuted = isFeedVideoMuted)
+        if (!isFeedVideoMuted && (player.isPlaying || player.playWhenReady)) {
+            DozMediaPlaybackController.pauseIfPlaying()
+        }
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -675,7 +680,7 @@ fun FeedTabContent(
                 useFeedDiskCache = true,
                 preferSoftwareDecoders = preferSoftware,
             ).apply {
-                volume = if (isFeedVideoMuted) 0f else 1f
+                VideoProcessor.applyVideoAudioFocus(this, isMuted = isFeedVideoMuted)
                 repeatMode = Player.REPEAT_MODE_ONE
             }
 
@@ -789,6 +794,9 @@ fun FeedTabContent(
             if (restorePosMs > 0L) {
                 player.seekTo(restorePosMs)
             }
+            if (!isFeedVideoMuted) {
+                DozMediaPlaybackController.pauseIfPlaying()
+            }
             player.prepare()
             player.playWhenReady = true
         } else if (!isFeedVideoManuallyPaused && feedVideoErrorMessage == null) {
@@ -798,7 +806,10 @@ fun FeedTabContent(
                 pendingRestoreVideoPosition = null
                 existing.seekTo(restorePosMs)
             }
-            existing.volume = if (isFeedVideoMuted) 0f else 1f
+            VideoProcessor.applyVideoAudioFocus(existing, isMuted = isFeedVideoMuted)
+            if (!isFeedVideoMuted) {
+                DozMediaPlaybackController.pauseIfPlaying()
+            }
             existing.playWhenReady = true
             existing.play()
         }
@@ -1866,6 +1877,10 @@ fun FeedTabContent(
                                     isFeedVideoManuallyPaused = true
                                 } else {
                                     isFeedVideoManuallyPaused = false
+                                    VideoProcessor.applyVideoAudioFocus(player, isMuted = isFeedVideoMuted)
+                                    if (!isFeedVideoMuted) {
+                                        DozMediaPlaybackController.pauseIfPlaying()
+                                    }
                                     player.playWhenReady = true
                                     player.play()
                                 }
