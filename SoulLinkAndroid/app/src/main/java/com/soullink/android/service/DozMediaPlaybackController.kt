@@ -7,6 +7,7 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.soullink.android.ui.preferences.SoulLinkPreferences
@@ -25,6 +26,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import uniffi.soullink_core.SoulLinkEngine
 
+data class DozMusicQueueItem(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val streamUrl: String,
+    val artworkUrl: String? = null,
+    val formatLabel: String = "",
+    val estimatedBitrateKbps: Int = 0,
+    val durationMs: Long = 0L,
+)
+
 data class DozMediaPlaybackState(
     val isActive: Boolean = false,
     val isPlaying: Boolean = false,
@@ -39,9 +51,17 @@ data class DozMediaPlaybackState(
     val videoWidth: Int = 9,
     val videoHeight: Int = 16,
     val autoPipEnabled: Boolean = false,
+    val repeatMode: Int = Player.REPEAT_MODE_ALL,
+    val shuffleEnabled: Boolean = false,
+    val formatLabel: String = "",
+    val bitrateKbps: Int = 0,
+    val queueIndex: Int = -1,
+    val queueSize: Int = 0,
 )
 
 object DozMediaPlaybackController {
+    const val MAX_AUDIO_BITRATE_KBPS = 320
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     @Volatile
@@ -54,6 +74,10 @@ object DozMediaPlaybackController {
     private val _pipTogglePlayPauseEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val pipTogglePlayPauseEvents: SharedFlow<Unit> = _pipTogglePlayPauseEvents.asSharedFlow()
 
+    private val _musicPlaybackStartedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val musicPlaybackStartedEvents: SharedFlow<Unit> = _musicPlaybackStartedEvents.asSharedFlow()
+
+    private var activeQueue: List<DozMusicQueueItem> = emptyList()
     private var mediaController: MediaController? = null
     private var isConnecting = false
     private var positionTickerJob: Job? = null
@@ -61,7 +85,11 @@ object DozMediaPlaybackController {
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.update { it.copy(isPlaying = isPlaying) }
-            if (isPlaying) startPositionTicker() else stopPositionTicker()
+            if (isPlaying) {
+                startPositionTicker()
+            } else {
+                stopPositionTicker()
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -75,6 +103,78 @@ object DozMediaPlaybackController {
                     isActive = controller.mediaItemCount > 0 && playbackState != Player.STATE_IDLE,
                 )
             }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val controller = mediaController ?: return
+            val index = controller.currentMediaItemIndex
+            val queueItem = activeQueue.getOrNull(index)
+            val metadata = mediaItem?.mediaMetadata
+            val nextTitle = queueItem?.title
+                ?: metadata?.title?.toString()
+                ?: _state.value.title
+            val nextArtist = queueItem?.artist
+                ?: metadata?.artist?.toString()
+                ?: _state.value.artist
+            val nextArtwork = queueItem?.artworkUrl
+                ?: metadata?.artworkUri?.toString()
+            val nextId = queueItem?.id ?: mediaItem?.mediaId.orEmpty()
+            val dur = controller.duration.coerceAtLeast(0L).let {
+                if (it > 0L) it else (queueItem?.durationMs ?: 0L)
+            }
+            _state.update {
+                it.copy(
+                    mediaId = nextId,
+                    title = nextTitle.ifBlank { "DoffZuck Audio" },
+                    artist = nextArtist.ifBlank { "DoffZuck" },
+                    artworkUrl = nextArtwork,
+                    queueIndex = index,
+                    queueSize = controller.mediaItemCount,
+                    positionMs = controller.currentPosition.coerceAtLeast(0L),
+                    durationMs = dur,
+                    formatLabel = queueItem?.formatLabel?.takeIf { f -> f.isNotBlank() } ?: it.formatLabel,
+                    bitrateKbps = queueItem?.estimatedBitrateKbps
+                        ?.takeIf { b -> b > 0 }
+                        ?.coerceAtMost(MAX_AUDIO_BITRATE_KBPS)
+                        ?: it.bitrateKbps,
+                )
+            }
+        }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            for (group in tracks.groups) {
+                if (group.type == androidx.media3.common.C.TRACK_TYPE_AUDIO && group.isSelected) {
+                    for (i in 0 until group.length) {
+                        if (group.isTrackSelected(i)) {
+                            val format = group.getTrackFormat(i)
+                            val detectedBitrate = if (format.bitrate > 0) {
+                                (format.bitrate / 1000).coerceIn(32, MAX_AUDIO_BITRATE_KBPS)
+                            } else {
+                                _state.value.bitrateKbps
+                            }
+                            val detectedFormat = inferAudioFormatLabel(
+                                streamUrl = "",
+                                mimeType = format.sampleMimeType,
+                            ).ifBlank { _state.value.formatLabel }
+                            _state.update {
+                                it.copy(
+                                    bitrateKbps = detectedBitrate,
+                                    formatLabel = detectedFormat,
+                                )
+                            }
+                            return
+                        }
+                    }
+                }
+            }
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            _state.update { it.copy(repeatMode = repeatMode) }
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            _state.update { it.copy(shuffleEnabled = shuffleModeEnabled) }
         }
     }
 
@@ -110,6 +210,69 @@ object DozMediaPlaybackController {
         }
     }
 
+    fun appendMaxBitrateCap(streamUrl: String): String {
+        val trimmed = streamUrl.trim()
+        if (trimmed.isEmpty()) return trimmed
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            if (trimmed.contains("max_bitrate=", ignoreCase = true)) return trimmed
+            val separator = if (trimmed.contains('?')) '&' else '?'
+            return "$trimmed${separator}max_bitrate=$MAX_AUDIO_BITRATE_KBPS"
+        }
+        return trimmed
+    }
+
+    fun inferAudioFormatLabel(streamUrl: String, mimeType: String? = null): String {
+        val mime = mimeType?.lowercase().orEmpty()
+        when {
+            mime.contains("mpeg") || mime.contains("mp3") -> return "MP3"
+            mime.contains("aac") -> return "AAC"
+            mime.contains("mp4") || mime.contains("m4a") -> return "M4A"
+            mime.contains("opus") -> return "OPUS"
+            mime.contains("ogg") || mime.contains("vorbis") -> return "OGG"
+            mime.contains("flac") -> return "FLAC"
+            mime.contains("wav") || mime.contains("pcm") -> return "WAV"
+        }
+        val cleanPath = streamUrl.substringBefore('?').lowercase()
+        return when {
+            cleanPath.endsWith(".mp3") -> "MP3"
+            cleanPath.endsWith(".m4a") -> "M4A"
+            cleanPath.endsWith(".aac") -> "AAC"
+            cleanPath.endsWith(".opus") -> "OPUS"
+            cleanPath.endsWith(".ogg") -> "OGG"
+            cleanPath.endsWith(".flac") -> "FLAC"
+            cleanPath.endsWith(".wav") -> "WAV"
+            else -> ""
+        }
+    }
+
+    private fun buildMediaItem(
+        mediaId: String,
+        streamUrl: String,
+        title: String,
+        artist: String,
+        artworkUrl: String?,
+    ): MediaItem {
+        val metadataBuilder = MediaMetadata.Builder()
+            .setTitle(title)
+            .setDisplayTitle(title)
+            .setArtist(artist)
+            .setSubtitle(artist)
+
+        artworkUrl?.takeIf { it.isNotBlank() }?.let { rawArt ->
+            runCatching { Uri.parse(rawArt) }.getOrNull()?.let { uri ->
+                metadataBuilder.setArtworkUri(uri)
+            }
+        }
+
+        return MediaItem.Builder()
+            .setMediaId(mediaId)
+            .setUri(appendMaxBitrateCap(streamUrl))
+            .setMediaMetadata(metadataBuilder.build())
+            .build()
+    }
+
     fun playBackgroundAudio(
         context: Context,
         engine: SoulLinkEngine?,
@@ -124,7 +287,20 @@ object DozMediaPlaybackController {
         val appContext = context.applicationContext
         val cleanTitle = title.ifBlank { "DoffZuck Audio" }
         val cleanArtist = artist.ifBlank { "DoffZuck" }
+        val formatLabel = inferAudioFormatLabel(streamUrl).ifBlank { "MP3" }
+        activeQueue = listOf(
+            DozMusicQueueItem(
+                id = mediaId,
+                title = cleanTitle,
+                artist = cleanArtist,
+                streamUrl = streamUrl,
+                artworkUrl = artworkUrl,
+                formatLabel = formatLabel,
+                estimatedBitrateKbps = MAX_AUDIO_BITRATE_KBPS,
+            )
+        )
 
+        _musicPlaybackStartedEvents.tryEmit(Unit)
         _state.update {
             it.copy(
                 isActive = true,
@@ -135,29 +311,89 @@ object DozMediaPlaybackController {
                 artist = cleanArtist,
                 artworkUrl = artworkUrl,
                 positionMs = startPositionMs.coerceAtLeast(0L),
+                formatLabel = formatLabel,
+                bitrateKbps = MAX_AUDIO_BITRATE_KBPS,
+                queueIndex = 0,
+                queueSize = 1,
+                repeatMode = Player.REPEAT_MODE_ONE,
             )
         }
 
         withController(appContext) { controller ->
-            val metadataBuilder = MediaMetadata.Builder()
-                .setTitle(cleanTitle)
-                .setDisplayTitle(cleanTitle)
-                .setArtist(cleanArtist)
-                .setSubtitle(cleanArtist)
-
-            artworkUrl?.takeIf { it.isNotBlank() }?.let { rawArt ->
-                runCatching { Uri.parse(rawArt) }.getOrNull()?.let { uri ->
-                    metadataBuilder.setArtworkUri(uri)
-                }
-            }
-
-            val mediaItem = MediaItem.Builder()
-                .setMediaId(mediaId)
-                .setUri(streamUrl)
-                .setMediaMetadata(metadataBuilder.build())
-                .build()
-
+            val mediaItem = buildMediaItem(
+                mediaId = mediaId,
+                streamUrl = streamUrl,
+                title = cleanTitle,
+                artist = cleanArtist,
+                artworkUrl = artworkUrl,
+            )
+            controller.repeatMode = Player.REPEAT_MODE_ONE
             controller.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
+            controller.prepare()
+            controller.play()
+        }
+    }
+
+    fun playMusicQueue(
+        context: Context,
+        engine: SoulLinkEngine?,
+        tracks: List<DozMusicQueueItem>,
+        startIndex: Int = 0,
+    ) {
+        if (tracks.isEmpty()) return
+        if (engine != null) currentEngine = engine
+        val appContext = context.applicationContext
+        val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
+        val normalizedQueue = tracks.map { item ->
+            val fmt = item.formatLabel.ifBlank { inferAudioFormatLabel(item.streamUrl).ifBlank { "MP3" } }
+            val bitrate = if (item.estimatedBitrateKbps > 0) {
+                item.estimatedBitrateKbps.coerceIn(32, MAX_AUDIO_BITRATE_KBPS)
+            } else {
+                MAX_AUDIO_BITRATE_KBPS
+            }
+            item.copy(
+                title = item.title.ifBlank { "DoffZuck Audio" },
+                artist = item.artist.ifBlank { "DoffZuck" },
+                formatLabel = fmt,
+                estimatedBitrateKbps = bitrate,
+            )
+        }
+        activeQueue = normalizedQueue
+        val selected = normalizedQueue[safeIndex]
+        val targetRepeatMode = _state.value.repeatMode
+
+        _musicPlaybackStartedEvents.tryEmit(Unit)
+        _state.update {
+            it.copy(
+                isActive = true,
+                isPlaying = true,
+                isBackgroundAudioOnly = true,
+                mediaId = selected.id,
+                title = selected.title,
+                artist = selected.artist,
+                artworkUrl = selected.artworkUrl,
+                positionMs = 0L,
+                durationMs = selected.durationMs.coerceAtLeast(0L),
+                formatLabel = selected.formatLabel,
+                bitrateKbps = selected.estimatedBitrateKbps,
+                queueIndex = safeIndex,
+                queueSize = normalizedQueue.size,
+            )
+        }
+
+        withController(appContext) { controller ->
+            val mediaItems = normalizedQueue.map { item ->
+                buildMediaItem(
+                    mediaId = item.id,
+                    streamUrl = item.streamUrl,
+                    title = item.title,
+                    artist = item.artist,
+                    artworkUrl = item.artworkUrl,
+                )
+            }
+            controller.repeatMode = targetRepeatMode
+            controller.shuffleModeEnabled = _state.value.shuffleEnabled
+            controller.setMediaItems(mediaItems, safeIndex, 0L)
             controller.prepare()
             controller.play()
         }
@@ -168,8 +404,55 @@ object DozMediaPlaybackController {
         if (controller.isPlaying) {
             controller.pause()
         } else {
+            _musicPlaybackStartedEvents.tryEmit(Unit)
             controller.play()
         }
+    }
+
+    fun skipToNext() {
+        val controller = mediaController ?: return
+        if (controller.hasNextMediaItem()) {
+            _musicPlaybackStartedEvents.tryEmit(Unit)
+            controller.seekToNextMediaItem()
+            if (!controller.isPlaying) controller.play()
+        } else if (controller.mediaItemCount > 0) {
+            _musicPlaybackStartedEvents.tryEmit(Unit)
+            controller.seekTo(0, 0L)
+            if (!controller.isPlaying) controller.play()
+        }
+    }
+
+    fun skipToPrevious() {
+        val controller = mediaController ?: return
+        if (controller.currentPosition > 3_000L) {
+            controller.seekTo(0L)
+            return
+        }
+        if (controller.hasPreviousMediaItem()) {
+            _musicPlaybackStartedEvents.tryEmit(Unit)
+            controller.seekToPreviousMediaItem()
+            if (!controller.isPlaying) controller.play()
+        } else if (controller.mediaItemCount > 0) {
+            _musicPlaybackStartedEvents.tryEmit(Unit)
+            controller.seekTo(controller.mediaItemCount - 1, 0L)
+            if (!controller.isPlaying) controller.play()
+        }
+    }
+
+    fun cycleRepeatMode() {
+        val nextMode = when (_state.value.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+        _state.update { it.copy(repeatMode = nextMode) }
+        mediaController?.repeatMode = nextMode
+    }
+
+    fun toggleShuffle() {
+        val nextShuffle = !_state.value.shuffleEnabled
+        _state.update { it.copy(shuffleEnabled = nextShuffle) }
+        mediaController?.shuffleModeEnabled = nextShuffle
     }
 
     /**
@@ -191,6 +474,7 @@ object DozMediaPlaybackController {
 
     fun stopAndClear() {
         stopPositionTicker()
+        activeQueue = emptyList()
         mediaController?.let { controller ->
             runCatching {
                 controller.stop()
@@ -208,6 +492,10 @@ object DozMediaPlaybackController {
                 artworkUrl = null,
                 positionMs = 0L,
                 durationMs = 0L,
+                formatLabel = "",
+                bitrateKbps = 0,
+                queueIndex = -1,
+                queueSize = 0,
             )
         }
     }

@@ -183,6 +183,12 @@ class SoulLinkStateViewModel(
     )
         private set
 
+    // Trạng thái mở màn hình Trình phát nhạc (MusicScreen)
+    var showMusicScreen by mutableStateOf(
+        savedStateHandle.get<Boolean>(KEY_SHOW_MUSIC_SCREEN) ?: false
+    )
+        private set
+
     var pendingScrollToMessageId by mutableStateOf<String?>(null)
 
     var activeConversation by mutableStateOf(restoreActiveConversation())
@@ -2970,6 +2976,19 @@ class SoulLinkStateViewModel(
         if (show) {
             showMessagesScreen = false
             savedStateHandle[KEY_SHOW_MESSAGES_SCREEN] = false
+            showMusicScreen = false
+            savedStateHandle[KEY_SHOW_MUSIC_SCREEN] = false
+        }
+    }
+
+    fun updateShowMusicScreen(show: Boolean) {
+        showMusicScreen = show
+        savedStateHandle[KEY_SHOW_MUSIC_SCREEN] = show
+        if (show) {
+            showMessagesScreen = false
+            savedStateHandle[KEY_SHOW_MESSAGES_SCREEN] = false
+            showFriendsScreen = false
+            savedStateHandle[KEY_SHOW_FRIENDS_SCREEN] = false
         }
     }
 
@@ -3819,6 +3838,7 @@ class SoulLinkStateViewModel(
         const val KEY_SHOW_MESSAGE_ARCHIVE = "nav_show_message_archive"
         const val KEY_SHOW_MESSAGES_SCREEN = "nav_show_messages_screen"
         const val KEY_SHOW_FRIENDS_SCREEN = "nav_show_friends_screen"
+        const val KEY_SHOW_MUSIC_SCREEN = "nav_show_music_screen"
 
         const val KEY_CONV_KIND = "conv_kind"
         const val KEY_CONV_PARTNER_ID = "conv_partner_id"

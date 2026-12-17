@@ -154,6 +154,7 @@ import com.soullink.android.ui.components.GracePeriodScreen
 import com.soullink.android.ui.components.GroupDetailScreen
 import com.soullink.android.ui.components.MarketScreen
 import com.soullink.android.ui.components.MessagesScreen
+import com.soullink.android.ui.components.MusicScreen
 import com.soullink.android.ui.components.ProfileTabContent
 import com.soullink.android.ui.components.ReelsTabContent
 import com.soullink.android.ui.components.SavedAccountSlot
@@ -1665,6 +1666,7 @@ private fun MainHomeScreen(
     val showMessageArchive = stateViewModel.showMessageArchive
     val showMessagesScreen = stateViewModel.showMessagesScreen
     val showFriendsScreen = stateViewModel.showFriendsScreen
+    val showMusicScreen = stateViewModel.showMusicScreen
 
     // Badge chỉ tính thông báo từ Tim (POST_LIKE) và Bình luận (POST_COMMENT),
     // tuyệt đối không tính hành động Lưu bài viết.
@@ -1749,6 +1751,7 @@ private fun MainHomeScreen(
         if (cleanId.equals(stateViewModel.profile.id, ignoreCase = true)) {
             stateViewModel.updateShowMessagesScreen(false)
             stateViewModel.updateShowFriendsScreen(false)
+            stateViewModel.updateShowMusicScreen(false)
             stateViewModel.updateActiveCommunityGroup(null)
             stateViewModel.updateShowAlbumOverlay(false)
             stateViewModel.updateShowProfileSettings(false)
@@ -1774,6 +1777,7 @@ private fun MainHomeScreen(
             activeCommunityGroup == null &&
             !showFriendsScreen &&
             !showMessagesScreen &&
+            !showMusicScreen &&
             !(selectedTab == 2 && stateViewModel.selectedMarketItem != null) &&
             !(selectedTab == 3 && (activeConversation != null || showMessageArchive)) &&
             !(selectedTab == 4 && (showProfileSettings || showStoryArchive || showSavedAndLiked || showCoupleSubScreen)),
@@ -2479,6 +2483,12 @@ private fun MainHomeScreen(
                                 onGroupUpdated = { updated -> stateViewModel.updateActiveCommunityGroup(updated) },
                                 onOpenUserProfile = ::navigateToUserProfile,
                             )
+                        } else if (showMusicScreen) {
+                            MusicScreen(
+                                engine = engine,
+                                imageLoader = imageLoader,
+                                onBack = { stateViewModel.updateShowMusicScreen(false) },
+                            )
                         } else if (showFriendsScreen) {
                             BackHandler(enabled = true) {
                                 stateViewModel.updateShowFriendsScreen(false)
@@ -3159,6 +3169,9 @@ private fun MainHomeScreen(
                                 stateViewModel.selectTab(4)
                                 stateViewModel.updateShowSavedAndLiked(true)
                             },
+                            onOpenMusicPlayer = {
+                                stateViewModel.updateShowMusicScreen(true)
+                            },
                             onOpenUserProfile = ::navigateToUserProfile,
                             onInquireAttachedProduct = { post ->
                                 val product = post.attachedProduct
@@ -3474,6 +3487,7 @@ private fun MainHomeScreen(
             activeCommunityGroup == null &&
             !showFriendsScreen &&
             !showMessagesScreen &&
+            !showMusicScreen &&
             !(selectedTab == 2 && stateViewModel.selectedMarketItem != null) &&
             !(selectedTab == 3 && (activeConversation != null || showMessageArchive)) &&
             !(selectedTab == 4 && (showProfileSettings || showStoryArchive || showSavedAndLiked || showCoupleSubScreen))
@@ -3753,6 +3767,8 @@ private fun MainHomeScreen(
             imageLoader = imageLoader,
             isInPictureInPictureMode = isInPictureInPictureMode,
             miniPlayerBottomPadding = navBottomPadding + if (shouldShowBottomNav) 82.dp else 14.dp,
+            hideOverlay = showMusicScreen,
+            onOpenMusicPlayer = { stateViewModel.updateShowMusicScreen(true) },
         )
                 }
             }

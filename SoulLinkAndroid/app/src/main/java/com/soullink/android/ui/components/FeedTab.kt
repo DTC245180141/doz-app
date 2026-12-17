@@ -318,6 +318,7 @@ fun FeedTabContent(
     onOpenSavedPosts: () -> Unit = {},
     onOpenUserProfile: (String) -> Unit = {},
     onInquireAttachedProduct: (FeedPostUiModel) -> Unit = {},
+    onOpenMusicPlayer: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val hardwareProfile = LocalDeviceHardwareProfile.current
@@ -473,6 +474,16 @@ fun FeedTabContent(
         VideoProcessor.applyVideoAudioFocus(player, isMuted = isFeedVideoMuted)
         if (!isFeedVideoMuted && (player.isPlaying || player.playWhenReady)) {
             DozMediaPlaybackController.pauseIfPlaying()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        DozMediaPlaybackController.musicPlaybackStartedEvents.collect {
+            val player = activeFeedExoPlayer ?: return@collect
+            if (!isFeedVideoMuted && (player.isPlaying || player.playWhenReady)) {
+                isFeedVideoManuallyPaused = true
+                player.pause()
+            }
         }
     }
 
@@ -1364,13 +1375,9 @@ fun FeedTabContent(
                 activeFeedMode = activeFeedMode,
                 filterFriendsOnly = filterFriendsOnly,
                 bottomInsetPadding = contentPadding.calculateBottomPadding(),
-                onOpenMusicPlaceholder = {
+                onOpenMusicPlayer = {
                     scope.launch { feedDrawerState.close() }
-                    android.widget.Toast.makeText(
-                        context,
-                        "Nghe nhạc (Media3) đang được phát triển",
-                        android.widget.Toast.LENGTH_SHORT,
-                    ).show()
+                    onOpenMusicPlayer()
                 },
                 onSelectFeedFilter = { targetFilter ->
                     when (targetFilter) {
@@ -5433,13 +5440,14 @@ private fun FeedHomeNavigationDrawerSheet(
     activeFeedMode: HomeFeedMode,
     filterFriendsOnly: Boolean,
     bottomInsetPadding: androidx.compose.ui.unit.Dp,
-    onOpenMusicPlaceholder: () -> Unit,
+    onOpenMusicPlayer: () -> Unit,
     onSelectFeedFilter: (FeedDrawerFilter) -> Unit,
     onOpenSavedPosts: () -> Unit,
     onOpenNearbyFriends: () -> Unit,
     onClearCoilImageCache: () -> Unit,
 ) {
     val haptics = LocalSoulLinkHaptics.current
+    val mediaState by DozMediaPlaybackController.state.collectAsState()
     val oledBg = Color(0xFF000000)
     val oledCard = Color(0xFF0E0E0E)
     val oledBorder = Color(0xFF1F1F1F)
@@ -5492,10 +5500,14 @@ private fun FeedHomeNavigationDrawerSheet(
             FeedDrawerMenuRow(
                 icon = Icons.Rounded.MusicNote,
                 title = "Nghe nhạc",
-                subtitle = "Media3 • Sắp ra mắt",
+                subtitle = if (mediaState.isActive && mediaState.title.isNotBlank()) {
+                    "Đang phát: ${mediaState.title}"
+                } else {
+                    "Tối đa 320kbps • Phát nền"
+                },
                 onClick = {
                     haptics.onSegmentTick()
-                    onOpenMusicPlaceholder()
+                    onOpenMusicPlayer()
                 },
             )
 

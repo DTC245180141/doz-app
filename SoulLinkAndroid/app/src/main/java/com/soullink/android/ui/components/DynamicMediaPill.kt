@@ -101,12 +101,14 @@ fun BoxScope.DynamicMediaPillHost(
     imageLoader: ImageLoader,
     isInPictureInPictureMode: Boolean,
     miniPlayerBottomPadding: Dp,
+    hideOverlay: Boolean = false,
+    onOpenMusicPlayer: (() -> Unit)? = null,
 ) {
     val mediaState by DozMediaPlaybackController.state.collectAsState()
     val perfProfile = rememberPerformanceProfile()
     val centerCutoutRect = rememberCenterCutoutRect()
 
-    val showOverlay = mediaState.isActive && !isInPictureInPictureMode
+    val showOverlay = mediaState.isActive && !isInPictureInPictureMode && !hideOverlay
 
     // 1) Có camera đục lỗ chính giữa -> Dynamic Pill đen OLED ôm khít camera ở cạnh trên
     AnimatedVisibility(
@@ -139,6 +141,7 @@ fun BoxScope.DynamicMediaPillHost(
             imageLoader = imageLoader,
             isLowEndDevice = perfProfile.isLowEndDevice,
             animateWaveform = perfProfile.allowFullWaveformAnimation && mediaState.isPlaying,
+            onOpenMusicPlayer = onOpenMusicPlayer,
         )
     }
 }
@@ -254,6 +257,7 @@ private fun MiniAudioPlayerBar(
     imageLoader: ImageLoader,
     isLowEndDevice: Boolean,
     animateWaveform: Boolean,
+    onOpenMusicPlayer: (() -> Unit)? = null,
 ) {
     val containerColor = if (isLowEndDevice) Color(0xFF000000) else Color(0xFF0E0E0E)
     Surface(
@@ -262,7 +266,15 @@ private fun MiniAudioPlayerBar(
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(0.5.dp, Color(0xFF1F1F1F)),
         shadowElevation = if (isLowEndDevice) 0.dp else 8.dp,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (onOpenMusicPlayer != null) {
+                    Modifier.clickable { onOpenMusicPlayer() }
+                } else {
+                    Modifier
+                }
+            ),
     ) {
         Row(
             modifier = Modifier
