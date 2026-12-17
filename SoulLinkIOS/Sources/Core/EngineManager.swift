@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import CryptoKit
 import Foundation
 import Network
 import SwiftUI
@@ -829,14 +830,26 @@ final class EngineManager: ObservableObject {
                 reason: "Tên đăng nhập phải từ 3 đến 32 ký tự chữ thường không dấu và chữ số (a-z, 0-9)."
             )
         }
-        let session = try await engine.login(
-            username: cleanUser,
-            password: password,
-            acceptedTermsVersion: Self.currentTermsVersion
-        )
-        acceptCurrentTerms()
-        completeAuthentication(session: session, loginUsername: cleanUser)
-        return session
+#if DEBUG
+        let loginDevId = engine.getCoreStatus().deviceId
+        print("[DoffZuck ZeroTrust DEBUG] Login request -> POST /api/v1/auth/login | baseUrl=\(apiBaseUrl) | deviceId=\(loginDevId) | clockOffsetSecs=\(lastClockOffsetSecs?.description ?? "nil")")
+#endif
+        do {
+            let session = try await engine.login(
+                username: cleanUser,
+                password: password,
+                acceptedTermsVersion: Self.currentTermsVersion
+            )
+            acceptCurrentTerms()
+            completeAuthentication(session: session, loginUsername: cleanUser)
+            return session
+        } catch {
+#if DEBUG
+            let formatted = Self.formatCoreError(error)
+            print("[DoffZuck ZeroTrust DEBUG] Login failed: \(formatted)")
+#endif
+            throw error
+        }
     }
 
     func register(username: String, displayName: String, password: String) async throws -> AuthSessionDto {
@@ -1346,6 +1359,50 @@ final class EngineManager: ObservableObject {
         return AVPlayerItem(url: url)
     }
 
+    static func canonicalSignPath(from url: URL) -> String {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url.path.isEmpty ? "/" : url.path
+        }
+        let path = components.percentEncodedPath.isEmpty ? "/" : components.percentEncodedPath
+        if let query = components.percentEncodedQuery, !query.isEmpty {
+            return "\(path)?\(query)"
+        }
+        return path
+    }
+
+#if DEBUG
+    private static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func logZeroTrustSignatureDebug(
+        method: String,
+        signPath: String,
+        bodyData: Data,
+        deviceId: String,
+        timestamp: String,
+        nonce: String,
+        signature: String
+    ) {
+        let bodySha256 = sha256Hex(bodyData)
+        let canonical = [
+            method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+            signPath.trimmingCharacters(in: .whitespacesAndNewlines),
+            timestamp.trimmingCharacters(in: .whitespacesAndNewlines),
+            nonce.trimmingCharacters(in: .whitespacesAndNewlines),
+            bodySha256,
+        ].joined(separator: "\n")
+        print(
+            """
+            [DoffZuck ZeroTrust DEBUG] \(method.uppercased()) \(signPath) (body_bytes=\(bodyData.count))
+            headers: x-device-id=\(deviceId) | x-timestamp=\(timestamp) | x-nonce=\(nonce) | x-signature=\(signature)
+            canonical:
+            \(canonical)
+            """
+        )
+    }
+#endif
+
     /// Executes a Zero-Trust HMAC-signed JSON API request via Rust Core signing headers
     /// (used for extended endpoints such as multi-reaction posts & threaded comment metadata).
     func sendSignedJsonRequest(
@@ -1374,14 +1431,27 @@ final class EngineManager: ObservableObject {
 
         for _ in 0..<2 {
             let auth = try engine.getMediaAuthHeaders(pathOrUrl: path)
-            let signed = try engine.signZeroTrustRequest(
-                method: upperMethod,
-                path: path,
-                body: bodyString ?? ""
-            )
             guard let url = URL(string: auth.fullUrl) else {
                 throw SoulLinkError.InvalidInput(reason: "URL không hợp lệ: \(auth.fullUrl)")
             }
+            let signPath = Self.canonicalSignPath(from: url)
+            let signed = try engine.signZeroTrustRequest(
+                method: upperMethod,
+                path: signPath,
+                body: bodyString ?? ""
+            )
+
+#if DEBUG
+            Self.logZeroTrustSignatureDebug(
+                method: upperMethod,
+                signPath: signPath,
+                bodyData: bodyData ?? Data(),
+                deviceId: signed.deviceId,
+                timestamp: signed.timestamp,
+                nonce: signed.nonce,
+                signature: signed.signature
+            )
+#endif
 
             var request = URLRequest(url: url)
             request.httpMethod = upperMethod

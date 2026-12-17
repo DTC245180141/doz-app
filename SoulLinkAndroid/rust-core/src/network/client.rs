@@ -27,11 +27,144 @@ use crate::network::error_mapper::{
     is_retryable_status, is_session_expired_error,
 };
 use crate::network::signing::{
-    build_signed_headers_from_digest, extract_api_data, format_reqwest_error,
-    parse_api_json_response, SignedApiOutcome,
+    build_canonical_string, build_signed_headers_from_digest, extract_api_data,
+    format_reqwest_error, parse_api_json_response, secret_fingerprint_label, SignedApiOutcome,
 };
 use crate::storage::LocalCacheDb;
 use crate::{PersistedSession, SignedHeadersDto};
+
+struct ZeroTrustDebugTrace {
+    method: String,
+    sign_path: String,
+    body_len: usize,
+    secret_fp: String,
+    device_id: String,
+    timestamp: String,
+    nonce: String,
+    signature: String,
+    canonical: String,
+}
+
+impl ZeroTrustDebugTrace {
+    fn capture(
+        headers: &HeaderMap,
+        method: &str,
+        sign_path: &str,
+        body_sha256_hex: &str,
+        body_len: usize,
+        hmac_secret: &str,
+    ) -> Self {
+        let hdr_val = |name: &str| -> String {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string()
+        };
+        let device_id = hdr_val("x-device-id");
+        let timestamp = hdr_val("x-timestamp");
+        let nonce = hdr_val("x-nonce");
+        let signature = hdr_val("x-signature");
+        let canonical =
+            build_canonical_string(method, sign_path, &timestamp, &nonce, body_sha256_hex);
+        Self {
+            method: method.to_string(),
+            sign_path: sign_path.to_string(),
+            body_len,
+            secret_fp: secret_fingerprint_label(hmac_secret),
+            device_id,
+            timestamp,
+            nonce,
+            signature,
+            canonical,
+        }
+    }
+
+    fn log_request_if_debug(&self) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        tracing::debug!(
+            method = %self.method,
+            path = %self.sign_path,
+            body_len = self.body_len,
+            secret_fp = %self.secret_fp,
+            x_device_id = %self.device_id,
+            x_timestamp = %self.timestamp,
+            x_nonce = %self.nonce,
+            x_signature = %self.signature,
+            canonical = %self.canonical,
+            "Zero-Trust signed HTTP request"
+        );
+        if cfg!(target_os = "ios") {
+            eprintln!(
+                "[SoulLink ZeroTrust DEBUG] {} {} (body_bytes={}, secret_fp={})\nheaders: x-device-id={} | x-timestamp={} | x-nonce={} | x-signature={}\ncanonical:\n{}",
+                self.method,
+                self.sign_path,
+                self.body_len,
+                self.secret_fp,
+                self.device_id,
+                self.timestamp,
+                self.nonce,
+                self.signature,
+                self.canonical
+            );
+        }
+    }
+
+    fn handle_invalid_signature<Res>(
+        &self,
+        status: reqwest::StatusCode,
+        url: &str,
+        parsed: &mut shared_types::ApiResponse<Res>,
+    ) {
+        if status != reqwest::StatusCode::UNAUTHORIZED
+            || parsed.error_code.as_deref() != Some("ERR_INVALID_SIGNATURE")
+        {
+            return;
+        }
+        tracing::error!(
+            url = %url,
+            method = %self.method,
+            path = %self.sign_path,
+            body_len = self.body_len,
+            secret_fp = %self.secret_fp,
+            x_device_id = %self.device_id,
+            x_timestamp = %self.timestamp,
+            x_nonce = %self.nonce,
+            x_signature = %self.signature,
+            canonical = %self.canonical,
+            "Server rejected Zero-Trust signature (ERR_INVALID_SIGNATURE)"
+        );
+        if cfg!(target_os = "ios") || cfg!(debug_assertions) {
+            eprintln!(
+                "[SoulLink ZeroTrust ERR_INVALID_SIGNATURE] {} (body_bytes={}, secret_fp={})\nheaders: x-device-id={} | x-timestamp={} | x-nonce={} | x-signature={}\ncanonical:\n{}",
+                url,
+                self.body_len,
+                self.secret_fp,
+                self.device_id,
+                self.timestamp,
+                self.nonce,
+                self.signature,
+                self.canonical
+            );
+        }
+        let hint = if self.secret_fp.starts_with("MOCK_FALLBACK") {
+            "Client đang dùng fallback mock SOULLINK_HMAC_SECRET — cần truyền SOULLINK_HMAC_SECRET khớp backend khi build."
+                .to_string()
+        } else {
+            format!(
+                "secret_fp={}, body_bytes={}, ts={}",
+                self.secret_fp, self.body_len, self.timestamp
+            )
+        };
+        let base_msg = parsed
+            .message
+            .clone()
+            .unwrap_or_else(|| "Invalid Signature".to_string());
+        parsed.message = Some(format!("{base_msg} ({hint})"));
+    }
+}
 
 pub const SETTING_KEY_DEVICE_FINGERPRINT: &str = "device.fingerprint";
 
@@ -451,14 +584,25 @@ impl CoreHttpContext {
         let mut did_resync_clock = false;
 
         let timeout_secs = if body_bytes.len() > 64 * 1024 { 180 } else { 45 };
+        let body_sha256_hex = hex::encode(Sha256::digest(&body_bytes));
         for attempt in 0..max_attempts {
-            let headers = self.build_signed_headers(
+            let headers = self.build_signed_headers_from_digest(
                 method.as_str(),
                 &sign_path,
-                &body_bytes,
+                &body_sha256_hex,
                 content_type,
                 bearer,
             )?;
+
+            let trace = ZeroTrustDebugTrace::capture(
+                &headers,
+                method.as_str(),
+                &sign_path,
+                &body_sha256_hex,
+                body_bytes.len(),
+                &self.vault.hmac_secret(),
+            );
+            trace.log_request_if_debug();
 
             let mut req_builder = self
                 .http
@@ -531,7 +675,8 @@ impl CoreHttpContext {
                 });
             }
 
-            let parsed = parse_api_json_response::<Res>(status, &raw_body, &url)?;
+            let mut parsed = parse_api_json_response::<Res>(status, &raw_body, &url)?;
+            trace.handle_invalid_signature(status, &url, &mut parsed);
             if status == reqwest::StatusCode::FORBIDDEN
                 && (parsed.error_code.as_deref() == Some("DEVICE_BANNED")
                     || raw_body.contains("\"DEVICE_BANNED\""))
@@ -1076,6 +1221,15 @@ impl CoreHttpContext {
             if let Ok(hv) = HeaderValue::from_str(&content_len.to_string()) {
                 headers.insert(CONTENT_LENGTH, hv);
             }
+            let trace = ZeroTrustDebugTrace::capture(
+                &headers,
+                "POST",
+                &sign_path,
+                body_sha256_hex,
+                content_len as usize,
+                &self.vault.hmac_secret(),
+            );
+            trace.log_request_if_debug();
 
             let file = tokio::fs::File::open(file_path).await.map_err(|err| {
                 SoulLinkError::Storage {
@@ -1103,7 +1257,8 @@ impl CoreHttpContext {
                 reason: format!("Không đọc được phản hồi từ {url}: {err}"),
             })?;
 
-            let parsed = parse_api_json_response::<Res>(status, &raw_body, &url)?;
+            let mut parsed = parse_api_json_response::<Res>(status, &raw_body, &url)?;
+            trace.handle_invalid_signature(status, &url, &mut parsed);
             if (status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN)
                 && (parsed.error_code.as_deref() == Some("ERR_SESSION_KICKED_NEW_DEVICE")
                     || raw_body.contains("\"ERR_SESSION_KICKED_NEW_DEVICE\""))

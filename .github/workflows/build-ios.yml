@@ -32,6 +32,10 @@ jobs:
         env:
           SOULLINK_HMAC_SECRET: ${{ secrets.SOULLINK_HMAC_SECRET }}
         run: |
+          if [ -z "${SOULLINK_HMAC_SECRET}" ] || [ "${SOULLINK_HMAC_SECRET}" = "dev-mock-hmac-secret-do-not-use-in-prod" ]; then
+            echo "::error::Missing or mock SOULLINK_HMAC_SECRET in GitHub Actions secrets. Set repository secret SOULLINK_HMAC_SECRET to match backend-rust/.env SOULLINK_HMAC_SECRET so iOS Zero-Trust signatures do not fail with ERR_INVALID_SIGNATURE."
+            exit 1
+          fi
           cargo build --manifest-path SoulLinkAndroid/rust-core/Cargo.toml --release --target aarch64-apple-ios
           ls -lh target/aarch64-apple-ios/release/libsoullink_core.a
 

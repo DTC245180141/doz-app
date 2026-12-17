@@ -17,6 +17,33 @@ pub struct SignedApiOutcome<Res> {
     pub response: ApiResponse<Res>,
 }
 
+pub fn build_canonical_string(
+    method: &str,
+    path: &str,
+    timestamp: &str,
+    nonce: &str,
+    body_sha256_hex: &str,
+) -> String {
+    format!(
+        "{}\n{}\n{}\n{}\n{}",
+        method.trim().to_uppercase(),
+        path.trim(),
+        timestamp.trim(),
+        nonce.trim(),
+        body_sha256_hex.trim()
+    )
+}
+
+/// Safe non-secret identifier for diagnosing HMAC secret mismatches between client and backend.
+pub fn secret_fingerprint_label(hmac_secret: &str) -> String {
+    if hmac_secret == obfstr::obfstr!("dev-mock-hmac-secret-do-not-use-in-prod") {
+        return "MOCK_FALLBACK(dev-mock-hmac-secret)".to_string();
+    }
+    let digest = Sha256::digest(hmac_secret.as_bytes());
+    let hex_digest = hex::encode(digest);
+    format!("sha256:{}", &hex_digest[..8])
+}
+
 pub fn sign_zero_trust_digest(
     device_id: &str,
     hmac_secret: &str,
@@ -27,14 +54,7 @@ pub fn sign_zero_trust_digest(
 ) -> Result<SignedHeadersDto, SoulLinkError> {
     let timestamp = (Utc::now().timestamp() + server_time_offset_secs).to_string();
     let nonce = Uuid::new_v4().simple().to_string();
-    let canonical = format!(
-        "{}\n{}\n{}\n{}\n{}",
-        method.trim().to_uppercase(),
-        path.trim(),
-        timestamp,
-        nonce,
-        body_sha256_hex.trim()
-    );
+    let canonical = build_canonical_string(method, path, &timestamp, &nonce, body_sha256_hex);
 
     let mut mac = <HmacSha256 as Mac>::new_from_slice(hmac_secret.as_bytes()).map_err(|err| {
         SoulLinkError::Crypto {
