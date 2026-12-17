@@ -846,10 +846,10 @@ final class CallSessionManager: NSObject, ObservableObject {
             let categoryOptions: AVAudioSession.CategoryOptions = [.allowBluetooth, .allowBluetoothA2DP]
 #endif
             try rtcAudio.setCategory(
-                AVAudioSession.Category.playAndRecord.rawValue,
+                AVAudioSession.Category.playAndRecord,
                 with: categoryOptions
             )
-            try rtcAudio.setMode((isVideo ? AVAudioSession.Mode.videoChat : AVAudioSession.Mode.voiceChat).rawValue)
+            try rtcAudio.setMode(isVideo ? .videoChat : .voiceChat)
             try rtcAudio.setActive(true)
             try rtcAudio.overrideOutputAudioPort(speaker ? .speaker : .none)
         } catch {
