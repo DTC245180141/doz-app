@@ -3739,6 +3739,9 @@ private fun MainHomeScreen(
                     } else if (index == 0) {
                         // Đang ở Trang chủ và bấm lại tab Trang chủ -> cuộn lên đầu & làm mới bảng tin
                         stateViewModel.triggerHomeReselect()
+                    } else if (index == 1) {
+                        // Đang ở Video (hoặc bấm 2 lần liên tiếp) -> cuộn về đầu & làm mới danh sách Video
+                        stateViewModel.triggerVideoReselect()
                     }
                 },
                 motionState = navMotionState,

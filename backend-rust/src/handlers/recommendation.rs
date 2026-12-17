@@ -73,12 +73,34 @@ fn compute_event_delta(action: &str, watch_duration_ms: u64) -> f64 {
     }
 }
 
-fn shuffle_slice<T>(items: &mut [T]) {
-    let len = items.len();
-    for i in (1..len).rev() {
-        let j = (Uuid::new_v4().as_u128() % ((i + 1) as u128)) as usize;
-        items.swap(i, j);
+pub(crate) fn space_rows_by_author(rows: Vec<PgRow>) -> Vec<PgRow> {
+    if rows.len() <= 2 {
+        return rows;
     }
+
+    let mut remaining: std::collections::VecDeque<PgRow> = rows.into_iter().collect();
+    let mut result: Vec<PgRow> = Vec::with_capacity(remaining.len());
+    let mut last_author: Option<Uuid> = None;
+
+    while !remaining.is_empty() {
+        // Prefer the earliest remaining post (already ordered unseen-first, then score/recency)
+        // whose author differs from the previous post's author.
+        let pick_idx = if let Some(prev_author) = last_author {
+            remaining
+                .iter()
+                .position(|r| r.try_get::<Uuid, _>("author_id").ok() != Some(prev_author))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        if let Some(picked) = remaining.remove(pick_idx) {
+            last_author = picked.try_get::<Uuid, _>("author_id").ok();
+            result.push(picked);
+        }
+    }
+
+    result
 }
 
 /// `POST /api/feed/events`
@@ -178,15 +200,15 @@ const RECOMMENDED_POST_SELECT: &str = "\
            u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
            COALESCE(NULLIF(TRIM(p.province), ''), NULLIF(TRIM(p.region_name), '')) AS eff_province, \
            NULL::DOUBLE PRECISION AS distance_km, \
+           EXISTS ( \
+               SELECT 1 FROM user_seen_posts usp \
+               WHERE usp.user_id = $1 AND usp.post_id = p.id \
+           ) AS is_seen, \
            (p.engagement_score / POWER(GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - p.created_at)) / 3600.0) + 2.0, 1.5)) AS rank_score \
     FROM posts p \
     INNER JOIN users u ON u.id = p.author_id \
     WHERE p.visibility = 'PUBLIC' \
       AND COALESCE(p.is_hidden, FALSE) = FALSE \
-      AND NOT EXISTS ( \
-          SELECT 1 FROM user_seen_posts usp \
-          WHERE usp.user_id = $1 AND usp.post_id = p.id \
-      ) \
       AND NOT EXISTS ( \
           SELECT 1 FROM user_blocks b \
           WHERE (b.blocker_id = $1 AND b.blocked_id = p.author_id) \
@@ -194,8 +216,9 @@ const RECOMMENDED_POST_SELECT: &str = "\
       )";
 
 /// `GET /api/feed/recommended?limit=20`
-/// Returns a shuffled mix of 70% tag-matched posts, 20% top-ranked global posts,
-/// and 10% newest posts, excluding posts already in `user_seen_posts`.
+/// Returns a mix of 70% tag-matched posts, 20% top-ranked global posts,
+/// and 10% newest posts, prioritizing unseen posts and spacing consecutive authors
+/// without ever hiding or dropping seen posts.
 pub async fn get_recommended_feed(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedUser>,
@@ -231,11 +254,11 @@ pub async fn get_recommended_feed(
     let group1_quota = ((limit as f64) * 0.70).round() as i64;
     let group2_quota = ((limit as f64) * 0.20).round() as i64;
 
-    // Group 1 (70%): tag-matched (or top rank_score if user has no tags yet)
+    // Group 1 (70%): tag-matched (or top rank_score if user has no tags yet), unseen first
     let group1_rows: Vec<PgRow> = if top_tags.is_empty() {
         let sql = format!(
             "{RECOMMENDED_POST_SELECT} \
-             ORDER BY rank_score DESC, p.created_at DESC, p.id DESC \
+             ORDER BY is_seen ASC, rank_score DESC, p.created_at DESC, p.id DESC \
              LIMIT $2"
         );
         sqlx::query(&sql)
@@ -247,7 +270,7 @@ pub async fn get_recommended_feed(
         let sql = format!(
             "{RECOMMENDED_POST_SELECT} \
                AND p.tags && $2 \
-             ORDER BY rank_score DESC, p.created_at DESC, p.id DESC \
+             ORDER BY is_seen ASC, rank_score DESC, p.created_at DESC, p.id DESC \
              LIMIT $3"
         );
         sqlx::query(&sql)
@@ -263,13 +286,13 @@ pub async fn get_recommended_feed(
         .filter_map(|r| r.try_get::<Uuid, _>("id").ok())
         .collect();
 
-    // Group 2 (20% + any shortfall from Group 1): highest rank_score system-wide
+    // Group 2 (20% + any shortfall from Group 1): highest rank_score system-wide, unseen first
     let group2_limit = group2_quota + (group1_quota - group1_rows.len() as i64).max(0);
     let group2_rows: Vec<PgRow> = if group2_limit > 0 {
         let sql = format!(
             "{RECOMMENDED_POST_SELECT} \
                AND NOT (p.id = ANY($2)) \
-             ORDER BY rank_score DESC, p.created_at DESC, p.id DESC \
+             ORDER BY is_seen ASC, rank_score DESC, p.created_at DESC, p.id DESC \
              LIMIT $3"
         );
         sqlx::query(&sql)
@@ -288,13 +311,13 @@ pub async fn get_recommended_feed(
             .filter_map(|r| r.try_get::<Uuid, _>("id").ok()),
     );
 
-    // Group 3 (remaining 10% + any shortfall): newest posts
+    // Group 3 (remaining 10% + any shortfall): newest posts, unseen first
     let group3_limit = (limit - group1_rows.len() as i64 - group2_rows.len() as i64).max(0);
     let group3_rows: Vec<PgRow> = if group3_limit > 0 {
         let sql = format!(
             "{RECOMMENDED_POST_SELECT} \
                AND NOT (p.id = ANY($2)) \
-             ORDER BY p.created_at DESC, p.id DESC \
+             ORDER BY is_seen ASC, p.created_at DESC, p.id DESC \
              LIMIT $3"
         );
         sqlx::query(&sql)
@@ -313,8 +336,9 @@ pub async fn get_recommended_feed(
     combined_rows.extend(group2_rows);
     combined_rows.extend(group3_rows);
 
-    // Shuffle combined results before hydrating & returning
-    shuffle_slice(&mut combined_rows);
+    // Keep unseen posts prioritized first, then space authors so consecutive same-author posts are minimized
+    combined_rows.sort_by_key(|r| r.try_get::<bool, _>("is_seen").unwrap_or(false));
+    let combined_rows = space_rows_by_author(combined_rows);
 
     let has_more = (combined_rows.len() as i64) >= limit;
     let base_posts = hydrate_feed_posts_from_rows(&state, auth.user_id, &combined_rows).await?;

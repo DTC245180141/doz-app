@@ -1020,6 +1020,8 @@ fun VerticalVideoFeedScreen(
     onOpenSearch: (() -> Unit)? = null,
     onCreateClip: (() -> Unit)? = null,
     scrollToPostId: String? = null,
+    scrollToTopTrigger: Int = 0,
+    isRefreshing: Boolean = false,
     onDeletePost: suspend (FeedPostUiModel) -> Result<Unit>,
     onDismiss: (lastPostId: String, lastPositionMs: Long) -> Unit,
     embeddedInTab: Boolean = false,
@@ -1057,6 +1059,12 @@ fun VerticalVideoFeedScreen(
         val targetIdx = videoPosts.indexOfFirst { it.id == targetId }
         if (targetIdx >= 0 && pagerState.currentPage != targetIdx) {
             pagerState.animateScrollToPage(targetIdx)
+        }
+    }
+
+    LaunchedEffect(scrollToTopTrigger) {
+        if (scrollToTopTrigger > 0 && videoPosts.isNotEmpty() && pagerState.currentPage != 0) {
+            pagerState.animateScrollToPage(0)
         }
     }
 
@@ -1666,13 +1674,25 @@ fun VerticalVideoFeedScreen(
                         useBackdropBlur = true,
                         contentColor = Color.White,
                     ) {
-                        Text(
-                            text = "Clips",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                        )
+                        ) {
+                            Text(
+                                text = "Clips",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                            )
+                            AnimatedVisibility(visible = isRefreshing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White.copy(alpha = 0.9f),
+                                )
+                            }
+                        }
                     }
 
                     Row(

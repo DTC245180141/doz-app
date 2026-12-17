@@ -412,6 +412,9 @@ class SoulLinkStateViewModel(
     var unreadMessagesCount by mutableIntStateOf(0)
     var homeReselectTrigger by mutableIntStateOf(0)
         private set
+    var videoReselectTrigger by mutableIntStateOf(0)
+        private set
+    private var lastVideoReselectAtMs: Long = 0L
     var homeFeedMode by mutableStateOf(HomeFeedMode.RECOMMENDED)
     var homeLocationCoords by mutableStateOf<Pair<Double, Double>?>(null)
     var homeLocationAreaLabel by mutableStateOf<String?>(null)
@@ -1270,7 +1273,9 @@ class SoulLinkStateViewModel(
                 throw IllegalStateException(msg)
             }
             val data = root.optJSONObject("data") ?: JSONObject()
-            val mapped = parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId)
+            val mapped = spacePostsByAuthor(
+                parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId),
+            )
             val defaultHasMore = if (mode == HomeFeedMode.RECOMMENDED) mapped.isNotEmpty() else mapped.size >= 10
             val hasMore = data.optBoolean("has_more", defaultHasMore)
             val nextTs = data.optNullableString("next_before_ts") ?: mapped.lastOrNull()?.createdAt
@@ -1290,6 +1295,7 @@ class SoulLinkStateViewModel(
     }
 
     suspend fun refreshClipsFeed(limit: Int = 20): Result<Unit> = withContext(Dispatchers.IO) {
+        if (isLoadingClips) return@withContext Result.success(Unit)
         val currentUserId = profile.id
         withContext(Dispatchers.Main.immediate) {
             isLoadingClips = true
@@ -1307,7 +1313,7 @@ class SoulLinkStateViewModel(
                     emptyList()
                 }
                 if (recVideos.isNotEmpty()) {
-                    recVideos.toImmutableList()
+                    spacePostsByAuthor(recVideos)
                 } else {
                     val rawBytes = engine.fetchProtectedMediaBytes("/api/v1/posts/clips?limit=$safeLimit")
                     val root = JSONObject(rawBytes.toString(Charsets.UTF_8))
@@ -1316,7 +1322,9 @@ class SoulLinkStateViewModel(
                         throw IllegalStateException(msg)
                     }
                     val data = root.optJSONObject("data") ?: JSONObject()
-                    parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId).toImmutableList()
+                    spacePostsByAuthor(
+                        parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId),
+                    )
                 }
             }.map { mapped ->
                 withContext(Dispatchers.Main.immediate) {
@@ -1400,7 +1408,9 @@ class SoulLinkStateViewModel(
                         throw IllegalStateException(msg)
                     }
                     val data = root.optJSONObject("data") ?: JSONObject()
-                    val mapped = parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId)
+                    val mapped = spacePostsByAuthor(
+                parseFeedPostsJsonArray(data.optJSONArray("posts"), currentUserId),
+            )
                     val defaultHasMore = if (mode == HomeFeedMode.RECOMMENDED) mapped.isNotEmpty() else mapped.size >= 10
                     val hasMore = data.optBoolean("has_more", defaultHasMore)
                     val nextTs = data.optNullableString("next_before_ts") ?: mapped.lastOrNull()?.createdAt
@@ -3014,6 +3024,38 @@ class SoulLinkStateViewModel(
         homeReselectTrigger += 1
     }
 
+    fun triggerVideoReselect() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastVideoReselectAtMs < 600L) return
+        lastVideoReselectAtMs = now
+        videoReselectTrigger += 1
+    }
+
+    /**
+     * Sắp xếp giãn cách tác giả (author spacing): hạn chế tối đa các bài viết của cùng 1 author_id
+     * đứng sát cạnh nhau liên tiếp, nhưng TUYỆT ĐỐI không ẩn hay loại bỏ bất kỳ bài viết nào.
+     */
+    private fun spacePostsByAuthor(posts: List<FeedPostUiModel>): ImmutableList<FeedPostUiModel> {
+        if (posts.size <= 2) return posts.toImmutableList()
+        val remaining = ArrayDeque(posts)
+        val result = ArrayList<FeedPostUiModel>(posts.size)
+        var lastAuthorKey: String? = null
+        while (remaining.isNotEmpty()) {
+            val pickIdx = if (lastAuthorKey != null) {
+                val idx = remaining.indexOfFirst { post ->
+                    post.authorId.trim().lowercase() != lastAuthorKey
+                }
+                if (idx >= 0) idx else 0
+            } else {
+                0
+            }
+            val picked = remaining.removeAt(pickIdx)
+            lastAuthorKey = picked.authorId.trim().lowercase().takeIf { it.isNotEmpty() }
+            result.add(picked)
+        }
+        return result.toImmutableList()
+    }
+
     fun updateFeedDraft(text: String) {
         feedDraftContent = text
         savedStateHandle[KEY_FEED_DRAFT] = text
@@ -3652,6 +3694,8 @@ class SoulLinkStateViewModel(
         unreadNotificationsCount = 0
         unreadMessagesCount = 0
         homeReselectTrigger = 0
+        videoReselectTrigger = 0
+        lastVideoReselectAtMs = 0L
         archivedConversations = persistentListOf()
         directMessagesByPeer = emptyMap()
         groupMessagesById = emptyMap()

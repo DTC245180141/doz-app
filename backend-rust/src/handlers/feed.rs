@@ -1292,7 +1292,8 @@ pub async fn get_feed(
                             EXISTS (SELECT 1 FROM post_reactions pr WHERE pr.post_id = p.id AND pr.user_id = $1) \
                             OR EXISTS (SELECT 1 FROM post_comments pc WHERE pc.post_id = p.id AND pc.author_id = $1) \
                         ) AS has_interacted, \
-                        CASE WHEN p.created_at >= NOW() - INTERVAL '72 hours' THEN 1 ELSE 0 END AS is_recent_72h \
+                        CASE WHEN p.created_at >= NOW() - INTERVAL '72 hours' THEN 1 ELSE 0 END AS is_recent_72h, \
+                        CASE WHEN p.id = ANY($3) THEN 1 ELSE 0 END AS is_seen_discover \
                  FROM posts p \
                  INNER JOIN users u ON u.id = p.author_id \
                  LEFT JOIN user_locations ul ON ul.user_id = p.author_id \
@@ -1310,7 +1311,6 @@ pub async fn get_feed(
                        WHERE (b.blocker_id = $1 AND b.blocked_id = p.author_id) \
                           OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
                    ) \
-                   AND NOT (p.id = ANY($3)) \
                    AND COALESCE(p.is_hidden, FALSE) = FALSE \
                    AND ( \
                        $8::TEXT IS NULL \
@@ -1336,7 +1336,7 @@ pub async fn get_feed(
              SELECT ep.id, ep.author_id, ep.content, ep.image_urls, ep.video_url, ep.video_thumbnail_url, ep.attached_product_id, \
                     ep.media_type, ep.post_kind, ep.visibility, ep.allow_download, ep.music_id, ep.has_music, ep.created_at, \
                     ep.username, ep.display_name, ep.avatar_url, ep.is_verified_real_user, \
-                    ep.eff_province, ep.distance_km, ep.has_interacted, ep.is_recent_72h, \
+                    ep.eff_province, ep.distance_km, ep.has_interacted, ep.is_recent_72h, ep.is_seen_discover, \
                     ( \
                         (COALESCE(rc.cnt, 0)::DOUBLE PRECISION * 2.0 + COALESCE(cc.cnt, 0)::DOUBLE PRECISION * 3.0) \
                         * CASE WHEN ep.has_interacted THEN 0.05 ELSE 1.0 END \
@@ -1355,6 +1355,7 @@ pub async fn get_feed(
                  GROUP BY post_id \
              ) cc ON cc.post_id = ep.id \
              ORDER BY \
+                 ep.is_seen_discover ASC, \
                  ep.has_interacted ASC, \
                  ep.is_recent_72h DESC, \
                  discover_score DESC, \
@@ -1374,9 +1375,10 @@ pub async fn get_feed(
         .await?;
 
         if !recent_search_keywords.is_empty() && !discover_rows.is_empty() {
-            let mut scored_rows: Vec<(bool, f64, i32, DateTime<Utc>, PgRow)> = discover_rows
+            let mut scored_rows: Vec<(i32, bool, f64, i32, DateTime<Utc>, PgRow)> = discover_rows
                 .into_iter()
                 .map(|row| {
+                    let is_seen_discover = row.try_get::<i32, _>("is_seen_discover").unwrap_or(0);
                     let has_interacted = row.try_get::<bool, _>("has_interacted").unwrap_or(false);
                     let is_recent_72h = row.try_get::<i32, _>("is_recent_72h").unwrap_or(0);
                     let base_score = row.try_get::<f64, _>("discover_score").unwrap_or(0.0);
@@ -1394,21 +1396,22 @@ pub async fn get_feed(
                         &username,
                     );
                     let combined_score = base_score + (kw_boost * 1.25);
-                    (has_interacted, combined_score, is_recent_72h, created_at, row)
+                    (is_seen_discover, has_interacted, combined_score, is_recent_72h, created_at, row)
                 })
                 .collect();
 
             scored_rows.sort_by(|a, b| {
                 a.0.cmp(&b.0)
-                    .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
-                    .then_with(|| b.2.cmp(&a.2))
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
                     .then_with(|| b.3.cmp(&a.3))
+                    .then_with(|| b.4.cmp(&a.4))
             });
 
             discover_rows = scored_rows
                 .into_iter()
                 .take(usize::try_from(fetch_limit).unwrap_or(11))
-                .map(|(_, _, _, _, r)| r)
+                .map(|(_, _, _, _, _, r)| r)
                 .collect();
         }
 
@@ -1494,6 +1497,7 @@ pub async fn get_feed(
                 break;
             }
         }
+        let mut merged = crate::handlers::recommendation::space_rows_by_author(merged);
         if let Some(tf) = tail_friend {
             merged.push(tf);
         }

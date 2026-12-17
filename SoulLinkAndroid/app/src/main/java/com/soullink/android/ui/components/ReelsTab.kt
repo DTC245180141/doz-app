@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,6 +89,8 @@ fun ReelsTabContent(
     val globalUploadState by stateViewModel.globalUploadState.collectAsState()
 
     var pendingScrollToClipId by remember { mutableStateOf<String?>(null) }
+    var scrollToTopTrigger by remember { mutableIntStateOf(0) }
+    var lastHandledVideoReselect by remember { mutableIntStateOf(stateViewModel.videoReselectTrigger) }
     var editingClipDraft by remember { mutableStateOf<MediaFilterDraft.Video?>(null) }
     var clipCaption by remember { mutableStateOf("") }
     var activeClipId by remember { mutableStateOf<String?>(null) }
@@ -95,7 +98,20 @@ fun ReelsTabContent(
     val dozMediaState by DozMediaPlaybackController.state.collectAsState()
 
     LaunchedEffect(Unit) {
-        stateViewModel.refreshClipsFeed()
+        if (!stateViewModel.hasLoadedClipsOnce && !stateViewModel.isLoadingClips) {
+            stateViewModel.refreshClipsFeed()
+        }
+    }
+
+    LaunchedEffect(stateViewModel.videoReselectTrigger) {
+        val currentTrigger = stateViewModel.videoReselectTrigger
+        if (currentTrigger > 0 && currentTrigger != lastHandledVideoReselect) {
+            lastHandledVideoReselect = currentTrigger
+            scrollToTopTrigger += 1
+            if (!stateViewModel.isLoadingClips) {
+                stateViewModel.refreshClipsFeed()
+            }
+        }
     }
 
     LaunchedEffect(globalUploadState) {
@@ -322,6 +338,8 @@ fun ReelsTabContent(
         },
         onCreateClip = ::launchCreateClipPicker,
         scrollToPostId = pendingScrollToClipId,
+        scrollToTopTrigger = scrollToTopTrigger,
+        isRefreshing = stateViewModel.isLoadingClips,
         onDeletePost = ::deletePost,
         onDismiss = {},
         embeddedInTab = true,
@@ -579,6 +597,8 @@ fun ReelsTabScreen(
     onOpenSearch: (() -> Unit)? = null,
     onCreateClip: (() -> Unit)? = null,
     scrollToPostId: String? = null,
+    scrollToTopTrigger: Int = 0,
+    isRefreshing: Boolean = false,
     onDeletePost: suspend (FeedPostUiModel) -> Result<Unit>,
     onDismiss: () -> Unit,
     embeddedInTab: Boolean = false,
@@ -760,6 +780,8 @@ fun ReelsTabScreen(
         onOpenSearch = onOpenSearch,
         onCreateClip = onCreateClip,
         scrollToPostId = scrollToPostId,
+        scrollToTopTrigger = scrollToTopTrigger,
+        isRefreshing = isRefreshing,
         onDeletePost = onDeletePost,
         onDismiss = { _, _ -> onDismiss() },
         embeddedInTab = embeddedInTab,
