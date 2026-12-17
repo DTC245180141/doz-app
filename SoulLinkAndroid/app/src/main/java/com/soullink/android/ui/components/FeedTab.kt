@@ -340,24 +340,37 @@ fun FeedTabContent(
             .filter { it.isNotEmpty() }
             .toHashSet()
     }
-    val displayedPosts = remember(posts, filterFriendsOnly, friendIds) {
-        posts.filter { post ->
-            val isHomePost = !post.postKind.equals("clip", ignoreCase = true)
-            val matchesFriends = !filterFriendsOnly ||
-                post.authorId.trim().lowercase() in friendIds ||
-                post.visibility.equals("FRIENDS", ignoreCase = true)
-            isHomePost && matchesFriends
+    var displayedPosts by remember { mutableStateOf<ImmutableList<FeedPostUiModel>>(posts) }
+    LaunchedEffect(posts, filterFriendsOnly, friendIds) {
+        val computed = withContext(Dispatchers.Default) {
+            stateViewModel.buildHomeDisplayedPosts(
+                posts = posts,
+                filterFriendsOnly = filterFriendsOnly,
+                friendIds = friendIds,
+            )
         }
+        displayedPosts = computed
     }
-    val videoPosts = remember(posts, filterFriendsOnly, friendIds) {
-        posts.filter { post ->
-            val hasVideo = !resolvePostVideoPath(post).isNullOrBlank()
-            val isClip = post.postKind.equals("clip", ignoreCase = true)
-            val matchesFriends = !filterFriendsOnly ||
-                post.authorId.trim().lowercase() in friendIds ||
-                post.visibility.equals("FRIENDS", ignoreCase = true)
-            hasVideo && isClip && matchesFriends
+    var videoPosts by remember { mutableStateOf<ImmutableList<FeedPostUiModel>>(persistentListOf()) }
+    LaunchedEffect(posts, filterFriendsOnly, friendIds) {
+        val computed = withContext(Dispatchers.Default) {
+            val clips = posts.filter { post ->
+                val hasVideo = !resolvePostVideoPath(post).isNullOrBlank()
+                val isClip = post.postKind.equals("clip", ignoreCase = true)
+                hasVideo && isClip
+            }
+            if (!filterFriendsOnly) {
+                clips.toImmutableList()
+            } else {
+                val friendClips = clips.filter { post ->
+                    post.authorId.trim().lowercase() in friendIds ||
+                        post.visibility.equals("FRIENDS", ignoreCase = true) ||
+                        post.isMine
+                }
+                (if (friendClips.isNotEmpty()) friendClips else clips).toImmutableList()
+            }
         }
+        videoPosts = computed
     }
     var isReelsTabOpen by rememberSaveable { mutableStateOf(false) }
 
@@ -448,11 +461,14 @@ fun FeedTabContent(
         isFeedVideoFirstFrameRendered = false
     }
 
-    val videoUrlsByPostId = remember(posts, engine) {
-        buildMap {
-            for (post in posts) {
-                val path = resolvePostVideoPath(post) ?: continue
-                put(post.id, engine.resolveServerUrl(path))
+    var videoUrlsByPostId by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(posts, engine) {
+        videoUrlsByPostId = withContext(Dispatchers.IO) {
+            buildMap {
+                for (post in posts) {
+                    val path = resolvePostVideoPath(post) ?: continue
+                    put(post.id, engine.resolveServerUrl(path))
+                }
             }
         }
     }
@@ -529,18 +545,25 @@ fun FeedTabContent(
         }
     }
 
+    val postsById = remember(displayedPosts) {
+        displayedPosts.associateBy { it.id }
+    }
+    val postIndexById = remember(posts) {
+        posts.withIndex().associate { (i, post) -> post.id to i }
+    }
+
     // Pre-caching thông minh: Khi người dùng đang xem bài viết số i trên Feed,
     // tự động chạy coroutine tải trước 1.5MB đầu tiên (~3–4 giây đầu) của video ở bài viết i + 1 và i + 2
     // (cùng 2 bài video kế tiếp) vào Singleton SimpleCache bằng CacheWriter để phát tức thì 0ms độ trễ.
-    val currentViewingPostIndex by remember(feedListState, posts, activeVideoPostId) {
+    val currentViewingPostIndex by remember(feedListState, postIndexById, activeVideoPostId) {
         derivedStateOf {
-            if (posts.isEmpty()) return@derivedStateOf -1
-            val activeIdx = activeVideoPostId?.let { id -> posts.indexOfFirst { it.id == id } } ?: -1
+            if (postIndexById.isEmpty()) return@derivedStateOf -1
+            val activeIdx = activeVideoPostId?.let { postIndexById[it] } ?: -1
             if (activeIdx >= 0) return@derivedStateOf activeIdx
             val visibleKeys = feedListState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
             for (k in visibleKeys) {
-                val idx = posts.indexOfFirst { it.id == k }
-                if (idx >= 0) return@derivedStateOf idx
+                val idx = postIndexById[k]
+                if (idx != null) return@derivedStateOf idx
             }
             -1
         }
@@ -565,7 +588,7 @@ fun FeedTabContent(
     }
 
     // Theo dõi thời gian xem bài viết chính trên Home Feed (skip < 1500ms, view >= 5000ms) và flush khi rời màn hình
-    val primaryVisibleFeedPost by remember(displayedPosts) {
+    val primaryVisibleFeedPost by remember(postsById) {
         derivedStateOf {
             val layoutInfo = feedListState.layoutInfo
             val viewportStart = layoutInfo.viewportStartOffset
@@ -575,7 +598,7 @@ fun FeedTabContent(
             var bestVisiblePx = 0
             for (info in visibleItems) {
                 val keyStr = info.key as? String ?: continue
-                val post = displayedPosts.firstOrNull { it.id == keyStr } ?: continue
+                val post = postsById[keyStr] ?: continue
                 val top = maxOf(info.offset, viewportStart)
                 val bottom = minOf(info.offset + info.size, viewportEnd)
                 val visiblePx = (bottom - top).coerceAtLeast(0)
@@ -1022,7 +1045,7 @@ fun FeedTabContent(
     }
 
     LaunchedEffect(engine) {
-        if (!stateViewModel.hasLoadedFeedOnce || posts.isEmpty()) {
+        if (!stateViewModel.hasLoadedFeedOnce) {
             refreshFeed()
         }
     }
@@ -1867,7 +1890,7 @@ fun FeedTabContent(
                     feedImageLoader = feedImageLoader,
                     heartColor = palette.heartColor,
                     motionState = feedMotionState,
-                    sharedPlayer = activeFeedExoPlayer,
+                    sharedPlayer = if (isActiveVideo) activeFeedExoPlayer else null,
                     isActiveVideo = isActiveVideo,
                     isVideoMuted = isFeedVideoMuted,
                     isVideoBuffering = if (isActiveVideo) isFeedVideoBuffering else false,

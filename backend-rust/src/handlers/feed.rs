@@ -1046,7 +1046,39 @@ pub async fn get_feed(
             .await?
         };
         let more = rows.len() > limit_usize;
-        let selected = rows.into_iter().take(limit_usize).collect();
+        let mut selected: Vec<PgRow> = rows.into_iter().take(limit_usize).collect();
+        // Fallback nếu tab Khu vực (hoặc bộ lọc tỉnh thành / giới hạn ngày) trả về rỗng ở trang đầu:
+        // vẫn trả về đầy đủ bài viết công khai mới nhất để không bao giờ bị trắng feed.
+        if selected.is_empty() && query.before_ts.is_none() && query.before_id.is_none() {
+            let fallback_rows = sqlx::query(
+                "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, p.attached_product_id, \
+                        COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
+                        u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
+                        COALESCE(NULLIF(TRIM(p.province), ''), NULLIF(TRIM(p.region_name), '')) AS eff_province, \
+                        NULL::DOUBLE PRECISION AS distance_km \
+                 FROM posts p \
+                 INNER JOIN users u ON u.id = p.author_id \
+                 WHERE ( \
+                     p.visibility = 'PUBLIC' \
+                     OR p.author_id = $1 \
+                     OR (p.visibility = 'COUPLE' AND (p.author_id = $1 OR p.author_id = $2)) \
+                 ) \
+                 AND NOT EXISTS ( \
+                     SELECT 1 FROM user_blocks b \
+                     WHERE (b.blocker_id = $1 AND b.blocked_id = p.author_id) \
+                        OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
+                 ) \
+                 AND COALESCE(p.is_hidden, FALSE) = FALSE \
+                 ORDER BY p.created_at DESC, p.id DESC \
+                 LIMIT $3",
+            )
+            .bind(auth.user_id)
+            .bind(active_partner_id)
+            .bind(limit)
+            .fetch_all(&state.db.pg_pool)
+            .await?;
+            selected = fallback_rows;
+        }
         (selected, more)
     } else if query.author_id.is_some() {
         let rows = if let (Some(before_ts), Some(before_id)) = (query.before_ts, query.before_id) {

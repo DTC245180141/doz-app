@@ -1394,7 +1394,7 @@ class SoulLinkStateViewModel(
             val res = withContext(Dispatchers.IO) {
                 runCatching {
                     val endpointPath = if (mode == HomeFeedMode.RECOMMENDED) {
-                        "/api/feed/recommended?limit=20"
+                        "/api/feed/recommended?limit=20&offset=${feedPosts.size}"
                     } else {
                         val querySuffix = buildModeQuerySuffix(
                             mode = mode,
@@ -3048,6 +3048,25 @@ class SoulLinkStateViewModel(
         if (now - lastVideoReselectAtMs < 600L) return
         lastVideoReselectAtMs = now
         videoReselectTrigger += 1
+    }
+
+    fun buildHomeDisplayedPosts(
+        posts: List<FeedPostUiModel>,
+        filterFriendsOnly: Boolean,
+        friendIds: Set<String>,
+    ): ImmutableList<FeedPostUiModel> {
+        if (posts.isEmpty()) return persistentListOf()
+        val nonClipPosts = posts.filterNot { it.postKind.equals("clip", ignoreCase = true) }
+        val basePosts = if (nonClipPosts.isNotEmpty()) nonClipPosts else posts
+        if (!filterFriendsOnly) {
+            return basePosts.toImmutableList()
+        }
+        val friendMatched = basePosts.filter { post ->
+            post.authorId.trim().lowercase() in friendIds ||
+                post.visibility.equals("FRIENDS", ignoreCase = true) ||
+                post.isMine
+        }
+        return (if (friendMatched.isNotEmpty()) friendMatched else basePosts).toImmutableList()
     }
 
     /**

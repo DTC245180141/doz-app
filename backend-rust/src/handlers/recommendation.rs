@@ -46,6 +46,8 @@ pub struct TrackFeedEventsResponse {
 pub struct RecommendedFeedQuery {
     #[serde(default)]
     pub limit: Option<i64>,
+    #[serde(default)]
+    pub offset: Option<i64>,
 }
 
 fn compute_event_delta(action: &str, watch_duration_ms: u64) -> f64 {
@@ -207,12 +209,21 @@ const RECOMMENDED_POST_SELECT: &str = "\
            (p.engagement_score / POWER(GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - p.created_at)) / 3600.0) + 2.0, 1.5)) AS rank_score \
     FROM posts p \
     INNER JOIN users u ON u.id = p.author_id \
-    WHERE p.visibility = 'PUBLIC' \
-      AND COALESCE(p.is_hidden, FALSE) = FALSE \
-      AND NOT EXISTS ( \
-          SELECT 1 FROM user_blocks b \
-          WHERE (b.blocker_id = $1 AND b.blocked_id = p.author_id) \
-             OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
+    WHERE (
+          p.visibility = 'PUBLIC'
+          OR p.author_id = $1
+          OR (p.visibility = 'FRIENDS' AND EXISTS (
+              SELECT 1 FROM friendships f
+              WHERE LOWER(f.status) = 'accepted'
+                AND ((f.requester_id = $1 AND f.addressee_id = p.author_id)
+                  OR (f.requester_id = p.author_id AND f.addressee_id = $1))
+          ))
+      )
+      AND COALESCE(p.is_hidden, FALSE) = FALSE
+      AND NOT EXISTS (
+          SELECT 1 FROM user_blocks b
+          WHERE (b.blocker_id = $1 AND b.blocked_id = p.author_id)
+             OR (b.blocked_id = $1 AND b.blocker_id = p.author_id)
       )";
 
 /// `GET /api/feed/recommended?limit=20`
@@ -228,6 +239,7 @@ pub async fn get_recommended_feed(
         .limit
         .unwrap_or(DEFAULT_RECOMMENDED_LIMIT)
         .clamp(1, MAX_RECOMMENDED_LIMIT);
+    let offset = query.offset.unwrap_or(0).max(0);
 
     // 1. Fetch top 5 user interest tags from Redis
     let redis_key = format!("user:interest:{}", auth.user_id);
@@ -250,91 +262,106 @@ pub async fn get_recommended_feed(
         }
     };
 
-    // 2. Compute 70% / 20% / 10% quotas (for limit=20 -> 14 / 4 / 2)
-    let group1_quota = ((limit as f64) * 0.70).round() as i64;
-    let group2_quota = ((limit as f64) * 0.20).round() as i64;
-
-    // Group 1 (70%): tag-matched (or top rank_score if user has no tags yet), unseen first
-    let group1_rows: Vec<PgRow> = if top_tags.is_empty() {
+    let mut combined_rows = if offset > 0 {
         let sql = format!(
             "{RECOMMENDED_POST_SELECT} \
              ORDER BY is_seen ASC, rank_score DESC, p.created_at DESC, p.id DESC \
-             LIMIT $2"
+             LIMIT $2 OFFSET $3"
         );
         sqlx::query(&sql)
             .bind(auth.user_id)
-            .bind(group1_quota)
+            .bind(limit)
+            .bind(offset)
             .fetch_all(&state.db.pg_pool)
             .await?
     } else {
-        let sql = format!(
-            "{RECOMMENDED_POST_SELECT} \
-               AND p.tags && $2 \
-             ORDER BY is_seen ASC, rank_score DESC, p.created_at DESC, p.id DESC \
-             LIMIT $3"
-        );
-        sqlx::query(&sql)
-            .bind(auth.user_id)
-            .bind(&top_tags)
-            .bind(group1_quota)
-            .fetch_all(&state.db.pg_pool)
-            .await?
-    };
+        // 2. Compute 70% / 20% / 10% quotas (for limit=20 -> 14 / 4 / 2)
+        let group1_quota = ((limit as f64) * 0.70).round() as i64;
+        let group2_quota = ((limit as f64) * 0.20).round() as i64;
 
-    let mut excluded_ids: Vec<Uuid> = group1_rows
-        .iter()
-        .filter_map(|r| r.try_get::<Uuid, _>("id").ok())
-        .collect();
+        // Group 1 (70%): tag-matched (or top rank_score if user has no tags yet), unseen first
+        let group1_rows: Vec<PgRow> = if top_tags.is_empty() {
+            let sql = format!(
+                "{RECOMMENDED_POST_SELECT} \
+                 ORDER BY is_seen ASC, rank_score DESC, p.created_at DESC, p.id DESC \
+                 LIMIT $2"
+            );
+            sqlx::query(&sql)
+                .bind(auth.user_id)
+                .bind(group1_quota)
+                .fetch_all(&state.db.pg_pool)
+                .await?
+        } else {
+            let sql = format!(
+                "{RECOMMENDED_POST_SELECT} \
+                   AND p.tags && $2 \
+                 ORDER BY is_seen ASC, rank_score DESC, p.created_at DESC, p.id DESC \
+                 LIMIT $3"
+            );
+            sqlx::query(&sql)
+                .bind(auth.user_id)
+                .bind(&top_tags)
+                .bind(group1_quota)
+                .fetch_all(&state.db.pg_pool)
+                .await?
+        };
 
-    // Group 2 (20% + any shortfall from Group 1): highest rank_score system-wide, unseen first
-    let group2_limit = group2_quota + (group1_quota - group1_rows.len() as i64).max(0);
-    let group2_rows: Vec<PgRow> = if group2_limit > 0 {
-        let sql = format!(
-            "{RECOMMENDED_POST_SELECT} \
-               AND NOT (p.id = ANY($2)) \
-             ORDER BY is_seen ASC, rank_score DESC, p.created_at DESC, p.id DESC \
-             LIMIT $3"
-        );
-        sqlx::query(&sql)
-            .bind(auth.user_id)
-            .bind(&excluded_ids)
-            .bind(group2_limit)
-            .fetch_all(&state.db.pg_pool)
-            .await?
-    } else {
-        Vec::new()
-    };
-
-    excluded_ids.extend(
-        group2_rows
+        let mut excluded_ids: Vec<Uuid> = group1_rows
             .iter()
-            .filter_map(|r| r.try_get::<Uuid, _>("id").ok()),
-    );
+            .filter_map(|r| r.try_get::<Uuid, _>("id").ok())
+            .collect();
 
-    // Group 3 (remaining 10% + any shortfall): newest posts, unseen first
-    let group3_limit = (limit - group1_rows.len() as i64 - group2_rows.len() as i64).max(0);
-    let group3_rows: Vec<PgRow> = if group3_limit > 0 {
-        let sql = format!(
-            "{RECOMMENDED_POST_SELECT} \
-               AND NOT (p.id = ANY($2)) \
-             ORDER BY is_seen ASC, p.created_at DESC, p.id DESC \
-             LIMIT $3"
+        // Group 2 (20% + any shortfall from Group 1): highest rank_score system-wide, unseen first
+        let group2_limit = group2_quota + (group1_quota - group1_rows.len() as i64).max(0);
+        let group2_rows: Vec<PgRow> = if group2_limit > 0 {
+            let sql = format!(
+                "{RECOMMENDED_POST_SELECT} \
+                   AND NOT (p.id = ANY($2)) \
+                 ORDER BY is_seen ASC, rank_score DESC, p.created_at DESC, p.id DESC \
+                 LIMIT $3"
+            );
+            sqlx::query(&sql)
+                .bind(auth.user_id)
+                .bind(&excluded_ids)
+                .bind(group2_limit)
+                .fetch_all(&state.db.pg_pool)
+                .await?
+        } else {
+            Vec::new()
+        };
+
+        excluded_ids.extend(
+            group2_rows
+                .iter()
+                .filter_map(|r| r.try_get::<Uuid, _>("id").ok()),
         );
-        sqlx::query(&sql)
-            .bind(auth.user_id)
-            .bind(&excluded_ids)
-            .bind(group3_limit)
-            .fetch_all(&state.db.pg_pool)
-            .await?
-    } else {
-        Vec::new()
-    };
 
-    let mut combined_rows =
-        Vec::with_capacity(group1_rows.len() + group2_rows.len() + group3_rows.len());
-    combined_rows.extend(group1_rows);
-    combined_rows.extend(group2_rows);
-    combined_rows.extend(group3_rows);
+        // Group 3 (remaining 10% + any shortfall): newest posts, unseen first
+        let group3_limit = (limit - group1_rows.len() as i64 - group2_rows.len() as i64).max(0);
+        let group3_rows: Vec<PgRow> = if group3_limit > 0 {
+            let sql = format!(
+                "{RECOMMENDED_POST_SELECT} \
+                   AND NOT (p.id = ANY($2)) \
+                 ORDER BY is_seen ASC, p.created_at DESC, p.id DESC \
+                 LIMIT $3"
+            );
+            sqlx::query(&sql)
+                .bind(auth.user_id)
+                .bind(&excluded_ids)
+                .bind(group3_limit)
+                .fetch_all(&state.db.pg_pool)
+                .await?
+        } else {
+            Vec::new()
+        };
+
+        let mut combined =
+            Vec::with_capacity(group1_rows.len() + group2_rows.len() + group3_rows.len());
+        combined.extend(group1_rows);
+        combined.extend(group2_rows);
+        combined.extend(group3_rows);
+        combined
+    };
 
     // Keep unseen posts prioritized first, then space authors so consecutive same-author posts are minimized
     combined_rows.sort_by_key(|r| r.try_get::<bool, _>("is_seen").unwrap_or(false));
