@@ -85,7 +85,7 @@ import com.soullink.android.service.DozMusicQueueItem
 import com.soullink.android.ui.media.LocalMusicLibraryStore
 import com.soullink.android.ui.media.MusicCacheManager
 import com.soullink.android.ui.media.rememberPerformanceProfile
-import com.soullink.android.ui.theme.LocalSoulLinkHaptics
+import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.launch

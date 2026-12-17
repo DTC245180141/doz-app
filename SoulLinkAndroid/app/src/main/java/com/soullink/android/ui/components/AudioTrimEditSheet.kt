@@ -74,7 +74,7 @@ import com.soullink.android.service.DozMediaPlaybackController
 import com.soullink.android.ui.media.AudioProcessor
 import com.soullink.android.ui.media.LocalMusicLibraryStore
 import com.soullink.android.ui.media.rememberPerformanceProfile
-import com.soullink.android.ui.theme.LocalSoulLinkHaptics
+import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
