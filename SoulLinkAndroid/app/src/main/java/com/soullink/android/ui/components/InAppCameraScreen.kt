@@ -628,7 +628,7 @@ fun InAppCameraScreen(
                 extensionsManager != null
             val effectiveSelector = if (useExtensionSelector) {
                 runCatching {
-                    extensionsManager!!.getExtensionEnabledCameraSelector(baseSelector, effectiveMode)
+                    extensionsManager.getExtensionEnabledCameraSelector(baseSelector, effectiveMode)
                 }.getOrElse { baseSelector }
             } else {
                 baseSelector

@@ -1727,7 +1727,7 @@ object WebRtcCallManager {
             .getOrElse { null to it }
         if (textureResult.first != null) return textureResult
         return runCatching { tryCreateFromEnumerator(Camera1Enumerator(false)) }
-            .getOrElse { null to (it ?: textureResult.second) }
+            .getOrElse { null to it }
     }
 
     private fun createCameraCapturerWithFallback(appContext: Context): Pair<VideoCapturer?, Throwable?> {

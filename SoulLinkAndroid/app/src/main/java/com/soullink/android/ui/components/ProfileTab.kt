@@ -3857,7 +3857,7 @@ private fun ProfileSettingsSubScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
 
-                            if (isSensitiveLocked && sensitiveLockInstant != null) {
+                            if (sensitiveLockInstant != null && isSensitiveLocked) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.errorContainer,
                                     shape = RoundedCornerShape(12.dp),
@@ -4041,7 +4041,7 @@ private fun ProfileSettingsSubScreen(
                     SecurityActionRow(
                         icon = Icons.Default.Password,
                         title = "Đổi mật khẩu",
-                        subtitle = if (isSensitiveLocked && sensitiveLockInstant != null) {
+                        subtitle = if (sensitiveLockInstant != null && isSensitiveLocked) {
                             "Tạm khóa (${DeviceFingerprintProvider.formatRemainingDuration(sensitiveLockInstant)})"
                         } else {
                             ""

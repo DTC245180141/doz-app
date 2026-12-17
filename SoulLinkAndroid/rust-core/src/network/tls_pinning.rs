@@ -30,8 +30,10 @@ pub fn decode_spki_pin_sha256(pin: &str) -> Option<[u8; 32]> {
     decoded.try_into().ok()
 }
 
+type DerTlv<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
+
 /// Reads a single ASN.1 DER TLV element, returning `(tag, full_tlv, value_slice, remainder)`.
-fn read_der_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8], &[u8])> {
+fn read_der_tlv(input: &[u8]) -> Option<DerTlv<'_>> {
     let &tag = input.first()?;
     let &len_byte = input.get(1)?;
     let (header_len, value_len) = if len_byte < 0x80 {

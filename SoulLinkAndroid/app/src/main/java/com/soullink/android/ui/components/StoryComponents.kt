@@ -854,7 +854,7 @@ fun StoryHorizontalStrip(
                         }
                         Text(
                             text = if (isUploadingStory) {
-                                "${((storyUploadProgress ?: 0f) * 100).toInt().coerceIn(0, 100)}%"
+                                "${(storyUploadProgress * 100).toInt().coerceIn(0, 100)}%"
                             } else {
                                 "Tạo Story"
                             },

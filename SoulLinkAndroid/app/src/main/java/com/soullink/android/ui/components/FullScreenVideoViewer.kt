@@ -2553,7 +2553,7 @@ private fun ReelsRightActionColumn(
                     }
                 }
                 Text(
-                    text = formatCompactViewCount(post.likesCount.toLong()),
+                    text = formatCompactViewCount(post.likesCount),
                     style = MaterialTheme.typography.labelSmall.copy(shadow = whiteTextShadow),
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
@@ -2598,7 +2598,7 @@ private fun ReelsRightActionColumn(
                 sizeDp = 23,
             )
             Text(
-                text = formatCompactViewCount(post.commentsCount.toLong()),
+                text = formatCompactViewCount(post.commentsCount),
                 style = MaterialTheme.typography.labelSmall.copy(shadow = whiteTextShadow),
                 fontWeight = FontWeight.Bold,
                 color = Color.White,

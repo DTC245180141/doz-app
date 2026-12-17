@@ -2386,7 +2386,9 @@ mod tests {
             image_urls: vec![],
             video_url: None,
             video_thumbnail_url: None,
+            thumbnail_url: None,
             media_type: "text".to_string(),
+            post_kind: "post".to_string(),
             visibility: PostVisibility::Couple,
             reactions: ReactionCountsDto::default(),
             my_reaction: None,
@@ -2399,6 +2401,8 @@ mod tests {
             allow_download: true,
             music_id: None,
             has_music: false,
+            attached_product_id: None,
+            attached_product: None,
             created_at: ts,
         };
         let json = serde_json::to_string(&post).expect("serialize post");

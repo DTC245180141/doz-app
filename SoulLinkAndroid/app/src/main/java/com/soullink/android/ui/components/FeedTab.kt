@@ -720,7 +720,7 @@ fun FeedTabContent(
 
             var audioFallbackAttempted = false
             var signedUrlRetryCount = 0
-            var activeSignedUrl: String = targetUrl ?: ""
+            var activeSignedUrl: String = targetUrl
             val listener = object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (activeFeedExoPlayer !== player) return
@@ -5976,14 +5976,13 @@ internal fun rememberPostShareActionItems(
     var isDownloading by remember(post.id) { mutableStateOf(false) }
 
     val videoPath = remember(post.id, post.videoUrl) { resolvePostVideoPath(post) }
-    val showDownloadAction = !videoPath.isNullOrBlank() &&
-        !com.soullink.android.ui.media.MediaDownloadManager.isSystemMusicBlocked(post)
+    val canShowDownload = !com.soullink.android.ui.media.MediaDownloadManager.isSystemMusicBlocked(post)
     val downloadEligibility = remember(post.id, post.allowDownload, post.hasMusic, post.musicId) {
         com.soullink.android.ui.media.MediaDownloadManager.evaluatePostVideoDownload(post)
     }
 
     return buildList {
-        if (showDownloadAction && videoPath != null) {
+        if (!videoPath.isNullOrBlank() && canShowDownload) {
             val isAllowed = downloadEligibility == com.soullink.android.ui.media.VideoDownloadEligibility.ALLOWED
             add(
                 ShareActionItem(

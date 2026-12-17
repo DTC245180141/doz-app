@@ -1340,7 +1340,6 @@ mod tests {
                 has_music: false,
                 attached_product_id: None,
                 attached_product: None,
-                has_music: false,
                 created_at: Utc::now(),
             };
             let body = serde_json::to_string(&shared_types::ApiResponse::ok(post_dto)).expect("json");

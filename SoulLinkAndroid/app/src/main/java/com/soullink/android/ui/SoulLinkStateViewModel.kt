@@ -1441,7 +1441,7 @@ class SoulLinkStateViewModel(
             }.onFailure { err ->
                 feedLoadMoreError = err.message ?: "Không thể tải thêm bài viết"
             }
-            return res.map { Unit }
+            return res.map {}
         } finally {
             isLoadingMoreFeed = false
         }
