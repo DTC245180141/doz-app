@@ -8,6 +8,7 @@ import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -89,24 +90,32 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -117,6 +126,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -125,6 +136,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -204,6 +216,7 @@ import com.soullink.android.ui.media.MediaDownloadManager
 import com.soullink.android.ui.media.MediaTaskCoordinator
 import com.soullink.android.ui.media.NetworkStateMonitor
 import com.soullink.android.ui.media.ProtectedRemoteImageModel
+import com.soullink.android.ui.media.SoulLinkCacheManager
 import com.soullink.android.ui.media.SoulLinkFilterPreset
 import com.soullink.android.ui.media.SpeedTier
 import com.soullink.android.ui.media.VideoDownloadEligibility
@@ -301,6 +314,7 @@ fun FeedTabContent(
     onOpenMessages: () -> Unit = {},
     onOpenFriendsTab: () -> Unit = {},
     onOpenCoupleTab: () -> Unit = {},
+    onOpenSavedPosts: () -> Unit = {},
     onOpenUserProfile: (String) -> Unit = {},
     onInquireAttachedProduct: (FeedPostUiModel) -> Unit = {},
 ) {
@@ -1325,6 +1339,76 @@ fun FeedTabContent(
     val feedUnselectedTabColor = Color(0xFF8E8E93)
     val feedDividerColor = if (isDarkFeedTheme) Color(0xFF262629) else Color(0xFFE5E5EA)
 
+    val feedDrawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    BackHandler(enabled = feedDrawerState.isOpen) {
+        scope.launch { feedDrawerState.close() }
+    }
+
+    ModalNavigationDrawer(
+        drawerState = feedDrawerState,
+        gesturesEnabled = feedDrawerState.isOpen,
+        scrimColor = Color.Black.copy(alpha = 0.68f),
+        drawerContent = {
+            FeedHomeNavigationDrawerSheet(
+                activeFeedMode = activeFeedMode,
+                filterFriendsOnly = filterFriendsOnly,
+                bottomInsetPadding = contentPadding.calculateBottomPadding(),
+                onOpenMusicPlaceholder = {
+                    scope.launch { feedDrawerState.close() }
+                    android.widget.Toast.makeText(
+                        context,
+                        "Nghe nhạc (Media3) đang được phát triển",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                },
+                onSelectFeedFilter = { targetFilter ->
+                    when (targetFilter) {
+                        FeedDrawerFilter.RECOMMENDED -> {
+                            filterFriendsOnly = false
+                            switchHomeFeedMode(HomeFeedMode.RECOMMENDED)
+                        }
+                        FeedDrawerFilter.NEARBY -> {
+                            filterFriendsOnly = false
+                            switchHomeFeedMode(HomeFeedMode.NEARBY)
+                        }
+                        FeedDrawerFilter.FRIENDS -> {
+                            haptics.onSegmentTick()
+                            filterFriendsOnly = true
+                        }
+                    }
+                    scope.launch {
+                        feedDrawerState.close()
+                        feedListState.animateScrollToItem(0)
+                    }
+                },
+                onOpenSavedPosts = {
+                    scope.launch { feedDrawerState.close() }
+                    onOpenSavedPosts()
+                },
+                onOpenNearbyFriends = {
+                    scope.launch { feedDrawerState.close() }
+                    onOpenFriendsTab()
+                },
+                onClearCoilImageCache = {
+                    scope.launch {
+                        feedDrawerState.close()
+                        runCatching { feedImageLoader.memoryCache?.clear() }
+                        runCatching { imageLoader.memoryCache?.clear() }
+                        SoulLinkCacheManager.trimSharedMemoryCache(fractionKeep = null)
+                        withContext(Dispatchers.IO) {
+                            runCatching { feedImageLoader.diskCache?.clear() }
+                            runCatching { imageLoader.diskCache?.clear() }
+                        }
+                        android.widget.Toast.makeText(
+                            context,
+                            "Đã dọn bộ nhớ đệm ảnh tạm Coil",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                },
+            )
+        },
+    ) {
     LazyColumn(
         state = feedListState,
         modifier = Modifier
@@ -1348,8 +1432,14 @@ fun FeedTabContent(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        FeedMenuHeaderButton(
+                            onClick = {
+                                haptics.onSegmentTick()
+                                scope.launch { feedDrawerState.open() }
+                            },
+                        )
                         Text(
                             text = "DoffZuck",
                             style = MaterialTheme.typography.headlineSmall,
@@ -1881,6 +1971,7 @@ fun FeedTabContent(
                 }
             }
         }
+    }
     }
 
     if (showInAppCamera) {
@@ -5280,6 +5371,274 @@ private fun SearchHeaderButton(
     }
 }
 
+private enum class FeedDrawerFilter(val label: String) {
+    RECOMMENDED("Đề xuất"),
+    NEARBY("Khu vực"),
+    FRIENDS("Bạn bè"),
+}
+
+@Composable
+private fun FeedMenuHeaderButton(
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Box(
+        modifier = Modifier.iosPressEffect(
+            interactionSource = interactionSource,
+            scaleDown = IosPressScale.ICON_OR_SMALL,
+            alphaDown = IosPressScale.ALPHA_DOWN,
+        ),
+    ) {
+        Surface(
+            onClick = onClick,
+            interactionSource = interactionSource,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(
+                width = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+            ),
+            modifier = Modifier.size(42.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Menu,
+                    contentDescription = "Mở menu Trang chủ",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedHomeNavigationDrawerSheet(
+    activeFeedMode: HomeFeedMode,
+    filterFriendsOnly: Boolean,
+    bottomInsetPadding: androidx.compose.ui.unit.Dp,
+    onOpenMusicPlaceholder: () -> Unit,
+    onSelectFeedFilter: (FeedDrawerFilter) -> Unit,
+    onOpenSavedPosts: () -> Unit,
+    onOpenNearbyFriends: () -> Unit,
+    onClearCoilImageCache: () -> Unit,
+) {
+    val haptics = LocalSoulLinkHaptics.current
+    val oledBg = Color(0xFF000000)
+    val oledCard = Color(0xFF0E0E0E)
+    val oledBorder = Color(0xFF1F1F1F)
+    val currentFilter = when {
+        filterFriendsOnly -> FeedDrawerFilter.FRIENDS
+        activeFeedMode == HomeFeedMode.NEARBY -> FeedDrawerFilter.NEARBY
+        else -> FeedDrawerFilter.RECOMMENDED
+    }
+
+    ModalDrawerSheet(
+        drawerContainerColor = oledBg,
+        drawerContentColor = Color.White,
+        drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+        modifier = Modifier
+            .width(304.dp)
+            .border(
+                width = 0.5.dp,
+                color = oledBorder,
+                shape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+            ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(bottom = bottomInsetPadding)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "DoffZuck",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+                Text(
+                    text = "Menu Trang chủ",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF8E8E93),
+                )
+            }
+
+            HorizontalDivider(thickness = 0.5.dp, color = oledBorder)
+
+            FeedDrawerMenuRow(
+                icon = Icons.Rounded.MusicNote,
+                title = "Nghe nhạc",
+                subtitle = "Media3 • Sắp ra mắt",
+                onClick = {
+                    haptics.onSegmentTick()
+                    onOpenMusicPlaceholder()
+                },
+            )
+
+            Surface(
+                color = oledCard,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(0.5.dp, oledBorder),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = "Lọc bảng tin",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FeedDrawerFilter.entries.forEach { option ->
+                            val selected = option == currentFilter
+                            Surface(
+                                onClick = {
+                                    haptics.onSegmentTick()
+                                    onSelectFeedFilter(option)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) Color.White else Color(0xFF161616),
+                                border = BorderStroke(
+                                    width = 0.5.dp,
+                                    color = if (selected) Color.White else oledBorder,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = option.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) Color.Black else Color(0xFFB8B8BE),
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            FeedDrawerMenuRow(
+                icon = Icons.Rounded.Bookmark,
+                title = "Bài viết đã lưu",
+                onClick = {
+                    haptics.onSegmentTick()
+                    onOpenSavedPosts()
+                },
+            )
+
+            FeedDrawerMenuRow(
+                icon = Icons.Rounded.Explore,
+                title = "Tìm bạn quanh đây",
+                onClick = {
+                    haptics.onSegmentTick()
+                    onOpenNearbyFriends()
+                },
+            )
+
+            HorizontalDivider(thickness = 0.5.dp, color = oledBorder)
+
+            FeedDrawerMenuRow(
+                icon = Icons.Rounded.DeleteSweep,
+                title = "Dọn bộ nhớ đệm",
+                subtitle = "Giải phóng cache ảnh tạm Coil",
+                onClick = {
+                    haptics.onSegmentTick()
+                    onClearCoilImageCache()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun FeedDrawerMenuRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = Color(0xFF0E0E0E),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(0.5.dp, Color(0xFF1F1F1F)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF8E8E93),
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = Color(0xFF6E6E73),
+            )
+        }
+    }
+}
+
 /**
  * Thẻ tiến trình nổi toàn cục (Global Upload Banner) hiển thị ngay dưới header Trang chủ (và trong Nhóm),
  * cho phép người dùng tự do lướt Feed, xem Story hay nhắn tin trong khi video đang nén & tải lên ở nền.
@@ -5558,6 +5917,8 @@ internal fun rememberPostShareActionItems(
     engine: SoulLinkEngine,
     onDismiss: () -> Unit,
     onReportClick: (() -> Unit)? = null,
+    isBackgroundPlaying: Boolean = false,
+    onBackgroundPlayClick: (() -> Unit)? = null,
 ): List<ShareActionItem> {
     val context = LocalContext.current
     val haptics = LocalSoulLinkHaptics.current
@@ -5614,6 +5975,22 @@ internal fun rememberPostShareActionItems(
                                 ).show()
                             }
                         }
+                    },
+                )
+            )
+        }
+
+        if (onBackgroundPlayClick != null && !videoPath.isNullOrBlank()) {
+            add(
+                ShareActionItem(
+                    id = "background_play",
+                    label = if (isBackgroundPlaying) "Đang phát nền" else "Nghe nền",
+                    icon = Icons.Rounded.Headphones,
+                    isSelected = isBackgroundPlaying,
+                    onClick = {
+                        haptics.onSegmentTick()
+                        onBackgroundPlayClick()
+                        onDismiss()
                     },
                 )
             )
@@ -5994,10 +6371,10 @@ internal fun SharePostToFriendsBottomSheet(
                         ) {
                             Surface(
                                 shape = CircleShape,
-                                color = if (action.enabled) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
+                                color = when {
+                                    action.isSelected -> MaterialTheme.colorScheme.primary
+                                    action.enabled -> MaterialTheme.colorScheme.secondaryContainer
+                                    else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
                                 },
                                 modifier = Modifier.size(46.dp),
                             ) {
@@ -6011,10 +6388,10 @@ internal fun SharePostToFriendsBottomSheet(
                                         Icon(
                                             imageVector = action.icon,
                                             contentDescription = action.label,
-                                            tint = if (action.enabled) {
-                                                MaterialTheme.colorScheme.onSecondaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                            tint = when {
+                                                action.isSelected -> MaterialTheme.colorScheme.onPrimary
+                                                action.enabled -> MaterialTheme.colorScheme.onSecondaryContainer
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                                             },
                                             modifier = Modifier.size(22.dp),
                                         )
@@ -6024,11 +6401,12 @@ internal fun SharePostToFriendsBottomSheet(
                             Text(
                                 text = action.label,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (action.enabled) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                color = when {
+                                    action.isSelected -> MaterialTheme.colorScheme.primary
+                                    action.enabled -> MaterialTheme.colorScheme.onSurface
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                                 },
+                                fontWeight = if (action.isSelected) FontWeight.Bold else FontWeight.Normal,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center,

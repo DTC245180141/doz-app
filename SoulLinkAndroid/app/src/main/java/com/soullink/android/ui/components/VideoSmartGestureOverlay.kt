@@ -109,6 +109,7 @@ fun BoxScope.SmartVideoGestureOverlay(
     modifier: Modifier = Modifier,
     heartSize: Dp = 84.dp,
     pillTopPadding: Dp = 12.dp,
+    onSideSingleTap: (() -> Unit)? = null,
     onLongPressSeekActiveChanged: (Boolean) -> Unit = {},
     onSeekPositionUpdated: (Long) -> Unit = {},
 ) {
@@ -120,6 +121,7 @@ fun BoxScope.SmartVideoGestureOverlay(
     val currentEnabled by rememberUpdatedState(enabled)
     val currentDurationMs by rememberUpdatedState(durationMs)
     val currentOnSingleTap by rememberUpdatedState(onSingleTap)
+    val currentOnSideSingleTap by rememberUpdatedState(onSideSingleTap)
     val currentOnMultiTapLike by rememberUpdatedState(onMultiTapLike)
     val currentOnSeekActiveChanged by rememberUpdatedState(onLongPressSeekActiveChanged)
     val currentOnSeekPosUpdated by rememberUpdatedState(onSeekPositionUpdated)
@@ -295,7 +297,12 @@ fun BoxScope.SmartVideoGestureOverlay(
                                 pendingTapJob = scope.launch {
                                     delay(SMART_GESTURE_MULTI_TAP_WINDOW_MS)
                                     if (tapCountInWindow == 1) {
-                                        currentOnSingleTap()
+                                        val sideCallback = currentOnSideSingleTap
+                                        if (zone != HorizontalGestureZone.CENTER && sideCallback != null) {
+                                            sideCallback()
+                                        } else {
+                                            currentOnSingleTap()
+                                        }
                                     }
                                     tapCountInWindow = 0
                                 }

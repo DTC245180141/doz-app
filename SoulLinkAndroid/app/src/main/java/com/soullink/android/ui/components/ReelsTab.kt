@@ -54,6 +54,8 @@ import coil3.ImageLoader
 import com.soullink.android.ui.SoulLinkStateViewModel
 import com.soullink.android.ui.media.FeedTracker
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
+import androidx.compose.ui.platform.LocalContext
+import com.soullink.android.service.DozMediaPlaybackController
 import com.soullink.android.ui.media.BackgroundMediaJobKind
 import com.soullink.android.ui.media.GlobalVideoUploadState
 import com.soullink.android.ui.media.LocalSoulLinkImageLoader
@@ -88,6 +90,9 @@ fun ReelsTabContent(
     var pendingScrollToClipId by remember { mutableStateOf<String?>(null) }
     var editingClipDraft by remember { mutableStateOf<MediaFilterDraft.Video?>(null) }
     var clipCaption by remember { mutableStateOf("") }
+    var activeClipId by remember { mutableStateOf<String?>(null) }
+    var activeClipPositionMs by remember { mutableStateOf(0L) }
+    val dozMediaState by DozMediaPlaybackController.state.collectAsState()
 
     LaunchedEffect(Unit) {
         stateViewModel.refreshClipsFeed()
@@ -324,6 +329,10 @@ fun ReelsTabContent(
         isPlaybackPausedByHost = editingClipDraft != null || searchVideoTarget != null,
         feedTracker = stateViewModel.feedTracker,
         onLoadMore = { scope.launch { stateViewModel.loadMoreClipsFeed() } },
+        onActivePlaybackSnapshot = { postId, posMs, _, _, _ ->
+            activeClipId = postId
+            activeClipPositionMs = posMs
+        },
     )
 
     commentingPost?.let { activePost ->
@@ -366,11 +375,46 @@ fun ReelsTabContent(
 
     sharingPost?.let { targetPost ->
         val sharePreview = buildPostShareSummaryLine(targetPost)
+        val isBgPlayingThisPost = dozMediaState.isBackgroundAudioOnly &&
+            dozMediaState.isActive &&
+            dozMediaState.mediaId == targetPost.id
+        val context = LocalContext.current
         val shareActionItems = rememberPostShareActionItems(
             post = targetPost,
             engine = engine,
             onDismiss = { sharingPost = null },
             onReportClick = { reportingPost = targetPost },
+            isBackgroundPlaying = isBgPlayingThisPost,
+            onBackgroundPlayClick = {
+                if (isBgPlayingThisPost) {
+                    DozMediaPlaybackController.stopAndClear()
+                } else {
+                    val videoPath = resolvePostVideoPath(targetPost)
+                    if (!videoPath.isNullOrBlank()) {
+                        val streamUrl = engine.resolveServerUrl(videoPath)
+                        val artist = targetPost.authorDisplayName.ifBlank { targetPost.authorUsername }
+                            .ifBlank { "DoffZuck" }
+                        val title = targetPost.content.ifBlank { "Clip của $artist" }
+                        val thumbPath = targetPost.videoThumbnailUrl?.takeIf { it.isNotBlank() }
+                            ?: targetPost.imageUrls.firstOrNull { !isVideoMediaUrl(it) }
+                            ?: targetPost.authorAvatarUrl
+                        val artworkUrl = thumbPath?.takeIf { it.isNotBlank() }?.let {
+                            engine.resolveServerUrl(it)
+                        }
+                        val resumePos = if (activeClipId == targetPost.id) activeClipPositionMs else 0L
+                        DozMediaPlaybackController.playBackgroundAudio(
+                            context = context,
+                            engine = engine,
+                            mediaId = targetPost.id,
+                            streamUrl = streamUrl,
+                            title = title,
+                            artist = artist,
+                            artworkUrl = artworkUrl,
+                            startPositionMs = resumePos,
+                        )
+                    }
+                }
+            },
         )
         SharePostToFriendsBottomSheet(
             titleText = "Chia sẻ",
@@ -542,6 +586,7 @@ fun ReelsTabScreen(
     isPlaybackPausedByHost: Boolean = false,
     feedTracker: FeedTracker? = null,
     onLoadMore: (() -> Unit)? = null,
+    onActivePlaybackSnapshot: ((postId: String, positionMs: Long, isPlaying: Boolean, width: Int, height: Int) -> Unit)? = null,
 ) {
     val firstPost = videoPosts.firstOrNull()
     if (firstPost == null) {
@@ -722,5 +767,6 @@ fun ReelsTabScreen(
         isPlaybackPausedByHost = isPlaybackPausedByHost,
         feedTracker = feedTracker,
         onLoadMore = onLoadMore,
+        onActivePlaybackSnapshot = onActivePlaybackSnapshot,
     )
 }

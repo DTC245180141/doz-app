@@ -1,9 +1,19 @@
 package com.soullink.android
 
 import android.app.ActivityManager
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
+import android.graphics.drawable.Icon as AndroidIcon
 import android.os.Bundle
+import android.util.Rational
+import androidx.core.content.ContextCompat
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -38,9 +48,11 @@ import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
+import com.soullink.android.service.DozMediaPlaybackController
 import com.soullink.android.service.SoulLinkNotificationHelper
 import com.soullink.android.ui.SoulLinkApp
 import com.soullink.android.ui.SoulLinkStateViewModel
+import com.soullink.android.ui.components.LocalIsInPictureInPictureMode
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import com.soullink.android.ui.haptics.rememberSoulLinkHaptics
 import com.soullink.android.ui.media.LocalChatImageLoader
@@ -53,6 +65,7 @@ import com.soullink.android.ui.media.createSoulLinkImageLoader
 import com.soullink.android.ui.preferences.SoulLinkPreferences
 import com.soullink.android.ui.theme.SoulLinkTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 // Kế thừa FragmentActivity (lớp con của ComponentActivity) để tương thích với androidx.biometric.BiometricPrompt
@@ -68,6 +81,19 @@ class MainActivity : FragmentActivity() {
     private var incomingOpenTabState by mutableStateOf<Int?>(null)
     private var incomingOpenPeerIdState by mutableStateOf<String?>(null)
     private var incomingOpenGroupIdState by mutableStateOf<String?>(null)
+    private var isInPictureInPictureModeState by mutableStateOf(false)
+
+    private val pipControlReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == ACTION_PIP_TOGGLE_PLAY_PAUSE) {
+                DozMediaPlaybackController.dispatchPipTogglePlayPause()
+            }
+        }
+    }
+
+    companion object {
+        private const val ACTION_PIP_TOGGLE_PLAY_PAUSE = "com.soullink.android.PIP_TOGGLE_PLAY_PAUSE"
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -141,6 +167,48 @@ class MainActivity : FragmentActivity() {
         }
 
         val engine = stateViewModel.engine
+        DozMediaPlaybackController.attachEngine(engine)
+        DozMediaPlaybackController.syncAutoPipPreference(applicationContext)
+        ContextCompat.registerReceiver(
+            this,
+            pipControlReceiver,
+            IntentFilter(ACTION_PIP_TOGGLE_PLAY_PAUSE),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        lifecycleScope.launch {
+            DozMediaPlaybackController.state.collectLatest { mediaState ->
+                val w = mediaState.videoWidth.coerceAtLeast(1)
+                val h = mediaState.videoHeight.coerceAtLeast(1)
+                val aspectRatio = Rational(w, h)
+                val isPlayingVideo = mediaState.isPlayingVideo
+                val togglePendingIntent = PendingIntent.getBroadcast(
+                    this@MainActivity,
+                    3001,
+                    Intent(ACTION_PIP_TOGGLE_PLAY_PAUSE).setPackage(packageName),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                val playPauseAction = RemoteAction(
+                    AndroidIcon.createWithResource(
+                        this@MainActivity,
+                        if (isPlayingVideo) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                    ),
+                    if (isPlayingVideo) "Tạm dừng" else "Phát tiếp",
+                    if (isPlayingVideo) "Tạm dừng video" else "Phát tiếp video",
+                    togglePendingIntent,
+                )
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(aspectRatio)
+                    .setAutoEnterEnabled(
+                        mediaState.autoPipEnabled &&
+                            isPlayingVideo &&
+                            !mediaState.isBackgroundAudioOnly,
+                    )
+                    .setSeamlessResizeEnabled(true)
+                    .setActions(listOf(playPauseAction))
+                    .build()
+                runCatching { setPictureInPictureParams(params) }
+            }
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
                 SoulLinkPreferences.migratePinSecurityToRustIfNeeded(applicationContext, engine)
@@ -194,6 +262,7 @@ class MainActivity : FragmentActivity() {
                     LocalSoulLinkImageLoader provides systemImageLoader,
                     LocalFeedImageLoader provides feedImageLoader,
                     LocalChatImageLoader provides chatImageLoader,
+                    LocalIsInPictureInPictureMode provides isInPictureInPictureModeState,
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         SoulLinkApp(
@@ -221,6 +290,7 @@ class MainActivity : FragmentActivity() {
                             onConsumeIncomingOpenDirectPeerId = { incomingOpenPeerIdState = null },
                             incomingOpenGroupId = incomingOpenGroupIdState,
                             onConsumeIncomingOpenGroupId = { incomingOpenGroupIdState = null },
+                            isInPictureInPictureMode = isInPictureInPictureModeState,
                         )
 
                         Text(
@@ -235,6 +305,19 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPictureInPictureModeState = isInPictureInPictureMode
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(pipControlReceiver) }
+        super.onDestroy()
     }
 
     override fun onResume() {

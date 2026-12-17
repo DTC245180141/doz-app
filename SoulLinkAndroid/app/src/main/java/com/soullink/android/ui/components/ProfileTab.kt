@@ -192,6 +192,7 @@ import com.soullink.android.security.BiometricAuthHelper
 import com.soullink.android.security.BiometricKeyManager
 import com.soullink.android.security.StrongBiometricStatus
 import com.soullink.android.service.SoulLinkNotificationHelper
+import com.soullink.android.service.DozMediaPlaybackController
 import com.soullink.android.ui.SoulLinkStateViewModel
 import com.soullink.android.ui.diagnostic.AppDiagnosticError
 import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText
@@ -4461,6 +4462,43 @@ private fun ProfileSettingsSubScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    var isAutoPipEnabled by remember {
+                        mutableStateOf(SoulLinkPreferences.isAutoPipEnabled(context))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Hình trong hình (PiP) tự động",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Thu nhỏ video khi thoát app",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = isAutoPipEnabled,
+                            onCheckedChange = { enabled ->
+                                haptics.onSegmentTick()
+                                isAutoPipEnabled = enabled
+                                DozMediaPlaybackController.setAutoPipEnabled(context, enabled)
+                            },
+                        )
+                    }
+
+                    IosDivider()
+
                     SecurityActionRow(
                         icon = Icons.Default.Tune,
                         title = "Chất lượng hiển thị",

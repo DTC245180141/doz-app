@@ -136,7 +136,9 @@ import com.soullink.android.security.DeviceTelemetryCollector
 import com.soullink.android.service.AuthState
 import com.soullink.android.service.SoulLinkNotificationHelper
 import com.soullink.android.service.SoulLinkRealtimeHub
+import com.soullink.android.service.DozMediaPlaybackController
 import com.soullink.android.service.SoulLinkSyncService
+import com.soullink.android.ui.components.DynamicMediaPillHost
 import com.soullink.android.ui.components.AlbumMemoriesTabContent
 import com.soullink.android.ui.components.AppPinLockOverlay
 import com.soullink.android.ui.components.CouplePairingDialog
@@ -258,6 +260,7 @@ fun SoulLinkApp(
     onConsumeIncomingOpenDirectPeerId: () -> Unit = {},
     incomingOpenGroupId: String? = null,
     onConsumeIncomingOpenGroupId: () -> Unit = {},
+    isInPictureInPictureMode: Boolean = false,
 ) {
     var status by remember { mutableStateOf<CoreStatusDto?>(null) }
     var showSplash by remember { mutableStateOf(true) }
@@ -429,6 +432,7 @@ fun SoulLinkApp(
                     onConsumeIncomingOpenDirectPeerId = onConsumeIncomingOpenDirectPeerId,
                     incomingOpenGroupId = incomingOpenGroupId,
                     onConsumeIncomingOpenGroupId = onConsumeIncomingOpenGroupId,
+                    isInPictureInPictureMode = isInPictureInPictureMode,
                     onRefreshStatus = { refreshCoreStatusAsync() },
                     onLoggedOut = {
                         appScope.launch {
@@ -1638,6 +1642,7 @@ private fun MainHomeScreen(
     onConsumeIncomingOpenDirectPeerId: () -> Unit = {},
     incomingOpenGroupId: String? = null,
     onConsumeIncomingOpenGroupId: () -> Unit = {},
+    isInPictureInPictureMode: Boolean = false,
     onRefreshStatus: () -> Unit,
     onLoggedOut: () -> Unit,
 ) {
@@ -3150,6 +3155,10 @@ private fun MainHomeScreen(
                                 stateViewModel.updateShowCoupleSubScreen(true)
                                 scope.launch { refreshDashboardAndFriends() }
                             },
+                            onOpenSavedPosts = {
+                                stateViewModel.selectTab(4)
+                                stateViewModel.updateShowSavedAndLiked(true)
+                            },
                             onOpenUserProfile = ::navigateToUserProfile,
                             onInquireAttachedProduct = { post ->
                                 val product = post.attachedProduct
@@ -3460,7 +3469,8 @@ private fun MainHomeScreen(
             }
         }
 
-        val shouldShowBottomNav = !isAppLocked &&
+        val shouldShowBottomNav = !isInPictureInPictureMode &&
+            !isAppLocked &&
             activeCommunityGroup == null &&
             !showFriendsScreen &&
             !showMessagesScreen &&
@@ -3735,6 +3745,12 @@ private fun MainHomeScreen(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
+
+        DynamicMediaPillHost(
+            imageLoader = imageLoader,
+            isInPictureInPictureMode = isInPictureInPictureMode,
+            miniPlayerBottomPadding = navBottomPadding + if (shouldShowBottomNav) 82.dp else 14.dp,
+        )
                 }
             }
             composable(

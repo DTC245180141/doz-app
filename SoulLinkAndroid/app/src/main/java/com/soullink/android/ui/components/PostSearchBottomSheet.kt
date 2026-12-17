@@ -79,6 +79,7 @@ data class ShareActionItem(
     val icon: ImageVector,
     val enabled: Boolean = true,
     val isLoading: Boolean = false,
+    val isSelected: Boolean = false,
     val subtitle: String? = null,
     val onClick: () -> Unit,
 )

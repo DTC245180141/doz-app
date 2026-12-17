@@ -78,6 +78,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import com.soullink.android.service.DozMediaPlaybackController
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -1017,6 +1019,7 @@ fun VerticalVideoFeedScreen(
     isPlaybackPausedByHost: Boolean = false,
     feedTracker: FeedTracker? = null,
     onLoadMore: (() -> Unit)? = null,
+    onActivePlaybackSnapshot: ((postId: String, positionMs: Long, isPlaying: Boolean, width: Int, height: Int) -> Unit)? = null,
 ) {
     if (videoPosts.isEmpty()) {
         LaunchedEffect(initialPostId, initialPositionMs) {
@@ -1092,7 +1095,16 @@ fun VerticalVideoFeedScreen(
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
     var showSeekbarOverlay by remember { mutableStateOf(false) }
+    var showControlsOverlayOnly by remember { mutableStateOf(false) }
     var seekInteractionSeq by remember { mutableIntStateOf(0) }
+    val isInPip = LocalIsInPictureInPictureMode.current
+
+    LaunchedEffect(showControlsOverlayOnly, seekInteractionSeq) {
+        if (showControlsOverlayOnly) {
+            kotlinx.coroutines.delay(2500L)
+            showControlsOverlayOnly = false
+        }
+    }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var videoWidth by remember { mutableIntStateOf(0) }
     var videoHeight by remember { mutableIntStateOf(0) }
@@ -1149,10 +1161,59 @@ fun VerticalVideoFeedScreen(
     // Giải phóng tuyệt đối ExoPlayer khi thoát màn hình Reels (không đóng Singleton SimpleCache)
     DisposableEffect(player) {
         onDispose {
+            DozMediaPlaybackController.updateVideoPipState(isPlayingVideo = false)
             runCatching { player.clearVideoSurface() }
             runCatching { player.stop() }
             runCatching { player.release() }
         }
+    }
+
+    val dozMediaState by DozMediaPlaybackController.state.collectAsState()
+    val isThisPostBackgroundAudio =
+        dozMediaState.isBackgroundAudioOnly && dozMediaState.isActive && dozMediaState.mediaId == activePost.id
+
+    LaunchedEffect(isThisPostBackgroundAudio) {
+        if (isThisPostBackgroundAudio) {
+            runCatching {
+                player.playWhenReady = false
+                player.pause()
+            }
+        }
+    }
+
+    LaunchedEffect(player) {
+        DozMediaPlaybackController.pipTogglePlayPauseEvents.collect {
+            if (player.isPlaying) {
+                isManuallyPaused = true
+                player.pause()
+            } else {
+                isManuallyPaused = false
+                player.playWhenReady = true
+                player.play()
+            }
+        }
+    }
+
+    LaunchedEffect(
+        activePost.id,
+        isPlaying,
+        currentPositionMs,
+        videoWidth,
+        videoHeight,
+        isThisPostBackgroundAudio,
+    ) {
+        onActivePlaybackSnapshot?.invoke(
+            activePost.id,
+            currentPositionMs,
+            isPlaying,
+            videoWidth,
+            videoHeight,
+        )
+        DozMediaPlaybackController.updateVideoPipState(
+            isPlayingVideo = isPlaying && !isThisPostBackgroundAudio,
+            videoWidth = if (videoWidth > 0) videoWidth else 9,
+            videoHeight = if (videoHeight > 0) videoHeight else 16,
+        )
     }
 
     // Chuẩn bị & phát video của trang hiện tại mỗi khi người dùng vuốt sang trang mới
@@ -1424,6 +1485,8 @@ fun VerticalVideoFeedScreen(
                             isBuffering = isBuffering,
                             isFirstFrameRendered = isFirstFrameRendered,
                             isManuallyPaused = isManuallyPaused,
+                            isInPip = isInPip,
+                            showControlsOverlay = showControlsOverlayOnly,
                             playbackError = playbackError,
                             durationMs = durationMs,
                             onSeekPositionUpdated = { pos ->
@@ -1433,6 +1496,7 @@ fun VerticalVideoFeedScreen(
                             },
                             onTogglePlayPause = {
                                 haptics.onSegmentTick()
+                                showControlsOverlayOnly = false
                                 showSeekbarOverlay = true
                                 seekInteractionSeq += 1
                                 if (player.isPlaying) {
@@ -1443,6 +1507,12 @@ fun VerticalVideoFeedScreen(
                                     player.playWhenReady = true
                                     player.play()
                                 }
+                            },
+                            onSideSingleTap = {
+                                haptics.onSegmentTick()
+                                showControlsOverlayOnly = !showControlsOverlayOnly
+                                showSeekbarOverlay = showControlsOverlayOnly
+                                seekInteractionSeq += 1
                             },
                             onDoubleTapLike = {
                                 if (!singlePost.isLiked) {
@@ -1484,6 +1554,8 @@ fun VerticalVideoFeedScreen(
                             isBuffering = if (isCurrentSettledPage) isBuffering else false,
                             isFirstFrameRendered = if (isCurrentSettledPage) isFirstFrameRendered else false,
                             isManuallyPaused = if (isCurrentSettledPage) isManuallyPaused else false,
+                            isInPip = isInPip,
+                            showControlsOverlay = isCurrentSettledPage && showControlsOverlayOnly,
                             playbackError = if (isCurrentSettledPage) playbackError else null,
                             durationMs = if (isCurrentSettledPage) durationMs else 0L,
                             onSeekPositionUpdated = { pos ->
@@ -1494,6 +1566,7 @@ fun VerticalVideoFeedScreen(
                             onTogglePlayPause = {
                                 if (isCurrentSettledPage) {
                                     haptics.onSegmentTick()
+                                    showControlsOverlayOnly = false
                                     showSeekbarOverlay = true
                                     seekInteractionSeq += 1
                                     if (player.isPlaying) {
@@ -1504,6 +1577,14 @@ fun VerticalVideoFeedScreen(
                                         player.playWhenReady = true
                                         player.play()
                                     }
+                                }
+                            },
+                            onSideSingleTap = {
+                                if (isCurrentSettledPage) {
+                                    haptics.onSegmentTick()
+                                    showControlsOverlayOnly = !showControlsOverlayOnly
+                                    showSeekbarOverlay = showControlsOverlayOnly
+                                    seekInteractionSeq += 1
                                 }
                             },
                             onDoubleTapLike = {
@@ -1528,6 +1609,7 @@ fun VerticalVideoFeedScreen(
                 }
 
                 // Top Bar Liquid Glass: Huy hiệu Reels HD 720p + Nút Xóa (nếu bài của mình) + Nút Đóng
+                if (!isInPip) {
                 val isOwnActivePost = remember(
                     activePost.id,
                     activePost.authorId,
@@ -1954,6 +2036,7 @@ fun VerticalVideoFeedScreen(
                         },
                     )
                 }
+                }
 
                 showDeleteConfirmForPost?.let { targetToDelete ->
                     AlertDialog(
@@ -2038,10 +2121,13 @@ private fun ReelsVerticalVideoPage(
     isBuffering: Boolean,
     isFirstFrameRendered: Boolean,
     isManuallyPaused: Boolean,
+    isInPip: Boolean = false,
+    showControlsOverlay: Boolean = false,
     playbackError: String?,
     durationMs: Long,
     onSeekPositionUpdated: (Long) -> Unit,
     onTogglePlayPause: () -> Unit,
+    onSideSingleTap: (() -> Unit)? = null,
     onDoubleTapLike: () -> Unit,
     onRetry: () -> Unit,
 ) {
@@ -2089,12 +2175,13 @@ private fun ReelsVerticalVideoPage(
             )
         }
 
-        if (isSettledActivePage && player != null && playbackError == null) {
+        if (isSettledActivePage && !isInPip && player != null && playbackError == null) {
             SmartVideoGestureOverlay(
                 player = player,
                 enabled = true,
                 durationMs = durationMs.coerceAtLeast(0L),
                 onSingleTap = onTogglePlayPause,
+                onSideSingleTap = onSideSingleTap,
                 onMultiTapLike = onDoubleTapLike,
                 heartSize = 88.dp,
                 pillTopPadding = 76.dp,
@@ -2158,29 +2245,32 @@ private fun ReelsVerticalVideoPage(
                     }
                 }
             }
-            isSettledActivePage && isBuffering -> {
+            isSettledActivePage && !isInPip && isBuffering -> {
                 CircularProgressIndicator(
                     color = Color.White,
                     strokeWidth = 3.dp,
                     modifier = Modifier.size(42.dp),
                 )
             }
-            isSettledActivePage && (isManuallyPaused || !isPlaying) -> {
+            isSettledActivePage && !isInPip && (isManuallyPaused || !isPlaying || showControlsOverlay) -> {
                 LiquidGlassContainer(
                     shape = CircleShape,
                     surfaceTier = LiquidGlassSurfaceTier.ELEVATED_OVERLAY,
                     enableMirrorSwipe = false,
                     useBackdropBlur = true,
                     contentColor = Color.White,
-                    modifier = Modifier.size(66.dp),
+                    modifier = Modifier
+                        .size(66.dp)
+                        .zIndex(4f)
+                        .clickable { onTogglePlayPause() },
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Phát tiếp",
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Tạm dừng" else "Phát tiếp",
                             tint = Color.White,
                             modifier = Modifier.size(36.dp),
                         )

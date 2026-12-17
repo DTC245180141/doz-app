@@ -33,6 +33,7 @@ import uniffi.soullink_core.UserContactMetadataRecord
 object SoulLinkPreferences {
     private const val PREFS_NAME = "soullink_preferences"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
+    private const val KEY_AUTO_PIP_ENABLED = "auto_pip_enabled"
     private const val KEY_COUPLE_ACCENT = "couple_accent_id"
     private const val KEY_CUSTOM_SERVER_URL = "custom_server_url"
     private const val KEY_APPLIED_DEFAULT_URL = "applied_default_server_url"
@@ -86,6 +87,13 @@ object SoulLinkPreferences {
 
     fun setDynamicColorEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_DYNAMIC_COLOR, enabled).apply()
+    }
+
+    fun isAutoPipEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_PIP_ENABLED, false)
+
+    fun setAutoPipEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_PIP_ENABLED, enabled).apply()
     }
 
     fun getCoupleAccent(context: Context): CoupleThemeAccent {
