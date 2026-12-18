@@ -482,7 +482,11 @@ fun MarketScreen(
                     horizontalArrangement = Arrangement.spacedBy(dimens.itemSpacing),
                     verticalArrangement = Arrangement.spacedBy(dimens.itemSpacing),
                 ) {
-                    items(displayedItems, key = { it.id }) { item ->
+                    items(
+                        items = displayedItems,
+                        key = { it.id },
+                        contentType = { "market_product_card" },
+                    ) { item ->
                         MarketProductGridCard(
                             item = item,
                             imageLoader = imageLoader,

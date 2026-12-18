@@ -6652,7 +6652,11 @@ private fun FriendsManagementBottomSheet(
                                 .fillMaxWidth()
                                 .weight(1f),
                         ) {
-                            items(incomingRequests, key = { it.id }) { req: PendingFriendRequestUiModel ->
+                            items(
+                                items = incomingRequests,
+                                key = { it.id },
+                                contentType = { "incoming_friend_request" },
+                            ) { req: PendingFriendRequestUiModel ->
                                 val isBusy = req.id in processingRequestIds
                                 Row(
                                     modifier = Modifier
@@ -6781,7 +6785,11 @@ private fun FriendsManagementBottomSheet(
                                 .fillMaxWidth()
                                 .weight(1f),
                         ) {
-                            items(filteredFriends, key = { it.userId }) { friend ->
+                            items(
+                                items = filteredFriends,
+                                key = { it.userId },
+                                contentType = { "friend_row" },
+                            ) { friend ->
                                 val isRemoving = friend.userId in removingFriendIds
                                 Row(
                                     modifier = Modifier
@@ -6904,7 +6912,11 @@ private fun FriendsManagementBottomSheet(
                                 .fillMaxWidth()
                                 .weight(1f),
                         ) {
-                            items(discoverResults, key = { it.id }) { user ->
+                            items(
+                                items = discoverResults,
+                                key = { it.id },
+                                contentType = { "discover_user_row" },
+                            ) { user ->
                                 val isFriend = user.id in existingFriendIds || !user.relationType.isNullOrBlank()
                                 val isSending = user.id in sendingRequestIds
                                 val isSent = user.id in sentRequestIds

@@ -1798,6 +1798,7 @@ fun MessagesScreen(
                                             items(
                                                 items = pendingMediaUris,
                                                 key = { it.toString() },
+                                                contentType = { "pending_media_thumb" },
                                             ) { uri ->
                                                 val isVideo = context.contentResolver
                                                     .getType(uri)
@@ -2706,7 +2707,11 @@ private fun UnifiedConversationPickerList(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(presets) { emoji ->
+                        items(
+                            items = presets,
+                            key = { it },
+                            contentType = { "mood_emoji_preset" },
+                        ) { emoji ->
                             val selected = selectedEmoji == emoji
                             Surface(
                                 shape = CircleShape,
@@ -2809,7 +2814,11 @@ private fun UnifiedConversationPickerList(
                     }
                 }
 
-                items(friendsMoods, key = { "mood-${it.userId}" }) { moodItem ->
+                items(
+                    items = friendsMoods,
+                    key = { "mood-${it.userId}" },
+                    contentType = { "friend_mood" },
+                ) { moodItem ->
                     val matchedPartner = partners.firstOrNull {
                         it.userId.equals(moodItem.userId, ignoreCase = true)
                     }
@@ -3049,6 +3058,7 @@ private fun UnifiedConversationPickerList(
                     items(
                         items = onlineFriends,
                         key = { "online-${it.userId}" },
+                        contentType = { "online_friend" },
                     ) { partner ->
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -3680,7 +3690,11 @@ private fun InboxNotificationsFolderScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
             ) {
-                items(filteredNotifications, key = { it.id }) { notif ->
+                items(
+                    items = filteredNotifications,
+                    key = { it.id },
+                    contentType = { "chat_notification" },
+                ) { notif ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

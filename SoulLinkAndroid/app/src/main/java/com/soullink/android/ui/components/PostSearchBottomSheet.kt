@@ -417,7 +417,11 @@ fun PostSearchBottomSheet(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            items(displayedResults, key = { it.id }) { post ->
+                            items(
+                                items = displayedResults,
+                                key = { it.id },
+                                contentType = { "search_post_result" },
+                            ) { post ->
                                 val isVideo = !resolvePostVideoPath(post).isNullOrBlank()
                                 val previewImage = post.videoThumbnailMediaId
                                     ?.takeIf { it.isNotBlank() }

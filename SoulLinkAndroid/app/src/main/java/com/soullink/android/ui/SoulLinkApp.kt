@@ -469,6 +469,10 @@ fun SoulLinkApp(
     }
 }
 
+private val SESSION_KICKED_TIME_FORMATTER: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("HH:mm dd/MM/yyyy")
+        .withZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh"))
+
 @Composable
 private fun SessionKickedAlertDialog(
     notice: SoulLinkRealtimeHub.SessionKickedNotice,
@@ -478,10 +482,7 @@ private fun SessionKickedAlertDialog(
         notice.kickedAtIso?.let { iso ->
             runCatching {
                 val instant = java.time.Instant.parse(iso)
-                val vnZone = java.time.ZoneId.of("Asia/Ho_Chi_Minh")
-                val formatter = java.time.format.DateTimeFormatter.ofPattern("HH:mm dd/MM/yyyy")
-                    .withZone(vnZone)
-                formatter.format(instant)
+                SESSION_KICKED_TIME_FORMATTER.format(instant)
             }.getOrNull()
         }
     }
@@ -1737,9 +1738,7 @@ private fun MainHomeScreen(
     var isLoadingActiveMessages by remember { mutableStateOf(false) }
     val wsState by stateViewModel.wsState.collectAsState()
     val wsConnected = wsState is WsConnectionState.Connected
-    val typingByConversation by stateViewModel.typingByConversation.collectAsState()
     val coreDiagnosticErrors by stateViewModel.diagnosticErrors.collectAsState()
-    val typingSubtitle = stateViewModel.typingSubtitleFor(activeConversation, typingByConversation)
 
     val navController = rememberNavController()
     val currentNavBackStackEntry by navController.currentBackStackEntryAsState()
@@ -1928,10 +1927,6 @@ private fun MainHomeScreen(
     val cachedFriends = stateViewModel.cachedFriends
     val chatGroups = stateViewModel.chatGroups
     val archivedConversations = stateViewModel.archivedConversations
-    val directMessagesByPeer by stateViewModel.directMessagesFlow.collectAsState()
-    val groupMessagesById by stateViewModel.groupMessagesFlow.collectAsState()
-    val conversationMeta by stateViewModel.conversationMeta.collectAsState()
-    val messageReactions by stateViewModel.messageReactions.collectAsState()
     val replyingTo = stateViewModel.replyingTo
     val coupleState = stateViewModel.coupleState
     val albumMemories = stateViewModel.albumMemories
@@ -2309,122 +2304,6 @@ private fun MainHomeScreen(
         }
     }
 
-    val activeMessages: ImmutableList<MessageUiModel> = remember(
-        activeConversation,
-        directMessagesByPeer,
-        groupMessagesById,
-        messageReactions,
-    ) {
-        val raw = when (val target = activeConversation) {
-            is ActiveConversationTarget.Direct ->
-                directMessagesByPeer[target.partner.userId] ?: persistentListOf()
-            is ActiveConversationTarget.Group ->
-                groupMessagesById[target.group.id] ?: persistentListOf()
-            null -> persistentListOf()
-        }
-        if (messageReactions.isEmpty() || raw.isEmpty()) {
-            raw
-        } else {
-            raw.map { msg ->
-                val emoji = messageReactions[msg.id]
-                if (!emoji.isNullOrBlank()) {
-                    msg.copy(isLiked = true, reactionEmoji = emoji)
-                } else {
-                    msg
-                }
-            }.toImmutableList()
-        }
-    }
-
-    // Build unified list of conversation partners (Coupled Partner + Accepted Friends, sorted newest first)
-    val availableChatPartners by remember(
-        cachedFriends,
-        coupleState,
-        profile.id,
-        conversationMeta,
-        directMessagesByPeer,
-    ) {
-        derivedStateOf {
-            val map = LinkedHashMap<String, ChatPartnerUiModel>()
-            val coupledId = coupleState.partnerId
-            if (coupleState.isPaired && !coupledId.isNullOrBlank() && !coupledId.equals(profile.id, ignoreCase = true)) {
-                map[coupledId] = ChatPartnerUiModel(
-                    userId = coupledId,
-                    username = coupleState.partnerUsername ?: "partner",
-                    displayName = coupleState.partnerName ?: "Người thương",
-                    avatarUrl = coupleState.partnerAvatarUrl,
-                    isOnline = true,
-                    isVerifiedRealUser = coupleState.partnerIsVerified,
-                    relationType = "couple",
-                    moodSummary = coupleState.currentMood?.let { "${it.emoji} ${it.statusText}" }.orEmpty(),
-                )
-            }
-            for (f in cachedFriends) {
-                if (f.userId.isNotBlank() && !f.userId.equals(profile.id, ignoreCase = true)) {
-                    val mood = listOf(f.moodEmoji, f.moodText).filter { it.isNotBlank() }.joinToString(" ")
-                    val rel = if (coupledId != null && f.userId.equals(coupledId, ignoreCase = true)) {
-                        "couple"
-                    } else {
-                        f.relationType
-                    }
-                    map[f.userId] = ChatPartnerUiModel(
-                        userId = f.userId,
-                        username = f.username,
-                        displayName = f.displayName,
-                        avatarUrl = f.avatarUrl,
-                        isOnline = f.isOnline,
-                        isVerifiedRealUser = f.isVerifiedRealUser,
-                        relationType = rel,
-                        moodSummary = mood,
-                    )
-                }
-            }
-            map.values
-                .map { partner ->
-                    val meta = conversationMeta["DIRECT:${partner.userId.lowercase()}"]
-                    val fallbackMsg = directMessagesByPeer[partner.userId]?.firstOrNull()
-                    val preview = meta?.lastMessagePreview?.takeIf { it.isNotBlank() }
-                        ?: fallbackMsg?.let { if (it.isRecalled) "Tin nhắn đã bị thu hồi" else it.content.take(80) }
-                    val atIso = meta?.lastMessageAt?.takeIf { it.isNotBlank() }
-                        ?: fallbackMsg?.sentAt
-                    val atMs = meta?.lastMessageAtMs ?: parseIsoTimestampMillisShared(atIso)
-                    val unread = meta?.unreadCount ?: 0
-                    partner.copy(
-                        lastMessagePreview = preview,
-                        lastMessageAt = atIso,
-                        lastMessageAtMs = atMs,
-                        unreadCount = unread,
-                    )
-                }
-                .sortedWith(
-                    compareByDescending<ChatPartnerUiModel> { it.lastMessageAtMs }
-                        .thenByDescending { it.relationType.equals("couple", ignoreCase = true) },
-                )
-                .toImmutableList()
-        }
-    }
-
-    val enrichedChatGroups by remember(chatGroups, conversationMeta) {
-        derivedStateOf {
-            chatGroups
-                .map { group ->
-                    val meta = conversationMeta["GROUP:${group.id.lowercase()}"]
-                    if (meta == null) {
-                        group
-                    } else {
-                        group.copy(
-                            lastMessagePreview = meta.lastMessagePreview.ifBlank { group.lastMessagePreview },
-                            lastMessageAt = meta.lastMessageAt.ifBlank { group.lastMessageAt },
-                            lastMessageAtMs = maxOf(group.lastMessageAtMs, meta.lastMessageAtMs),
-                            unreadCount = meta.unreadCount,
-                        )
-                    }
-                }
-                .sortedByDescending { it.lastMessageAtMs }
-                .toImmutableList()
-        }
-    }
-
     val backdropState = rememberLiquidGlassBackdropState()
     val navMotionState = rememberLiquidGlassMotionState()
     val isDark = LocalLiquidGlassDarkTheme.current
@@ -2553,6 +2432,126 @@ private fun MainHomeScreen(
                                 )
                             }
                         } else if (showMessagesScreen || selectedTab == 3) {
+                            // Cô lập các StateFlow tin nhắn/typing/reaction vào phạm vi màn hình Tin nhắn
+                            // để các tab khác (Feed, Reels, Couple, Profile) không bị recompose khi có tin nhắn mới.
+                            val typingByConversation by stateViewModel.typingByConversation.collectAsState()
+                            val typingSubtitle = stateViewModel.typingSubtitleFor(activeConversation, typingByConversation)
+                            val directMessagesByPeer by stateViewModel.directMessagesFlow.collectAsState()
+                            val groupMessagesById by stateViewModel.groupMessagesFlow.collectAsState()
+                            val conversationMeta by stateViewModel.conversationMeta.collectAsState()
+                            val messageReactions by stateViewModel.messageReactions.collectAsState()
+
+                            val activeMessages: ImmutableList<MessageUiModel> = remember(
+                                activeConversation,
+                                directMessagesByPeer,
+                                groupMessagesById,
+                                messageReactions,
+                            ) {
+                                val raw = when (val target = activeConversation) {
+                                    is ActiveConversationTarget.Direct ->
+                                        directMessagesByPeer[target.partner.userId] ?: persistentListOf()
+                                    is ActiveConversationTarget.Group ->
+                                        groupMessagesById[target.group.id] ?: persistentListOf()
+                                    null -> persistentListOf()
+                                }
+                                if (messageReactions.isEmpty() || raw.isEmpty()) {
+                                    raw
+                                } else {
+                                    raw.map { msg ->
+                                        val emoji = messageReactions[msg.id]
+                                        if (!emoji.isNullOrBlank()) {
+                                            msg.copy(isLiked = true, reactionEmoji = emoji)
+                                        } else {
+                                            msg
+                                        }
+                                    }.toImmutableList()
+                                }
+                            }
+
+                            val availableChatPartners = remember(
+                                cachedFriends,
+                                coupleState,
+                                profile.id,
+                                conversationMeta,
+                                directMessagesByPeer,
+                            ) {
+                                val map = LinkedHashMap<String, ChatPartnerUiModel>()
+                                val coupledId = coupleState.partnerId
+                                if (coupleState.isPaired && !coupledId.isNullOrBlank() && !coupledId.equals(profile.id, ignoreCase = true)) {
+                                    map[coupledId] = ChatPartnerUiModel(
+                                        userId = coupledId,
+                                        username = coupleState.partnerUsername ?: "partner",
+                                        displayName = coupleState.partnerName ?: "Người thương",
+                                        avatarUrl = coupleState.partnerAvatarUrl,
+                                        isOnline = true,
+                                        isVerifiedRealUser = coupleState.partnerIsVerified,
+                                        relationType = "couple",
+                                        moodSummary = coupleState.currentMood?.let { "${it.emoji} ${it.statusText}" }.orEmpty(),
+                                    )
+                                }
+                                for (f in cachedFriends) {
+                                    if (f.userId.isNotBlank() && !f.userId.equals(profile.id, ignoreCase = true)) {
+                                        val mood = listOf(f.moodEmoji, f.moodText).filter { it.isNotBlank() }.joinToString(" ")
+                                        val rel = if (coupledId != null && f.userId.equals(coupledId, ignoreCase = true)) {
+                                            "couple"
+                                        } else {
+                                            f.relationType
+                                        }
+                                        map[f.userId] = ChatPartnerUiModel(
+                                            userId = f.userId,
+                                            username = f.username,
+                                            displayName = f.displayName,
+                                            avatarUrl = f.avatarUrl,
+                                            isOnline = f.isOnline,
+                                            isVerifiedRealUser = f.isVerifiedRealUser,
+                                            relationType = rel,
+                                            moodSummary = mood,
+                                        )
+                                    }
+                                }
+                                map.values
+                                    .map { partner ->
+                                        val meta = conversationMeta["DIRECT:${partner.userId.lowercase()}"]
+                                        val fallbackMsg = directMessagesByPeer[partner.userId]?.firstOrNull()
+                                        val preview = meta?.lastMessagePreview?.takeIf { it.isNotBlank() }
+                                            ?: fallbackMsg?.let { if (it.isRecalled) "Tin nhắn đã bị thu hồi" else it.content.take(80) }
+                                        val atIso = meta?.lastMessageAt?.takeIf { it.isNotBlank() }
+                                            ?: fallbackMsg?.sentAt
+                                        val atMs = meta?.lastMessageAtMs ?: parseIsoTimestampMillisShared(atIso)
+                                        val unread = meta?.unreadCount ?: 0
+                                        partner.copy(
+                                            lastMessagePreview = preview,
+                                            lastMessageAt = atIso,
+                                            lastMessageAtMs = atMs,
+                                            unreadCount = unread,
+                                        )
+                                    }
+                                    .sortedWith(
+                                        compareByDescending<ChatPartnerUiModel> { it.lastMessageAtMs }
+                                            .thenByDescending { it.relationType.equals("couple", ignoreCase = true) },
+                                    )
+                                    .toImmutableList()
+                            }
+
+                            val enrichedChatGroups = remember(chatGroups, conversationMeta) {
+                                chatGroups
+                                    .map { group ->
+                                        val meta = conversationMeta["GROUP:${group.id.lowercase()}"]
+                                        if (meta == null) {
+                                            group
+                                        } else {
+                                            group.copy(
+                                                lastMessagePreview = meta.lastMessagePreview.ifBlank { group.lastMessagePreview },
+                                                lastMessageAt = meta.lastMessageAt.ifBlank { group.lastMessageAt },
+                                                lastMessageAtMs = maxOf(group.lastMessageAtMs, meta.lastMessageAtMs),
+                                                unreadCount = meta.unreadCount,
+                                            )
+                                        }
+                                    }
+                                    .sortedByDescending { it.lastMessageAtMs }
+                                    .toImmutableList()
+                            }
+
                 suspend fun dispatchChatPhotoBytes(
                     target: ActiveConversationTarget,
                     replyTarget: MessageUiModel?,

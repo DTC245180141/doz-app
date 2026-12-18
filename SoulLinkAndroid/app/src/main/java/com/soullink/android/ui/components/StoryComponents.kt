@@ -4141,7 +4141,11 @@ private fun StoryViewersBottomSheet(
                     val sortedSummary = state.reactionsCount.entries
                         .filter { it.value > 0L }
                         .sortedByDescending { it.value }
-                    items(sortedSummary, key = { it.key }) { (rxKey, count) ->
+                    items(
+                        items = sortedSummary,
+                        key = { it.key },
+                        contentType = { "story_reaction_summary" },
+                    ) { (rxKey, count) ->
                         val rx = FeedReaction.fromKey(rxKey)
                         Surface(
                             shape = RoundedCornerShape(999.dp),
@@ -4736,9 +4740,13 @@ fun StoryArchiveSubScreen(
     }
 }
 
+private val ARCHIVE_DATE_FORMATTER: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("d 'Th'M", Locale.forLanguageTag("vi-VN"))
+
 private fun formatArchiveDateBadge(createdAtMs: Long): String {
-    val formatter = SimpleDateFormat("d 'Th'M", Locale("vi", "VN"))
-    return formatter.format(Date(createdAtMs))
+    return java.time.Instant.ofEpochMilli(createdAtMs)
+        .atZone(java.time.ZoneId.systemDefault())
+        .format(ARCHIVE_DATE_FORMATTER)
 }
 
 private fun formatStoryAge(createdAtMs: Long): String {

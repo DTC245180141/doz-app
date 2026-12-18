@@ -166,6 +166,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.soullink_core.SoulLinkEngine
+import kotlin.math.roundToInt
 
 private const val FULLSCREEN_VIDEO_TAG = "SoulLinkFullScreenVideo"
 private const val SEEK_STEP_MS = 10_000L
@@ -2740,12 +2741,11 @@ private fun ReelsBottomThinSeekbar(
                     val previewWidthPx = with(density) { previewWidthDp.toPx() }
                     val clampedOffsetPx = ((scrubFraction * barWidthPx) - (previewWidthPx / 2f))
                         .coerceIn(0f, (barWidthPx - previewWidthPx).coerceAtLeast(0f))
-                    val offsetDp = with(density) { clampedOffsetPx.toDp() }
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.offset(x = offsetDp),
+                        modifier = Modifier.offset { IntOffset(clampedOffsetPx.roundToInt(), 0) },
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,

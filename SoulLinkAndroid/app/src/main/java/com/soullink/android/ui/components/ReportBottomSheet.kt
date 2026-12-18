@@ -311,7 +311,11 @@ fun ReportBottomSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(vertical = 4.dp),
                     ) {
-                        items(selectedUris, key = { it.toString() }) { uri ->
+                        items(
+                            items = selectedUris,
+                            key = { it.toString() },
+                            contentType = { "report_attachment_uri" },
+                        ) { uri ->
                             val isVideo = remember(uri) {
                                 context.contentResolver.getType(uri)?.startsWith("video/") == true
                             }

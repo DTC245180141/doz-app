@@ -236,6 +236,12 @@ import uniffi.soullink_core.CoreStatusDto
 import uniffi.soullink_core.PinAutoLockTimeout
 import uniffi.soullink_core.SoulLinkEngine
 
+private val HANDLE_COOLDOWN_FORMATTER: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
+
+private val SESSION_LAST_ACTIVE_FORMATTER: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("HH:mm · dd/MM/yyyy")
+
 private fun PinAutoLockTimeout.displayLabel(): String = when (this) {
     PinAutoLockTimeout.IMMEDIATE -> "Khóa ngay"
     PinAutoLockTimeout.ONE_MINUTE -> "Sau 1 phút"
@@ -1666,7 +1672,7 @@ fun ProfileTabContent(
                 runCatching {
                     java.time.OffsetDateTime.parse(iso)
                         .atZoneSameInstant(java.time.ZoneId.systemDefault())
-                        .format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))
+                        .format(HANDLE_COOLDOWN_FORMATTER)
                 }.getOrNull()
             }
         }
@@ -5157,7 +5163,7 @@ private fun ActiveDevicesDialog(
                             val lastActiveLabel = remember(item.lastActiveAt) {
                                 runCatching {
                                     val instant = java.time.Instant.parse(item.lastActiveAt)
-                                    java.time.format.DateTimeFormatter.ofPattern("HH:mm · dd/MM/yyyy")
+                                    SESSION_LAST_ACTIVE_FORMATTER
                                         .withZone(java.time.ZoneId.systemDefault())
                                         .format(instant)
                                 }.getOrDefault(item.lastActiveAt)
