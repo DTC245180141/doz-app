@@ -2726,3 +2726,33 @@ pub struct StoryReplyMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to_story_expires_at_ms: Option<i64>,
 }
+
+// ==========================================
+// 14. ZERO-KNOWLEDGE E2EE KEY BACKUP DTOs
+// ==========================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KeyBackupPayloadDto {
+    pub ciphertext: String,
+    pub nonce: String,
+    pub salt: String,
+    #[serde(default = "default_key_backup_version")]
+    pub version: u32,
+}
+
+fn default_key_backup_version() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KeyBackupAttemptRequest {
+    pub success: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KeyBackupAttemptResponse {
+    pub failed_attempts: i32,
+    pub max_attempts: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_until: Option<DateTime<Utc>>,
+}

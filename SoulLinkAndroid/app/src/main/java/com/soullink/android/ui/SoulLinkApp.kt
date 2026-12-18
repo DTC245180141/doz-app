@@ -142,6 +142,8 @@ import com.soullink.android.ui.components.DynamicMediaPillHost
 import com.soullink.android.ui.components.AlbumMemoriesTabContent
 import com.soullink.android.ui.components.AppPinLockOverlay
 import com.soullink.android.ui.components.CouplePairingDialog
+import com.soullink.android.ui.components.CreateE2eePinBackupSheet
+import com.soullink.android.ui.components.RestoreE2eePinBackupDialog
 import com.soullink.android.ui.components.CoupleTabContent
 import com.soullink.android.ui.components.DeviceBannedScreen
 import com.soullink.android.ui.components.DoffZuckSplashOverlay
@@ -1700,6 +1702,37 @@ private fun MainHomeScreen(
     var hasCheckedInitialColdLock by rememberSaveable { mutableStateOf(false) }
     var wasBackgrounded by rememberSaveable { mutableStateOf(false) }
     var couplePairingDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var showCreateE2eePinBackupSheet by rememberSaveable { mutableStateOf(false) }
+    var showRestoreE2eePinBackupDialog by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(status.userId) {
+        val uid = status.userId?.trim().orEmpty()
+        if (uid.isEmpty()) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            val needsRestore = runCatching { engine.needsE2eeKeyBackup() }.getOrDefault(false)
+            val alreadyPrompted = runCatching { engine.hasPinKeyBackupPrompted() }.getOrDefault(false)
+            val hasLocalDone = runCatching { engine.hasPinKeyBackupLocal() }.getOrDefault(false)
+            if (needsRestore && !alreadyPrompted) {
+                val cloudBackup = runCatching { engine.fetchCloudKeyBackup() }.getOrNull()
+                if (cloudBackup != null) {
+                    withContext(Dispatchers.Main) {
+                        showRestoreE2eePinBackupDialog = true
+                    }
+                } else {
+                    runCatching { engine.markPinKeyBackupPrompted() }
+                }
+            } else if (!needsRestore && !hasLocalDone && !alreadyPrompted) {
+                val cloudBackup = runCatching { engine.fetchCloudKeyBackup() }.getOrNull()
+                if (cloudBackup == null) {
+                    withContext(Dispatchers.Main) {
+                        showCreateE2eePinBackupSheet = true
+                    }
+                } else {
+                    runCatching { engine.markPinKeyBackupPrompted() }
+                }
+            }
+        }
+    }
     val activeChatUploadCountCounter = remember { AtomicInteger(0) }
     val activeChatUploadCountFlow = remember { MutableStateFlow(0) }
     val activeChatUploadCount by activeChatUploadCountFlow.collectAsState()
@@ -3824,6 +3857,28 @@ private fun MainHomeScreen(
             onNavigateToFriendsTab = {
                 couplePairingDialogOpen = false
                 stateViewModel.updateShowFriendsScreen(true)
+            },
+        )
+    }
+
+    if (showCreateE2eePinBackupSheet) {
+        CreateE2eePinBackupSheet(
+            engine = engine,
+            onDismiss = { showCreateE2eePinBackupSheet = false },
+            onBackupSuccess = { showCreateE2eePinBackupSheet = false },
+        )
+    }
+
+    if (showRestoreE2eePinBackupDialog) {
+        RestoreE2eePinBackupDialog(
+            engine = engine,
+            onDismissSkip = { showRestoreE2eePinBackupDialog = false },
+            onRestored = {
+                showRestoreE2eePinBackupDialog = false
+                onRefreshStatus()
+                scope.launch {
+                    refreshDashboardAndFriends()
+                }
             },
         )
     }

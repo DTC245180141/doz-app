@@ -9,6 +9,7 @@ pub mod storage;
 
 pub use crate::domain::chat::{ChatMessageItem, ChatThreadState};
 pub use crate::domain::couple::{CoupleDashboardState, CoupleWidgetSnapshotRecord};
+pub use crate::domain::crypto::{BackupError, KeyBackupPayload};
 pub use crate::domain::geo::{
     AreaFilterChipRecord, AreaFilterKind, FriendGeoInput, RadarBlipRecord,
 };
@@ -57,7 +58,8 @@ use shared_types::{
     FriendRequestDto,
     FriendRequestsListDto, GroupEntryKind, GroupFeedEntryDto, GroupMemberDto, GroupSummaryDto,
     GroupType, InviteGroupMemberRequest, JoinCoupleRequest,
-    JoinGroupByInviteRequest, LoginRequest, MarkNotificationsReadRequest,
+    JoinGroupByInviteRequest, KeyBackupAttemptRequest, KeyBackupAttemptResponse,
+    KeyBackupPayloadDto, LoginRequest, MarkNotificationsReadRequest,
     MarkNotificationsReadResponse, MarryCoupleRequest, MessageHistoryResponse, MessageReactionDto,
     NotificationItemDto, PostCommentDto, PostVisibility, PublicUserProfileDto, ReactMessageRequest,
     ReactMessageResponse, ReactivateAccountResponse, RefreshTokenRequest, RegisterRequest,
@@ -72,11 +74,31 @@ use shared_types::{
 };
 use uuid::Uuid;
 
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use crate::core_vault::{SharedVault, build_vault};
 use crate::domain::chat::group_entry_dto_to_record;
-use crate::domain::crypto::IdentityKeyPair;
+use crate::domain::crypto::{
+    IdentityKeyPair, decrypt_private_key_backup as core_decrypt_private_key_backup,
+    encrypt_private_key_backup as core_encrypt_private_key_backup,
+};
 
 uniffi::setup_scaffolding!();
+
+#[uniffi::export]
+pub fn encrypt_private_key_backup(
+    private_key_bytes: Vec<u8>,
+    pin_6_digits: String,
+) -> Result<KeyBackupPayload, BackupError> {
+    core_encrypt_private_key_backup(private_key_bytes, pin_6_digits)
+}
+
+#[uniffi::export]
+pub fn decrypt_private_key_backup(
+    backup_payload: KeyBackupPayload,
+    pin_6_digits: String,
+) -> Result<Vec<u8>, BackupError> {
+    core_decrypt_private_key_backup(backup_payload, pin_6_digits)
+}
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct CoreStatusDto {
@@ -2263,6 +2285,167 @@ impl SoulLinkEngine {
 
     pub async fn sync_e2ee_public_key(&self) -> Result<(), AppError> {
         self.sync_e2ee_public_key_to_server().await
+    }
+
+    fn current_user_backup_setting_key(&self, suffix: &str) -> Option<String> {
+        let uid = self.identity.active_user_id()?;
+        Some(format!("e2ee.{suffix}.{uid}"))
+    }
+
+    pub fn has_pin_key_backup_local(&self) -> bool {
+        let Some(key) = self.current_user_backup_setting_key("pin_backup_done") else {
+            return false;
+        };
+        self.local_cache
+            .get_app_setting(&key)
+            .ok()
+            .flatten()
+            .is_some_and(|v| v == "1")
+    }
+
+    pub fn has_pin_key_backup_prompted(&self) -> bool {
+        let Some(key) = self.current_user_backup_setting_key("pin_backup_prompted") else {
+            return false;
+        };
+        self.local_cache
+            .get_app_setting(&key)
+            .ok()
+            .flatten()
+            .is_some_and(|v| v == "1")
+    }
+
+    pub fn mark_pin_key_backup_prompted(&self) {
+        if let Some(key) = self.current_user_backup_setting_key("pin_backup_prompted") {
+            let _ = self.local_cache.set_app_setting(&key, "1");
+        }
+    }
+
+    pub async fn create_pin_key_backup(&self, pin_6_digits: String) -> Result<(), AppError> {
+        let secret_bytes = self.identity.secret_key_bytes().to_vec();
+        let encrypted = core_encrypt_private_key_backup(secret_bytes, pin_6_digits).map_err(|e| {
+            match e {
+                BackupError::InvalidPinFormat => AppError::InvalidInput {
+                    reason: e.to_string(),
+                },
+                other => AppError::Crypto {
+                    reason: other.to_string(),
+                },
+            }
+        })?;
+
+        let dto = KeyBackupPayloadDto {
+            ciphertext: encrypted.ciphertext,
+            nonce: encrypted.nonce,
+            salt: encrypted.salt,
+            version: encrypted.version,
+        };
+        let path = obfstr!("/api/v1/keys/backup").to_string();
+        let _: KeyBackupPayloadDto = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&dto))
+            .await?;
+
+        if let Some(done_key) = self.current_user_backup_setting_key("pin_backup_done") {
+            let _ = self.local_cache.set_app_setting(&done_key, "1");
+        }
+        self.mark_pin_key_backup_prompted();
+        let _ = self.local_cache.remove_app_setting("e2ee.needs_key_backup");
+        Ok(())
+    }
+
+    pub async fn fetch_cloud_key_backup(&self) -> Result<Option<KeyBackupPayload>, AppError> {
+        let path = obfstr!("/api/v1/keys/backup").to_string();
+        match self
+            .authenticated_request::<(), KeyBackupPayloadDto>(reqwest::Method::GET, &path, None)
+            .await
+        {
+            Ok(dto) => Ok(Some(KeyBackupPayload {
+                ciphertext: dto.ciphertext,
+                nonce: dto.nonce,
+                salt: dto.salt,
+                version: dto.version,
+            })),
+            Err(AppError::Api { code, detail })
+                if code == "ERR_NOT_FOUND" || detail.contains("404") =>
+            {
+                Ok(None)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    pub async fn restore_pin_key_backup(&self, pin_6_digits: String) -> Result<String, AppError> {
+        let Some(payload) = self.fetch_cloud_key_backup().await? else {
+            return Err(AppError::Api {
+                code: "ERR_NOT_FOUND".to_string(),
+                detail: "Chưa có bản sao lưu khóa E2EE nào trên máy chủ".to_string(),
+            });
+        };
+
+        let decrypted = match core_decrypt_private_key_backup(payload, pin_6_digits) {
+            Ok(bytes) => bytes,
+            Err(BackupError::InvalidPinFormat) => {
+                return Err(AppError::InvalidInput {
+                    reason: BackupError::InvalidPinFormat.to_string(),
+                });
+            }
+            Err(BackupError::WrongPinOrCorrupted) => {
+                let attempt_path = obfstr!("/api/v1/keys/backup/attempt").to_string();
+                let attempt_req = KeyBackupAttemptRequest { success: false };
+                match self
+                    .authenticated_request::<KeyBackupAttemptRequest, KeyBackupAttemptResponse>(
+                        reqwest::Method::POST,
+                        &attempt_path,
+                        Some(&attempt_req),
+                    )
+                    .await
+                {
+                    Ok(resp) => {
+                        let remaining = resp.max_attempts.saturating_sub(resp.failed_attempts).max(0);
+                        return Err(AppError::Crypto {
+                            reason: format!(
+                                "Mã PIN 6 số không đúng. Còn {remaining} lần thử trước khi tạm khóa."
+                            ),
+                        });
+                    }
+                    Err(err) => {
+                        if let AppError::Api { ref code, ref detail } = err
+                            && (code == "ERR_RATE_LIMIT"
+                                || code == "ERR_TOO_MANY_REQUESTS"
+                                || detail.contains("429"))
+                        {
+                            return Err(err);
+                        }
+                        return Err(AppError::Crypto {
+                            reason: BackupError::WrongPinOrCorrupted.to_string(),
+                        });
+                    }
+                }
+            }
+            Err(other) => {
+                return Err(AppError::Crypto {
+                    reason: other.to_string(),
+                });
+            }
+        };
+
+        let restored_b64 = BASE64_STANDARD.encode(&decrypted);
+        let pub_key = self.import_e2ee_key_backup(restored_b64)?;
+
+        let attempt_path = obfstr!("/api/v1/keys/backup/attempt").to_string();
+        let attempt_req = KeyBackupAttemptRequest { success: true };
+        let _ = self
+            .authenticated_request::<KeyBackupAttemptRequest, KeyBackupAttemptResponse>(
+                reqwest::Method::POST,
+                &attempt_path,
+                Some(&attempt_req),
+            )
+            .await;
+
+        if let Some(done_key) = self.current_user_backup_setting_key("pin_backup_done") {
+            let _ = self.local_cache.set_app_setting(&done_key, "1");
+        }
+        self.mark_pin_key_backup_prompted();
+        Ok(pub_key)
     }
 
     async fn sync_e2ee_public_key_to_server(&self) -> Result<(), AppError> {

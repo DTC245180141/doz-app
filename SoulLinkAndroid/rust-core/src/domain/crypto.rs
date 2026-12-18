@@ -7,6 +7,7 @@ use std::{
     },
 };
 
+use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use chacha20poly1305::{
     ChaCha20Poly1305, Nonce,
@@ -16,6 +17,7 @@ use hkdf::Hkdf;
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use thiserror::Error;
 use uuid::Uuid;
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -29,6 +31,144 @@ pub const CHAT_FILE_MAGIC_EPH: &[u8; 8] = b"SLE2EE2\0";
 const X25519_KEY_LEN: usize = 32;
 const CHACHA_KEY_LEN: usize = 32;
 const CHACHA_NONCE_LEN: usize = 12;
+const BACKUP_SALT_LEN: usize = 16;
+const KEY_BACKUP_VERSION_V1: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct KeyBackupPayload {
+    pub ciphertext: String,
+    pub nonce: String,
+    pub salt: String,
+    pub version: u32,
+}
+
+#[derive(Debug, Error, uniffi::Error)]
+pub enum BackupError {
+    #[error("Mã PIN phải gồm đúng 6 chữ số")]
+    InvalidPinFormat,
+
+    #[error("Khóa riêng tư hoặc dữ liệu sao lưu không hợp lệ: {reason}")]
+    InvalidPayload { reason: String },
+
+    #[error("Không thể tạo khóa bảo vệ từ mã PIN: {reason}")]
+    KeyDerivationFailed { reason: String },
+
+    #[error("Mã PIN 6 số không đúng hoặc dữ liệu sao lưu bị hỏng")]
+    WrongPinOrCorrupted,
+
+    #[error("Phiên bản bản sao lưu ({version}) không được hỗ trợ")]
+    UnsupportedVersion { version: u32 },
+}
+
+fn validate_pin_6_digits(pin_6_digits: &str) -> Result<&str, BackupError> {
+    let trimmed = pin_6_digits.trim();
+    if trimmed.len() != 6 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(BackupError::InvalidPinFormat);
+    }
+    Ok(trimmed)
+}
+
+fn derive_backup_wrap_key_argon2id(
+    pin: &str,
+    salt: &[u8],
+) -> Result<[u8; CHACHA_KEY_LEN], BackupError> {
+    // OWASP-aligned Argon2id parameters (19 MiB, 2 iterations, 1 lane) — fast on mobile (<100ms),
+    // memory-hard against offline GPU/ASIC brute-force of 6-digit PINs.
+    let params = Params::new(19 * 1024, 2, 1, Some(CHACHA_KEY_LEN)).map_err(|err| {
+        BackupError::KeyDerivationFailed {
+            reason: err.to_string(),
+        }
+    })?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut wrap_key = [0_u8; CHACHA_KEY_LEN];
+    argon2
+        .hash_password_into(pin.as_bytes(), salt, &mut wrap_key)
+        .map_err(|err| BackupError::KeyDerivationFailed {
+            reason: err.to_string(),
+        })?;
+    Ok(wrap_key)
+}
+
+/// Encrypts `private_key_bytes` with a 6-digit PIN using Argon2id + ChaCha20-Poly1305.
+pub fn encrypt_private_key_backup(
+    private_key_bytes: Vec<u8>,
+    pin_6_digits: String,
+) -> Result<KeyBackupPayload, BackupError> {
+    let pin = validate_pin_6_digits(&pin_6_digits)?;
+    if private_key_bytes.is_empty() {
+        return Err(BackupError::InvalidPayload {
+            reason: "Khóa riêng tư rỗng".to_string(),
+        });
+    }
+
+    let mut salt = [0_u8; BACKUP_SALT_LEN];
+    OsRng.fill_bytes(&mut salt);
+    let mut nonce = [0_u8; CHACHA_NONCE_LEN];
+    OsRng.fill_bytes(&mut nonce);
+
+    let mut wrap_key = derive_backup_wrap_key_argon2id(pin, &salt)?;
+    let cipher = ChaCha20Poly1305::new((&wrap_key).into());
+    let encrypt_res = cipher.encrypt(Nonce::from_slice(&nonce), private_key_bytes.as_slice());
+    wrap_key.fill(0);
+
+    let ciphertext = encrypt_res.map_err(|_| BackupError::InvalidPayload {
+        reason: "Mã hóa ChaCha20-Poly1305 thất bại".to_string(),
+    })?;
+
+    Ok(KeyBackupPayload {
+        ciphertext: BASE64_STANDARD.encode(ciphertext),
+        nonce: BASE64_STANDARD.encode(nonce),
+        salt: BASE64_STANDARD.encode(salt),
+        version: KEY_BACKUP_VERSION_V1,
+    })
+}
+
+/// Decrypts a `KeyBackupPayload` using the 6-digit PIN via Argon2id + ChaCha20-Poly1305.
+/// Returns `BackupError::WrongPinOrCorrupted` if the PIN is wrong (AEAD auth tag failure).
+pub fn decrypt_private_key_backup(
+    backup_payload: KeyBackupPayload,
+    pin_6_digits: String,
+) -> Result<Vec<u8>, BackupError> {
+    let pin = validate_pin_6_digits(&pin_6_digits)?;
+    if backup_payload.version != KEY_BACKUP_VERSION_V1 {
+        return Err(BackupError::UnsupportedVersion {
+            version: backup_payload.version,
+        });
+    }
+
+    let salt_vec = BASE64_STANDARD
+        .decode(backup_payload.salt.trim())
+        .map_err(|err| BackupError::InvalidPayload {
+            reason: format!("salt base64 không hợp lệ: {err}"),
+        })?;
+    let salt: [u8; BACKUP_SALT_LEN] =
+        salt_vec.try_into().map_err(|_| BackupError::InvalidPayload {
+            reason: "salt phải có đúng 16 byte".to_string(),
+        })?;
+
+    let nonce_vec = BASE64_STANDARD
+        .decode(backup_payload.nonce.trim())
+        .map_err(|err| BackupError::InvalidPayload {
+            reason: format!("nonce base64 không hợp lệ: {err}"),
+        })?;
+    let nonce: [u8; CHACHA_NONCE_LEN] =
+        nonce_vec.try_into().map_err(|_| BackupError::InvalidPayload {
+            reason: "nonce phải có đúng 12 byte".to_string(),
+        })?;
+
+    let ciphertext = BASE64_STANDARD
+        .decode(backup_payload.ciphertext.trim())
+        .map_err(|err| BackupError::InvalidPayload {
+            reason: format!("ciphertext base64 không hợp lệ: {err}"),
+        })?;
+
+    let mut wrap_key = derive_backup_wrap_key_argon2id(pin, &salt)?;
+    let cipher = ChaCha20Poly1305::new((&wrap_key).into());
+    let decrypt_res = cipher.decrypt(Nonce::from_slice(&nonce), ciphertext.as_slice());
+    wrap_key.fill(0);
+
+    decrypt_res.map_err(|_| BackupError::WrongPinOrCorrupted)
+}
 
 /// Returns `true` if `public_key_b64` decodes as Base64 to a valid 32-byte non-zero X25519 key.
 pub fn is_valid_x25519_public_key_b64(public_key_b64: &str) -> bool {
@@ -1067,5 +1207,30 @@ mod tests {
 
         let _ = fs::remove_dir_all(dir_a);
         let _ = fs::remove_dir_all(dir_b);
+    }
+
+    #[test]
+    fn pin_6_digits_key_backup_encrypt_decrypt_roundtrip_and_wrong_pin() {
+        let mut private_key = [0_u8; X25519_KEY_LEN];
+        OsRng.fill_bytes(&mut private_key);
+
+        let payload = encrypt_private_key_backup(private_key.to_vec(), "123456".to_string())
+            .expect("encrypt backup");
+        assert_eq!(payload.version, 1);
+        assert!(!payload.ciphertext.is_empty());
+        assert!(!payload.nonce.is_empty());
+        assert!(!payload.salt.is_empty());
+
+        let decrypted =
+            decrypt_private_key_backup(payload.clone(), "123456".to_string()).expect("decrypt");
+        assert_eq!(decrypted, private_key);
+
+        // Wrong PIN must fail AEAD auth tag
+        let wrong_pin = decrypt_private_key_backup(payload.clone(), "654321".to_string());
+        assert!(matches!(wrong_pin, Err(BackupError::WrongPinOrCorrupted)));
+
+        // Non-6-digit PIN must fail validation
+        let bad_fmt = encrypt_private_key_backup(private_key.to_vec(), "12ab56".to_string());
+        assert!(matches!(bad_fmt, Err(BackupError::InvalidPinFormat)));
     }
 }

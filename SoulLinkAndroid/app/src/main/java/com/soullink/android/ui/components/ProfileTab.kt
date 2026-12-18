@@ -5847,6 +5847,8 @@ private fun E2eeKeyManagementDialog(
     var importBase64 by remember { mutableStateOf("") }
     var feedback by remember { mutableStateOf<String?>(null) }
     var diagnosticError by remember { mutableStateOf<AppDiagnosticError?>(null) }
+    var showCreatePinSheet by remember { mutableStateOf(false) }
+    var showRestorePinDialog by remember { mutableStateOf(false) }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -5912,6 +5914,27 @@ private fun E2eeKeyManagementDialog(
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            showCreatePinSheet = true
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Sao lưu PIN 6 số", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            showRestorePinDialog = true
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Khôi phục PIN", style = MaterialTheme.typography.labelSmall)
                     }
                 }
 
@@ -6022,6 +6045,30 @@ private fun E2eeKeyManagementDialog(
                 }
             }
         }
+    }
+
+    if (showCreatePinSheet) {
+        CreateE2eePinBackupSheet(
+            engine = engine,
+            onDismiss = { showCreatePinSheet = false },
+            onBackupSuccess = {
+                showCreatePinSheet = false
+                diagnosticError = null
+                feedback = "Đã mã hóa & sao lưu khóa E2EE bằng mã PIN 6 số lên đám mây."
+            },
+        )
+    }
+
+    if (showRestorePinDialog) {
+        RestoreE2eePinBackupDialog(
+            engine = engine,
+            onDismissSkip = { showRestorePinDialog = false },
+            onRestored = { pubKey ->
+                showRestorePinDialog = false
+                diagnosticError = null
+                feedback = "Khôi phục khóa bằng PIN thành công! Public Key: ${pubKey.take(18)}..."
+            },
+        )
     }
 }
 

@@ -8,6 +8,7 @@ pub mod couple;
 pub mod feed;
 pub mod friends;
 pub mod groups;
+pub mod keys;
 pub mod location;
 pub mod market;
 pub mod media;

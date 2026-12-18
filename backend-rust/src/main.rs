@@ -18,7 +18,7 @@ use backend_rust::{
     db::DatabasePools,
     error::{AppError, AppResult},
     handlers::{
-        admin, app_version, auth, biometric, cloud, couple, feed, friends, groups, location,
+        admin, app_version, auth, biometric, cloud, couple, feed, friends, groups, keys, location,
         market, media, messages, music, notifications, recommendation, reports, stories, telemetry,
         users,
     },
@@ -742,6 +742,15 @@ async fn run() -> AppResult<()> {
         )
         .route("/api/v1/chat/backup/export", get(cloud::export_chat_backup))
         .route("/api/v1/chat/ack-delivered", post(cloud::ack_delivered))
+        // Zero-Knowledge E2EE Private Key Backup (PIN 6 digits)
+        .route(
+            "/api/v1/keys/backup",
+            post(keys::upsert_key_backup).get(keys::get_key_backup),
+        )
+        .route(
+            "/api/v1/keys/backup/attempt",
+            post(keys::record_key_backup_attempt),
+        )
         .route("/api/v1/users/me/reactivate", post(cloud::reactivate_account))
         .route(
             "/api/v1/telemetry/device",
