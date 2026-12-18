@@ -14,6 +14,49 @@ use crate::{
     error::{CoreDiagnosticError, DiagnosticScope},
 };
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SystemNotificationRecord {
+    pub id: String,
+    pub user_id: String,
+    pub category: String,
+    pub title: String,
+    pub body: String,
+    pub metadata_json: String,
+    pub is_read: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SystemNotificationsFeedRecord {
+    pub notifications: Vec<SystemNotificationRecord>,
+    pub unread_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LiveRoomRecord {
+    pub id: String,
+    pub host_user_id: String,
+    pub host_username: String,
+    pub host_display_name: String,
+    pub host_avatar_url: Option<String>,
+    pub host_is_verified_real_user: bool,
+    pub title: String,
+    pub viewer_count: i32,
+    pub like_count: i64,
+    pub started_at: String,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LiveChatMessageRecord {
+    pub room_id: String,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub sender_avatar: Option<String>,
+    pub text: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum WsConnectionState {
     Disconnected {
@@ -106,6 +149,51 @@ pub enum CoreEvent {
     NotificationReceived {
         notification: NotificationRecord,
         unread_notifications_count: i64,
+    },
+    SystemNotificationReceived {
+        notification: SystemNotificationRecord,
+    },
+    LiveRoomUpdated {
+        room_id: String,
+        viewer_count: i32,
+        like_count: i64,
+        is_active: bool,
+    },
+    LiveChatReceived {
+        message: LiveChatMessageRecord,
+    },
+    LiveHeartReceived {
+        room_id: String,
+        sender_id: String,
+        like_count: i64,
+    },
+    LiveViewerJoined {
+        room_id: String,
+        viewer_id: String,
+    },
+    LiveOfferReceived {
+        room_id: String,
+        from_user_id: String,
+        sdp: String,
+    },
+    LiveAnswerReceived {
+        room_id: String,
+        from_user_id: String,
+        sdp: String,
+    },
+    LiveIceCandidateReceived {
+        room_id: String,
+        from_user_id: String,
+        candidate: String,
+        sdp_mid: Option<String>,
+        sdp_mline_index: i32,
+    },
+    LiveRoomStarted {
+        room: LiveRoomRecord,
+    },
+    LiveRoomEnded {
+        room_id: String,
+        host_user_id: String,
     },
     CallSignalingReceived {
         signal: CallSignalRecord,

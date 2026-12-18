@@ -487,8 +487,10 @@ pub async fn get_user_full_profile(
     };
 
     let public_handle: String = user_row.try_get("public_handle")?;
+    let target_uid: Uuid = user_row.try_get("id")?;
+    let live_hosts = crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool).await;
     let dto = PublicUserProfileDto {
-        id: user_row.try_get("id")?,
+        id: target_uid,
         display_name: user_row.try_get("display_name")?,
         username: public_handle.clone(),
         handle: Some(public_handle),
@@ -505,6 +507,8 @@ pub async fn get_user_full_profile(
         },
         is_verified: user_row.try_get("is_verified_real_user").unwrap_or(false),
         is_private,
+        is_live: live_hosts.contains_key(&target_uid),
+        active_live_room_id: live_hosts.get(&target_uid).copied(),
         is_online,
         relation_status,
         pending_direction,
@@ -621,6 +625,7 @@ pub async fn get_profile_by_username_or_id(
         false
     };
 
+    let live_hosts = crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool).await;
     Ok((
         StatusCode::OK,
         Json(ApiResponse::ok(UserSearchResultDto {
@@ -641,6 +646,8 @@ pub async fn get_profile_by_username_or_id(
             is_online,
             is_verified_real_user: row.try_get("is_verified_real_user").unwrap_or(false),
             is_private,
+            is_live: live_hosts.contains_key(&uid),
+            active_live_room_id: live_hosts.get(&uid).copied(),
             relation_status,
             relation_type: if is_couple_partner && relation_type.is_none() {
                 Some("couple".to_string())
@@ -816,6 +823,19 @@ pub async fn update_my_handle(
         .unwrap_or(new_handle);
     let saved_updated_at: DateTime<Utc> = updated_row.try_get("handle_updated_at").unwrap_or(now);
     let next_available_at = saved_updated_at + chrono::Duration::days(7);
+
+    crate::handlers::system_notifications::record_and_push_system_notification(
+        &state,
+        auth.user_id,
+        "SECURITY_CHANGE",
+        "Username định danh đã được thay đổi",
+        &format!("@handle của bạn vừa được cập nhật thành @{saved_handle}."),
+        serde_json::json!({
+            "handle": saved_handle,
+            "timestamp": saved_updated_at.to_rfc3339(),
+        }),
+    )
+    .await;
 
     Ok((
         StatusCode::OK,
@@ -1207,6 +1227,18 @@ pub async fn change_password(
 
     crate::handlers::auth::revoke_all_user_sessions_and_tokens(&state, auth.user_id).await;
 
+    crate::handlers::system_notifications::record_and_push_system_notification(
+        &state,
+        auth.user_id,
+        "SECURITY_CHANGE",
+        "Mật khẩu tài khoản đã được thay đổi",
+        "Mật khẩu của bạn vừa được cập nhật. Tất cả phiên đăng nhập cũ đã được thu hồi.",
+        serde_json::json!({
+            "timestamp": Utc::now().to_rfc3339(),
+        }),
+    )
+    .await;
+
     Ok((StatusCode::OK, Json(ApiResponse::ok(true))).into_response())
 }
 
@@ -1427,6 +1459,18 @@ pub async fn delete_account(
 
     // Revoke all refresh tokens & access tokens immediately and clear online presence
     crate::handlers::auth::revoke_all_user_sessions_and_tokens(&state, auth.user_id).await;
+
+    crate::handlers::system_notifications::record_and_push_system_notification(
+        &state,
+        auth.user_id,
+        "SECURITY_CHANGE",
+        "Mật khẩu tài khoản đã được thay đổi",
+        "Mật khẩu của bạn vừa được cập nhật. Tất cả phiên đăng nhập cũ đã được thu hồi.",
+        serde_json::json!({
+            "timestamp": Utc::now().to_rfc3339(),
+        }),
+    )
+    .await;
     let presence_key = format!("presence:{}", auth.user_id);
     if let Ok(mut conn) = state
         .db

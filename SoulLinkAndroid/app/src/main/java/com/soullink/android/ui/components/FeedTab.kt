@@ -106,11 +106,14 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
@@ -334,6 +337,19 @@ fun FeedTabContent(
     val posts = stateViewModel.feedPosts
     val storyBuckets = stateViewModel.storyBuckets
     var filterFriendsOnly by rememberSaveable { mutableStateOf(false) }
+    var showLiveTab by rememberSaveable { mutableStateOf(false) }
+    var showStartLiveDialog by rememberSaveable { mutableStateOf(false) }
+    var isStartingLive by remember { mutableStateOf(false) }
+    var isLoadingLiveRooms by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val rooms = withContext(Dispatchers.IO) {
+            runCatching { engine.fetchActiveLiveRooms().map { it.toUiModel() } }.getOrNull()
+        }
+        if (rooms != null) {
+            stateViewModel.activeLiveRooms = rooms.toImmutableList()
+        }
+    }
     val friendIds = remember(stateViewModel.cachedFriends, stateViewModel.friendsAreaList) {
         (stateViewModel.cachedFriends.asSequence() + stateViewModel.friendsAreaList.asSequence())
             .map { it.userId.trim().lowercase() }
@@ -1565,19 +1581,37 @@ fun FeedTabContent(
                     horizontalArrangement = Arrangement.spacedBy(22.dp),
                 ) {
                     val tabs = listOf(
-                        Triple("Đề xuất", activeFeedMode == HomeFeedMode.RECOMMENDED && !filterFriendsOnly) {
+                        Triple("Đề xuất", !showLiveTab && activeFeedMode == HomeFeedMode.RECOMMENDED && !filterFriendsOnly) {
+                            showLiveTab = false
                             filterFriendsOnly = false
                             switchHomeFeedMode(HomeFeedMode.RECOMMENDED)
                         },
-                        Triple("Khu vực", activeFeedMode == HomeFeedMode.NEARBY && !filterFriendsOnly) {
+                        Triple("Khu vực", !showLiveTab && activeFeedMode == HomeFeedMode.NEARBY && !filterFriendsOnly) {
+                            showLiveTab = false
                             filterFriendsOnly = false
                             switchHomeFeedMode(HomeFeedMode.NEARBY)
                         },
-                        Triple("Bạn bè", filterFriendsOnly) {
+                        Triple("Bạn bè", !showLiveTab && filterFriendsOnly) {
                             haptics.onSegmentTick()
+                            showLiveTab = false
                             filterFriendsOnly = true
                         },
+                        Triple("Live", showLiveTab) {
+                            haptics.onSegmentTick()
+                            showLiveTab = true
+                            scope.launch {
+                                isLoadingLiveRooms = true
+                                val rooms = withContext(Dispatchers.IO) {
+                                    runCatching { engine.fetchActiveLiveRooms().map { it.toUiModel() } }.getOrNull()
+                                }
+                                if (rooms != null) {
+                                    stateViewModel.activeLiveRooms = rooms.toImmutableList()
+                                }
+                                isLoadingLiveRooms = false
+                            }
+                        },
                     )
+                    val hasActiveLive = stateViewModel.activeLiveRooms.isNotEmpty()
                     tabs.forEach { (label, selected, onClick) ->
                         Column(
                             modifier = Modifier
@@ -1585,13 +1619,26 @@ fun FeedTabContent(
                                 .padding(top = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Text(
-                                text = label,
-                                fontSize = 15.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) feedTextColor else feedUnselectedTabColor,
-                                maxLines = 1,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) feedTextColor else feedUnselectedTabColor,
+                                    maxLines = 1,
+                                )
+                                if (label == "Live" && hasActiveLive) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFFF3B30)),
+                                    )
+                                }
+                            }
                             Spacer(modifier = Modifier.height(6.dp))
                             Box(
                                 modifier = Modifier
@@ -1788,6 +1835,33 @@ fun FeedTabContent(
             }
         }
 
+        if (showLiveTab) {
+            item(key = "feed_live_tab", contentType = "live_tab") {
+                FeedLiveRoomsTabSection(
+                    rooms = stateViewModel.activeLiveRooms,
+                    isLoading = isLoadingLiveRooms,
+                    imageLoader = imageLoader,
+                    onRefresh = {
+                        scope.launch {
+                            isLoadingLiveRooms = true
+                            val rooms = withContext(Dispatchers.IO) {
+                                runCatching { engine.fetchActiveLiveRooms().map { it.toUiModel() } }.getOrNull()
+                            }
+                            if (rooms != null) {
+                                stateViewModel.activeLiveRooms = rooms.toImmutableList()
+                            }
+                            isLoadingLiveRooms = false
+                        }
+                    },
+                    onStartLiveClick = { showStartLiveDialog = true },
+                    onJoinRoom = { room ->
+                        stateViewModel.liveChatMessages = persistentListOf()
+                        stateViewModel.liveHeartBurstCount = 0
+                        stateViewModel.activeLiveRoom = room
+                    },
+                )
+            }
+        } else {
         item(key = "feed_stories", contentType = "stories") {
             StoryHorizontalStrip(
                 buckets = storyBuckets,
@@ -1858,11 +1932,49 @@ fun FeedTabContent(
                 }
             }
         } else {
+            val eligibleLiveRooms = remember(
+                stateViewModel.activeLiveRooms,
+                filterFriendsOnly,
+                activeFeedMode,
+                friendIds,
+            ) {
+                val active = stateViewModel.activeLiveRooms.filter { it.isActive }
+                when {
+                    filterFriendsOnly -> active.filter {
+                        it.hostUserId in friendIds || it.hostUserId.equals(currentUserId, ignoreCase = true)
+                    }
+                    activeFeedMode == HomeFeedMode.NEARBY -> active.sortedByDescending {
+                        if (it.hostUserId in friendIds) 1 else 0
+                    }
+                    else -> active.sortedByDescending { it.viewerCount }
+                }
+            }
+
+            eligibleLiveRooms.firstOrNull()?.let { leadLive ->
+                item(key = "feed_live_promo_${leadLive.id}", contentType = "live_promo") {
+                    FeedLivePromoCard(
+                        room = leadLive,
+                        imageLoader = imageLoader,
+                        onWatchLive = { stateViewModel.openLiveRoom(leadLive) },
+                        onAuthorClick = { onOpenUserProfile(leadLive.hostUserId) },
+                    )
+                }
+            }
+
             itemsIndexed(
                 items = displayedPosts,
                 key = { _, post -> post.id },
                 contentType = { _, post -> feedPostContentType(post) },
             ) { index, post ->
+                if (index == 4 && eligibleLiveRooms.size > 1) {
+                    val secondLive = eligibleLiveRooms[1]
+                    FeedLivePromoCard(
+                        room = secondLive,
+                        imageLoader = imageLoader,
+                        onWatchLive = { stateViewModel.openLiveRoom(secondLive) },
+                        onAuthorClick = { onOpenUserProfile(secondLive.hostUserId) },
+                    )
+                }
                 val isFirstPost = index == 0
                 val isLastPost = index == displayedPosts.lastIndex
                 val feedBlockShape: Shape = RectangleShape
@@ -1881,8 +1993,11 @@ fun FeedTabContent(
                         currentUserUsername = currentUserUsername,
                     )
                 }
+                val authorLiveRoom = stateViewModel.findActiveLiveRoomForUser(post.authorId)
                 FeedPostCard(
                     post = post,
+                    authorLiveRoom = authorLiveRoom,
+                    onWatchLive = { r -> stateViewModel.openLiveRoom(r) },
                     preResolvedVideoUrl = videoUrlsByPostId[post.id],
                     isOwnPost = isOwnPost,
                     engine = engine,
@@ -2015,6 +2130,7 @@ fun FeedTabContent(
                     }
                 }
             }
+        }
         }
     }
     }
@@ -2774,6 +2890,48 @@ fun FeedTabContent(
         )
     }
 
+    if (showStartLiveDialog) {
+        StartLiveTitleDialog(
+            isStarting = isStartingLive,
+            onDismiss = { showStartLiveDialog = false },
+            onStart = { title ->
+                scope.launch {
+                    isStartingLive = true
+                    val res = withContext(Dispatchers.IO) {
+                        runCatching { engine.startLiveRoom(title).toUiModel() }
+                    }
+                    isStartingLive = false
+                    res.onSuccess { created ->
+                        showStartLiveDialog = false
+                        stateViewModel.liveChatMessages = persistentListOf()
+                        stateViewModel.liveHeartBurstCount = 0
+                        stateViewModel.activeLiveRooms = (listOf(created) + stateViewModel.activeLiveRooms.filterNot { it.id == created.id }).toImmutableList()
+                        stateViewModel.activeLiveRoom = created
+                    }
+                }
+            },
+        )
+    }
+
+    stateViewModel.activeLiveRoom?.let { activeRoom ->
+        val isHost = activeRoom.hostUserId.equals(currentUserId, ignoreCase = true)
+        LiveStreamScreen(
+            room = activeRoom,
+            isHost = isHost,
+            engine = engine,
+            stateViewModel = stateViewModel,
+            imageLoader = imageLoader,
+            onClose = {
+                stateViewModel.activeLiveRoom = null
+                if (isHost) {
+                    stateViewModel.activeLiveRooms = stateViewModel.activeLiveRooms
+                        .filterNot { it.id == activeRoom.id }
+                        .toImmutableList()
+                }
+            },
+        )
+    }
+
     friendsManageSheetTab?.let { activeManageTab ->
         FriendsManagementBottomSheet(
             initialTab = activeManageTab,
@@ -3016,6 +3174,8 @@ fun FeedTabContent(
 @Composable
 internal fun FeedPostCard(
     post: FeedPostUiModel,
+    authorLiveRoom: com.soullink.android.ui.model.LiveRoomUiModel? = null,
+    onWatchLive: (com.soullink.android.ui.model.LiveRoomUiModel) -> Unit = {},
     preResolvedVideoUrl: String? = null,
     isOwnPost: Boolean,
     engine: SoulLinkEngine,
@@ -3101,6 +3261,8 @@ internal fun FeedPostCard(
                         displayName = post.authorDisplayName.ifBlank { post.authorUsername },
                         imageLoader = imageLoader,
                         sizeDp = 40,
+                        isLive = authorLiveRoom != null,
+                        onLiveClick = authorLiveRoom?.let { r -> { onWatchLive(r) } },
                     )
                 }
 
@@ -3836,50 +3998,229 @@ internal fun FeedAuthorAvatar(
     sizeDp: Int,
     showOnlineRing: Boolean = false,
     onlineRingColor: Color = LocalCouplePalette.current.onlineBadgeColor,
+    isLive: Boolean = false,
+    onLiveClick: (() -> Unit)? = null,
 ) {
     val cleanUrl = avatarUrl?.trim().takeIf { !it.isNullOrBlank() }
     val avatarPx = with(LocalDensity.current) { sizeDp.dp.roundToPx() }.coerceAtLeast(32)
-    val ringWidth = if (sizeDp >= 44) 2.dp else 1.5.dp
+    val ringWidth = if (sizeDp >= 44) 2.5.dp else 2.dp
     val ringInset = if (sizeDp >= 44) 3.5.dp else 2.5.dp
-    val outerModifier = if (showOnlineRing) {
+    val liveRed = Color(0xFFFF1744)
+    val isLowEnd = remember { PerformanceConfig.isLowEndDevice }
+    val pulseAlpha = if (isLive && !isLowEnd) {
+        val transition = rememberInfiniteTransition(label = "live_ring_pulse")
+        transition.animateFloat(
+            initialValue = 0.6f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "live_ring_alpha",
+        ).value
+    } else {
+        1.0f
+    }
+
+    val effectiveHasRing = isLive || showOnlineRing
+    val effectiveRingColor = if (isLive) liveRed.copy(alpha = pulseAlpha) else onlineRingColor
+    val outerModifier = if (effectiveHasRing) {
         Modifier
             .size(sizeDp.dp)
             .clip(CircleShape)
-            .border(width = ringWidth, color = onlineRingColor, shape = CircleShape)
+            .border(width = ringWidth, color = effectiveRingColor, shape = CircleShape)
             .padding(ringInset)
     } else {
         Modifier.size(sizeDp.dp)
     }
+    val clickModifier = if (isLive && onLiveClick != null) {
+        Modifier.clickable { onLiveClick() }
+    } else {
+        Modifier
+    }
+
     Box(
         contentAlignment = Alignment.Center,
-        modifier = outerModifier,
+        modifier = clickModifier.then(Modifier.size(sizeDp.dp)),
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
+            modifier = outerModifier,
         ) {
-            Text(
-                text = displayName.trim().take(1).uppercase().ifBlank { "?" },
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
-            if (cleanUrl != null) {
-                val request = rememberSizedImageRequest(
-                    model = resolveFeedImageModel(cleanUrl),
-                    widthPx = avatarPx,
-                    heightPx = avatarPx,
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+            ) {
+                Text(
+                    text = displayName.trim().take(1).uppercase().ifBlank { "?" },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
-                AsyncImage(
-                    model = request,
+                if (cleanUrl != null) {
+                    val request = rememberSizedImageRequest(
+                        model = resolveFeedImageModel(cleanUrl),
+                        widthPx = avatarPx,
+                        heightPx = avatarPx,
+                    )
+                    AsyncImage(
+                        model = request,
+                        imageLoader = imageLoader,
+                        contentDescription = displayName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+        if (isLive && sizeDp >= 36) {
+            Surface(
+                color = liveRed,
+                shape = RoundedCornerShape(4.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .offset(y = 2.dp),
+            ) {
+                Text(
+                    text = "LIVE",
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.5.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedLivePromoCard(
+    room: com.soullink.android.ui.model.LiveRoomUiModel,
+    imageLoader: ImageLoader,
+    onWatchLive: () -> Unit,
+    onAuthorClick: () -> Unit,
+) {
+    val isDark = LocalLiquidGlassDarkTheme.current
+    val bg = if (isDark) Color(0xFF0E0E0E) else Color(0xFFF6F6F9)
+    val border = if (isDark) Color(0xFF1F1F1F) else Color(0xFFE2E2E8)
+    val fg = if (isDark) Color.White else Color.Black
+    val muted = Color(0xFF8E8E93)
+
+    Surface(
+        onClick = onWatchLive,
+        color = bg,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                FeedAuthorAvatar(
+                    avatarUrl = room.hostAvatarUrl,
+                    displayName = room.hostDisplayName.ifBlank { room.hostUsername },
                     imageLoader = imageLoader,
-                    contentDescription = displayName,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    sizeDp = 42,
+                    isLive = true,
+                    onLiveClick = onWatchLive,
                 )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onAuthorClick() },
+                ) {
+                    Text(
+                        text = room.hostDisplayName.ifBlank { room.hostUsername },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "@${room.hostUsername} đang phát trực tiếp",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = muted,
+                        maxLines = 1,
+                    )
+                }
+                Surface(
+                    color = Color(0xFFFF1744),
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "LIVE",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = "• ${room.viewerCount}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                color = if (isDark) Color(0xFF000000) else Color(0xFF141419),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, border),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = room.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${room.viewerCount} người đang xem",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF9CA3AF),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Button(
+                        onClick = onWatchLive,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF1744)),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text("Xem trực tiếp", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
         }
     }
@@ -6507,6 +6848,7 @@ private fun FriendsManagementBottomSheet(
     var isSearchingUsers by remember { mutableStateOf(false) }
     var sendingRequestIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var sentRequestIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showQrScanner by remember { mutableStateOf(false) }
 
     suspend fun refreshFriendsData() {
         isRefreshing = true
@@ -6877,6 +7219,19 @@ private fun FriendsManagementBottomSheet(
                             singleLine = true,
                             placeholder = { Text("Tìm bạn mới theo tên hoặc @handle...") },
                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = {
+                                        haptics.onSegmentTick()
+                                        showQrScanner = true
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.QrCodeScanner,
+                                        contentDescription = "Quét mã QR tìm bạn",
+                                    )
+                                }
+                            },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -7056,5 +7411,218 @@ private fun FriendsManagementBottomSheet(
                 }
             },
         )
+    }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            engine = engine,
+            onDismiss = { showQrScanner = false },
+            onUserResolved = { resolvedUserId ->
+                showQrScanner = false
+                onDismiss()
+                onOpenUserProfile(resolvedUserId)
+            },
+        )
+    }
+}
+
+@Composable
+private fun FeedLiveRoomsTabSection(
+    rooms: List<com.soullink.android.ui.model.LiveRoomUiModel>,
+    isLoading: Boolean,
+    imageLoader: ImageLoader,
+    onRefresh: () -> Unit,
+    onStartLiveClick: () -> Unit,
+    onJoinRoom: (com.soullink.android.ui.model.LiveRoomUiModel) -> Unit,
+) {
+    val isDark = LocalLiquidGlassDarkTheme.current
+    val bgCard = if (isDark) Color(0xFF0E0E0E) else Color(0xFFF5F5F7)
+    val borderColor = if (isDark) Color(0xFF1F1F1F) else Color(0xFFE2E2E8)
+    val titleColor = if (isDark) Color.White else Color.Black
+    val mutedColor = Color(0xFF8E8E93)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(
+            color = bgCard,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, borderColor),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Phát video trực tiếp",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = titleColor,
+                    )
+                    Text(
+                        text = "Chia sẻ khoảnh khắc real-time với bạn bè",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mutedColor,
+                    )
+                }
+                Button(
+                    onClick = onStartLiveClick,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3B30)),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Videocam,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Bắt đầu phát Live", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        if (isLoading && rooms.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 36.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = Color(0xFFFF3B30), strokeWidth = 2.dp)
+            }
+        } else if (rooms.isEmpty()) {
+            Surface(
+                color = bgCard,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, borderColor),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Videocam,
+                        contentDescription = null,
+                        tint = Color(0xFFFF3B30),
+                        modifier = Modifier.size(36.dp),
+                    )
+                    Text(
+                        text = "Hiện chưa có ai đang phát trực tiếp",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = titleColor,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = "Hãy là người đầu tiên mở phòng Live ngay bây giờ!",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mutedColor,
+                        textAlign = TextAlign.Center,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onClick = onRefresh, border = BorderStroke(1.dp, borderColor)) {
+                            Text("Làm mới", color = titleColor)
+                        }
+                        Button(
+                            onClick = onStartLiveClick,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3B30)),
+                        ) {
+                            Text("Phát Live ngay", color = Color.White)
+                        }
+                    }
+                }
+            }
+        } else {
+            rooms.forEach { room ->
+                Surface(
+                    onClick = { onJoinRoom(room) },
+                    color = bgCard,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, borderColor),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        FeedAuthorAvatar(
+                            avatarUrl = room.hostAvatarUrl,
+                            displayName = room.hostDisplayName.ifBlank { room.hostUsername },
+                            imageLoader = imageLoader,
+                            sizeDp = 44,
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Surface(
+                                    color = Color(0xFFFF3B30),
+                                    shape = RoundedCornerShape(6.dp),
+                                ) {
+                                    Text(
+                                        text = "LIVE",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                Text(
+                                    text = room.hostDisplayName.ifBlank { room.hostUsername },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = titleColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = room.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = titleColor,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Visibility,
+                                contentDescription = null,
+                                tint = mutedColor,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "${room.viewerCount}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = mutedColor,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

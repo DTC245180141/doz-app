@@ -915,16 +915,27 @@ private fun UserProfileHeaderCard(
         ) {
             val showOnlineRing = profile.isOnline &&
                 (actionState == ProfileFriendActionState.FRIEND || actionState == ProfileFriendActionState.PARTNER)
+            val profileLiveRoom = stateViewModel.findActiveLiveRoomForUser(userId)
+            val isProfileLive = profileLiveRoom != null
+            val profileAvatarRingColor = if (isProfileLive) Color(0xFFFF1744) else onlineColor
+            val hasAvatarRing = isProfileLive || showOnlineRing
             Box(
                 modifier = Modifier
                     .offset(y = (-42).dp)
                     .size(84.dp)
                     .then(
-                        if (showOnlineRing) {
+                        if (profileLiveRoom != null) {
+                            Modifier.clickable { stateViewModel.openLiveRoom(profileLiveRoom) }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .then(
+                        if (hasAvatarRing) {
                             Modifier
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.background)
-                                .border(2.5.dp, onlineColor, CircleShape)
+                                .border(2.5.dp, profileAvatarRingColor, CircleShape)
                                 .padding(4.dp)
                         } else {
                             Modifier
@@ -938,7 +949,7 @@ private fun UserProfileHeaderCard(
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primaryContainer)
                         .then(
-                            if (showOnlineRing) {
+                            if (hasAvatarRing) {
                                 Modifier
                             } else {
                                 Modifier.border(3.dp, MaterialTheme.colorScheme.background, CircleShape)

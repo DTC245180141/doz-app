@@ -59,7 +59,10 @@ import com.soullink.android.ui.model.PendingFriendRequestUiModel
 import com.soullink.android.ui.model.PostCommentUiModel
 import com.soullink.android.ui.model.ProSellerStatusUiModel
 import com.soullink.android.ui.model.SellerReviewUiModel
+import com.soullink.android.ui.model.LiveChatMessageUiModel
+import com.soullink.android.ui.model.LiveRoomUiModel
 import com.soullink.android.ui.model.SellerReviewsSummaryUiModel
+import com.soullink.android.ui.model.SystemNotificationUiModel
 import com.soullink.android.ui.model.UserProfileUiModel
 import com.soullink.android.ui.model.parseIsoTimestampMillisShared
 import com.soullink.android.ui.model.toUiModel
@@ -162,6 +165,8 @@ class SoulLinkStateViewModel(
         savedStateHandle.get<Boolean>(KEY_SHOW_COUPLE_SUB_SCREEN) ?: false
     )
         private set
+
+    var coupleSubScreenOriginTab by mutableStateOf<Int?>(null)
 
     var pendingOpenCccdVerification by mutableStateOf(false)
 
@@ -415,6 +420,25 @@ class SoulLinkStateViewModel(
     var archivedStories by mutableStateOf<ImmutableList<StoryItemUiModel>>(persistentListOf())
     var notifications by mutableStateOf<ImmutableList<NotificationUiModel>>(persistentListOf())
     var unreadNotificationsCount by mutableIntStateOf(0)
+    var systemNotifications by mutableStateOf<ImmutableList<SystemNotificationUiModel>>(persistentListOf())
+    var unreadSystemNotificationsCount by mutableIntStateOf(0)
+    var activeLiveRooms by mutableStateOf<ImmutableList<LiveRoomUiModel>>(persistentListOf())
+    var activeLiveRoom by mutableStateOf<LiveRoomUiModel?>(null)
+    var liveChatMessages by mutableStateOf<ImmutableList<LiveChatMessageUiModel>>(persistentListOf())
+    var liveHeartBurstCount by mutableIntStateOf(0)
+    val liveSignalEvents = kotlinx.coroutines.flow.MutableSharedFlow<CoreEvent>(extraBufferCapacity = 64)
+
+    fun findActiveLiveRoomForUser(userId: String): LiveRoomUiModel? {
+        val clean = userId.trim()
+        if (clean.isEmpty()) return null
+        return activeLiveRooms.firstOrNull { it.hostUserId.equals(clean, ignoreCase = true) && it.isActive }
+    }
+
+    fun openLiveRoom(room: LiveRoomUiModel) {
+        liveChatMessages = persistentListOf()
+        liveHeartBurstCount = 0
+        activeLiveRoom = room
+    }
     var unreadMessagesCount by mutableIntStateOf(0)
     var homeReselectTrigger by mutableIntStateOf(0)
         private set
@@ -1949,6 +1973,75 @@ class SoulLinkStateViewModel(
                                         val deduped = notifications.filterNot { it.id == incoming.id }
                                         notifications = (listOf(incoming) + deduped).toImmutableList()
                                         unreadNotificationsCount = event.unreadNotificationsCount.toInt().coerceAtLeast(0)
+                                    }
+                                }
+                            }
+                            is CoreEvent.SystemNotificationReceived -> {
+                                val incoming = event.notification.toUiModel()
+                                viewModelScope.launch(Dispatchers.Main.immediate) {
+                                    val deduped = systemNotifications.filterNot { it.id == incoming.id }
+                                    systemNotifications = (listOf(incoming) + deduped).toImmutableList()
+                                    if (!incoming.isRead) {
+                                        unreadSystemNotificationsCount += 1
+                                    }
+                                }
+                            }
+                            is CoreEvent.LiveRoomUpdated -> {
+                                viewModelScope.launch(Dispatchers.Main.immediate) {
+                                    activeLiveRooms = activeLiveRooms.mapNotNull { r ->
+                                        if (r.id == event.roomId) {
+                                            if (!event.isActive) null
+                                            else r.copy(
+                                                viewerCount = event.viewerCount,
+                                                likeCount = event.likeCount,
+                                                isActive = true,
+                                            )
+                                        } else r
+                                    }.toImmutableList()
+                                    activeLiveRoom?.let { cur ->
+                                        if (cur.id == event.roomId) {
+                                            activeLiveRoom = cur.copy(
+                                                viewerCount = event.viewerCount,
+                                                likeCount = event.likeCount,
+                                                isActive = event.isActive,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            is CoreEvent.LiveChatReceived -> {
+                                val msg = event.message.toUiModel()
+                                viewModelScope.launch(Dispatchers.Main.immediate) {
+                                    if (activeLiveRoom?.id == msg.roomId) {
+                                        liveChatMessages = (liveChatMessages + msg).takeLast(80).toImmutableList()
+                                    }
+                                }
+                            }
+                            is CoreEvent.LiveHeartReceived -> {
+                                viewModelScope.launch(Dispatchers.Main.immediate) {
+                                    if (activeLiveRoom?.id == event.roomId) {
+                                        liveHeartBurstCount += 1
+                                        activeLiveRoom = activeLiveRoom?.copy(likeCount = event.likeCount)
+                                    }
+                                }
+                            }
+                            is CoreEvent.LiveViewerJoined,
+                            is CoreEvent.LiveOfferReceived,
+                            is CoreEvent.LiveAnswerReceived,
+                            is CoreEvent.LiveIceCandidateReceived -> {
+                                liveSignalEvents.tryEmit(event)
+                            }
+                            is CoreEvent.LiveRoomStarted -> {
+                                val started = event.room.toUiModel()
+                                viewModelScope.launch(Dispatchers.Main.immediate) {
+                                    activeLiveRooms = (listOf(started) + activeLiveRooms.filterNot { it.id == started.id }).toImmutableList()
+                                }
+                            }
+                            is CoreEvent.LiveRoomEnded -> {
+                                viewModelScope.launch(Dispatchers.Main.immediate) {
+                                    activeLiveRooms = activeLiveRooms.filterNot { it.id == event.roomId }.toImmutableList()
+                                    if (activeLiveRoom?.id == event.roomId) {
+                                        activeLiveRoom = activeLiveRoom?.copy(isActive = false)
                                     }
                                 }
                             }

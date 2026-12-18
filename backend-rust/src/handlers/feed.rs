@@ -743,6 +743,8 @@ pub async fn create_post(
             display_name: author_row.try_get("display_name")?,
             avatar_url: author_row.try_get("avatar_url")?,
             is_verified_real_user: author_row.try_get("is_verified_real_user").unwrap_or(false),
+            is_live: false,
+            active_live_room_id: None,
         },
         content,
         image_urls: image_urls
@@ -1772,14 +1774,18 @@ pub(crate) async fn hydrate_feed_posts_from_rows(
             let attached_product = attached_product_id
                 .and_then(|pid| attached_products_map.get(&pid).cloned());
 
+            let f_author_id: Uuid = row.try_get("author_id")?;
+            let live_hosts = crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool).await;
             posts.push(FeedPostDto {
                 id,
                 author: PostAuthorDto {
-                    id: row.try_get("author_id")?,
+                    id: f_author_id,
                     username: row.try_get("username")?,
                     display_name: row.try_get("display_name")?,
                     avatar_url: row.try_get("avatar_url")?,
                     is_verified_real_user: row.try_get("is_verified_real_user").unwrap_or(false),
+                    is_live: live_hosts.contains_key(&f_author_id),
+                    active_live_room_id: live_hosts.get(&f_author_id).copied(),
                 },
                 content: row.try_get("content")?,
                 image_urls: image_urls_json
@@ -2347,6 +2353,8 @@ pub async fn list_comments(
                 display_name: row.try_get("display_name")?,
                 avatar_url: row.try_get("avatar_url")?,
                 is_verified_real_user: row.try_get("is_verified_real_user").unwrap_or(false),
+                is_live: false,
+                active_live_room_id: None,
             },
             content: row.try_get("content")?,
             parent_id,
@@ -2458,6 +2466,8 @@ pub async fn create_comment(
             display_name: author_row.try_get("display_name")?,
             avatar_url: author_row.try_get("avatar_url")?,
             is_verified_real_user: author_row.try_get("is_verified_real_user").unwrap_or(false),
+            is_live: false,
+            active_live_room_id: None,
         },
         content,
         parent_id: payload.parent_id,

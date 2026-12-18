@@ -205,6 +205,120 @@ pub async fn process_ws_event(deps: Arc<EventPipelineDeps>, event: WsEvent) {
                 unread_notifications_count: unread_count,
             });
         }
+        WsEvent::SystemNotificationReceived { notification } => {
+            deps.event_bus.emit(CoreEvent::SystemNotificationReceived {
+                notification: crate::events::SystemNotificationRecord {
+                    id: notification.id.to_string(),
+                    user_id: notification.user_id.to_string(),
+                    category: notification.category,
+                    title: notification.title,
+                    body: notification.body,
+                    metadata_json: notification.metadata,
+                    is_read: notification.is_read,
+                    created_at: notification.created_at.to_rfc3339(),
+                },
+            });
+        }
+        WsEvent::LiveRoomUpdated {
+            room_id,
+            viewer_count,
+            like_count,
+            is_active,
+        } => {
+            deps.event_bus.emit(CoreEvent::LiveRoomUpdated {
+                room_id: room_id.to_string(),
+                viewer_count,
+                like_count,
+                is_active,
+            });
+        }
+        WsEvent::LiveChatMessage {
+            room_id,
+            sender_id,
+            sender_name,
+            sender_avatar,
+            text,
+            created_at,
+        } => {
+            deps.event_bus.emit(CoreEvent::LiveChatReceived {
+                message: crate::events::LiveChatMessageRecord {
+                    room_id: room_id.to_string(),
+                    sender_id: sender_id.to_string(),
+                    sender_name,
+                    sender_avatar,
+                    text,
+                    created_at: created_at.to_rfc3339(),
+                },
+            });
+        }
+        WsEvent::LiveHeartBurst {
+            room_id,
+            sender_id,
+            like_count,
+        } => {
+            deps.event_bus.emit(CoreEvent::LiveHeartReceived {
+                room_id: room_id.to_string(),
+                sender_id: sender_id.to_string(),
+                like_count,
+            });
+        }
+        WsEvent::LiveViewerJoined { room_id, viewer_id } => {
+            deps.event_bus.emit(CoreEvent::LiveViewerJoined {
+                room_id: room_id.to_string(),
+                viewer_id: viewer_id.to_string(),
+            });
+        }
+        WsEvent::LiveOffer {
+            room_id,
+            from_user_id,
+            sdp,
+        } => {
+            deps.event_bus.emit(CoreEvent::LiveOfferReceived {
+                room_id: room_id.to_string(),
+                from_user_id: from_user_id.to_string(),
+                sdp,
+            });
+        }
+        WsEvent::LiveAnswer {
+            room_id,
+            from_user_id,
+            sdp,
+        } => {
+            deps.event_bus.emit(CoreEvent::LiveAnswerReceived {
+                room_id: room_id.to_string(),
+                from_user_id: from_user_id.to_string(),
+                sdp,
+            });
+        }
+        WsEvent::LiveIceCandidate {
+            room_id,
+            from_user_id,
+            candidate,
+            sdp_mid,
+            sdp_mline_index,
+        } => {
+            deps.event_bus.emit(CoreEvent::LiveIceCandidateReceived {
+                room_id: room_id.to_string(),
+                from_user_id: from_user_id.to_string(),
+                candidate,
+                sdp_mid,
+                sdp_mline_index,
+            });
+        }
+        WsEvent::LiveRoomStarted { room } => {
+            deps.event_bus.emit(CoreEvent::LiveRoomStarted {
+                room: crate::live_room_dto_to_record(room),
+            });
+        }
+        WsEvent::LiveRoomEnded {
+            room_id,
+            host_user_id,
+        } => {
+            deps.event_bus.emit(CoreEvent::LiveRoomEnded {
+                room_id: room_id.to_string(),
+                host_user_id: host_user_id.to_string(),
+            });
+        }
         WsEvent::CallInvite {
             call_id,
             caller_id,

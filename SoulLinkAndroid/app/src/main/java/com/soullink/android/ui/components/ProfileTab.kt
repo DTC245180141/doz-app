@@ -102,6 +102,7 @@ import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.ShoppingBag
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -1405,6 +1406,7 @@ fun ProfileTabContent(
             engine = engine,
             imageLoader = imageLoader,
             cachedFriends = stateViewModel.cachedFriends,
+            onOpenUserProfile = onOpenUserProfile,
             onDismiss = { showShareProfileSheet = false },
         )
     }
@@ -1736,14 +1738,27 @@ fun ProfileTabContent(
                 Button(
                     onClick = {
                         haptics.onSegmentTick()
-                        isUpdatingHandle = true
-                        handleError = null
-                        onProfileUpdated(profile.copy(username = handleInput))
-                        nextAvailableAtIso = java.time.OffsetDateTime.now().plusDays(7).toString()
-                        isUpdatingHandle = false
-                        showChangeHandleDialog = false
-                        profileFeedback = "Đã cập nhật @handle thành @$handleInput"
-                        profileFeedbackIsError = false
+                        val targetHandle = handleInput.trim()
+                        scope.launch {
+                            isUpdatingHandle = true
+                            handleError = null
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching { engine.updateMyHandle(targetHandle) }
+                            }
+                            res.onSuccess { updated ->
+                                onProfileUpdated(profile.copy(username = updated.handle))
+                                nextAvailableAtIso = updated.nextAvailableAtIso
+                                showChangeHandleDialog = false
+                                profileFeedback = "Đã cập nhật @handle thành @${updated.handle}"
+                                profileFeedbackIsError = false
+                                haptics.onPinUnlockSuccess()
+                            }.onFailure { err ->
+                                haptics.onPinUnlockError()
+                                handleError = err.message?.takeIf { it.isNotBlank() }
+                                    ?: "Không thể cập nhật @handle. Vui lòng thử lại."
+                            }
+                            isUpdatingHandle = false
+                        }
                     },
                     enabled = isHandleValid && !isUpdatingHandle,
                 ) {
@@ -5261,6 +5276,7 @@ private fun ShareProfileBottomSheet(
     engine: SoulLinkEngine,
     imageLoader: coil3.ImageLoader,
     cachedFriends: List<com.soullink.android.ui.model.FriendLocationUiModel> = emptyList(),
+    onOpenUserProfile: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -5284,6 +5300,7 @@ private fun ShareProfileBottomSheet(
     var isSavingQr by remember { mutableStateOf(false) }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
     var showSendToFriendSheet by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -5322,8 +5339,24 @@ private fun ShareProfileBottomSheet(
                         fontWeight = FontWeight.Bold,
                     )
                 }
-                IconButton(onClick = onDismiss) {
-                    Icon(imageVector = Icons.Default.Close, contentDescription = "Đóng")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            showQrScanner = true
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.QrCodeScanner,
+                            contentDescription = "Quét mã QR",
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Quét mã", style = MaterialTheme.typography.labelMedium)
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(imageVector = Icons.Default.Close, contentDescription = "Đóng")
+                    }
                 }
             }
 
@@ -5553,6 +5586,18 @@ private fun ShareProfileBottomSheet(
                     }
                 },
                 onDismiss = { showSendToFriendSheet = false },
+            )
+        }
+
+        if (showQrScanner) {
+            QrScannerDialog(
+                engine = engine,
+                onDismiss = { showQrScanner = false },
+                onUserResolved = { resolvedUserId ->
+                    showQrScanner = false
+                    onDismiss()
+                    onOpenUserProfile(resolvedUserId)
+                },
             )
         }
     }

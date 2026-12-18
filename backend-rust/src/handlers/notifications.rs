@@ -114,6 +114,8 @@ pub(crate) async fn create_and_push_notification(
             is_verified_real_user: actor_row
                 .try_get("is_verified_real_user")
                 .unwrap_or(false),
+            is_live: false,
+            active_live_room_id: None,
         },
         post_id,
         comment_id,
@@ -188,6 +190,8 @@ pub(crate) async fn create_and_push_system_notification(
             display_name: row.try_get("display_name").unwrap_or_default(),
             avatar_url: row.try_get("avatar_url").ok().flatten(),
             is_verified_real_user: row.try_get("is_verified_real_user").unwrap_or(false),
+            is_live: false,
+            active_live_room_id: None,
         },
         None => PostAuthorDto {
             id: recipient_id,
@@ -195,6 +199,8 @@ pub(crate) async fn create_and_push_system_notification(
             display_name: "Hệ thống DoffZuck".to_string(),
             avatar_url: None,
             is_verified_real_user: true,
+            is_live: false,
+            active_live_room_id: None,
         },
     };
 
@@ -288,6 +294,8 @@ pub async fn list_notifications(
                 display_name: row.try_get("display_name")?,
                 avatar_url: row.try_get("avatar_url").ok().flatten(),
                 is_verified_real_user: row.try_get("is_verified_real_user").unwrap_or(false),
+                is_live: false,
+                active_live_room_id: None,
             },
             post_id: row.try_get("post_id").ok().flatten(),
             comment_id: row.try_get("comment_id").ok().flatten(),

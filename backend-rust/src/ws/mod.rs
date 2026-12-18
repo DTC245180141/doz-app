@@ -454,6 +454,7 @@ async fn handle_socket(
         if let Err(err) = pubsub.subscribe(&device_ban_ch).await {
             tracing::warn!(%user_id, error = %err, "Failed to subscribe to device ban Redis channel");
         }
+        let _ = pubsub.subscribe(crate::handlers::live::LIVE_GLOBAL_CHANNEL).await;
 
         let mut subscribed_conv_channels = HashSet::new();
         for ch in initial_conv_channels {
@@ -1168,8 +1169,235 @@ async fn handle_client_text(
             )
             .await;
         }
+        WsClientMessage::LiveJoin { room_id } => {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(200),
+                ctrl_tx.send(WriterCommand::SubscribeConversation(
+                    crate::handlers::live::live_room_redis_channel(room_id),
+                )),
+            )
+            .await;
+
+            if let Ok(Some(row)) = sqlx::query(
+                "SELECT host_user_id, viewer_count, like_count, is_active \
+                 FROM live_rooms WHERE id = $1 LIMIT 1",
+            )
+            .bind(room_id)
+            .fetch_optional(&state.db.pg_pool)
+            .await
+            {
+                let host_id: Uuid = row.try_get("host_user_id").unwrap_or(sender_id);
+                let is_active: bool = row.try_get("is_active").unwrap_or(false);
+                if is_active {
+                    let (viewer_count, like_count) = if host_id != sender_id {
+                        if let Ok(upd) = sqlx::query(
+                            "UPDATE live_rooms SET viewer_count = viewer_count + 1 \
+                             WHERE id = $1 RETURNING viewer_count, like_count",
+                        )
+                        .bind(room_id)
+                        .fetch_one(&state.db.pg_pool)
+                        .await
+                        {
+                            (
+                                upd.try_get("viewer_count").unwrap_or(1),
+                                upd.try_get("like_count").unwrap_or(0),
+                            )
+                        } else {
+                            (
+                                row.try_get("viewer_count").unwrap_or(0),
+                                row.try_get("like_count").unwrap_or(0),
+                            )
+                        }
+                    } else {
+                        (
+                            row.try_get("viewer_count").unwrap_or(0),
+                            row.try_get("like_count").unwrap_or(0),
+                        )
+                    };
+
+                    crate::handlers::live::publish_to_live_room(
+                        state,
+                        room_id,
+                        &WsEvent::LiveRoomUpdated {
+                            room_id,
+                            viewer_count,
+                            like_count,
+                            is_active: true,
+                        },
+                    )
+                    .await;
+
+                    if host_id != sender_id {
+                        publish_live_signal_to_user(
+                            state,
+                            host_id,
+                            &WsEvent::LiveViewerJoined {
+                                room_id,
+                                viewer_id: sender_id,
+                            },
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
+        WsClientMessage::LiveLeave { room_id } => {
+            if let Ok(Some(row)) = sqlx::query(
+                "UPDATE live_rooms \
+                 SET viewer_count = GREATEST(0, viewer_count - 1) \
+                 WHERE id = $1 AND host_user_id <> $2 AND is_active = TRUE \
+                 RETURNING viewer_count, like_count",
+            )
+            .bind(room_id)
+            .bind(sender_id)
+            .fetch_optional(&state.db.pg_pool)
+            .await
+            {
+                let viewer_count: i32 = row.try_get("viewer_count").unwrap_or(0);
+                let like_count: i64 = row.try_get("like_count").unwrap_or(0);
+                crate::handlers::live::publish_to_live_room(
+                    state,
+                    room_id,
+                    &WsEvent::LiveRoomUpdated {
+                        room_id,
+                        viewer_count,
+                        like_count,
+                        is_active: true,
+                    },
+                )
+                .await;
+            }
+        }
+        WsClientMessage::LiveChat { room_id, text } => {
+            let clean: String = text.trim().chars().take(300).collect();
+            if !clean.is_empty()
+                && let Ok(Some(user_row)) = sqlx::query(
+                    "SELECT display_name, COALESCE(NULLIF(TRIM(handle), ''), username) AS handle, avatar_url \
+                     FROM users WHERE id = $1 LIMIT 1",
+                )
+                .bind(sender_id)
+                .fetch_optional(&state.db.pg_pool)
+                .await
+            {
+                let display_name: String = user_row.try_get("display_name").unwrap_or_default();
+                let handle: String = user_row.try_get("handle").unwrap_or_default();
+                let sender_name = if display_name.trim().is_empty() {
+                    handle
+                } else {
+                    display_name
+                };
+                let sender_avatar: Option<String> = user_row.try_get("avatar_url").ok().flatten();
+                crate::handlers::live::publish_to_live_room(
+                    state,
+                    room_id,
+                    &WsEvent::LiveChatMessage {
+                        room_id,
+                        sender_id,
+                        sender_name,
+                        sender_avatar,
+                        text: clean,
+                        created_at: Utc::now(),
+                    },
+                )
+                .await;
+            }
+        }
+        WsClientMessage::LiveHeart { room_id } => {
+            if let Ok(Some(row)) = sqlx::query(
+                "UPDATE live_rooms SET like_count = like_count + 1 \
+                 WHERE id = $1 AND is_active = TRUE \
+                 RETURNING like_count",
+            )
+            .bind(room_id)
+            .fetch_optional(&state.db.pg_pool)
+            .await
+            {
+                let like_count: i64 = row.try_get("like_count").unwrap_or(1);
+                crate::handlers::live::publish_to_live_room(
+                    state,
+                    room_id,
+                    &WsEvent::LiveHeartBurst {
+                        room_id,
+                        sender_id,
+                        like_count,
+                    },
+                )
+                .await;
+            }
+        }
+        WsClientMessage::LiveOffer {
+            room_id,
+            target_user_id,
+            sdp,
+        } => {
+            publish_live_signal_to_user(
+                state,
+                target_user_id,
+                &WsEvent::LiveOffer {
+                    room_id,
+                    from_user_id: sender_id,
+                    sdp,
+                },
+            )
+            .await;
+        }
+        WsClientMessage::LiveAnswer {
+            room_id,
+            target_user_id,
+            sdp,
+        } => {
+            publish_live_signal_to_user(
+                state,
+                target_user_id,
+                &WsEvent::LiveAnswer {
+                    room_id,
+                    from_user_id: sender_id,
+                    sdp,
+                },
+            )
+            .await;
+        }
+        WsClientMessage::LiveIceCandidate {
+            room_id,
+            target_user_id,
+            candidate,
+            sdp_mid,
+            sdp_mline_index,
+        } => {
+            publish_live_signal_to_user(
+                state,
+                target_user_id,
+                &WsEvent::LiveIceCandidate {
+                    room_id,
+                    from_user_id: sender_id,
+                    candidate,
+                    sdp_mid,
+                    sdp_mline_index,
+                },
+            )
+            .await;
+        }
         WsClientMessage::Heartbeat => {}
     }
+}
+
+async fn publish_live_signal_to_user(state: &AppState, target_user_id: Uuid, event: &WsEvent) {
+    let Ok(encoded) = serde_json::to_string(event) else {
+        return;
+    };
+    let Ok(mut conn) = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    else {
+        return;
+    };
+    let _: Result<i64, _> = redis::cmd("PUBLISH")
+        .arg(format!("user_channel:{target_user_id}"))
+        .arg(&encoded)
+        .query_async(&mut conn)
+        .await;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

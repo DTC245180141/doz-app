@@ -1087,3 +1087,77 @@ data class ProSellerStatusUiModel(
     val latestApplicationStatus: String? = null,
     val adminNote: String? = null,
 )
+
+@Immutable
+data class SystemNotificationUiModel(
+    val id: String,
+    val userId: String,
+    val category: String,
+    val title: String,
+    val body: String,
+    val metadataJson: String,
+    val isRead: Boolean,
+    val createdAt: String,
+)
+
+fun uniffi.soullink_core.SystemNotificationRecord.toUiModel(): SystemNotificationUiModel =
+    SystemNotificationUiModel(
+        id = id,
+        userId = userId,
+        category = category,
+        title = title,
+        body = body,
+        metadataJson = metadataJson,
+        isRead = isRead,
+        createdAt = createdAt,
+    )
+
+@Immutable
+data class LiveRoomUiModel(
+    val id: String,
+    val hostUserId: String,
+    val hostUsername: String,
+    val hostDisplayName: String,
+    val hostAvatarUrl: String?,
+    val hostIsVerifiedRealUser: Boolean,
+    val title: String,
+    val viewerCount: Int,
+    val likeCount: Long,
+    val startedAt: String,
+    val isActive: Boolean,
+)
+
+@Immutable
+data class LiveChatMessageUiModel(
+    val roomId: String,
+    val senderId: String,
+    val senderName: String,
+    val senderAvatar: String?,
+    val text: String,
+    val createdAt: String,
+)
+
+fun uniffi.soullink_core.LiveRoomRecord.toUiModel(): LiveRoomUiModel =
+    LiveRoomUiModel(
+        id = id,
+        hostUserId = hostUserId,
+        hostUsername = hostUsername,
+        hostDisplayName = hostDisplayName,
+        hostAvatarUrl = hostAvatarUrl,
+        hostIsVerifiedRealUser = hostIsVerifiedRealUser,
+        title = title,
+        viewerCount = viewerCount,
+        likeCount = likeCount,
+        startedAt = startedAt,
+        isActive = isActive,
+    )
+
+fun uniffi.soullink_core.LiveChatMessageRecord.toUiModel(): LiveChatMessageUiModel =
+    LiveChatMessageUiModel(
+        roomId = roomId,
+        senderId = senderId,
+        senderName = senderName,
+        senderAvatar = senderAvatar,
+        text = text,
+        createdAt = createdAt,
+    )

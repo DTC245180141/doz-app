@@ -197,6 +197,10 @@ pub struct UserProfile {
     pub is_verified_real_user: bool,
     #[serde(default)]
     pub is_private: bool,
+    #[serde(default)]
+    pub is_live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_live_room_id: Option<Uuid>,
     pub last_seen_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
 }
@@ -256,6 +260,10 @@ pub struct PublicUserProfileDto {
     pub is_verified: bool,
     #[serde(default)]
     pub is_private: bool,
+    #[serde(default)]
+    pub is_live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_live_room_id: Option<Uuid>,
     #[serde(default)]
     pub is_online: bool,
     /// `"SELF"` | `"FRIEND"` | `"PARTNER"` | `"PENDING"` | `"NONE"`
@@ -984,6 +992,10 @@ pub struct PostAuthorDto {
     pub avatar_url: Option<String>,
     #[serde(default)]
     pub is_verified_real_user: bool,
+    #[serde(default)]
+    pub is_live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_live_room_id: Option<Uuid>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1223,6 +1235,10 @@ pub struct UserSearchResultDto {
     pub is_verified_real_user: bool,
     #[serde(default)]
     pub is_private: bool,
+    #[serde(default)]
+    pub is_live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_live_room_id: Option<Uuid>,
     pub relation_status: String, // "none" | "pending_sent" | "pending_received" | "accepted"
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relation_type: Option<String>, // "friend" | "couple"
@@ -1316,6 +1332,10 @@ pub struct FriendItemDto {
     pub mood_emoji: String,
     pub mood_text: String,
     pub last_seen_at: DateTime<Utc>,
+    #[serde(default)]
+    pub is_live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_live_room_id: Option<Uuid>,
     pub since: DateTime<Utc>,
 }
 
@@ -1900,6 +1920,37 @@ pub enum WsClientMessage {
         #[serde(default)]
         duration_sec: u64,
     },
+    LiveJoin {
+        room_id: Uuid,
+    },
+    LiveLeave {
+        room_id: Uuid,
+    },
+    LiveChat {
+        room_id: Uuid,
+        text: String,
+    },
+    LiveHeart {
+        room_id: Uuid,
+    },
+    LiveOffer {
+        room_id: Uuid,
+        target_user_id: Uuid,
+        sdp: String,
+    },
+    LiveAnswer {
+        room_id: Uuid,
+        target_user_id: Uuid,
+        sdp: String,
+    },
+    LiveIceCandidate {
+        room_id: Uuid,
+        target_user_id: Uuid,
+        candidate: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sdp_mid: Option<String>,
+        sdp_mline_index: i32,
+    },
     Heartbeat,
 }
 
@@ -2062,6 +2113,9 @@ pub enum WsEvent {
     NotificationReceived {
         notification: NotificationItemDto,
     },
+    SystemNotificationReceived {
+        notification: SystemNotificationDto,
+    },
     CallInvite {
         call_id: String,
         caller_id: Uuid,
@@ -2110,6 +2164,55 @@ pub enum WsEvent {
         new_device_model: Option<String>,
         kicked_at: DateTime<Utc>,
         reason: String,
+    },
+    LiveRoomUpdated {
+        room_id: Uuid,
+        viewer_count: i32,
+        like_count: i64,
+        is_active: bool,
+    },
+    LiveChatMessage {
+        room_id: Uuid,
+        sender_id: Uuid,
+        sender_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender_avatar: Option<String>,
+        text: String,
+        created_at: DateTime<Utc>,
+    },
+    LiveHeartBurst {
+        room_id: Uuid,
+        sender_id: Uuid,
+        like_count: i64,
+    },
+    LiveViewerJoined {
+        room_id: Uuid,
+        viewer_id: Uuid,
+    },
+    LiveOffer {
+        room_id: Uuid,
+        from_user_id: Uuid,
+        sdp: String,
+    },
+    LiveAnswer {
+        room_id: Uuid,
+        from_user_id: Uuid,
+        sdp: String,
+    },
+    LiveIceCandidate {
+        room_id: Uuid,
+        from_user_id: Uuid,
+        candidate: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sdp_mid: Option<String>,
+        sdp_mline_index: i32,
+    },
+    LiveRoomStarted {
+        room: LiveRoomDto,
+    },
+    LiveRoomEnded {
+        room_id: Uuid,
+        host_user_id: Uuid,
     },
 }
 
@@ -2755,4 +2858,70 @@ pub struct KeyBackupAttemptResponse {
     pub max_attempts: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked_until: Option<DateTime<Utc>>,
+}
+
+// ==========================================
+// 15. SYSTEM SECURITY NOTIFICATIONS DTOs
+// ==========================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SystemNotificationDto {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub category: String,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub metadata: String,
+    pub is_read: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SystemNotificationsListResponse {
+    pub notifications: Vec<SystemNotificationDto>,
+    pub unread_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct MarkSystemNotificationsReadRequest {
+    #[serde(default)]
+    pub notification_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MarkSystemNotificationsReadResponse {
+    pub marked_count: u64,
+    pub unread_count: i64,
+}
+
+// ==========================================
+// 16. LIVE STREAMING ROOMS DTOs
+// ==========================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LiveRoomDto {
+    pub id: Uuid,
+    pub host_user_id: Uuid,
+    pub host_username: String,
+    pub host_display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_avatar_url: Option<String>,
+    #[serde(default)]
+    pub host_is_verified_real_user: bool,
+    pub title: String,
+    pub viewer_count: i32,
+    pub like_count: i64,
+    pub started_at: DateTime<Utc>,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StartLiveRoomRequest {
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LiveRoomsListResponse {
+    pub rooms: Vec<LiveRoomDto>,
 }

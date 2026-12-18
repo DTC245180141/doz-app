@@ -301,6 +301,8 @@ pub(crate) fn row_to_user_profile(row: &sqlx::postgres::PgRow) -> AppResult<User
         is_online,
         is_verified_real_user,
         is_private,
+        is_live: false,
+        active_live_room_id: None,
         last_seen_at,
         created_at,
     })
@@ -457,6 +459,21 @@ pub(crate) async fn activate_single_device_session(
             .is_some_and(|prev| !prev.trim().is_empty() && prev.trim() != new_device_id);
 
         if is_different_device {
+            crate::handlers::system_notifications::record_and_push_system_notification(
+                state,
+                user_id,
+                "SESSION_KICKED",
+                "Phiên đăng nhập cũ đã bị đăng xuất",
+                &format!(
+                    "Thiết bị {new_device_model} vừa đăng nhập nên phiên trên thiết bị trước đó đã được đăng xuất tự động."
+                ),
+                serde_json::json!({
+                    "device_name": new_device_model,
+                    "timestamp": now_iso,
+                }),
+            )
+            .await;
+
             if let Some(prev_dev) = prev_active.as_deref() {
                 let device_revoked_key = format!("revoked_device_after:{user_id}:{prev_dev}");
                 let _: Result<String, _> = redis::cmd("SET")
@@ -757,8 +774,38 @@ pub async fn register(
     )
     .await;
 
+    let prev_active_device: Option<String> =
+        sqlx::query_scalar("SELECT active_device_id FROM users WHERE id = $1 LIMIT 1")
+            .bind(user.id)
+            .fetch_optional(&state.db.pg_pool)
+            .await
+            .ok()
+            .flatten();
+
     activate_single_device_session(&state, user.id, &verified_device.device_id, &device_model)
         .await;
+
+    if prev_active_device
+        .as_deref()
+        .is_some_and(|prev| !prev.trim().is_empty() && prev.trim() != verified_device.device_id)
+    {
+        let masked_ip = crate::handlers::system_notifications::mask_ip_address(&client_ip);
+        let ts_now = Utc::now().to_rfc3339();
+        crate::handlers::system_notifications::record_and_push_system_notification(
+            &state,
+            user.id,
+            "LOGIN_NEW_DEVICE",
+            "Đăng nhập từ thiết bị mới",
+            &format!("Tài khoản vừa đăng nhập trên {device_model} ({platform}) • IP: {masked_ip}."),
+            serde_json::json!({
+                "device_name": device_model,
+                "os_version": platform,
+                "ip_masked": masked_ip,
+                "timestamp": ts_now,
+            }),
+        )
+        .await;
+    }
     store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
 
     upsert_device_activity(
@@ -887,6 +934,57 @@ pub async fn login(
 
     let valid_password = verify_password_argon2(payload.password, stored_hash).await?;
     if !valid_password {
+        if let Ok(mut conn) = state
+            .db
+            .redis_client
+            .get_multiplexed_async_connection()
+            .await
+        {
+            let fail_key = format!("login_fail_cnt:{user_id}");
+            let count: i64 = redis::cmd("INCR")
+                .arg(&fail_key)
+                .query_async(&mut conn)
+                .await
+                .unwrap_or(1);
+            if count == 1 {
+                let _: Result<(), _> = redis::cmd("EXPIRE")
+                    .arg(&fail_key)
+                    .arg(900)
+                    .query_async(&mut conn)
+                    .await;
+            }
+            if count >= 3 {
+                let raw_ip = extract_client_ip(
+                    &headers,
+                    connect_info.as_ref().map(|Extension(ci)| ci),
+                );
+                let masked_ip =
+                    crate::handlers::system_notifications::mask_ip_address(&raw_ip);
+                let platform_hint = detect_client_platform(&headers).as_str();
+                let dev_hint = payload
+                    .device_model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Thiết bị lạ");
+                crate::handlers::system_notifications::record_and_push_system_notification(
+                    &state,
+                    user_id,
+                    "SUSPICIOUS_ACTIVITY",
+                    "Phát hiện đăng nhập sai mật khẩu nhiều lần",
+                    &format!(
+                        "Có {count} lần thử mật khẩu không thành công từ {dev_hint} (IP: {masked_ip})."
+                    ),
+                    serde_json::json!({
+                        "device_name": dev_hint,
+                        "os_version": platform_hint,
+                        "ip_masked": masked_ip,
+                        "timestamp": Utc::now().to_rfc3339(),
+                    }),
+                )
+                .await;
+            }
+        }
         return Err(AppError::Unauthorized(
             "Invalid username or password".to_string(),
         ));
@@ -1122,8 +1220,38 @@ pub async fn login(
     )
     .await;
 
+    let prev_active_device: Option<String> =
+        sqlx::query_scalar("SELECT active_device_id FROM users WHERE id = $1 LIMIT 1")
+            .bind(user.id)
+            .fetch_optional(&state.db.pg_pool)
+            .await
+            .ok()
+            .flatten();
+
     activate_single_device_session(&state, user.id, &verified_device.device_id, &device_model)
         .await;
+
+    if prev_active_device
+        .as_deref()
+        .is_some_and(|prev| !prev.trim().is_empty() && prev.trim() != verified_device.device_id)
+    {
+        let masked_ip = crate::handlers::system_notifications::mask_ip_address(&client_ip);
+        let ts_now = Utc::now().to_rfc3339();
+        crate::handlers::system_notifications::record_and_push_system_notification(
+            &state,
+            user.id,
+            "LOGIN_NEW_DEVICE",
+            "Đăng nhập từ thiết bị mới",
+            &format!("Tài khoản vừa đăng nhập trên {device_model} ({platform}) • IP: {masked_ip}."),
+            serde_json::json!({
+                "device_name": device_model,
+                "os_version": platform,
+                "ip_masked": masked_ip,
+                "timestamp": ts_now,
+            }),
+        )
+        .await;
+    }
     store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
 
     upsert_device_activity(
@@ -1323,8 +1451,38 @@ pub async fn refresh(
     )
     .await;
 
+    let prev_active_device: Option<String> =
+        sqlx::query_scalar("SELECT active_device_id FROM users WHERE id = $1 LIMIT 1")
+            .bind(user.id)
+            .fetch_optional(&state.db.pg_pool)
+            .await
+            .ok()
+            .flatten();
+
     activate_single_device_session(&state, user.id, &verified_device.device_id, &device_model)
         .await;
+
+    if prev_active_device
+        .as_deref()
+        .is_some_and(|prev| !prev.trim().is_empty() && prev.trim() != verified_device.device_id)
+    {
+        let masked_ip = crate::handlers::system_notifications::mask_ip_address(&client_ip);
+        let ts_now = Utc::now().to_rfc3339();
+        crate::handlers::system_notifications::record_and_push_system_notification(
+            &state,
+            user.id,
+            "LOGIN_NEW_DEVICE",
+            "Đăng nhập từ thiết bị mới",
+            &format!("Tài khoản vừa đăng nhập trên {device_model} ({platform}) • IP: {masked_ip}."),
+            serde_json::json!({
+                "device_name": device_model,
+                "os_version": platform,
+                "ip_masked": masked_ip,
+                "timestamp": ts_now,
+            }),
+        )
+        .await;
+    }
     store_refresh_token_hash(&state, user.id, tokens.refresh_jti, &tokens.refresh_token).await?;
 
     upsert_device_activity(

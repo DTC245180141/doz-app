@@ -144,6 +144,7 @@ import com.soullink.android.ui.components.AppPinLockOverlay
 import com.soullink.android.ui.components.CouplePairingDialog
 import com.soullink.android.ui.components.CreateE2eePinBackupSheet
 import com.soullink.android.ui.components.RestoreE2eePinBackupDialog
+import com.soullink.android.ui.components.SavedAndLikedScreen
 import com.soullink.android.ui.components.CoupleTabContent
 import com.soullink.android.ui.components.DeviceBannedScreen
 import com.soullink.android.ui.components.DoffZuckSplashOverlay
@@ -1705,8 +1706,8 @@ private fun MainHomeScreen(
     var showCreateE2eePinBackupSheet by rememberSaveable { mutableStateOf(false) }
     var showRestoreE2eePinBackupDialog by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(status.userId) {
-        val uid = status.userId?.trim().orEmpty()
+    LaunchedEffect(stateViewModel.profile.id) {
+        val uid = stateViewModel.profile.id.trim()
         if (uid.isEmpty()) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             val needsRestore = runCatching { engine.needsE2eeKeyBackup() }.getOrDefault(false)
@@ -1810,6 +1811,7 @@ private fun MainHomeScreen(
             !showFriendsScreen &&
             !showMessagesScreen &&
             !showMusicScreen &&
+            !showSavedAndLiked &&
             !(selectedTab == 2 && stateViewModel.selectedMarketItem != null) &&
             !(selectedTab == 3 && (activeConversation != null || showMessageArchive)) &&
             !(selectedTab == 4 && (showProfileSettings || showStoryArchive || showSavedAndLiked || showCoupleSubScreen)),
@@ -2035,7 +2037,15 @@ private fun MainHomeScreen(
             stateViewModel.unreadNotificationsCount = snapshot.unreadNotificationsCount.toInt().coerceAtLeast(0)
             stateViewModel.unreadMessagesCount = snapshot.unreadMessagesCount.toInt().coerceAtLeast(0)
             stateViewModel.notificationsDiagnosticError = null
-        }.onFailure { err ->
+        }
+        val sysRes = withContext(Dispatchers.IO) {
+            runCatching { engine.fetchSystemNotifications() }
+        }
+        sysRes.onSuccess { sysFeed ->
+            stateViewModel.systemNotifications = sysFeed.notifications.map { it.toUiModel() }.toImmutableList()
+            stateViewModel.unreadSystemNotificationsCount = sysFeed.unreadCount.toInt().coerceAtLeast(0)
+        }
+        res.onFailure { err ->
             val baseUrl = withContext(Dispatchers.IO) {
                 runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
             }
@@ -2400,6 +2410,15 @@ private fun MainHomeScreen(
                                 engine = engine,
                                 imageLoader = imageLoader,
                                 onBack = { stateViewModel.updateShowMusicScreen(false) },
+                            )
+                        } else if (showSavedAndLiked) {
+                            SavedAndLikedScreen(
+                                stateViewModel = stateViewModel,
+                                engine = engine,
+                                currentUserId = profile.id,
+                                currentUserUsername = profile.username,
+                                onBack = { stateViewModel.updateShowSavedAndLiked(false) },
+                                onOpenUserProfile = ::navigateToUserProfile,
                             )
                         } else if (showFriendsScreen) {
                             BackHandler(enabled = true) {
@@ -3193,12 +3212,12 @@ private fun MainHomeScreen(
                                 scope.launch { refreshDashboardAndFriends() }
                             },
                             onOpenCoupleTab = {
+                                stateViewModel.coupleSubScreenOriginTab = stateViewModel.selectedTab
                                 stateViewModel.selectTab(4)
                                 stateViewModel.updateShowCoupleSubScreen(true)
                                 scope.launch { refreshDashboardAndFriends() }
                             },
                             onOpenSavedPosts = {
-                                stateViewModel.selectTab(4)
                                 stateViewModel.updateShowSavedAndLiked(true)
                             },
                             onOpenMusicPlayer = {
@@ -3337,6 +3356,10 @@ private fun MainHomeScreen(
                             onCloseCoupleSubScreen = {
                                 stateViewModel.updateShowAlbumOverlay(false)
                                 stateViewModel.updateShowCoupleSubScreen(false)
+                                stateViewModel.coupleSubScreenOriginTab?.let { origin ->
+                                    stateViewModel.selectTab(origin)
+                                    stateViewModel.coupleSubScreenOriginTab = null
+                                }
                             },
                             coupleSubScreenContent = { couplePadding ->
                                 if (showAlbumOverlay) {
@@ -3520,6 +3543,7 @@ private fun MainHomeScreen(
             !showFriendsScreen &&
             !showMessagesScreen &&
             !showMusicScreen &&
+            !showSavedAndLiked &&
             !(selectedTab == 2 && stateViewModel.selectedMarketItem != null) &&
             !(selectedTab == 3 && (activeConversation != null || showMessageArchive)) &&
             !(selectedTab == 4 && (showProfileSettings || showStoryArchive || showSavedAndLiked || showCoupleSubScreen))

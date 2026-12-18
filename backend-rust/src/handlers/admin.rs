@@ -1870,6 +1870,8 @@ pub async fn send_test_notification(
             display_name,
             avatar_url,
             is_verified_real_user: is_verified,
+            is_live: false,
+            active_live_room_id: None,
         },
         post_id: None,
         comment_id: None,

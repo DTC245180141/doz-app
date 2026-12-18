@@ -117,6 +117,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Pause
@@ -240,6 +241,7 @@ import com.soullink.android.ui.model.MessageDeliveryStatus
 import com.soullink.android.ui.model.MessageUiModel
 import com.soullink.android.ui.model.NotificationUiModel
 import com.soullink.android.ui.model.StoryReplyQuoteUiModel
+import com.soullink.android.ui.model.SystemNotificationUiModel
 import com.soullink.android.ui.model.isAllowedNotificationType
 import com.soullink.android.ui.model.isSystemNotificationType
 import com.soullink.android.ui.model.toUiModel
@@ -1061,6 +1063,10 @@ fun MessagesScreen(
                                 partners = visiblePartners,
                                 chatGroups = visibleGroups,
                                 notifications = stateViewModel.notifications,
+                                systemNotifications = stateViewModel.systemNotifications,
+                                unreadSystemNotificationsCount = stateViewModel.unreadSystemNotificationsCount,
+                                activeLiveRooms = stateViewModel.activeLiveRooms,
+                                onOpenLiveRoom = { room -> stateViewModel.openLiveRoom(room) },
                                 friendsMoods = stateViewModel.friendsMoods,
                                 myCurrentMood = stateViewModel.coupleState.currentMood,
                                 myDisplayName = stateViewModel.profile.displayName.ifBlank { stateViewModel.profile.username.ifBlank { "Bạn" } },
@@ -2597,6 +2603,10 @@ private fun UnifiedConversationPickerList(
     partners: List<ChatPartnerUiModel>,
     chatGroups: List<GroupSummaryUiModel>,
     notifications: List<NotificationUiModel>,
+    systemNotifications: List<SystemNotificationUiModel> = emptyList(),
+    unreadSystemNotificationsCount: Int = 0,
+    activeLiveRooms: List<com.soullink.android.ui.model.LiveRoomUiModel> = emptyList(),
+    onOpenLiveRoom: (com.soullink.android.ui.model.LiveRoomUiModel) -> Unit = {},
     friendsMoods: List<FriendMoodStatusUiModel>,
     myCurrentMood: MoodUiModel?,
     myDisplayName: String,
@@ -2635,14 +2645,14 @@ private fun UnifiedConversationPickerList(
             isAllowedNotificationType(it.notificationType) && !isSystemNotificationType(it.notificationType)
         }
     }
-    val systemNotifications = remember(notifications) {
+    val systemModerationNotifications = remember(notifications) {
         notifications.filter { isSystemNotificationType(it.notificationType) }
     }
     val unreadInteractionCount = remember(interactionNotifications) {
         interactionNotifications.count { !it.isRead }
     }
-    val unreadSystemCount = remember(systemNotifications) {
-        systemNotifications.count { !it.isRead }
+    val unreadSystemCount: Int = remember(systemModerationNotifications, unreadSystemNotificationsCount) {
+        systemModerationNotifications.count { !it.isRead } + unreadSystemNotificationsCount
     }
     val latestInteractionSummary = remember(interactionNotifications) {
         val latest = interactionNotifications.firstOrNull()
@@ -2654,10 +2664,15 @@ private fun UnifiedConversationPickerList(
             if (actor.isNotBlank()) "$actor: $text" else text
         }
     }
-    val latestSystemSummary = remember(systemNotifications) {
-        val latest = systemNotifications.firstOrNull()
-        latest?.previewText?.takeIf { it.isNotBlank() }
-            ?: "Cảnh báo quản trị DoffZuck, bảo mật & cập nhật"
+    val latestSystemSummary = remember(systemModerationNotifications, systemNotifications) {
+        val sysFirst = systemNotifications.firstOrNull()
+        if (sysFirst != null) {
+            "${sysFirst.title} — ${sysFirst.body}"
+        } else {
+            val latest = systemModerationNotifications.firstOrNull()
+            latest?.previewText?.takeIf { it.isNotBlank() }
+                ?: "Cảnh báo quản trị DoffZuck, bảo mật & cập nhật"
+        }
     }
     val rows = remember(partners, chatGroups, selectedFilter) {
         fun rowActivityMs(row: UnifiedConversationRow): Long = when (row) {
@@ -3072,6 +3087,9 @@ private fun UnifiedConversationPickerList(
                                 }
                                 .padding(vertical = 2.dp),
                         ) {
+                            val partnerLiveRoom = activeLiveRooms.firstOrNull {
+                                it.hostUserId.equals(partner.userId, ignoreCase = true) && it.isActive
+                            }
                             FeedAuthorAvatar(
                                 avatarUrl = partner.avatarUrl,
                                 displayName = partner.displayName,
@@ -3079,6 +3097,8 @@ private fun UnifiedConversationPickerList(
                                 sizeDp = 50,
                                 showOnlineRing = true,
                                 onlineRingColor = palette.onlineBadgeColor,
+                                isLive = partnerLiveRoom != null,
+                                onLiveClick = partnerLiveRoom?.let { r -> { onOpenLiveRoom(r) } },
                             )
                             Text(
                                 text = partner.displayName,
@@ -3586,6 +3606,24 @@ private fun InboxNotificationsFolderScreen(
     }
 
     LaunchedEffect(folder) {
+        if (folder == InboxNotificationFolder.SYSTEM) {
+            val sysFeed = withContext(Dispatchers.IO) {
+                runCatching { engine.fetchSystemNotifications() }.getOrNull()
+            }
+            if (sysFeed != null) {
+                stateViewModel.systemNotifications = sysFeed.notifications.map { it.toUiModel() }.toImmutableList()
+                stateViewModel.unreadSystemNotificationsCount = sysFeed.unreadCount.toInt().coerceAtLeast(0)
+                if (sysFeed.unreadCount > 0 || sysFeed.notifications.any { !it.isRead }) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { engine.markSystemNotificationsRead(emptyList()) }
+                    }
+                    stateViewModel.systemNotifications = stateViewModel.systemNotifications
+                        .map { it.copy(isRead = true) }
+                        .toImmutableList()
+                    stateViewModel.unreadSystemNotificationsCount = 0
+                }
+            }
+        }
         val snapshot = withContext(Dispatchers.IO) { runCatching { engine.fetchNotifications() }.getOrNull() }
         if (snapshot != null) {
             stateViewModel.notifications = snapshot.notifications
@@ -3666,7 +3704,13 @@ private fun InboxNotificationsFolderScreen(
         }
         HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
 
-        if (filteredNotifications.isEmpty()) {
+        val systemSecurityItems: List<SystemNotificationUiModel> = if (folder == InboxNotificationFolder.SYSTEM) {
+            stateViewModel.systemNotifications
+        } else {
+            emptyList()
+        }
+        val isFolderEmpty = filteredNotifications.isEmpty() && systemSecurityItems.isEmpty()
+        if (isFolderEmpty) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -3690,6 +3734,18 @@ private fun InboxNotificationsFolderScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
             ) {
+                if (systemSecurityItems.isNotEmpty()) {
+                    items(
+                        items = systemSecurityItems,
+                        key = { "sys_${it.id}" },
+                        contentType = { "system_security_alert" },
+                    ) { alert ->
+                        SystemSecurityAlertCard(
+                            alert = alert,
+                            isDark = isDark,
+                        )
+                    }
+                }
                 items(
                     items = filteredNotifications,
                     key = { it.id },
@@ -6566,6 +6622,103 @@ private fun VoiceOpusMessageBubble(
                         style = MaterialTheme.typography.labelSmall,
                         color = bubbleFg.copy(alpha = 0.78f),
                         maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SystemSecurityAlertCard(
+    alert: SystemNotificationUiModel,
+    isDark: Boolean,
+) {
+    val categoryUpper = alert.category.trim().uppercase()
+    val (accentColor, icon) = when (categoryUpper) {
+        "LOGIN_NEW_DEVICE" -> Color(0xFF38BDF8) to Icons.Default.Shield
+        "SESSION_KICKED" -> Color(0xFFF59E0B) to Icons.Default.Warning
+        "SUSPICIOUS_ACTIVITY" -> Color(0xFFEF4444) to Icons.Default.Warning
+        "SECURITY_CHANGE" -> Color(0xFF10B981) to Icons.Default.Shield
+        else -> Color(0xFF7C6BFF) to Icons.Default.Shield
+    }
+    val cardBg = if (isDark) Color(0xFF0E0E12) else Color(0xFFF5F5F7)
+    val cardBorder = if (isDark) Color(0xFF1F1F27) else Color(0xFFE2E2E8)
+    val titleColor = if (isDark) Color.White else Color.Black
+    val bodyColor = if (isDark) Color(0xFFD1D5DB) else Color(0xFF374151)
+    val timeText = remember(alert.createdAt) {
+        runCatching {
+            java.time.OffsetDateTime.parse(alert.createdAt)
+                .atZoneSameInstant(java.time.ZoneId.systemDefault())
+                .format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))
+        }.getOrDefault("")
+    }
+
+    Surface(
+        color = cardBg,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, cardBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(accentColor.copy(alpha = 0.16f)),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = alert.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = titleColor,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!alert.isRead) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(accentColor),
+                        )
+                    }
+                }
+                Text(
+                    text = alert.body,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = bodyColor,
+                )
+                if (timeText.isNotBlank()) {
+                    Text(
+                        text = timeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF8E8E93),
                     )
                 }
             }

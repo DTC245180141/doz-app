@@ -21,7 +21,9 @@ pub use crate::domain::video_chunker::{
 };
 pub use crate::error::{AppError, CoreDiagnosticError, DiagnosticScope, SoulLinkError};
 pub use crate::events::{
-    CoreEvent, CoreEventListener, FeedStateRecord, MilestoneCelebrationRecord, WsConnectionState,
+    CoreEvent, CoreEventListener, FeedStateRecord, LiveChatMessageRecord, LiveRoomRecord,
+    MilestoneCelebrationRecord, SystemNotificationRecord, SystemNotificationsFeedRecord,
+    WsConnectionState,
 };
 pub use crate::network::client::{DeviceTelemetryInput, DeviceTelemetrySubmitResult};
 pub use crate::network::signing::{
@@ -59,13 +61,16 @@ use shared_types::{
     FriendRequestsListDto, GroupEntryKind, GroupFeedEntryDto, GroupMemberDto, GroupSummaryDto,
     GroupType, InviteGroupMemberRequest, JoinCoupleRequest,
     JoinGroupByInviteRequest, KeyBackupAttemptRequest, KeyBackupAttemptResponse,
-    KeyBackupPayloadDto, LoginRequest, MarkNotificationsReadRequest,
-    MarkNotificationsReadResponse, MarryCoupleRequest, MessageHistoryResponse, MessageReactionDto,
+    KeyBackupPayloadDto, LiveRoomDto, LiveRoomsListResponse, LoginRequest, MarkNotificationsReadRequest,
+    MarkNotificationsReadResponse, MarkSystemNotificationsReadRequest,
+    MarkSystemNotificationsReadResponse, MarryCoupleRequest, MessageHistoryResponse, MessageReactionDto,
     NotificationItemDto, PostCommentDto, PostVisibility, PublicUserProfileDto, ReactMessageRequest,
     ReactMessageResponse, ReactivateAccountResponse, RefreshTokenRequest, RegisterRequest,
     RespondFriendRequestInput, RespondFriendRequestResult, RevokeCccdRequest,
-    SendFriendRequestInput, StoryAuthorBucketDto, StoryDto, StoryReplyMetadata,
-    UpdateCloudSettingsRequest, UpdateLocationRequest, UpdateMoodRequest, UpdatePrivacyRequest,
+    SendFriendRequestInput, StartLiveRoomRequest, StoryAuthorBucketDto, StoryDto, StoryReplyMetadata,
+    SystemNotificationDto, SystemNotificationsListResponse,
+    UpdateCloudSettingsRequest, UpdateHandleRequest, UpdateHandleResponse, UpdateLocationRequest,
+    UpdateMoodRequest, UpdatePrivacyRequest,
     UpdatePrivacyResponse, UpdateProfileRequest, UploadedChatFileResponse, UploadedMediaResponse,
     UploadedReportEvidenceResponse, UserLocationDto, UserMoodDto, UserProfile, UserSearchResultDto,
     UserSessionDto, VerifyCccdRequest, VerifyCccdResponse,
@@ -226,6 +231,13 @@ pub struct ReactivateAccountRecord {
 pub struct BiometricChallengeDto {
     pub challenge_id: String,
     pub challenge: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UpdateHandleRecord {
+    pub handle: String,
+    pub handle_updated_at_iso: String,
+    pub next_available_at_iso: String,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -2099,6 +2111,30 @@ impl SoulLinkEngine {
         Ok(resp.is_private)
     }
 
+    pub async fn update_my_handle(&self, new_handle: String) -> Result<UpdateHandleRecord, AppError> {
+        let clean = new_handle.trim().trim_start_matches('@').to_lowercase();
+        if clean.len() < 3 || clean.len() > 15 || !clean.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+            return Err(AppError::InvalidInput {
+                reason: "Handle chỉ được gồm a-z, 0-9, _ và dài 3–15 ký tự.".to_string(),
+            });
+        }
+        let path = obfstr!("/api/v1/users/me/handle").to_string();
+        let payload = UpdateHandleRequest { new_handle: clean };
+        let resp: UpdateHandleResponse = self
+            .authenticated_request(reqwest::Method::PUT, &path, Some(&payload))
+            .await?;
+
+        let _ = self.update_session(|s| {
+            s.username = Some(resp.handle.clone());
+        });
+
+        Ok(UpdateHandleRecord {
+            handle: resp.handle,
+            handle_updated_at_iso: resp.handle_updated_at.to_rfc3339(),
+            next_available_at_iso: resp.next_available_at.to_rfc3339(),
+        })
+    }
+
     pub async fn upload_avatar_bytes(&self, image_bytes: Vec<u8>) -> Result<String, AppError> {
         if image_bytes.is_empty() {
             return Err(AppError::InvalidInput {
@@ -2285,6 +2321,180 @@ impl SoulLinkEngine {
 
     pub async fn sync_e2ee_public_key(&self) -> Result<(), AppError> {
         self.sync_e2ee_public_key_to_server().await
+    }
+
+    pub async fn fetch_system_notifications(&self) -> Result<SystemNotificationsFeedRecord, AppError> {
+        let path = obfstr!("/api/v1/system-notifications").to_string();
+        let resp: SystemNotificationsListResponse = self
+            .authenticated_request(reqwest::Method::GET, &path, None::<&()>)
+            .await?;
+        let notifications = resp
+            .notifications
+            .into_iter()
+            .map(|n: SystemNotificationDto| SystemNotificationRecord {
+                id: n.id.to_string(),
+                user_id: n.user_id.to_string(),
+                category: n.category,
+                title: n.title,
+                body: n.body,
+                metadata_json: n.metadata,
+                is_read: n.is_read,
+                created_at: n.created_at.to_rfc3339(),
+            })
+            .collect();
+        Ok(SystemNotificationsFeedRecord {
+            notifications,
+            unread_count: resp.unread_count,
+        })
+    }
+
+    pub async fn mark_system_notifications_read(
+        &self,
+        notification_ids: Vec<String>,
+    ) -> Result<i64, AppError> {
+        let parsed_ids: Vec<Uuid> = notification_ids
+            .into_iter()
+            .filter_map(|raw| Uuid::parse_str(raw.trim()).ok())
+            .collect();
+        let path = obfstr!("/api/v1/system-notifications/read").to_string();
+        let payload = MarkSystemNotificationsReadRequest {
+            notification_ids: parsed_ids,
+        };
+        let resp: MarkSystemNotificationsReadResponse = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+        Ok(resp.unread_count)
+    }
+
+    pub async fn fetch_active_live_rooms(&self) -> Result<Vec<LiveRoomRecord>, AppError> {
+        let path = obfstr!("/api/v1/live/active").to_string();
+        let resp: LiveRoomsListResponse = self
+            .authenticated_request(reqwest::Method::GET, &path, None::<&()>)
+            .await?;
+        Ok(resp
+            .rooms
+            .into_iter()
+            .map(live_room_dto_to_record)
+            .collect())
+    }
+
+    pub async fn start_live_room(&self, title: String) -> Result<LiveRoomRecord, AppError> {
+        let path = obfstr!("/api/v1/live/start").to_string();
+        let payload = StartLiveRoomRequest { title };
+        let dto: LiveRoomDto = self
+            .authenticated_request(reqwest::Method::POST, &path, Some(&payload))
+            .await?;
+        Ok(live_room_dto_to_record(dto))
+    }
+
+    pub async fn end_live_room(&self, room_id: String) -> Result<bool, AppError> {
+        let parsed = Uuid::parse_str(room_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "room_id không hợp lệ".to_string(),
+        })?;
+        let path = format!("{}/{}/end", obfstr!("/api/v1/live"), parsed);
+        self.authenticated_request(reqwest::Method::POST, &path, None::<&()>)
+            .await
+    }
+
+    pub fn join_live_room(&self, room_id: String) -> Result<(), AppError> {
+        let parsed = Uuid::parse_str(room_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "room_id không hợp lệ".to_string(),
+        })?;
+        self.realtime
+            .send_client_message(&WsClientMessage::LiveJoin { room_id: parsed })
+    }
+
+    pub fn leave_live_room(&self, room_id: String) -> Result<(), AppError> {
+        let parsed = Uuid::parse_str(room_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "room_id không hợp lệ".to_string(),
+        })?;
+        self.realtime
+            .send_client_message(&WsClientMessage::LiveLeave { room_id: parsed })
+    }
+
+    pub fn send_live_chat(&self, room_id: String, text: String) -> Result<(), AppError> {
+        let parsed = Uuid::parse_str(room_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "room_id không hợp lệ".to_string(),
+        })?;
+        self.realtime.send_client_message(&WsClientMessage::LiveChat {
+            room_id: parsed,
+            text,
+        })
+    }
+
+    pub fn send_live_heart(&self, room_id: String) -> Result<(), AppError> {
+        let parsed = Uuid::parse_str(room_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "room_id không hợp lệ".to_string(),
+        })?;
+        self.realtime
+            .send_client_message(&WsClientMessage::LiveHeart { room_id: parsed })
+    }
+
+    pub fn send_live_offer(
+        &self,
+        room_id: String,
+        target_user_id: String,
+        sdp: String,
+    ) -> Result<(), AppError> {
+        let parsed_room = Uuid::parse_str(room_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "room_id không hợp lệ".to_string(),
+        })?;
+        let parsed_target =
+            Uuid::parse_str(target_user_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "target_user_id không hợp lệ".to_string(),
+            })?;
+        self.realtime
+            .send_call_signal_message(&WsClientMessage::LiveOffer {
+                room_id: parsed_room,
+                target_user_id: parsed_target,
+                sdp,
+            })
+    }
+
+    pub fn send_live_answer(
+        &self,
+        room_id: String,
+        target_user_id: String,
+        sdp: String,
+    ) -> Result<(), AppError> {
+        let parsed_room = Uuid::parse_str(room_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "room_id không hợp lệ".to_string(),
+        })?;
+        let parsed_target =
+            Uuid::parse_str(target_user_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "target_user_id không hợp lệ".to_string(),
+            })?;
+        self.realtime
+            .send_call_signal_message(&WsClientMessage::LiveAnswer {
+                room_id: parsed_room,
+                target_user_id: parsed_target,
+                sdp,
+            })
+    }
+
+    pub fn send_live_ice_candidate(
+        &self,
+        room_id: String,
+        target_user_id: String,
+        candidate: String,
+        sdp_mid: Option<String>,
+        sdp_mline_index: i32,
+    ) -> Result<(), AppError> {
+        let parsed_room = Uuid::parse_str(room_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "room_id không hợp lệ".to_string(),
+        })?;
+        let parsed_target =
+            Uuid::parse_str(target_user_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "target_user_id không hợp lệ".to_string(),
+            })?;
+        self.realtime
+            .send_call_signal_message(&WsClientMessage::LiveIceCandidate {
+                room_id: parsed_room,
+                target_user_id: parsed_target,
+                candidate,
+                sdp_mid,
+                sdp_mline_index,
+            })
     }
 
     fn current_user_backup_setting_key(&self, suffix: &str) -> Option<String> {
@@ -5501,6 +5711,23 @@ impl SoulLinkEngine {
             reactivated: resp.reactivated,
             account_status: resp.account_status,
         })
+    }
+}
+
+fn live_room_dto_to_record(dto: LiveRoomDto) -> LiveRoomRecord {
+pub(crate) fn live_room_dto_to_record(dto: LiveRoomDto) -> LiveRoomRecord {
+    LiveRoomRecord {
+        id: dto.id.to_string(),
+        host_user_id: dto.host_user_id.to_string(),
+        host_username: dto.host_username,
+        host_display_name: dto.host_display_name,
+        host_avatar_url: dto.host_avatar_url,
+        host_is_verified_real_user: dto.host_is_verified_real_user,
+        title: dto.title,
+        viewer_count: dto.viewer_count,
+        like_count: dto.like_count,
+        started_at: dto.started_at.to_rfc3339(),
+        is_active: dto.is_active,
     }
 }
 

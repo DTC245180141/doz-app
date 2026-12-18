@@ -196,6 +196,7 @@ pub async fn search_friends(
         .map(|r| r.try_get::<Uuid, _>("id").unwrap_or_default())
         .collect();
     let online_flags = check_online_flags(&state, &user_ids).await;
+    let live_hosts = crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool).await;
 
     let mut results = Vec::with_capacity(rows.len());
     for (i, row) in rows.into_iter().enumerate() {
@@ -251,6 +252,8 @@ pub async fn search_friends(
             is_online,
             is_verified_real_user: row.try_get("is_verified_real_user").unwrap_or(false),
             is_private,
+            is_live: live_hosts.contains_key(&uid),
+            active_live_room_id: live_hosts.get(&uid).copied(),
             relation_status,
             relation_type: if is_couple_partner && relation_type.is_none() {
                 Some("couple".to_string())
@@ -780,13 +783,15 @@ pub async fn list_friends(
         .map(|r| r.try_get::<Uuid, _>("user_id").unwrap_or_default())
         .collect();
     let online_flags = check_online_flags(&state, &user_ids).await;
+    let live_hosts = crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool).await;
 
     let mut friends = Vec::with_capacity(rows.len());
     for (i, row) in rows.into_iter().enumerate() {
         let is_online = online_flags.get(i).copied().unwrap_or(false);
+        let f_uid: Uuid = row.try_get("user_id")?;
         friends.push(FriendItemDto {
             friendship_id: row.try_get("friendship_id")?,
-            user_id: row.try_get("user_id")?,
+            user_id: f_uid,
             username: row.try_get("public_handle")?,
             display_name: row.try_get("display_name")?,
             public_key_x25519: row.try_get("public_key_x25519")?,
@@ -795,6 +800,8 @@ pub async fn list_friends(
             relation_type: row.try_get("relation_type")?,
             is_online,
             is_verified_real_user: row.try_get("is_verified_real_user").unwrap_or(false),
+            is_live: live_hosts.contains_key(&f_uid),
+            active_live_room_id: live_hosts.get(&f_uid).copied(),
             mood_emoji: row.try_get("mood_emoji").unwrap_or_default(),
             mood_text: row.try_get("mood_text").unwrap_or_default(),
             last_seen_at: row.try_get("last_seen_at")?,

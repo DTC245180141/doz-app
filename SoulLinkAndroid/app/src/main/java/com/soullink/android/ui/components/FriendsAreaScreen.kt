@@ -1489,6 +1489,8 @@ private fun FriendAvatarBadge(
     onlineColor: Color,
     imageLoader: ImageLoader,
     sizeDp: Int,
+    isLive: Boolean = false,
+    onLiveClick: (() -> Unit)? = null,
 ) {
     FeedAuthorAvatar(
         avatarUrl = avatarUrl,
@@ -1497,6 +1499,8 @@ private fun FriendAvatarBadge(
         sizeDp = sizeDp,
         showOnlineRing = isFriend && isOnline,
         onlineRingColor = onlineColor,
+        isLive = isLive,
+        onLiveClick = onLiveClick,
     )
 }
 

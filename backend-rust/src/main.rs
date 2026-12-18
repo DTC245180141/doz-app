@@ -18,9 +18,9 @@ use backend_rust::{
     db::DatabasePools,
     error::{AppError, AppResult},
     handlers::{
-        admin, app_version, auth, biometric, cloud, couple, feed, friends, groups, keys, location,
-        market, media, messages, music, notifications, recommendation, reports, stories, telemetry,
-        users,
+        admin, app_version, auth, biometric, cloud, couple, feed, friends, groups, keys, live, location,
+        market, media, messages, music, notifications, recommendation, reports, stories,
+        system_notifications, telemetry, users,
     },
     middleware::{
         activity_lifecycle::track_activity_and_enforce_grace_period,
@@ -752,6 +752,19 @@ async fn run() -> AppResult<()> {
             post(keys::record_key_backup_attempt),
         )
         .route("/api/v1/users/me/reactivate", post(cloud::reactivate_account))
+        // System Security Notifications
+        .route(
+            "/api/v1/system-notifications",
+            get(system_notifications::list_system_notifications),
+        )
+        .route(
+            "/api/v1/system-notifications/read",
+            post(system_notifications::mark_system_notifications_read),
+        )
+        // Live Streaming Rooms
+        .route("/api/v1/live/active", get(live::list_active_live_rooms))
+        .route("/api/v1/live/start", post(live::start_live_room))
+        .route("/api/v1/live/{id}/end", post(live::end_live_room))
         .route(
             "/api/v1/telemetry/device",
             post(telemetry::upsert_authenticated_device_telemetry),

@@ -1,0 +1,850 @@
+package com.soullink.android.ui.components
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil3.ImageLoader
+import com.soullink.android.service.DozMediaPlaybackController
+import com.soullink.android.ui.SoulLinkStateViewModel
+import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
+import com.soullink.android.ui.media.PerformanceConfig
+import com.soullink.android.ui.model.LiveRoomUiModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
+import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
+import org.webrtc.IceCandidate
+import org.webrtc.JavaI420Buffer
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpReceiver
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoFrame
+import org.webrtc.VideoSource
+import org.webrtc.VideoTrack
+import uniffi.soullink_core.CoreEvent
+import uniffi.soullink_core.SoulLinkEngine
+import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import kotlin.math.roundToInt
+
+/**
+ * Dialog nhập tiêu đề để bắt đầu phiên phát trực tiếp mới (Pure OLED Dark Mode).
+ */
+@Composable
+fun StartLiveTitleDialog(
+    isStarting: Boolean,
+    onDismiss: () -> Unit,
+    onStart: (title: String) -> Unit,
+) {
+    var title by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = { if (!isStarting) onDismiss() },
+        containerColor = Color(0xFF0E0E12),
+        titleContentColor = Color.White,
+        textContentColor = Color(0xFFD1D5DB),
+        title = { Text("Bắt đầu phát Live", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Đặt tiêu đề ngắn gọn cho buổi phát trực tiếp của bạn:",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { if (it.length <= 120) title = it },
+                    placeholder = { Text("Hôm nay thế nào?...") },
+                    singleLine = true,
+                    enabled = !isStarting,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color(0xFFFF3B30),
+                        unfocusedBorderColor = Color(0xFF272732),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onStart(title.trim().ifEmpty { "Phát trực tiếp trên DoffZuck" }) },
+                enabled = !isStarting,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3B30)),
+            ) {
+                Text(if (isStarting) "Đang mở..." else "Phát Live ngay", color = Color.White)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isStarting) {
+                Text("Hủy", color = Color(0xFF9CA3AF))
+            }
+        },
+    )
+}
+
+/**
+ * Màn hình phát & xem Live toàn màn hình (Pure OLED Dark Mode).
+ * - Host: CameraX preview toàn màn hình, đổi cam trước/sau, tắt/bật mic, WebRTC gửi video/audio tới viewer, kết thúc live.
+ * - Viewer: WebRTC video toàn màn hình, Audio Focus (tạm dừng nhạc nền + app nhạc ngoài), chat live & thả tim.
+ */
+@Composable
+fun LiveStreamScreen(
+    room: LiveRoomUiModel,
+    isHost: Boolean,
+    engine: SoulLinkEngine,
+    stateViewModel: SoulLinkStateViewModel,
+    imageLoader: ImageLoader,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val haptics = LocalSoulLinkHaptics.current
+    val scope = rememberCoroutineScope()
+    val isLowEnd = remember { PerformanceConfig.isLowEndDevice }
+
+    var hasCamAudioPerms by remember {
+        mutableStateOf(
+            !isHost || (
+                ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                ),
+        )
+    }
+    val permLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        hasCamAudioPerms = grants.values.all { it }
+    }
+
+    LaunchedEffect(isHost) {
+        if (isHost && !hasCamAudioPerms) {
+            permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+        }
+    }
+
+    // Audio Focus: tạm dừng nhạc nền DoffZuck & app nhạc ngoài khi xem/phát Live
+    DisposableEffect(room.id) {
+        DozMediaPlaybackController.pauseIfPlaying()
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build(),
+            )
+            .build()
+        audioManager?.requestAudioFocus(focusRequest)
+        onDispose {
+            audioManager?.abandonAudioFocusRequest(focusRequest)
+        }
+    }
+
+    // Join/Leave WS Live room
+    DisposableEffect(room.id) {
+        runCatching { engine.joinLiveRoom(room.id) }
+        onDispose {
+            runCatching { engine.leaveLiveRoom(room.id) }
+            if (isHost) {
+                scope.launch(Dispatchers.IO) {
+                    runCatching { engine.endLiveRoom(room.id) }
+                }
+            }
+        }
+    }
+
+    var useFrontCamera by remember { mutableStateOf(true) }
+    var micMuted by remember { mutableStateOf(false) }
+    var chatInput by remember { mutableStateOf("") }
+    var remoteVideoTrack by remember { mutableStateOf<VideoTrack?>(null) }
+    val floatingHearts = remember { mutableStateListOf<Long>() }
+
+    // WebRTC Factory & PeerConnections
+    val eglBase = remember { EglBase.create() }
+    val peerFactory = remember {
+        PeerConnectionFactory.initialize(
+            PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                .createInitializationOptions(),
+        )
+        PeerConnectionFactory.builder()
+            .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
+            .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
+            .createPeerConnectionFactory()
+    }
+    val hostVideoSource = remember(isHost) {
+        if (isHost) peerFactory.createVideoSource(false) else null
+    }
+    val hostAudioSource = remember(isHost) {
+        if (isHost) peerFactory.createAudioSource(MediaConstraints()) else null
+    }
+    val hostVideoTrack = remember(hostVideoSource) {
+        hostVideoSource?.let { peerFactory.createVideoTrack("LIVE_V_${room.id}", it) }
+    }
+    val hostAudioTrack = remember(hostAudioSource) {
+        hostAudioSource?.let { peerFactory.createAudioTrack("LIVE_A_${room.id}", it) }
+    }
+    val peerConnections = remember { ConcurrentHashMap<String, PeerConnection>() }
+
+    LaunchedEffect(micMuted, hostAudioTrack) {
+        hostAudioTrack?.setEnabled(!micMuted)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            peerConnections.values.forEach { pc -> runCatching { pc.close(); pc.dispose() } }
+            peerConnections.clear()
+            runCatching { hostVideoTrack?.dispose() }
+            runCatching { hostAudioTrack?.dispose() }
+            runCatching { hostVideoSource?.dispose() }
+            runCatching { hostAudioSource?.dispose() }
+            runCatching { peerFactory.dispose() }
+            runCatching { eglBase.release() }
+        }
+    }
+
+    fun createLivePeerConnection(remoteUserId: String): PeerConnection? {
+        val iceServers = listOf(
+            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+        )
+        val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+        }
+        return peerFactory.createPeerConnection(
+            rtcConfig,
+            object : PeerConnection.Observer {
+                override fun onIceCandidate(candidate: IceCandidate?) {
+                    candidate ?: return
+                    runCatching {
+                        engine.sendLiveIceCandidate(
+                            roomId = room.id,
+                            targetUserId = remoteUserId,
+                            candidate = candidate.sdp,
+                            sdpMid = candidate.sdpMid,
+                            sdpLineIndex = candidate.sdpMLineIndex,
+                        )
+                    }
+                }
+                override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
+                    val track = receiver?.track()
+                    if (track is VideoTrack) {
+                        remoteVideoTrack = track
+                    }
+                }
+                override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
+                override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {}
+                override fun onIceConnectionReceivingChange(b: Boolean) {}
+                override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {}
+                override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
+                override fun onAddStream(ms: MediaStream?) {}
+                override fun onRemoveStream(ms: MediaStream?) {}
+                override fun onDataChannel(dc: DataChannel?) {}
+                override fun onRenegotiationNeeded() {}
+            },
+        )?.also { pc ->
+            peerConnections[remoteUserId] = pc
+        }
+    }
+
+    // WebRTC Signaling Listener
+    LaunchedEffect(room.id) {
+        stateViewModel.liveSignalEvents.collect { event ->
+            when (event) {
+                is CoreEvent.LiveViewerJoined -> if (isHost && event.roomId == room.id) {
+                    val pc = createLivePeerConnection(event.viewerId) ?: return@collect
+                    hostVideoTrack?.let { pc.addTrack(it, listOf("LIVE_STREAM")) }
+                    hostAudioTrack?.let { pc.addTrack(it, listOf("LIVE_STREAM")) }
+                    pc.createOffer(
+                        object : SimpleSdpObserver() {
+                            override fun onCreateSuccess(desc: SessionDescription?) {
+                                desc ?: return
+                                pc.setLocalDescription(SimpleSdpObserver(), desc)
+                                runCatching {
+                                    engine.sendLiveOffer(room.id, event.viewerId, desc.description)
+                                }
+                            }
+                        },
+                        MediaConstraints(),
+                    )
+                }
+                is CoreEvent.LiveOfferReceived -> if (!isHost && event.roomId == room.id) {
+                    val pc = peerConnections[event.fromUserId] ?: createLivePeerConnection(event.fromUserId) ?: return@collect
+                    val offer = SessionDescription(SessionDescription.Type.OFFER, event.sdp)
+                    pc.setRemoteDescription(
+                        object : SimpleSdpObserver() {
+                            override fun onSetSuccess() {
+                                pc.createAnswer(
+                                    object : SimpleSdpObserver() {
+                                        override fun onCreateSuccess(desc: SessionDescription?) {
+                                            desc ?: return
+                                            pc.setLocalDescription(SimpleSdpObserver(), desc)
+                                            runCatching {
+                                                engine.sendLiveAnswer(room.id, event.fromUserId, desc.description)
+                                            }
+                                        }
+                                    },
+                                    MediaConstraints(),
+                                )
+                            }
+                        },
+                        offer,
+                    )
+                }
+                is CoreEvent.LiveAnswerReceived -> if (isHost && event.roomId == room.id) {
+                    val pc = peerConnections[event.fromUserId] ?: return@collect
+                    val ans = SessionDescription(SessionDescription.Type.ANSWER, event.sdp)
+                    pc.setRemoteDescription(SimpleSdpObserver(), ans)
+                }
+                is CoreEvent.LiveIceCandidateReceived -> if (event.roomId == room.id) {
+                    val pc = peerConnections[event.fromUserId] ?: return@collect
+                    pc.addIceCandidate(IceCandidate(event.sdpMid, event.sdpMlineIndex, event.candidate))
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    LaunchedEffect(stateViewModel.liveHeartBurstCount) {
+        if (!isLowEnd && stateViewModel.liveHeartBurstCount > 0) {
+            floatingHearts.add(System.nanoTime())
+            if (floatingHearts.size > 10) {
+                floatingHearts.removeAt(0)
+            }
+        }
+    }
+
+    val liveState = stateViewModel.activeLiveRoom ?: room
+    val chatListState = rememberLazyListState()
+    LaunchedEffect(stateViewModel.liveChatMessages.size) {
+        if (stateViewModel.liveChatMessages.isNotEmpty()) {
+            chatListState.animateScrollToItem(stateViewModel.liveChatMessages.lastIndex)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        BackHandler { onClose() }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            if (isHost) {
+                if (hasCamAudioPerms) {
+                    HostCameraXLivePreview(
+                        lifecycleOwner = lifecycleOwner,
+                        useFrontCamera = useFrontCamera,
+                        videoSource = hostVideoSource,
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text("Cần quyền Camera và Micro để phát Live", color = Color.White)
+                        Button(
+                            onClick = { permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3B30)),
+                        ) { Text("Cấp quyền", color = Color.White) }
+                    }
+                }
+            } else {
+                if (!liveState.isActive) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text("Phiên Live đã kết thúc", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                        OutlinedButton(onClick = onClose, border = BorderStroke(1.dp, Color(0xFF272732))) {
+                            Text("Quay lại", color = Color.White)
+                        }
+                    }
+                } else if (remoteVideoTrack != null) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            SurfaceViewRenderer(ctx).apply {
+                                init(eglBase.eglBaseContext, null)
+                                setMirror(false)
+                                remoteVideoTrack?.addSink(this)
+                            }
+                        },
+                        update = { view ->
+                            remoteVideoTrack?.addSink(view)
+                        },
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(color = Color(0xFFFF3B30))
+                        Text("Đang kết nối luồng Live...", color = Color(0xFFD1D5DB), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+
+            // Gradient phủ nhẹ trên & dưới để chữ luôn rõ trên Pure OLED
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp)
+                    .align(Alignment.TopCenter)
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent))),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(260.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)))),
+            )
+
+            // Header trên cùng: Host info + LIVE badge + Viewer count + Controls
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .align(Alignment.TopCenter),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier.weight(1f, fill = false),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FeedAuthorAvatar(
+                            avatarUrl = liveState.hostAvatarUrl,
+                            displayName = liveState.hostDisplayName.ifBlank { liveState.hostUsername },
+                            imageLoader = imageLoader,
+                            sizeDp = 30,
+                        )
+                        Column {
+                            Text(
+                                text = liveState.hostDisplayName.ifBlank { liveState.hostUsername },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = liveState.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFD1D5DB),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    color = Color(0xFFFF3B30),
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Text(
+                        text = "LIVE",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+
+                Surface(
+                    color = Color.Black.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Visibility,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "${liveState.viewerCount}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                if (isHost) {
+                    Button(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            onClose()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3B30)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Text("Kết thúc Live", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Default.Close, contentDescription = "Đóng", tint = Color.White)
+                    }
+                }
+            }
+
+            // Floating heart animations (reduced on low-end devices)
+            if (!isLowEnd) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 24.dp, bottom = 96.dp)
+                        .size(width = 64.dp, height = 200.dp),
+                ) {
+                    floatingHearts.forEach { keyId ->
+                        FloatingLiveHeart(keyId = keyId)
+                    }
+                }
+            }
+
+            // Bottom area: Live chat list + Input + Host/Viewer action buttons
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                LazyColumn(
+                    state = chatListState,
+                    modifier = Modifier
+                        .fillMaxWidth(0.78f)
+                        .heightIn(max = 180.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(stateViewModel.liveChatMessages) { msg ->
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.52f),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Text(
+                                text = "${msg.senderName}: ${msg.text}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = chatInput,
+                        onValueChange = { if (it.length <= 250) chatInput = it },
+                        placeholder = { Text("Bình luận trực tiếp...", color = Color(0xFF9CA3AF)) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color(0xFF3A3A44),
+                            unfocusedBorderColor = Color(0xFF272732),
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedContainerColor = Color.Black.copy(alpha = 0.6f),
+                            unfocusedContainerColor = Color.Black.copy(alpha = 0.6f),
+                        ),
+                        shape = RoundedCornerShape(24.dp),
+                        trailingIcon = {
+                            if (chatInput.isNotBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        val clean = chatInput.trim()
+                                        chatInput = ""
+                                        runCatching { engine.sendLiveChat(room.id, clean) }
+                                    },
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Gửi", tint = Color.White)
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    if (isHost) {
+                        IconButton(
+                            onClick = {
+                                haptics.onSegmentTick()
+                                useFrontCamera = !useFrontCamera
+                            },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF141419)),
+                        ) {
+                            Icon(Icons.Rounded.Cameraswitch, contentDescription = "Đổi camera", tint = Color.White)
+                        }
+                        IconButton(
+                            onClick = {
+                                haptics.onSegmentTick()
+                                micMuted = !micMuted
+                            },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(if (micMuted) Color(0xFFFF3B30) else Color(0xFF141419)),
+                        ) {
+                            Icon(
+                                imageVector = if (micMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                contentDescription = "Bật/tắt mic",
+                                tint = Color.White,
+                            )
+                        }
+                    } else {
+                        IconButton(
+                            onClick = {
+                                haptics.onSegmentTick()
+                                runCatching { engine.sendLiveHeart(room.id) }
+                            },
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFFF3B30).copy(alpha = 0.2f)),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Favorite,
+                                contentDescription = "Thả tim",
+                                tint = Color(0xFFFF3B30),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingLiveHeart(keyId: Long) {
+    val progress = remember(keyId) { Animatable(0f) }
+    LaunchedEffect(keyId) {
+        progress.animateTo(1f, animationSpec = tween(durationMillis = 1200))
+    }
+    if (progress.value < 1f) {
+        Icon(
+            imageVector = Icons.Rounded.Favorite,
+            contentDescription = null,
+            tint = Color(0xFFFF3B30),
+            modifier = Modifier
+                .offset { IntOffset(0, (-170f * progress.value).roundToInt()) }
+                .alpha(1f - progress.value)
+                .size(26.dp),
+        )
+    }
+}
+
+@Composable
+private fun HostCameraXLivePreview(
+    lifecycleOwner: androidx.lifecycle.LifecycleOwner,
+    useFrontCamera: Boolean,
+    videoSource: VideoSource?,
+) {
+    val context = LocalContext.current
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val previewView = remember {
+        PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { runCatching { analysisExecutor.shutdown() } }
+    }
+
+    LaunchedEffect(useFrontCamera) {
+        val cameraProvider = withContext(Dispatchers.IO) {
+            runCatching { ProcessCameraProvider.getInstance(context).get() }.getOrNull()
+        } ?: return@LaunchedEffect
+
+        val selector = if (useFrontCamera) {
+            CameraSelector.DEFAULT_FRONT_CAMERA
+        } else {
+            CameraSelector.DEFAULT_BACK_CAMERA
+        }
+        val preview = Preview.Builder().build().apply {
+            surfaceProvider = previewView.surfaceProvider
+        }
+        val analysis = ImageAnalysis.Builder()
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .build()
+
+        analysis.setAnalyzer(analysisExecutor) { imageProxy ->
+            runCatching {
+                val observer = videoSource?.capturerObserver
+                if (observer != null && imageProxy.planes.size >= 3) {
+                    val w = imageProxy.width
+                    val h = imageProxy.height
+                    val yPlane = imageProxy.planes[0]
+                    val uPlane = imageProxy.planes[1]
+                    val vPlane = imageProxy.planes[2]
+                    val buffer = JavaI420Buffer.allocate(w, h)
+                    copyPlane(yPlane.buffer, yPlane.rowStride, buffer.dataY, buffer.strideY, w, h)
+                    copyPlane(uPlane.buffer, uPlane.rowStride, buffer.dataU, buffer.strideU, (w + 1) / 2, (h + 1) / 2)
+                    copyPlane(vPlane.buffer, vPlane.rowStride, buffer.dataV, buffer.strideV, (w + 1) / 2, (h + 1) / 2)
+                    val frame = VideoFrame(buffer, imageProxy.imageInfo.rotationDegrees, SystemClock.elapsedRealtimeNanos())
+                    observer.onFrameCaptured(frame)
+                    frame.release()
+                }
+            }
+            imageProxy.close()
+        }
+
+        runCatching {
+            cameraProvider.unbindAll()
+            cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+        }
+    }
+
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { previewView },
+    )
+}
+
+private fun copyPlane(
+    src: ByteBuffer,
+    srcStride: Int,
+    dst: ByteBuffer,
+    dstStride: Int,
+    width: Int,
+    height: Int,
+) {
+    src.rewind()
+    dst.rewind()
+    val rowBytes = ByteArray(width)
+    for (row in 0 until height) {
+        src.position(row * srcStride)
+        src.get(rowBytes, 0, width.coerceAtMost(src.remaining()))
+        dst.position(row * dstStride)
+        dst.put(rowBytes, 0, width.coerceAtMost(dst.remaining()))
+    }
+}
+
+private open class SimpleSdpObserver : SdpObserver {
+    override fun onCreateSuccess(desc: SessionDescription?) {}
+    override fun onSetSuccess() {}
+    override fun onCreateFailure(err: String?) {}
+    override fun onSetFailure(err: String?) {}
+}
