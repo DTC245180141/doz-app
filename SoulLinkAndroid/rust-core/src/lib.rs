@@ -5714,7 +5714,6 @@ impl SoulLinkEngine {
     }
 }
 
-fn live_room_dto_to_record(dto: LiveRoomDto) -> LiveRoomRecord {
 pub(crate) fn live_room_dto_to_record(dto: LiveRoomDto) -> LiveRoomRecord {
     LiveRoomRecord {
         id: dto.id.to_string(),

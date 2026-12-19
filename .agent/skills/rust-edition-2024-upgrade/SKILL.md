@@ -14,9 +14,9 @@ description: Quy trình nâng cấp crate Rust lên Edition 2024 (tương thích
    - **FFI / Unsafe attributes:** Nếu có `#[no_mangle]` hoặc `extern "C"`, cập nhật sang `#[unsafe(no_mangle)]` và `unsafe extern "C"` theo cảnh báo/yêu cầu của Edition 2024.
    - **Let chains:** Edition 2024 hỗ trợ gốc `if let ... && let ...` và `if let ... && ...`, không cần tách lồng nhau nếu crate đã ở `edition = "2024"`.
 
-3. **Kiểm tra import & biến scope thường gặp trong handler (`auth.rs`):**
-   - Đảm bảo import `use serde::{Deserialize, Serialize};` khi struct dùng `#[derive(Serialize, Deserialize)]`.
-   - Trong các handler Axum (`register`, `login`, `refresh`), đối chiếu chữ ký để lấy đủ `client_ip` (`extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci))`) và `platform` (`detect_client_platform(&headers).as_str()`) trước khi gọi `resolve_device_model`, `upsert_device_activity`, `upsert_user_session`.
+3. **Kiểm tra import & scope khi nâng cấp handler/module:**
+   - Đảm bảo import đầy đủ `use serde::{Deserialize, Serialize};` khi struct dùng `#[derive(Serialize, Deserialize)]`.
+   - Kiểm tra lại các biến rút trích từ request/header (như `client_ip`, `platform` trong các handler Axum) để không bị mất scope hoặc sai chữ ký sau khi tái cấu trúc nhánh `if let` / `let` chains.
 
-4. **Kiểm chứng biên dịch:**
-   - Chạy `cargo check` trên crate vừa sửa và xử lý triệt để mọi lỗi/cảnh báo trước khi báo cáo.
+4. **Kiểm chứng biên dịch & lint:**
+   - Chạy `cargo check` và `cargo clippy -- -D warnings` trên crate vừa sửa, xử lý triệt để mọi lỗi/cảnh báo trước khi báo cáo.

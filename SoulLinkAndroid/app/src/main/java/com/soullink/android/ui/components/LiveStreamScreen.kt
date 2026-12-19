@@ -195,7 +195,7 @@ fun LiveStreamScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = LocalSoulLinkHaptics.current
     val scope = rememberCoroutineScope()
-    val isLowEnd = remember { PerformanceConfig.isLowEndDevice }
+    val isLowEnd = remember(context) { PerformanceConfig.detect(context).isLowEndDevice }
 
     var hasCamAudioPerms by remember {
         mutableStateOf(
@@ -315,7 +315,7 @@ fun LiveStreamScreen(
                             targetUserId = remoteUserId,
                             candidate = candidate.sdp,
                             sdpMid = candidate.sdpMid,
-                            sdpLineIndex = candidate.sdpMLineIndex,
+                            sdpMlineIndex = candidate.sdpMLineIndex,
                         )
                     }
                 }

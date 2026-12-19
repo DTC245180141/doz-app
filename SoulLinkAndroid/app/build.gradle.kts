@@ -55,8 +55,8 @@ android {
         applicationId = "com.soullink.android"
         minSdk = 33
         targetSdk = 36
-        versionCode = 73
-        versionName = "1.0.73"
+        versionCode = 77
+        versionName = "1.0.77"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

@@ -14,13 +14,15 @@ description: >-
 Safely deletes generated programming artifacts and temporary files in `C:\androi` without touching library sources (`node_modules/`), agent skill references (`.gemini/`), or release builds (`\release\`).
 
 ## Mandatory File-Scanning Rule
+
 - **NEVER** read, search (`rg`/`grep`), or index contents inside `target/`, `build/`, `.gradle/`, `.cxx/`, `uploads/`, or `.log`/`.apk` files.
-- Only inspect source/config files in `src/`, `app/src/`, `Cargo.toml`, `build.gradle.kts`, and `.env.example` (respecting Section 4.4 secret isolation in `.agent/AGENTS.md`).
+- Only inspect source/config files in `src/`, `app/src/`, `Cargo.toml`, `build.gradle.kts`, and `.env.example` (respecting Section 5.A.4 secret isolation in `.agent/AGENTS.md`).
 
 ## Steps
 
 1. **Optional Dry Run (Preview):**
    Run the bundled PowerShell script with `-DryRun` if you want to inspect targets before deleting:
+
    ```powershell
    powershell -ExecutionPolicy Bypass -File "C:\androi\.agent\skills\clean-dev-artifacts\scripts\clean-dev-artifacts.ps1" -DryRun
    ```
@@ -37,7 +39,7 @@ Safely deletes generated programming artifacts and temporary files in `C:\androi
 
 3. **Handle Locked Files (If Reported):**
    - If `C:\androi\target` has remaining locked files (for example `backend-rust.exe` or `target\debug\build\*\out\*.dll` locked by `rust-analyzer-proc-macro-srv`), report the locking PIDs/process names to the user instead of force-killing IDE/server processes without permission.
-   - Note: If you are cleaning right after an Android build that must preserve `C:\androi\SoulLink-Share.apk` per `AGENTS.md` Section 5, pass `-KeepShareApk` to keep `C:\androi\SoulLink-Share.apk`.
+   - Note: If you are cleaning right after an Android build that must preserve `C:\androi\SoulLink-Share.apk` per `AGENTS.md` Section 3 / `.agent/AGENTS.md` Section 7.C, pass `-KeepShareApk` to keep `C:\androi\SoulLink-Share.apk`.
 
 4. **Validation:**
    Confirm the script prints `Free before`, `Free after`, `Freed`, and zero unexpected leftover directories or temp files.

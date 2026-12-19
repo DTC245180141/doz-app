@@ -15,7 +15,7 @@ Không bao giờ tự ý thực thi các lệnh sau nếu chưa được ngườ
 - **Git:** Cấm chạy `git reset --hard`, `git clean -fd`, hoặc `git push --force` khi chưa tạo commit/checkpoint lưu trạng thái hiện tại và chưa hỏi ý kiến người dùng.
 
 ## 2. Quy trình bắt buộc trước khi sửa hoặc dọn dẹp
-1. **Tạo Git Checkpoint trước khi sửa lớn:** Trước khi refactor hoặc xóa nhiều file, luôn chạy `git status` và tạo một commit lưu tạm (`git add . && git commit -m "checkpoint: truoc khi chinh sua"`) để có thể khôi phục qua `git reflog` nếu có sự cố.
+1. **Tạo Git Checkpoint trước khi sửa lớn:** Trước khi refactor hoặc xóa nhiều file, luôn chạy `git status` kiểm tra trước (tránh stage nhầm file tạm/binary lớn không nằm trong `.gitignore`) rồi tạo commit lưu tạm (`git commit -m "checkpoint: truoc khi chinh sua"`) để có thể khôi phục qua `git reflog` nếu có sự cố.
 2. **Kiểm tra danh sách trước khi xóa:** Khi dọn file rác hoặc file tạm, liệt kê rõ đường dẫn từng file dự định xóa và hỏi ý kiến người dùng trước khi thực hiện.
 3. **Bảo vệ file nhạy cảm & dữ liệu cục bộ:** Tuyệt đối không xóa, ghi đè hoặc làm lộ nội dung file `.env`, chứng chỉ/token tunnel, file SQLite cục bộ và thư mục lưu ảnh/video người dùng tải lên.
 

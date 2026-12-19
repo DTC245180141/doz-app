@@ -14,10 +14,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -50,6 +55,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -219,6 +225,7 @@ import com.soullink.android.ui.media.LocalSoulLinkImageLoader
 import com.soullink.android.ui.media.MediaDownloadManager
 import com.soullink.android.ui.media.MediaTaskCoordinator
 import com.soullink.android.ui.media.NetworkStateMonitor
+import com.soullink.android.ui.media.PerformanceConfig
 import com.soullink.android.ui.media.ProtectedRemoteImageModel
 import com.soullink.android.ui.media.SoulLinkCacheManager
 import com.soullink.android.ui.media.SoulLinkFilterPreset
@@ -1932,22 +1939,15 @@ fun FeedTabContent(
                 }
             }
         } else {
-            val eligibleLiveRooms = remember(
-                stateViewModel.activeLiveRooms,
-                filterFriendsOnly,
-                activeFeedMode,
-                friendIds,
-            ) {
-                val active = stateViewModel.activeLiveRooms.filter { it.isActive }
-                when {
-                    filterFriendsOnly -> active.filter {
-                        it.hostUserId in friendIds || it.hostUserId.equals(currentUserId, ignoreCase = true)
-                    }
-                    activeFeedMode == HomeFeedMode.NEARBY -> active.sortedByDescending {
-                        if (it.hostUserId in friendIds) 1 else 0
-                    }
-                    else -> active.sortedByDescending { it.viewerCount }
+            val activeLiveRooms = stateViewModel.activeLiveRooms.filter { it.isActive }
+            val eligibleLiveRooms = when {
+                filterFriendsOnly -> activeLiveRooms.filter {
+                    it.hostUserId in friendIds || it.hostUserId.equals(currentUserId, ignoreCase = true)
                 }
+                activeFeedMode == HomeFeedMode.NEARBY -> activeLiveRooms.sortedByDescending {
+                    if (it.hostUserId in friendIds) 1 else 0
+                }
+                else -> activeLiveRooms.sortedByDescending { it.viewerCount }
             }
 
             eligibleLiveRooms.firstOrNull()?.let { leadLive ->
@@ -4006,7 +4006,8 @@ internal fun FeedAuthorAvatar(
     val ringWidth = if (sizeDp >= 44) 2.5.dp else 2.dp
     val ringInset = if (sizeDp >= 44) 3.5.dp else 2.5.dp
     val liveRed = Color(0xFFFF1744)
-    val isLowEnd = remember { PerformanceConfig.isLowEndDevice }
+    val context = LocalContext.current
+    val isLowEnd = remember(context) { PerformanceConfig.detect(context).isLowEndDevice }
     val pulseAlpha = if (isLive && !isLowEnd) {
         val transition = rememberInfiniteTransition(label = "live_ring_pulse")
         transition.animateFloat(

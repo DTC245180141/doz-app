@@ -2,6 +2,7 @@ package com.soullink.android.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -496,6 +497,7 @@ fun UserProfileScreen(
                     item(key = "user_profile_header") {
                         UserProfileHeaderCard(
                             profile = loadedProfile,
+                            stateViewModel = stateViewModel,
                             actionState = actionState,
                             canViewPrivateContent = canViewPrivateContent,
                             isMutatingRelation = isMutatingRelation,
@@ -855,6 +857,7 @@ fun UserProfileScreen(
 @Composable
 private fun UserProfileHeaderCard(
     profile: PublicUserProfileUiModel,
+    stateViewModel: SoulLinkStateViewModel,
     actionState: ProfileFriendActionState,
     canViewPrivateContent: Boolean,
     isMutatingRelation: Boolean,
@@ -915,7 +918,7 @@ private fun UserProfileHeaderCard(
         ) {
             val showOnlineRing = profile.isOnline &&
                 (actionState == ProfileFriendActionState.FRIEND || actionState == ProfileFriendActionState.PARTNER)
-            val profileLiveRoom = stateViewModel.findActiveLiveRoomForUser(userId)
+            val profileLiveRoom = stateViewModel.findActiveLiveRoomForUser(profile.id)
             val isProfileLive = profileLiveRoom != null
             val profileAvatarRingColor = if (isProfileLive) Color(0xFFFF1744) else onlineColor
             val hasAvatarRing = isProfileLive || showOnlineRing
