@@ -1,8 +1,10 @@
 package com.soullink.android.ui
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import com.soullink.android.BuildConfig
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
