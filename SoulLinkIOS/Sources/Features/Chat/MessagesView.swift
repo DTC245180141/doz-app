@@ -42,6 +42,7 @@ final class MessagesViewModel: ObservableObject {
     func bindEvents(from engineManager: EngineManager) {
         guard cancellables.isEmpty else { return }
         engineManager.eventBridge.eventsPublisher
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] event in
                 guard let self else { return }
                 switch event {
@@ -55,7 +56,10 @@ final class MessagesViewModel: ObservableObject {
                 case .groupMessageReceived(let groupId, let entry, let updatedGroup):
                     let key = "GROUP:\(groupId.lowercased())"
                     let preview = "\(entry.authorDisplayName): \(self.formatPreview(entry.content))"
-                    self.previewByKey[key] = (preview, entry.createdAt, (self.previewByKey[key]?.unread ?? 0) + 1)
+                    let myId = engineManager.currentProfile?.id ?? ""
+                    let isMine = !myId.isEmpty && entry.authorId.caseInsensitiveCompare(myId) == .orderedSame
+                    let prevUnread = self.previewByKey[key]?.unread ?? 0
+                    self.previewByKey[key] = (preview, entry.createdAt, isMine ? prevUnread : prevUnread + 1)
                     if let updatedGroup, updatedGroup.groupType.uppercased() == "CHAT" {
                         self.chatGroups.removeAll { $0.id == updatedGroup.id }
                         self.chatGroups.insert(updatedGroup, at: 0)
@@ -138,7 +142,7 @@ final class MessagesViewModel: ObservableObject {
     }
 
     func refreshAll(using engineManager: EngineManager) async {
-        guard let engine = engineManager.engine else { return }
+        guard let engine = engineManager.engine, !isLoading else { return }
         isLoading = true
         errorMessage = nil
         engine.connectRealtimeWs()
@@ -955,7 +959,8 @@ private struct ArchivedConversationsSheetView: View {
                             }
                             .padding(.vertical, 40)
                         } else {
-                            ForEach(archived, id: \.targetId) { rec in
+                            ForEach(archived.map { (id: "\($0.conversationType):\($0.targetId)", rec: $0) }, id: \.id) { item in
+                                let rec = item.rec
                                 HStack(spacing: 12) {
                                     AvatarCircleView(avatarUrl: rec.avatarUrl, displayName: rec.title, size: 42)
                                     VStack(alignment: .leading, spacing: 2) {

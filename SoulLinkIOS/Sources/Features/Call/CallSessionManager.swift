@@ -94,6 +94,7 @@ final class CallSessionManager: NSObject, ObservableObject {
         isBoundToEvents = true
 
         engineManager.eventBridge.eventsPublisher
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] event in
                 guard let self else { return }
                 if case .callSignalingReceived(let signal, let autoBusySent) = event {
@@ -297,6 +298,7 @@ final class CallSessionManager: NSObject, ObservableObject {
 
     func endOrRejectActiveCall() {
         guard let call = activeCall else { return }
+        if case .ended = call.phase { return }
         let action = CXEndCallAction(call: call.callKitUuid)
         callController.request(CXTransaction(action: action)) { [weak self] error in
             Task { @MainActor [weak self] in
@@ -701,7 +703,7 @@ final class CallSessionManager: NSObject, ObservableObject {
         guard let format = preferredFormat else { return }
         let maxFps = format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 30
         let targetFps = max(15, min(30, Int(maxFps)))
-        capturer.startCapture(with: device, format: format, fps: targetFps)
+        capturer.startCapture(with: device, format: format, fps: targetFps, completionHandler: nil)
     }
 
     private func fetchIceServers() async -> [RTCIceServer] {
@@ -806,7 +808,7 @@ final class CallSessionManager: NSObject, ObservableObject {
     }
 
     private func disposePeerResources() {
-        videoCapturer?.stopCapture()
+        videoCapturer?.stopCapture(completionHandler: nil)
         videoCapturer = nil
         videoSource = nil
         localAudioTrack = nil
@@ -850,7 +852,6 @@ final class CallSessionManager: NSObject, ObservableObject {
                 with: categoryOptions
             )
             try rtcAudio.setMode(isVideo ? .videoChat : .voiceChat)
-            try rtcAudio.setActive(true)
             try rtcAudio.overrideOutputAudioPort(speaker ? .speaker : .none)
         } catch {
             // Audio routing best-effort on simulator / restricted routes
@@ -888,7 +889,17 @@ extension CallSessionManager: RTCPeerConnectionDelegate {
         }
     }
 
-    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {
+        let removedVideoTracks = stream.videoTracks
+        guard !removedVideoTracks.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let current = self.remoteVideoTrack,
+               removedVideoTracks.contains(where: { $0 === current }) {
+                self.remoteVideoTrack = nil
+            }
+        }
+    }
 
     nonisolated func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
 
@@ -1005,7 +1016,9 @@ extension CallSessionManager: CXProviderDelegate {
     }
 
     nonisolated func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
-        RTCAudioSession.sharedInstance().audioSessionDidActivate(audioSession)
+        let rtcAudio = RTCAudioSession.sharedInstance()
+        rtcAudio.audioSessionDidActivate(audioSession)
+        rtcAudio.isAudioEnabled = true
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.configureAudioSession(
@@ -1016,7 +1029,9 @@ extension CallSessionManager: CXProviderDelegate {
     }
 
     nonisolated func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
-        RTCAudioSession.sharedInstance().audioSessionDidDeactivate(audioSession)
+        let rtcAudio = RTCAudioSession.sharedInstance()
+        rtcAudio.isAudioEnabled = false
+        rtcAudio.audioSessionDidDeactivate(audioSession)
         Task { @MainActor [weak self] in
             self?.deactivateAudioSession()
         }

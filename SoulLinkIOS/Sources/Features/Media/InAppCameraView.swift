@@ -64,6 +64,7 @@ final class InAppCameraController: NSObject, ObservableObject {
     }
 
     func stop() {
+        onCaptured = nil
         recordingTimer?.invalidate()
         recordingTimer = nil
         let session = self.session
@@ -302,11 +303,16 @@ extension InAppCameraController: AVCaptureFileOutputRecordingDelegate {
             self.recordingTimer = nil
 
             if let error, (error as NSError).code != AVError.maximumDurationReached.rawValue {
+                try? FileManager.default.removeItem(at: outputFileURL)
                 self.errorMessage = "Lỗi quay video: \(error.localizedDescription)"
                 return
             }
+            guard let callback = self.onCaptured else {
+                try? FileManager.default.removeItem(at: outputFileURL)
+                return
+            }
             HapticFeedback.success()
-            self.onCaptured?(.video(outputFileURL))
+            callback(.video(outputFileURL))
         }
     }
 }

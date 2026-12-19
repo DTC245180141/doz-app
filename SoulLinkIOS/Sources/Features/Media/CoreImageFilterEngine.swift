@@ -183,6 +183,7 @@ struct PhotoFilterEditorSheet: View {
     @State private var brightness: Double = 0.0
     @State private var contrast: Double = 1.0
     @State private var isExporting: Bool = false
+    @State private var previewTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -358,17 +359,20 @@ struct PhotoFilterEditorSheet: View {
 
     private func updatePreview() {
         guard let base = basePreviewImage else { return }
+        previewTask?.cancel()
         let preset = selectedPreset
         let b = brightness
         let c = contrast
-        Task.detached(priority: .userInitiated) {
+        previewTask = Task.detached(priority: .userInitiated) {
             let output = CoreImageFilterEngine.shared.applyFilter(
                 to: base,
                 preset: preset,
                 brightness: b,
                 contrast: c
             )
+            guard !Task.isCancelled else { return }
             await MainActor.run {
+                guard !Task.isCancelled else { return }
                 self.renderedPreview = output
             }
         }

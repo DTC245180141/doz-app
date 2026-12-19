@@ -369,8 +369,8 @@ internal final class PlayerItemMonitor: ObservableObject {
 
     @Published var state: PlaybackState = .idle
 
-    private var statusObservation: NSKeyValueObservation?
-    private var failedToEndObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var statusObservation: NSKeyValueObservation?
+    nonisolated(unsafe) private var failedToEndObserver: NSObjectProtocol?
 
     func observe(item: AVPlayerItem) {
         stopObserving()

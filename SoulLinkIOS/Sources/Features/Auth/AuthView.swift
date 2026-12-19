@@ -498,7 +498,13 @@ struct AuthView: View {
 
     private func handleQuickLogin(_ account: SavedAccountSlot) async {
         guard !isLoading else { return }
-        let prefillUser = account.loginUsername ?? EngineManager.normalizeLoginUsername(account.username)
+        let prefillUser: String
+        if let rawLogin = account.loginUsername?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawLogin.isEmpty {
+            prefillUser = rawLogin
+        } else {
+            prefillUser = EngineManager.normalizeLoginUsername(account.username)
+        }
         if account.refreshToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if !prefillUser.isEmpty {
                 usernameInput = prefillUser

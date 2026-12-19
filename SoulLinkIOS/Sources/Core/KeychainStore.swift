@@ -701,6 +701,54 @@ final class KeychainStore: @unchecked Sendable {
         return list.filter { hasBiometricKey(for: $0.username) }
     }
 
+    @discardableResult
+    func migrateBiometricAccount(from oldUsername: String, to newUsername: String) -> [BiometricAccountEntry] {
+        let oldNorm = normalizeUsername(oldUsername)
+        let newNorm = normalizeUsername(newUsername)
+        guard !oldNorm.isEmpty, !newNorm.isEmpty,
+              oldNorm.caseInsensitiveCompare(newNorm) != .orderedSame else {
+            return loadBiometricAccounts()
+        }
+
+        if let oldTag = (biometricKeyTagPrefix + oldNorm).data(using: .utf8),
+           let newTag = (biometricKeyTagPrefix + newNorm).data(using: .utf8) {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassKey,
+                kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+                kSecAttrApplicationTag as String: oldTag,
+                kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+            ]
+            SecItemUpdate(query as CFDictionary, [kSecAttrApplicationTag as String: newTag] as CFDictionary)
+        }
+
+        if let secret = loadBiometricSecret(for: oldNorm) {
+            saveBiometricSecret(secret, for: newNorm)
+            deleteBiometricSecret(for: oldNorm)
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+        var list: [BiometricAccountEntry] = {
+            guard let raw = loadDataUnlocked(for: AccountKey.biometricAccounts) else { return [] }
+            return (try? JSONDecoder().decode([BiometricAccountEntry].self, from: raw)) ?? []
+        }()
+        if let idx = list.firstIndex(where: { $0.username.caseInsensitiveCompare(oldNorm) == .orderedSame }) {
+            let old = list[idx]
+            list.removeAll { $0.username.caseInsensitiveCompare(newNorm) == .orderedSame }
+            let migrated = BiometricAccountEntry(
+                username: newNorm,
+                displayName: old.displayName,
+                avatarUrl: old.avatarUrl,
+                enrolledAtMs: old.enrolledAtMs
+            )
+            list.insert(migrated, at: min(idx, list.count))
+            if let encoded = try? JSONEncoder().encode(list) {
+                saveDataUnlocked(encoded, for: AccountKey.biometricAccounts)
+            }
+        }
+        return list.filter { hasBiometricKey(for: $0.username) }
+    }
+
     // MARK: - Private Keychain Helpers
 
     private func loadPrivateSecKey(for username: String) -> SecKey? {

@@ -355,9 +355,13 @@ struct CreateStorySheetView: View {
                     errorMessage = nil
                     switch captured {
                     case .photo(let data):
+                        cleanupTempVideo(at: selectedVideoUrl)
                         selectedVideoUrl = nil
                         selectedImageData = data
                     case .video(let url):
+                        if selectedVideoUrl != url {
+                            cleanupTempVideo(at: selectedVideoUrl)
+                        }
                         selectedImageData = nil
                         selectedVideoUrl = url
                     }
@@ -381,6 +385,7 @@ struct CreateStorySheetView: View {
         guard let item else { return }
         errorMessage = nil
         selectedImageData = nil
+        cleanupTempVideo(at: selectedVideoUrl)
         selectedVideoUrl = nil
 
         if let movie = try? await item.loadTransferable(type: PickedMovieFile.self) {
@@ -467,11 +472,23 @@ struct CreateStorySheetView: View {
             )
             uploadProgress = 1.0
             HapticFeedback.success()
+            let completedVideoUrl = selectedVideoUrl
+            selectedVideoUrl = nil
+            cleanupTempVideo(at: completedVideoUrl)
             onStoryCreated(created)
             dismiss()
         } catch {
             HapticFeedback.error()
             errorMessage = EngineManager.formatCoreError(error)
+        }
+    }
+
+    private func cleanupTempVideo(at url: URL?) {
+        guard let url else { return }
+        let tempRoot = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        let targetPath = url.standardizedFileURL.path
+        if targetPath.hasPrefix(tempRoot) {
+            try? FileManager.default.removeItem(at: url)
         }
     }
 }

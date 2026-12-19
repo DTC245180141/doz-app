@@ -177,17 +177,24 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let isVideo = (dict["is_video"] as? Bool) ?? ((dict["is_video"] as? NSNumber)?.boolValue ?? false)
         let sdpOffer = (dict["sdp"] as? String) ?? (dict["sdp_offer"] as? String)
 
-        Task { @MainActor in
-            CallSessionManager.shared.presentIncomingVoipPushCall(
-                callId: callId,
-                peerId: peerId,
-                peerName: peerName,
-                peerAvatar: peerAvatar,
-                isVideo: isVideo,
-                sdpOffer: sdpOffer
-            )
-            completion()
+        let reportIncomingCall = {
+            MainActor.assumeIsolated {
+                CallSessionManager.shared.presentIncomingVoipPushCall(
+                    callId: callId,
+                    peerId: peerId,
+                    peerName: peerName,
+                    peerAvatar: peerAvatar,
+                    isVideo: isVideo,
+                    sdpOffer: sdpOffer
+                )
+            }
         }
+        if Thread.isMainThread {
+            reportIncomingCall()
+        } else {
+            DispatchQueue.main.sync(execute: reportIncomingCall)
+        }
+        completion()
     }
 
     nonisolated private static func hexString(from data: Data) -> String {

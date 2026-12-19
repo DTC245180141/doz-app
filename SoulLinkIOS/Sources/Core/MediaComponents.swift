@@ -384,7 +384,7 @@ enum AuthenticatedImageFetcher {
         var didRefreshToken = false
         var didResyncClock = false
 
-        for _ in 0..<2 {
+        for _ in 0..<3 {
             let reqSpec = await MainActor.run {
                 engineManager.buildMediaRequestHeaders(for: trimmed)
             }
@@ -409,15 +409,14 @@ enum AuthenticatedImageFetcher {
                 if http.statusCode == 401 && reqSpec.isBackend {
                     let bodyText = String(data: data, encoding: .utf8) ?? ""
                     let isClockError = bodyText.contains("ERR_TIMESTAMP_EXPIRED") || bodyText.contains("ERR_REQUEST_EXPIRED")
-                    let engine = await MainActor.run { engineManager.engine }
-                    if isClockError && !didResyncClock, let engine {
+                    if isClockError && !didResyncClock {
                         didResyncClock = true
-                        if (try? await engine.syncServerClock()) != nil {
+                        if (try? await engineManager.syncServerClockCoalesced()) != nil {
                             continue
                         }
-                    } else if !didRefreshToken, let engine {
+                    } else if !didRefreshToken {
                         didRefreshToken = true
-                        if (try? await engine.refreshSessionToken()) != nil {
+                        if (try? await engineManager.refreshSessionTokenCoalesced()) != nil {
                             continue
                         }
                     }

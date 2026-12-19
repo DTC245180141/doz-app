@@ -90,6 +90,11 @@ targets:
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
+      configs:
+        Debug:
+          APS_ENVIRONMENT: development
+        Release:
+          APS_ENVIRONMENT: production
     dependencies:
       # Static .a XCFramework is statically linked into DoffZuck; embed must be false for xcodebuild archive
       - framework: Frameworks/SoulLinkCore.xcframework
@@ -144,6 +149,11 @@ targets:
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
+      configs:
+        Debug:
+          APS_ENVIRONMENT: development
+        Release:
+          APS_ENVIRONMENT: production
     dependencies:
       - sdk: WidgetKit.framework
       - sdk: SwiftUI.framework

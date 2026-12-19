@@ -375,6 +375,7 @@ struct CreatePostSheetView: View {
                             }
                             Spacer()
                             Button {
+                                cleanupTempVideo(at: pickedVideoUrl)
                                 pickedVideoUrl = nil
                                 selectedVideoItem = nil
                             } label: {
@@ -635,6 +636,7 @@ struct CreatePostSheetView: View {
 
             uploadProgress = 1.0
             HapticFeedback.success()
+            let completedVideoUrl = pickedVideoUrl
             if isEmbeddedInTab {
                 contentText = ""
                 selectedPhotoItems = []
@@ -646,14 +648,26 @@ struct CreatePostSheetView: View {
                 allowDownload = true
                 statusLabel = nil
                 uploadProgress = 0
+                cleanupTempVideo(at: completedVideoUrl)
                 onPostCreated(created)
             } else {
+                pickedVideoUrl = nil
+                cleanupTempVideo(at: completedVideoUrl)
                 onPostCreated(created)
                 dismiss()
             }
         } catch {
             HapticFeedback.error()
             errorMessage = EngineManager.formatCoreError(error)
+        }
+    }
+
+    private func cleanupTempVideo(at url: URL?) {
+        guard let url else { return }
+        let tempRoot = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        let targetPath = url.standardizedFileURL.path
+        if targetPath.hasPrefix(tempRoot) {
+            try? FileManager.default.removeItem(at: url)
         }
     }
 }

@@ -355,13 +355,14 @@ final class ChatThreadViewModel: ObservableObject {
         }
     }
 
+    @discardableResult
     func sendPhotos(
         imagesData: [Data],
         caption: String,
         replyTo: ChatMessageItem?,
         using engineManager: EngineManager
-    ) async {
-        guard let engine = engineManager.engine, !isSending, !isSpamLocked, !imagesData.isEmpty else { return }
+    ) async -> Bool {
+        guard let engine = engineManager.engine, !isSending, !isSpamLocked, !imagesData.isEmpty else { return false }
         isSending = true
         errorMessage = nil
         defer { isSending = false }
@@ -416,19 +417,22 @@ final class ChatThreadViewModel: ObservableObject {
                 reconcileSentGroupMessage(localId: localId, entry: sentEntry, engine: engine)
             }
             HapticFeedback.success()
+            return true
         } catch {
             markOptimisticFailed(localId: localId)
             handleSendError(error, prefix: "Gửi ảnh thất bại")
             HapticFeedback.error()
+            return false
         }
     }
 
+    @discardableResult
     func sendFile(
         fileUrl: URL,
         replyTo: ChatMessageItem?,
         using engineManager: EngineManager
-    ) async {
-        guard let engine = engineManager.engine, !isSending, !isSpamLocked else { return }
+    ) async -> Bool {
+        guard let engine = engineManager.engine, !isSending, !isSpamLocked else { return false }
         isSending = true
         errorMessage = nil
         defer { isSending = false }
@@ -463,10 +467,12 @@ final class ChatThreadViewModel: ObservableObject {
             let mimeType = UTType(filenameExtension: fileUrl.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
             let tempFileUrl = FileManager.default.temporaryDirectory
                 .appendingPathComponent("chat_upload_\(UUID().uuidString)_\(fileName)")
-            if FileManager.default.fileExists(atPath: tempFileUrl.path) {
-                try? FileManager.default.removeItem(at: tempFileUrl)
-            }
-            try FileManager.default.copyItem(at: fileUrl, to: tempFileUrl)
+            try await Task.detached(priority: .userInitiated) {
+                if FileManager.default.fileExists(atPath: tempFileUrl.path) {
+                    try? FileManager.default.removeItem(at: tempFileUrl)
+                }
+                try FileManager.default.copyItem(at: fileUrl, to: tempFileUrl)
+            }.value
             defer { try? FileManager.default.removeItem(at: tempFileUrl) }
 
             let peerIdForUpload: String? = (target.kind == .direct) ? target.targetId : nil
@@ -504,10 +510,12 @@ final class ChatThreadViewModel: ObservableObject {
                 reconcileSentGroupMessage(localId: localId, entry: sentEntry, engine: engine)
             }
             HapticFeedback.success()
+            return true
         } catch {
             markOptimisticFailed(localId: localId)
             handleSendError(error, prefix: "Gửi tệp thất bại")
             HapticFeedback.error()
+            return false
         }
     }
 
@@ -567,8 +575,10 @@ final class ChatThreadViewModel: ObservableObject {
             }
         }
 
-        _ = try? engine.toggleMessageLikeLocally(messageId: messageId)
-        refreshFromLocalThreadState(using: engine)
+        if emoji == "❤️" || myCurrentEmoji == "❤️" {
+            _ = try? engine.toggleMessageLikeLocally(messageId: messageId)
+            refreshFromLocalThreadState(using: engine)
+        }
 
         do {
             let serverReactions = try await engine.sendMessageReaction(messageId: messageId, emoji: nextEmoji)
@@ -617,7 +627,9 @@ final class ChatThreadViewModel: ObservableObject {
             let safeName = info.fileName.replacingOccurrences(of: "/", with: "_")
             let dest = FileManager.default.temporaryDirectory
                 .appendingPathComponent("dl_\(UUID().uuidString)_\(safeName)")
-            try bytes.write(to: dest, options: .atomic)
+            try await Task.detached(priority: .userInitiated) {
+                try bytes.write(to: dest, options: .atomic)
+            }.value
             HapticFeedback.success()
             return dest
         } catch {
@@ -806,8 +818,8 @@ final class ChatThreadViewModel: ObservableObject {
         }
     }
 
-    private func mergeGroupEntryRecord(_ entry: GroupFeedEntryRecord, myUserId: String?) {
-        let isMine = myUserId.map { !$0.isEmpty && entry.authorId.caseInsensitiveCompare($0) == .orderedSame } ?? true
+    private func mergeGroupEntryRecord(_ entry: GroupFeedEntryRecord, myUserId: String?, isMineFallback: Bool = false) {
+        let isMine = myUserId.map { !$0.isEmpty && entry.authorId.caseInsensitiveCompare($0) == .orderedSame } ?? isMineFallback
         let converted = ChatMessageItem(
             id: entry.id,
             conversationType: "GROUP",
@@ -872,6 +884,7 @@ final class ChatThreadViewModel: ObservableObject {
     private func bindEvents(from engineManager: EngineManager) {
         guard cancellables.isEmpty else { return }
         engineManager.eventBridge.eventsPublisher
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] event in
                 guard let self else { return }
                 switch event {
@@ -986,7 +999,7 @@ struct ChatThreadView: View {
     @State private var previewImagePath: String?
     @State private var viewingReplyStory: ChatStoryReplyQuote?
     @State private var sharedFileUrl: URL?
-    @State private var isDownloadingFile: Bool = false
+    @State private var downloadingMessageId: String?
 
     init(target: ChatConversationTarget, initialScrollMessageId: String? = nil) {
         self.initialScrollMessageId = initialScrollMessageId
@@ -1143,14 +1156,16 @@ struct ChatThreadView: View {
                     }
                 }
                 if !imagesData.isEmpty {
-                    await vm.sendPhotos(
+                    let sent = await vm.sendPhotos(
                         imagesData: imagesData,
                         caption: draftText,
                         replyTo: replyingTo,
                         using: engineManager
                     )
-                    draftText = ""
-                    replyingTo = nil
+                    if sent {
+                        draftText = ""
+                        replyingTo = nil
+                    }
                 }
                 pickedPhotoItems = []
             }
@@ -1163,10 +1178,15 @@ struct ChatThreadView: View {
             if case .success(let urls) = result, !urls.isEmpty {
                 Task {
                     let currentReply = replyingTo
+                    var anySent = false
                     for url in urls.prefix(5) {
-                        await vm.sendFile(fileUrl: url, replyTo: currentReply, using: engineManager)
+                        if await vm.sendFile(fileUrl: url, replyTo: currentReply, using: engineManager) {
+                            anySent = true
+                        }
                     }
-                    replyingTo = nil
+                    if anySent {
+                        replyingTo = nil
+                    }
                 }
             }
         }
@@ -1516,17 +1536,17 @@ struct ChatThreadView: View {
 
                             if let filePayload {
                                 Button {
-                                    guard !isDownloadingFile else { return }
-                                    isDownloadingFile = true
+                                    guard downloadingMessageId == nil else { return }
+                                    downloadingMessageId = msg.id
                                     Task {
-                                        defer { isDownloadingFile = false }
+                                        defer { downloadingMessageId = nil }
                                         if let url = await vm.downloadAndShareFile(filePayload, using: engineManager) {
                                             sharedFileUrl = url
                                         }
                                     }
                                 } label: {
                                     HStack(spacing: 10) {
-                                        if isDownloadingFile {
+                                        if downloadingMessageId == msg.id {
                                             MeyinLoadingView()
                                                 .tint(msg.isMine ? .white : AppPalette.primary)
                                         } else {

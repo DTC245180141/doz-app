@@ -416,6 +416,7 @@ private struct ReelClipPageView: View {
     let onShare: () -> Void
 
     @State private var player: AVPlayer?
+    @State private var preparePlayerTask: Task<Void, Never>?
     @State private var loopObserver: NSObjectProtocol?
     @State private var timeObserverToken: Any?
     @State private var isHoldPaused: Bool = false
@@ -867,12 +868,14 @@ private struct ReelClipPageView: View {
 
     private func preparePlayerIfNeeded() {
         guard player == nil,
+              preparePlayerTask == nil,
               let rawVideo = clip.videoUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawVideo.isEmpty else {
             return
         }
 
-        Task { @MainActor in
+        preparePlayerTask = Task { @MainActor in
+            defer { preparePlayerTask = nil }
             let item: AVPlayerItem
             if let prepared = try? await ProtectedVideoLoader.preparePlayableItem(
                 for: rawVideo,
@@ -885,19 +888,19 @@ private struct ReelClipPageView: View {
                 return
             }
 
-            guard player == nil else { return }
+            guard !Task.isCancelled, player == nil else { return }
             let created = AVPlayer(playerItem: item)
             created.isMuted = isMuted
             created.actionAtItemEnd = .none
 
             let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
-            timeObserverToken = created.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
+            timeObserverToken = created.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak created] time in
                 Task { @MainActor in
                     let sec = CMTimeGetSeconds(time)
                     if sec.isFinite && sec >= 0 && !isScrubbing {
                         currentSeconds = sec
                     }
-                    if let durTime = created.currentItem?.duration, durTime.isNumeric {
+                    if let durTime = created?.currentItem?.duration, durTime.isNumeric {
                         let durSec = CMTimeGetSeconds(durTime)
                         if durSec.isFinite && durSec > 0 {
                             durationSeconds = durSec
@@ -939,6 +942,8 @@ private struct ReelClipPageView: View {
     }
 
     private func teardownPlayer() {
+        preparePlayerTask?.cancel()
+        preparePlayerTask = nil
         if let token = timeObserverToken, let p = player {
             p.removeTimeObserver(token)
             timeObserverToken = nil

@@ -165,6 +165,9 @@ struct MainHomeView: View {
                 .environmentObject(layoutMetrics)
                 .toolbar(.visible, for: .navigationBar)
                 .toolbar(.hidden, for: .tabBar)
+                .onDisappear {
+                    deepLinkCoupleCode = nil
+                }
             }
             .navigationDestination(isPresented: $showCommunityGroupsSubScreen) {
                 CommunityGroupsBrowserView(initialGroupOrInvite: deepLinkGroupTarget)
@@ -172,6 +175,9 @@ struct MainHomeView: View {
                     .environmentObject(layoutMetrics)
                     .toolbar(.visible, for: .navigationBar)
                     .toolbar(.hidden, for: .tabBar)
+                    .onDisappear {
+                        deepLinkGroupTarget = nil
+                    }
             }
             .navigationDestination(isPresented: $showCloudStorageSettings) {
                 CloudStorageSettingsView()

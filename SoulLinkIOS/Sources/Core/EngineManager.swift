@@ -93,6 +93,8 @@ final class EngineManager: ObservableObject {
     private var autoReconnectTask: Task<Void, Never>?
     private var autoReconnectAttempt: Int = 0
     private var fullSyncTask: Task<Void, Never>?
+    private var inFlightRefreshTask: Task<Void, Error>?
+    private var inFlightClockSyncTask: Task<Int64, Error>?
     private var lastFullSyncAt: Date = .distantPast
     private var wasPreviouslyDisconnected: Bool = false
     private let networkMonitor = NWPathMonitor()
@@ -325,11 +327,9 @@ final class EngineManager: ObservableObject {
 
             let lowerReason = reason.lowercased()
             if lowerReason.contains("timestamp") || lowerReason.contains("clock") {
-                if let offset = try? await engine.syncServerClock() {
-                    self.lastClockOffsetSecs = offset
-                }
+                _ = try? await syncServerClockCoalesced()
             } else if lowerReason.contains("401") || lowerReason.contains("token") || lowerReason.contains("expired") {
-                _ = try? await engine.refreshSessionToken()
+                try? await refreshSessionTokenCoalesced()
             }
 
             engine.notifyNetworkChanged()
@@ -503,6 +503,8 @@ final class EngineManager: ObservableObject {
             if publicHandle.isEmpty, let uname = currentProfile?.username, !uname.isEmpty {
                 self.publicHandle = uname
             }
+        case "GATE":
+            self.stage = .gate
         default:
             self.stage = .auth
         }
@@ -688,7 +690,7 @@ final class EngineManager: ObservableObject {
             logout(notice: notice)
 
         case .sessionKickedNewDevice(let reason, let newDeviceModel, let kickedAt):
-            guard stage == .main || !sessionKickedHandled else {
+            guard stage == .main && !sessionKickedHandled else {
                 return
             }
             sessionKickedHandled = true
@@ -796,13 +798,42 @@ final class EngineManager: ObservableObject {
     }
 
     func syncServerClock() async throws -> Int64 {
+        let offset = try await syncServerClockCoalesced()
+        refreshLocalCoreState()
+        return offset
+    }
+
+    func syncServerClockCoalesced() async throws -> Int64 {
         guard let engine else {
             throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
         }
-        let offset = try await engine.syncServerClock()
+        if let existing = inFlightClockSyncTask {
+            return try await existing.value
+        }
+        let task = Task<Int64, Error> {
+            try await engine.syncServerClock()
+        }
+        inFlightClockSyncTask = task
+        defer { inFlightClockSyncTask = nil }
+        let offset = try await task.value
         self.lastClockOffsetSecs = offset
-        refreshLocalCoreState()
         return offset
+    }
+
+    func refreshSessionTokenCoalesced() async throws {
+        guard let engine else {
+            throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
+        }
+        if let existing = inFlightRefreshTask {
+            try await existing.value
+            return
+        }
+        let task = Task<Void, Error> {
+            _ = try await engine.refreshSessionToken()
+        }
+        inFlightRefreshTask = task
+        defer { inFlightRefreshTask = nil }
+        try await task.value
     }
 
     // MARK: - Authentication
@@ -1147,11 +1178,19 @@ final class EngineManager: ObservableObject {
             ?? Calendar.current.date(byAdding: .day, value: 7, to: updatedAt)
             ?? updatedAt.addingTimeInterval(7 * 24 * 3600)
 
+        let previousUsername = currentProfile?.username.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.publicHandle = savedHandle
         self.handleUpdatedAt = updatedAt
         self.nextHandleAvailableAt = nextAt
 
         if let engine, let fresh = try? await engine.fetchMyProfile() {
+            if !previousUsername.isEmpty,
+               previousUsername.caseInsensitiveCompare(fresh.username) != .orderedSame {
+                self.savedBiometricAccounts = keychain.migrateBiometricAccount(
+                    from: previousUsername,
+                    to: fresh.username
+                )
+            }
             self.currentProfile = fresh
             syncCurrentAccountSlot(profile: fresh)
         } else if let existing = currentProfile {
@@ -1429,7 +1468,7 @@ final class EngineManager: ObservableObject {
         var didRefreshToken = false
         var didResyncClock = false
 
-        for _ in 0..<2 {
+        for _ in 0..<3 {
             let auth = try engine.getMediaAuthHeaders(pathOrUrl: path)
             guard let url = URL(string: auth.fullUrl) else {
                 throw SoulLinkError.InvalidInput(reason: "URL không hợp lệ: \(auth.fullUrl)")
@@ -1486,13 +1525,13 @@ final class EngineManager: ObservableObject {
 
             if httpResp.statusCode == 401 && errCode == "ERR_TIMESTAMP_EXPIRED" && !didResyncClock {
                 didResyncClock = true
-                if (try? await engine.syncServerClock()) != nil {
+                if (try? await syncServerClockCoalesced()) != nil {
                     continue
                 }
             }
             if (httpResp.statusCode == 401 || errCode == "ERR_TOKEN_EXPIRED") && !didRefreshToken {
                 didRefreshToken = true
-                if (try? await engine.refreshSessionToken()) != nil {
+                if (try? await refreshSessionTokenCoalesced()) != nil {
                     continue
                 }
             }
@@ -1602,13 +1641,12 @@ final class EngineManager: ObservableObject {
     private func attemptSilentAuthOrClockRecovery(for error: Error, engine: SoulLinkEngine) async -> Bool {
         let lower = Self.formatCoreError(error).lowercased()
         if lower.contains("timestamp") || lower.contains("request expired") || lower.contains("err_timestamp_expired") {
-            if let offset = try? await engine.syncServerClock() {
-                self.lastClockOffsetSecs = offset
+            if (try? await syncServerClockCoalesced()) != nil {
                 return true
             }
         }
         if lower.contains("401") || lower.contains("err_token_expired") || lower.contains("expired") {
-            if (try? await engine.refreshSessionToken()) != nil {
+            if (try? await refreshSessionTokenCoalesced()) != nil {
                 engine.notifyNetworkChanged()
                 engine.connectRealtimeWs()
                 return true
@@ -1818,12 +1856,19 @@ final class EngineManager: ObservableObject {
 
     static func isTokenExpiredOrRevokedError(_ error: Error) -> Bool {
         let text = formatCoreError(error).lowercased()
+        if text.contains("err_timestamp_expired") ||
+            text.contains("err_request_expired") ||
+            text.contains("timestamp") ||
+            text.contains("request expired") {
+            return false
+        }
         return text.contains("err_session_expired") ||
             text.contains("err_token_expired") ||
             text.contains("err_unauthorized") ||
             text.contains("http_401") ||
             text.contains("http_403") ||
-            text.contains("expired") ||
+            text.contains("token expired") ||
+            text.contains("session expired") ||
             text.contains("revoked")
     }
 

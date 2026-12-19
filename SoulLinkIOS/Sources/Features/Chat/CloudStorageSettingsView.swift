@@ -25,6 +25,8 @@ struct CloudStorageSettingsView: View {
     @State private var exportedCloudSummary: String?
     @State private var feedbackMessage: String?
     @State private var feedbackIsError: Bool = false
+    @State private var sheetErrorMessage: String?
+    @State private var isUpdatingSettings: Bool = false
 
     private var currentUserId: String {
         engineManager.currentProfile?.id ?? "default"
@@ -296,6 +298,16 @@ struct CloudStorageSettingsView: View {
                 }
                 .solidCard()
 
+                if let sheetErrorMessage, !sheetErrorMessage.isEmpty {
+                    Text(sheetErrorMessage)
+                        .font(.caption)
+                        .foregroundColor(AppPalette.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(AppPalette.dangerSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
                 Button("Khôi phục khóa E2EE") {
                     importE2eeKeyAction()
                 }
@@ -334,11 +346,21 @@ struct CloudStorageSettingsView: View {
                 }
                 .solidCard()
 
+                if let sheetErrorMessage, !sheetErrorMessage.isEmpty {
+                    Text(sheetErrorMessage)
+                        .font(.caption)
+                        .foregroundColor(AppPalette.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(AppPalette.dangerSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
                 Button("Lưu mã khóa & Đồng bộ cài đặt") {
                     Task { await saveBackupPassphrase() }
                 }
-                .buttonStyle(SolidPrimaryButtonStyle(isDisabled: backupPassphraseInput.count < 6))
-                .disabled(backupPassphraseInput.count < 6)
+                .buttonStyle(SolidPrimaryButtonStyle(isDisabled: backupPassphraseInput.count < 6 || isUpdatingSettings))
+                .disabled(backupPassphraseInput.count < 6 || isUpdatingSettings)
 
                 Spacer()
             }
@@ -378,6 +400,7 @@ struct CloudStorageSettingsView: View {
 
     private func importE2eeKeyAction() {
         guard let engine = engineManager.engine else { return }
+        sheetErrorMessage = nil
         let clean = importKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let newFingerprint = try engine.importE2eeKeyBackup(backupB64: clean)
@@ -387,8 +410,7 @@ struct CloudStorageSettingsView: View {
             feedbackMessage = "Đã nhập khóa E2EE mới. Khởi động lại phiên để áp dụng hoàn toàn."
             HapticFeedback.success()
         } catch {
-            feedbackIsError = true
-            feedbackMessage = EngineManager.formatCoreError(error)
+            sheetErrorMessage = EngineManager.formatCoreError(error)
             HapticFeedback.error()
         }
     }
@@ -406,11 +428,14 @@ struct CloudStorageSettingsView: View {
     }
 
     private func toggleCloudBackup(enable: Bool) async {
-        guard let engine = engineManager.engine else { return }
+        guard let engine = engineManager.engine, !isUpdatingSettings else { return }
         if enable && !engineManager.keychain.hasChatBackupPassphrase(for: currentUserId) {
+            sheetErrorMessage = nil
             showPassphraseSheet = true
             return
         }
+        isUpdatingSettings = true
+        defer { isUpdatingSettings = false }
         do {
             cloudStatus = try await engine.updateCloudSettings(
                 cloudBackupEnabled: enable,
@@ -429,14 +454,17 @@ struct CloudStorageSettingsView: View {
     }
 
     private func saveBackupPassphrase() async {
-        guard backupPassphraseInput.count >= 6 else { return }
+        guard backupPassphraseInput.count >= 6, !isUpdatingSettings else { return }
+        sheetErrorMessage = nil
         guard backupPassphraseInput == backupPassphraseConfirm else {
-            feedbackIsError = true
-            feedbackMessage = "Mã khóa xác nhận không khớp."
+            sheetErrorMessage = "Mã khóa xác nhận không khớp."
             HapticFeedback.error()
             return
         }
         guard let engine = engineManager.engine else { return }
+
+        isUpdatingSettings = true
+        defer { isUpdatingSettings = false }
 
         engineManager.keychain.saveChatBackupPassphrase(backupPassphraseInput, for: currentUserId)
         let derived = engineManager.keychain.deriveChatBackupSaltAndVerifier(
@@ -456,8 +484,7 @@ struct CloudStorageSettingsView: View {
             feedbackMessage = "Đã lưu Mã khóa đoạn chat vào iOS Keychain và kích hoạt Cloud Backup."
             HapticFeedback.success()
         } catch {
-            feedbackIsError = true
-            feedbackMessage = EngineManager.formatCoreError(error)
+            sheetErrorMessage = EngineManager.formatCoreError(error)
             HapticFeedback.error()
         }
     }

@@ -17,6 +17,8 @@ final class LocationTrackerService: NSObject, ObservableObject, CLLocationManage
     private let geocoder = CLGeocoder()
     private var pendingLocationContinuation: CheckedContinuation<CLLocation, Error>?
     private var pendingAuthContinuation: CheckedContinuation<CLAuthorizationStatus, Never>?
+    private var inFlightAuthTask: Task<CLAuthorizationStatus, Never>?
+    private var inFlightLocationTask: Task<CLLocation, Error>?
     private var lastBackgroundSyncAt: Date = .distantPast
     private var isSyncingBackgroundUpdate: Bool = false
 
@@ -74,10 +76,18 @@ final class LocationTrackerService: NSObject, ObservableObject, CLLocationManage
         self.authorizationStatus = current
         guard current == .notDetermined else { return current }
 
-        return await withCheckedContinuation { continuation in
-            self.pendingAuthContinuation = continuation
-            self.manager.requestWhenInUseAuthorization()
+        if let existing = inFlightAuthTask {
+            return await existing.value
         }
+        let task = Task<CLAuthorizationStatus, Never> {
+            await withCheckedContinuation { continuation in
+                self.pendingAuthContinuation = continuation
+                self.manager.requestWhenInUseAuthorization()
+            }
+        }
+        inFlightAuthTask = task
+        defer { inFlightAuthTask = nil }
+        return await task.value
     }
 
     func requestAlwaysAuthorizationIfNeeded() async -> CLAuthorizationStatus {
@@ -90,10 +100,25 @@ final class LocationTrackerService: NSObject, ObservableObject, CLLocationManage
             return current
         }
 
-        return await withCheckedContinuation { continuation in
-            self.pendingAuthContinuation = continuation
-            self.manager.requestAlwaysAuthorization()
+        if let existing = inFlightAuthTask {
+            return await existing.value
         }
+        let task = Task<CLAuthorizationStatus, Never> {
+            await withCheckedContinuation { continuation in
+                self.pendingAuthContinuation = continuation
+                self.manager.requestAlwaysAuthorization()
+                // If user selects "Keep Only When Using", CoreLocation may not fire didChangeAuthorization.
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 12_000_000_000)
+                    guard let self, let pending = self.pendingAuthContinuation else { return }
+                    self.pendingAuthContinuation = nil
+                    pending.resume(returning: self.manager.authorizationStatus)
+                }
+            }
+        }
+        inFlightAuthTask = task
+        defer { inFlightAuthTask = nil }
+        return await task.value
     }
 
     func fetchCurrentLocationAndArea() async throws -> (latitude: Double, longitude: Double, cityDistrict: String) {
@@ -110,11 +135,18 @@ final class LocationTrackerService: NSObject, ObservableObject, CLLocationManage
         let location: CLLocation
         if let recent = manager.location, abs(recent.timestamp.timeIntervalSinceNow) < 45 {
             location = recent
+        } else if let existing = inFlightLocationTask {
+            location = try await existing.value
         } else {
-            location = try await withCheckedThrowingContinuation { continuation in
-                self.pendingLocationContinuation = continuation
-                self.manager.requestLocation()
+            let task = Task<CLLocation, Error> {
+                try await withCheckedThrowingContinuation { continuation in
+                    self.pendingLocationContinuation = continuation
+                    self.manager.requestLocation()
+                }
             }
+            inFlightLocationTask = task
+            defer { inFlightLocationTask = nil }
+            location = try await task.value
         }
 
         let areaName = await reverseGeocodeArea(for: location)
