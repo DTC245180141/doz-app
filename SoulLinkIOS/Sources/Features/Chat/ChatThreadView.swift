@@ -1347,7 +1347,7 @@ struct ChatThreadView: View {
             ReportSheetView(
                 reportedUserId: vm.target.targetId,
                 reportedDisplayName: vm.target.title,
-                targetType: "USER"
+                targetType: "private_chat"
             )
             .environmentObject(engineManager)
         }

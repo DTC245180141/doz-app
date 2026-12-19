@@ -59,6 +59,7 @@ final class PushNotificationManager: ObservableObject {
                 body["voip_token"] = voip
             }
             do {
+                // TODO(backend): Bổ sung route POST /api/v1/users/me/push-tokens bên backend-rust để lưu APNs/VoIP token.
                 _ = try await EngineManager.shared.sendSignedJsonRequest(
                     method: "POST",
                     path: "/api/v1/users/me/push-tokens",
@@ -66,7 +67,7 @@ final class PushNotificationManager: ObservableObject {
                 )
                 self.lastUploadedSignature = sig
             } catch {
-                // Safe no-op if backend route is unavailable or offline
+                // Safe no-op: backend chưa mở route /api/v1/users/me/push-tokens hoặc đang offline
             }
         }
     }

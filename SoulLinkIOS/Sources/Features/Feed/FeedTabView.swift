@@ -19,6 +19,8 @@ final class FeedViewModel: ObservableObject {
     private var hasLoadedOnce: Bool = false
     private var nextBeforeTs: String?
     private var nextBeforeId: String?
+    private var nearbyLat: Double?
+    private var nearbyLng: Double?
     private var cancellables: Set<AnyCancellable> = []
 
     func bindEvents(from engineManager: EngineManager) {
@@ -112,6 +114,38 @@ final class FeedViewModel: ObservableObject {
         isLoadingStories = false
     }
 
+    func refreshNearby(lat: Double?, lng: Double?, using engineManager: EngineManager) async {
+        guard let engine = engineManager.engine else { return }
+        isLoadingFeed = true
+        errorMessage = nil
+        nextBeforeTs = nil
+        nextBeforeId = nil
+        hasMorePosts = true
+        nearbyLat = lat
+        nearbyLng = lng
+
+        await refreshFriendIds(using: engine)
+
+        do {
+            let page = try await fetchFeedCursorBatch(
+                beforeTs: nil,
+                beforeId: nil,
+                mode: "nearby",
+                lat: lat,
+                lng: lng,
+                using: engineManager
+            )
+            self.posts = page.posts
+            seedDefaultReactions(from: page.posts)
+            self.nextBeforeTs = page.nextBeforeTs ?? page.posts.last?.createdAt
+            self.nextBeforeId = page.nextBeforeId ?? page.posts.last?.id
+            self.hasMorePosts = page.hasMore
+        } catch {
+            self.errorMessage = EngineManager.formatCoreError(error)
+        }
+        isLoadingFeed = false
+    }
+
     func ensureFriendsBatchLoaded(using engineManager: EngineManager) async {
         guard let engine = engineManager.engine else { return }
         await refreshFriendIds(using: engine)
@@ -128,7 +162,7 @@ final class FeedViewModel: ObservableObject {
     func prefetchNextBatchIfNeeded(
         currentIndex: Int,
         totalCount: Int,
-        isFriendsMode: Bool,
+        mode: FeedTabMode,
         using engineManager: EngineManager
     ) {
         guard totalCount > 0, !isLoadingFeed, !isLoadingMore, hasMorePosts else { return }
@@ -141,7 +175,7 @@ final class FeedViewModel: ObservableObject {
             defer { self.isLoadingMore = false }
 
             do {
-                if !isFriendsMode {
+                if mode == .recommended {
                     let rec = try await fetchRecommendedBatch(using: engineManager)
                     let appendedCount = mergeIncomingPosts(rec.posts)
                     if appendedCount > 0 {
@@ -155,6 +189,9 @@ final class FeedViewModel: ObservableObject {
                 let cursorPage = try await fetchFeedCursorBatch(
                     beforeTs: nextBeforeTs ?? posts.last?.createdAt,
                     beforeId: nextBeforeId ?? posts.last?.id,
+                    mode: mode == .nearby ? "nearby" : nil,
+                    lat: mode == .nearby ? nearbyLat : nil,
+                    lng: mode == .nearby ? nearbyLng : nil,
                     using: engineManager
                 )
                 let appended = mergeIncomingPosts(cursorPage.posts)
@@ -207,9 +244,20 @@ final class FeedViewModel: ObservableObject {
     private func fetchFeedCursorBatch(
         beforeTs: String?,
         beforeId: String?,
+        mode: String? = nil,
+        lat: Double? = nil,
+        lng: Double? = nil,
         using engineManager: EngineManager
     ) async throws -> (posts: [FeedPostRecord], hasMore: Bool, nextBeforeTs: String?, nextBeforeId: String?) {
         var queryItems: [String] = ["limit=10", "kind=post"]
+        if let mode, !mode.isEmpty,
+           let encMode = mode.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            queryItems.append("tab=\(encMode)")
+        }
+        if let lat, let lng {
+            queryItems.append("lat=\(lat)")
+            queryItems.append("lng=\(lng)")
+        }
         if let beforeTs, !beforeTs.isEmpty,
            let encTs = beforeTs.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
             queryItems.append("before_ts=\(encTs)")
@@ -489,6 +537,7 @@ struct FeedTabView: View {
     var onOpenFriends: () -> Void = {}
 
     @State private var activeTabMode: FeedTabMode = .recommended
+    @State private var lastNonLiveMode: FeedTabMode = .recommended
     @State private var showCreatePostSheet: Bool = false
     @State private var showCreateStorySheet: Bool = false
     @State private var showStoryArchiveSheet: Bool = false
@@ -586,7 +635,7 @@ struct FeedTabView: View {
                                     .foregroundColor(AppPalette.textPrimary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Button("Thử lại") {
-                                    Task { await vm.refreshAll(using: engineManager) }
+                                    Task { await reloadActiveFeed() }
                                 }
                                 .font(.caption.weight(.bold))
                                 .foregroundColor(AppPalette.primary)
@@ -686,7 +735,7 @@ struct FeedTabView: View {
                                     vm.prefetchNextBatchIfNeeded(
                                         currentIndex: index,
                                         totalCount: feedItems.count,
-                                        isFriendsMode: activeTabMode == .friendsOnly,
+                                        mode: activeTabMode,
                                         using: engineManager
                                     )
                                 }
@@ -718,28 +767,23 @@ struct FeedTabView: View {
                 }
                 .background(AppPalette.canvas)
                 .refreshable {
-                    await vm.refreshAll(using: engineManager)
+                    await reloadActiveFeed()
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppPalette.canvas.ignoresSafeArea())
         .onChange(of: activeTabMode) { nextMode in
+            let prev = lastNonLiveMode
+            if nextMode != .live {
+                lastNonLiveMode = nextMode
+            }
             if nextMode == .friendsOnly {
                 Task { await vm.ensureFriendsBatchLoaded(using: engineManager) }
             } else if nextMode == .nearby {
-                Task {
-                    if let loc = try? await LocationTrackerService.shared.fetchCurrentLocationAndArea(),
-                       let engine = engineManager.engine {
-                        _ = try? await engine.updateMyLocation(
-                            lat: loc.latitude,
-                            lng: loc.longitude,
-                            cityDistrict: loc.cityDistrict,
-                            isSharingEnabled: true
-                        )
-                    }
-                    await vm.refreshAll(using: engineManager)
-                }
+                Task { await reloadNearbyFeed() }
+            } else if nextMode == .recommended && prev == .nearby {
+                Task { await vm.refreshAll(using: engineManager) }
             } else if nextMode == .live {
                 Task { await engineManager.refreshActiveLiveRooms() }
             }
@@ -825,7 +869,7 @@ struct FeedTabView: View {
             ReportSheetView(
                 reportedUserId: target.authorId,
                 reportedDisplayName: target.authorDisplayName.isEmpty ? target.authorUsername : target.authorDisplayName,
-                targetType: "POST"
+                targetType: "public_post"
             )
             .environmentObject(engineManager)
         }
@@ -1134,6 +1178,20 @@ struct FeedTabView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
+    }
+
+    private func reloadActiveFeed() async {
+        if activeTabMode == .nearby {
+            await reloadNearbyFeed()
+        } else {
+            await vm.refreshAll(using: engineManager)
+        }
+    }
+
+    private func reloadNearbyFeed() async {
+        // Chỉ đọc tọa độ cục bộ nếu có quyền, không tự ý gọi updateMyLocation(isSharingEnabled: true)
+        let loc = try? await LocationTrackerService.shared.fetchCurrentLocationAndArea()
+        await vm.refreshNearby(lat: loc?.latitude, lng: loc?.longitude, using: engineManager)
     }
 
     private func isOwnPost(_ post: FeedPostRecord) -> Bool {

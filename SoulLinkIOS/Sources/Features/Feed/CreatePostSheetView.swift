@@ -204,14 +204,8 @@ struct CreatePostSheetView: View {
                     Button { visibility = "PUBLIC" } label: {
                         Label("Công khai", systemImage: "globe.asia.australia.fill")
                     }
-                    Button { visibility = "FRIENDS" } label: {
-                        Label("Bạn bè", systemImage: "person.2.fill")
-                    }
                     Button { visibility = "COUPLE" } label: {
                         Label("Couple", systemImage: "heart.fill")
-                    }
-                    Button { visibility = "PRIVATE" } label: {
-                        Label("Chỉ mình tôi", systemImage: "lock.fill")
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -249,18 +243,14 @@ struct CreatePostSheetView: View {
 
     private var visibilityIcon: String {
         switch visibility {
-        case "FRIENDS": return "person.2.fill"
         case "COUPLE": return "heart.fill"
-        case "PRIVATE": return "lock.fill"
         default: return "globe.asia.australia.fill"
         }
     }
 
     private var visibilityLabel: String {
         switch visibility {
-        case "FRIENDS": return "Bạn bè"
         case "COUPLE": return "Couple"
-        case "PRIVATE": return "Chỉ mình tôi"
         default: return "Công khai"
         }
     }
@@ -704,7 +694,7 @@ struct CreatePostSheetView: View {
                     videoThumbnailMediaId: nil,
                     mediaType: uploadedVideoUrl != nil ? "video" : (!uploadedImageUrls.isEmpty ? "image" : "text"),
                     postKind: resolvedKind,
-                    visibility: "PUBLIC",
+                    visibility: visibility,
                     likesCount: 0,
                     commentsCount: 0,
                     isLiked: false,
@@ -712,8 +702,15 @@ struct CreatePostSheetView: View {
                     allowDownload: finalAllowDownload,
                     musicId: selectedMusic?.id,
                     hasMusic: selectedMusic != nil,
-                    attachedProductId: nil,
-                    attachedProduct: nil,
+                    attachedProductId: attachedProduct?.id,
+                    attachedProduct: attachedProduct.map {
+                        AttachedProductSummaryRecord(
+                            id: $0.id,
+                            title: $0.title,
+                            price: $0.price,
+                            thumbnailUrl: $0.mediaUrls.first
+                        )
+                    },
                     createdAt: ISO8601DateFormatter().string(from: Date())
                 )
             }

@@ -1210,12 +1210,10 @@ struct ProfileView: View {
 
     private var profileStatsAndTabsCard: some View {
         let publicPosts = myPosts.filter {
-            $0.visibility.caseInsensitiveCompare("PRIVATE") != .orderedSame &&
-                $0.visibility.caseInsensitiveCompare("ONLY_ME") != .orderedSame
+            $0.visibility.caseInsensitiveCompare("COUPLE") != .orderedSame
         }
-        let privatePosts = myPosts.filter {
-            $0.visibility.caseInsensitiveCompare("PRIVATE") == .orderedSame ||
-                $0.visibility.caseInsensitiveCompare("ONLY_ME") == .orderedSame
+        let couplePosts = myPosts.filter {
+            $0.visibility.caseInsensitiveCompare("COUPLE") == .orderedSame
         }
 
         return VStack(spacing: 12) {
@@ -1231,7 +1229,7 @@ struct ProfileView: View {
             Picker("Nội dung cá nhân", selection: $selectedContentTab) {
                 Image(systemName: "square.grid.2x2.fill").tag(0)
                 Image(systemName: "bag.fill").tag(1)
-                Image(systemName: "lock.fill").tag(2)
+                Image(systemName: "heart.circle.fill").tag(2)
                 Image(systemName: "bookmark.fill").tag(3)
                 Image(systemName: "heart.fill").tag(4)
             }
@@ -1270,7 +1268,7 @@ struct ProfileView: View {
                     }
                 }
             case 2:
-                compactPostList(privatePosts, emptyText: "Chưa có nội dung riêng tư nào.")
+                compactPostList(couplePosts, emptyText: "Chưa có bài viết Couple nào.")
             case 3:
                 compactPostList(savedPosts, emptyText: "Chưa có nội dung đã lưu.")
             default:
@@ -3009,9 +3007,28 @@ private struct ProSellerApplySheetView: View {
     let onSubmitted: (String) -> Void
 
     @State private var shopName: String = ""
+    @State private var shopCategory: String = ""
     @State private var note: String = ""
     @State private var isSubmitting: Bool = false
     @State private var errorMessage: String?
+
+    private var cleanShopName: String {
+        shopName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var cleanShopCategory: String {
+        shopCategory.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var cleanDescription: String {
+        note.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isFormValid: Bool {
+        (1...100).contains(cleanShopName.count) &&
+            (1...60).contains(cleanShopCategory.count) &&
+            (1...2000).contains(cleanDescription.count)
+    }
 
     var body: some View {
         NavigationStack {
@@ -3031,16 +3048,30 @@ private struct ProSellerApplySheetView: View {
                         .font(.caption)
                         .foregroundColor(AppPalette.textSecondary)
 
-                    TextField("Tên cửa hàng / Shop (VD: Meyin Studio)", text: $shopName)
+                    TextField("Tên cửa hàng / Shop (1–100 ký tự, VD: Meyin Studio)", text: $shopName)
                         .padding(12)
                         .background(AppPalette.surfaceElevated)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .onChange(of: shopName) { val in
+                            if val.count > 100 { shopName = String(val.prefix(100)) }
+                        }
 
-                    TextField("Mô tả mặt hàng kinh doanh (tùy chọn)", text: $note, axis: .vertical)
+                    TextField("Danh mục kinh doanh (1–60 ký tự, VD: Thời trang, Phụ kiện)", text: $shopCategory)
+                        .padding(12)
+                        .background(AppPalette.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .onChange(of: shopCategory) { val in
+                            if val.count > 60 { shopCategory = String(val.prefix(60)) }
+                        }
+
+                    TextField("Mô tả cửa hàng & mặt hàng kinh doanh (bắt buộc, 1–2000 ký tự)", text: $note, axis: .vertical)
                         .lineLimit(3...5)
                         .padding(12)
                         .background(AppPalette.surfaceElevated)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .onChange(of: note) { val in
+                            if val.count > 2000 { note = String(val.prefix(2000)) }
+                        }
 
                     if let errorMessage, !errorMessage.isEmpty {
                         Text(errorMessage)
@@ -3053,8 +3084,8 @@ private struct ProSellerApplySheetView: View {
                     } label: {
                         Text(isSubmitting ? "Đang gửi..." : "Gửi đăng ký Bán chuyên")
                     }
-                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSubmitting || shopName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                    .disabled(isSubmitting || shopName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSubmitting || !isFormValid))
+                    .disabled(isSubmitting || !isFormValid)
                 }
 
                 Spacer()
@@ -3073,6 +3104,22 @@ private struct ProSellerApplySheetView: View {
 
     private func applyPro() async {
         guard !isSubmitting else { return }
+        guard (1...100).contains(cleanShopName.count) else {
+            errorMessage = "Tên cửa hàng phải từ 1 đến 100 ký tự."
+            HapticFeedback.error()
+            return
+        }
+        guard (1...60).contains(cleanShopCategory.count) else {
+            errorMessage = "Danh mục kinh doanh phải từ 1 đến 60 ký tự."
+            HapticFeedback.error()
+            return
+        }
+        guard (1...2000).contains(cleanDescription.count) else {
+            errorMessage = "Mô tả cửa hàng phải từ 1 đến 2000 ký tự."
+            HapticFeedback.error()
+            return
+        }
+
         isSubmitting = true
         errorMessage = nil
         defer { isSubmitting = false }
@@ -3081,8 +3128,9 @@ private struct ProSellerApplySheetView: View {
                 method: "POST",
                 path: "/api/v1/market/pro-seller/apply",
                 jsonObject: [
-                    "shop_name": shopName.trimmingCharacters(in: .whitespacesAndNewlines),
-                    "description": note.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "shop_name": cleanShopName,
+                    "shop_category": cleanShopCategory,
+                    "description": cleanDescription,
                 ]
             )
             HapticFeedback.success()
@@ -3161,6 +3209,7 @@ private struct BugReportSheetView: View {
         let version = EngineManager.resolvedAppVersionName()
         let bodyText = "[\(titleInput.trimmingCharacters(in: .whitespacesAndNewlines))] (iOS \(UIDevice.current.systemVersion), v\(version)): \(detailInput.trimmingCharacters(in: .whitespacesAndNewlines))"
         do {
+            // TODO(backend): Backend chưa có route POST /api/v1/feedback/bug-report; giữ báo lỗi rõ nếu HTTP 404 thay vì báo thành công giả.
             _ = try await engineManager.sendSignedJsonRequest(
                 method: "POST",
                 path: "/api/v1/feedback/bug-report",
@@ -3178,7 +3227,12 @@ private struct BugReportSheetView: View {
         } catch {
             HapticFeedback.error()
             isError = true
-            feedbackMessage = EngineManager.formatCoreError(error)
+            let formatted = EngineManager.formatCoreError(error)
+            if formatted.contains("HTTP_404") || formatted.contains("404") {
+                feedbackMessage = "Máy chủ chưa mở cổng tiếp nhận báo cáo sự cố (/api/v1/feedback/bug-report). Vui lòng thử lại sau khi backend được cập nhật."
+            } else {
+                feedbackMessage = formatted
+            }
         }
     }
 }

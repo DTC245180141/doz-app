@@ -169,6 +169,7 @@ final class EngineManager: ObservableObject {
     @Published var unreadSystemNotificationsCount: Int = 0
     @Published var showCreatePinKeyBackupSheet: Bool = false
     @Published var showRestorePinKeyBackupSheet: Bool = false
+    @Published var hasDismissedE2eeBackupPromptInSession: Bool = false
     @Published var activeChatSwitchTarget: ChatConversationTarget?
 
     var hasAcceptedCurrentTerms: Bool {
@@ -733,10 +734,7 @@ final class EngineManager: ObservableObject {
 
         case .liveRoomEnded(let roomId, _):
             self.activeLiveRooms.removeAll { $0.id == roomId }
-            if self.activeLiveRoom?.id == roomId {
-                self.activeLiveRoom = nil
-                self.activeLiveIsHost = false
-            }
+            // Giữ lại activeLiveRoom để LiveStreamView kịp hiển thị thông báo kết thúc trước khi người dùng đóng.
 
         case .diagnosticErrorRaised(let error):
             activeDiagnostics.removeAll { $0.scope == error.scope }
@@ -1043,23 +1041,26 @@ final class EngineManager: ObservableObject {
         guard let engine else {
             throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
         }
+        let keyUsername = resolveBiometricKeyUsername(for: account.username)
+            ?? Self.normalizeBiometricAccountKey(account.username)
         let challenge = try await engine.requestBiometricChallenge()
         let bioLabel = keychain.availableBiometricKind().displayName
         try await keychain.evaluateBiometrics(
-            reason: "Xác thực \(bioLabel) để đăng nhập @\(account.username)"
+            reason: "Xác thực \(bioLabel) để đăng nhập @\(keyUsername)"
         )
         let signatureB64 = try keychain.signBiometricChallenge(
-            for: account.username,
+            for: keyUsername,
             challengeB64: challenge.challenge
         )
         let session = try await engine.biometricLogin(
-            username: account.username,
+            username: keyUsername,
             challengeId: challenge.challengeId,
             signatureB64: signatureB64
         )
         let matchedSlot = savedQuickAccounts.first {
             $0.userId.caseInsensitiveCompare(session.userId) == .orderedSame ||
-                $0.username.caseInsensitiveCompare(account.username) == .orderedSame
+                Self.normalizeBiometricAccountKey($0.username) == keyUsername ||
+                Self.normalizeBiometricAccountKey($0.loginUsername ?? "") == keyUsername
         }
         completeAuthentication(
             session: session,
@@ -1075,7 +1076,7 @@ final class EngineManager: ObservableObject {
             throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
         }
         let snapshot = currentProfile ?? engine.getProfileSnapshot()
-        let username = snapshot.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let username = Self.normalizeBiometricAccountKey(snapshot.username)
         guard !username.isEmpty else {
             throw SoulLinkError.InvalidInput(reason: "Chưa xác định tài khoản hiện tại.")
         }
@@ -1108,7 +1109,7 @@ final class EngineManager: ObservableObject {
         guard let engine else {
             throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
         }
-        let username = (currentProfile ?? engine.getProfileSnapshot()).username
+        let username = Self.normalizeBiometricAccountKey((currentProfile ?? engine.getProfileSnapshot()).username)
         _ = try? await engine.deleteBiometricKey()
         if !username.isEmpty {
             self.savedBiometricAccounts = keychain.removeBiometricAccount(username: username)
@@ -1116,13 +1117,36 @@ final class EngineManager: ObservableObject {
     }
 
     func isBiometricEnrolledForCurrentUser() -> Bool {
-        guard let username = (currentProfile ?? engine?.getProfileSnapshot())?.username,
-              !username.isEmpty else {
+        guard let rawUsername = (currentProfile ?? engine?.getProfileSnapshot())?.username else {
             return false
         }
+        let username = Self.normalizeBiometricAccountKey(rawUsername)
+        guard !username.isEmpty else { return false }
         return savedBiometricAccounts.contains {
-            $0.username.caseInsensitiveCompare(username) == .orderedSame
+            Self.normalizeBiometricAccountKey($0.username) == username
         }
+    }
+
+    func resolveBiometricKeyUsername(for rawInput: String) -> String? {
+        let clean = Self.normalizeBiometricAccountKey(rawInput)
+        guard !clean.isEmpty else { return nil }
+        if keychain.hasBiometricKey(for: clean) {
+            return clean
+        }
+        if let slot = savedQuickAccounts.first(where: {
+            Self.normalizeBiometricAccountKey($0.username) == clean ||
+                Self.normalizeBiometricAccountKey($0.loginUsername ?? "") == clean
+        }) {
+            let handleKey = Self.normalizeBiometricAccountKey(slot.username)
+            if !handleKey.isEmpty && keychain.hasBiometricKey(for: handleKey) {
+                return handleKey
+            }
+            if let loginKey = slot.loginUsername.map({ Self.normalizeBiometricAccountKey($0) }),
+               !loginKey.isEmpty && keychain.hasBiometricKey(for: loginKey) {
+                return loginKey
+            }
+        }
+        return nil
     }
 
     func requestForgotPasswordOtp(email: String) async throws -> String {
@@ -1140,18 +1164,19 @@ final class EngineManager: ObservableObject {
         guard let engine else {
             throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
         }
-        let cleanUser = Self.normalizeLoginUsername(username)
+        let keyUsername = resolveBiometricKeyUsername(for: username)
+            ?? Self.normalizeBiometricAccountKey(username)
         let challenge = try await engine.requestBiometricChallenge()
         let bioLabel = keychain.availableBiometricKind().displayName
         try await keychain.evaluateBiometrics(
-            reason: "Xác thực \(bioLabel) để đặt lại mật khẩu cho @\(cleanUser)"
+            reason: "Xác thực \(bioLabel) để đặt lại mật khẩu cho @\(keyUsername)"
         )
         let signatureB64 = try keychain.signBiometricChallenge(
-            for: cleanUser,
+            for: keyUsername,
             challengeB64: challenge.challenge
         )
         return try await engine.biometricResetPassword(
-            username: cleanUser,
+            username: keyUsername,
             challengeId: challenge.challengeId,
             signatureB64: signatureB64,
             newPassword: newPassword
@@ -1303,6 +1328,7 @@ final class EngineManager: ObservableObject {
         self.activeLiveIsHost = false
         self.showCreatePinKeyBackupSheet = false
         self.showRestorePinKeyBackupSheet = false
+        self.hasDismissedE2eeBackupPromptInSession = false
         self.activeChatSwitchTarget = nil
         self.lastSyncErrorMessage = nil
         self.sessionExpiredNotice = notice
@@ -1810,21 +1836,30 @@ final class EngineManager: ObservableObject {
 
     // MARK: - E2EE Key Backup & Verification Wrappers
 
+    func dismissE2eeBackupPromptForSession() {
+        hasDismissedE2eeBackupPromptInSession = true
+        engine?.markPinKeyBackupPrompted()
+        showCreatePinKeyBackupSheet = false
+        showRestorePinKeyBackupSheet = false
+    }
+
     func evaluatePostAuthE2eeBackupPrompts() {
         guard let engine, stage == .main else { return }
+        guard !hasDismissedE2eeBackupPromptInSession else { return }
         if engine.needsE2eeKeyBackup() {
+            guard !engine.hasPinKeyBackupPrompted() else { return }
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, !self.hasDismissedE2eeBackupPromptInSession else { return }
                 let hasCloud = (try? await engine.fetchCloudKeyBackup()) != nil
-                if hasCloud {
+                if hasCloud && !self.hasDismissedE2eeBackupPromptInSession && !engine.hasPinKeyBackupPrompted() {
                     self.showRestorePinKeyBackupSheet = true
                 }
             }
         } else if !engine.hasPinKeyBackupLocal() && !engine.hasPinKeyBackupPrompted() {
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, !self.hasDismissedE2eeBackupPromptInSession else { return }
                 let hasCloud = (try? await engine.fetchCloudKeyBackup()) != nil
-                if !hasCloud {
+                if !hasCloud && !self.hasDismissedE2eeBackupPromptInSession && !engine.hasPinKeyBackupPrompted() {
                     self.showCreatePinKeyBackupSheet = true
                 }
             }
@@ -1924,6 +1959,7 @@ final class EngineManager: ObservableObject {
         self.graceExpiresAt = session.graceExpiresAt
         self.sensitiveChangeLockedUntil = session.sensitiveChangeLockedUntil ?? engine?.getSensitiveChangeLockedUntil()
         self.publicHandle = session.username
+        self.hasDismissedE2eeBackupPromptInSession = false
 
         let refreshToken = engine?.getCurrentRefreshToken() ?? ""
         keychain.saveSessionTokens(
@@ -1978,6 +2014,12 @@ final class EngineManager: ObservableObject {
             .lowercased()
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789_")
         return String(String(lowered.unicodeScalars.filter { allowed.contains($0) }).prefix(15))
+    }
+
+    static func normalizeBiometricAccountKey(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "@", with: "")
+            .lowercased()
     }
 
     static func parseIso8601Date(_ raw: String?) -> Date? {

@@ -771,9 +771,7 @@ private struct ForgotPasswordSheet: View {
     @State private var isError: Bool = false
 
     private var hasBiometricForTarget: Bool {
-        let normalized = EngineManager.normalizeLoginUsername(targetUsername)
-        guard !normalized.isEmpty else { return false }
-        return engineManager.keychain.hasBiometricKey(for: normalized)
+        engineManager.resolveBiometricKeyUsername(for: targetUsername) != nil
     }
 
     var body: some View {
@@ -781,10 +779,10 @@ private struct ForgotPasswordSheet: View {
             ScrollView {
                 VStack(spacing: 16) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Tên đăng nhập (Username)")
+                        Text("Tên đăng nhập / @handle")
                             .font(.caption.weight(.medium))
                             .foregroundColor(AppPalette.textSecondary)
-                        TextField("Nhập username", text: $targetUsername)
+                        TextField("Nhập username hoặc @handle", text: $targetUsername)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .padding(12)

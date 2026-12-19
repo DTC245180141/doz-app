@@ -84,12 +84,17 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
 
     private let rtcFactory: RTCPeerConnectionFactory
     private var hostConnections: [String: RTCPeerConnection] = [:]
+    private var hostRemoteDescriptionReady: Set<String> = []
+    private var pendingHostIceCandidates: [String: [RTCIceCandidate]] = [:]
     private var viewerConnection: RTCPeerConnection?
+    private var viewerRemoteDescriptionReady: Bool = false
+    private var pendingViewerIceCandidates: [RTCIceCandidate] = []
     private var localAudioTrack: RTCAudioTrack?
     private var videoSource: RTCVideoSource?
     private var videoCapturer: RTCCameraVideoCapturer?
     private var iceServersCache: [RTCIceServer]?
     private var cancellables: Set<AnyCancellable> = []
+    private var hasStopped: Bool = false
 
     init(room: LiveRoomRecord, isHost: Bool) {
         self.room = room
@@ -106,6 +111,7 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
     }
 
     func start(using engineManager: EngineManager) async {
+        hasStopped = false
         DozMediaPlayerManager.shared.pauseIfPlaying()
         configureAudioSession()
         bindCoreEvents(from: engineManager)
@@ -119,6 +125,8 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
     }
 
     func stop(using engineManager: EngineManager) async {
+        guard !hasStopped else { return }
+        hasStopped = true
         cancellables.removeAll()
         if let engine = engineManager.engine {
             if isHost {
@@ -188,6 +196,7 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
                     guard roomId == self.room.id else { return }
                     self.isEnded = true
                     self.statusMessage = "Người phát đã kết thúc buổi Live."
+                    self.disposeRtc()
 
                 case .liveChatReceived(let msg):
                     guard msg.roomId == self.room.id else { return }
@@ -196,10 +205,13 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
                         self.chatMessages.removeFirst(self.chatMessages.count - 120)
                     }
 
-                case .liveHeartReceived(let roomId, _, let totalLikes):
+                case .liveHeartReceived(let roomId, let senderId, let totalLikes):
                     guard roomId == self.room.id else { return }
                     self.likeCount = totalLikes
-                    self.spawnHeartBurst()
+                    let myId = engineManager.currentProfile?.id ?? ""
+                    if myId.isEmpty || senderId.caseInsensitiveCompare(myId) != .orderedSame {
+                        self.spawnHeartBurst()
+                    }
 
                 case .liveViewerJoined(let roomId, let viewerId):
                     guard roomId == self.room.id, self.isHost else { return }
@@ -274,6 +286,7 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
         if let vTrack = localVideoTrack {
             pc.add(vTrack, streamIds: ["live-stream"])
         }
+        cleanupHostConnection(for: viewerId)
         hostConnections[viewerId] = pc
 
         let offerConstraints = RTCMediaConstraints(
@@ -302,6 +315,8 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
         config.sdpSemantics = .unifiedPlan
 
         viewerConnection?.close()
+        viewerRemoteDescriptionReady = false
+        pendingViewerIceCandidates.removeAll()
         guard let pc = rtcFactory.peerConnection(
             with: config,
             constraints: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil),
@@ -312,6 +327,14 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
         let remote = RTCSessionDescription(type: .offer, sdp: sdp)
         pc.setRemoteDescription(remote) { [weak self] err in
             guard let self, err == nil else { return }
+            Task { @MainActor in
+                self.viewerRemoteDescriptionReady = true
+                let pending = self.pendingViewerIceCandidates
+                self.pendingViewerIceCandidates.removeAll()
+                for ice in pending {
+                    pc.add(ice) { _ in }
+                }
+            }
             let answerConstraints = RTCMediaConstraints(
                 mandatoryConstraints: ["OfferToReceiveAudio": "true", "OfferToReceiveVideo": "true"],
                 optionalConstraints: nil
@@ -334,7 +357,16 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
     private func handleAnswerFromViewer(viewerId: String, sdp: String) {
         guard let pc = hostConnections[viewerId] else { return }
         let remote = RTCSessionDescription(type: .answer, sdp: sdp)
-        pc.setRemoteDescription(remote) { _ in }
+        pc.setRemoteDescription(remote) { [weak self] err in
+            guard let self, err == nil else { return }
+            Task { @MainActor in
+                self.hostRemoteDescriptionReady.insert(viewerId)
+                let pending = self.pendingHostIceCandidates.removeValue(forKey: viewerId) ?? []
+                for ice in pending {
+                    pc.add(ice) { _ in }
+                }
+            }
+        }
     }
 
     private func handleIceCandidate(
@@ -345,10 +377,24 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
     ) {
         let ice = RTCIceCandidate(sdp: candidate, sdpMLineIndex: sdpMlineIndex, sdpMid: sdpMid)
         if isHost {
-            hostConnections[fromUserId]?.add(ice) { _ in }
+            if let pc = hostConnections[fromUserId], hostRemoteDescriptionReady.contains(fromUserId) {
+                pc.add(ice) { _ in }
+            } else {
+                pendingHostIceCandidates[fromUserId, default: []].append(ice)
+            }
         } else {
-            viewerConnection?.add(ice) { _ in }
+            if let pc = viewerConnection, viewerRemoteDescriptionReady {
+                pc.add(ice) { _ in }
+            } else {
+                pendingViewerIceCandidates.append(ice)
+            }
         }
+    }
+
+    private func cleanupHostConnection(for viewerId: String) {
+        hostConnections.removeValue(forKey: viewerId)?.close()
+        hostRemoteDescriptionReady.remove(viewerId)
+        pendingHostIceCandidates.removeValue(forKey: viewerId)
     }
 
     private func startCameraCapture(capturer: RTCCameraVideoCapturer, front: Bool) {
@@ -403,8 +449,12 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
         videoSource = nil
         for (_, pc) in hostConnections { pc.close() }
         hostConnections.removeAll()
+        hostRemoteDescriptionReady.removeAll()
+        pendingHostIceCandidates.removeAll()
         viewerConnection?.close()
         viewerConnection = nil
+        viewerRemoteDescriptionReady = false
+        pendingViewerIceCandidates.removeAll()
     }
 }
 
@@ -419,7 +469,15 @@ extension LiveStreamViewModel: RTCPeerConnectionDelegate {
     }
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
     nonisolated func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
-    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {}
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
+        guard newState == .disconnected || newState == .failed || newState == .closed else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.isHost else { return }
+            if let viewerId = self.hostConnections.first(where: { $0.value === peerConnection })?.key {
+                self.cleanupHostConnection(for: viewerId)
+            }
+        }
+    }
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
         Task { @MainActor [weak self] in
@@ -512,6 +570,14 @@ struct LiveStreamView: View {
         }
         .task {
             await vm.start(using: engineManager)
+        }
+        .onChange(of: vm.isEnded) { ended in
+            guard ended else { return }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                await vm.stop(using: engineManager)
+                onClose()
+            }
         }
         .onDisappear {
             Task { await vm.stop(using: engineManager) }

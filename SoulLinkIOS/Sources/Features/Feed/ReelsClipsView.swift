@@ -28,6 +28,8 @@ private final class ReelsClipsViewModel: ObservableObject {
 
     private var hasLoadedOnce = false
     private var hasMoreClips = true
+    private var nextBeforeTs: String?
+    private var nextBeforeId: String?
 
     func loadInitialIfNeeded() async {
         guard !hasLoadedOnce else { return }
@@ -40,6 +42,8 @@ private final class ReelsClipsViewModel: ObservableObject {
         isLoading = true
         errorMessage = nil
         hasMoreClips = true
+        nextBeforeTs = nil
+        nextBeforeId = nil
         defer { isLoading = false }
 
         do {
@@ -59,7 +63,9 @@ private final class ReelsClipsViewModel: ObservableObject {
                 }
             }
             clips = loaded
-            hasMoreClips = loaded.count >= 10
+            nextBeforeTs = (data["next_before_ts"] as? String) ?? loaded.last?.createdAt
+            nextBeforeId = (data["next_before_id"] as? String) ?? loaded.last?.id
+            hasMoreClips = (data["has_more"] as? Bool) ?? (loaded.count >= 10)
         } catch {
             errorMessage = EngineManager.formatCoreError(error)
         }
@@ -76,9 +82,20 @@ private final class ReelsClipsViewModel: ObservableObject {
             guard let self else { return }
             defer { self.isLoadingMore = false }
             do {
+                var queryItems: [String] = ["limit=20"]
+                let beforeTs = nextBeforeTs ?? clips.last?.createdAt
+                let beforeId = nextBeforeId ?? clips.last?.id
+                if let beforeTs, !beforeTs.isEmpty,
+                   let encTs = beforeTs.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+                    queryItems.append("before_ts=\(encTs)")
+                }
+                if let beforeId, !beforeId.isEmpty,
+                   let encId = beforeId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+                    queryItems.append("before_id=\(encId)")
+                }
                 let response = try await EngineManager.shared.sendSignedJsonRequest(
                     method: "GET",
-                    path: "/api/v1/feed/recommended?limit=20"
+                    path: "/api/v1/posts/clips?\(queryItems.joined(separator: "&"))"
                 )
                 let data = (response["data"] as? [String: Any]) ?? response
                 let rawPosts = data["posts"] as? [[String: Any]] ?? []
@@ -94,9 +111,11 @@ private final class ReelsClipsViewModel: ObservableObject {
                 }
                 if !appended.isEmpty {
                     self.clips.append(contentsOf: appended)
-                } else {
-                    self.hasMoreClips = false
                 }
+                self.nextBeforeTs = (data["next_before_ts"] as? String) ?? appended.last?.createdAt ?? self.nextBeforeTs
+                self.nextBeforeId = (data["next_before_id"] as? String) ?? appended.last?.id ?? self.nextBeforeId
+                let serverHasMore = (data["has_more"] as? Bool) ?? (rawPosts.count >= 20)
+                self.hasMoreClips = serverHasMore && !appended.isEmpty
             } catch {
                 // Silent prefetch failure
             }
@@ -430,7 +449,7 @@ struct ReelsClipsView: View {
             ReportSheetView(
                 reportedUserId: target.authorId,
                 reportedDisplayName: target.authorDisplayName.isEmpty ? target.authorUsername : target.authorDisplayName,
-                targetType: "POST"
+                targetType: "public_video"
             )
             .environmentObject(engineManager)
         }
@@ -685,17 +704,20 @@ private struct ReelClipPageView: View {
             }
         }
         .onAppear {
-            preparePlayerIfNeeded()
-            syncPlayback()
+            if isActive {
+                syncPlayback()
+            }
         }
-        .onChange(of: isActive) { _ in
-            if !isActive {
+        .onChange(of: isActive) { active in
+            if !active {
                 isManuallyPaused = false
                 isHoldPaused = false
                 showSeekbarOverlay = false
                 seekbarAutoHideTask?.cancel()
+                teardownPlayer()
+            } else {
+                syncPlayback()
             }
-            syncPlayback()
         }
         .onChange(of: isMuted) { muted in
             player?.isMuted = muted
@@ -995,7 +1017,8 @@ private struct ReelClipPageView: View {
     // MARK: - Player Lifecycle
 
     private func preparePlayerIfNeeded() {
-        guard player == nil,
+        guard isActive,
+              player == nil,
               preparePlayerTask == nil,
               let rawVideo = clip.videoUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawVideo.isEmpty else {
@@ -1016,7 +1039,7 @@ private struct ReelClipPageView: View {
                 return
             }
 
-            guard !Task.isCancelled, player == nil else { return }
+            guard !Task.isCancelled, isActive, player == nil else { return }
             let created = AVPlayer(playerItem: item)
             created.isMuted = isMuted
             created.actionAtItemEnd = .none

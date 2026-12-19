@@ -125,16 +125,15 @@ struct MusicPlayerView: View {
         .onChange(of: pickedVideoItem) { newItem in
             guard let newItem else { return }
             Task {
-                if let data = try? await newItem.loadTransferable(type: Data.self) {
-                    let tmp = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("studio_vid_\(UUID().uuidString).mp4")
-                    try? data.write(to: tmp)
-                    pendingTrimSource = TrimSourceTarget(url: tmp, isVideo: true)
+                if let movie = try? await newItem.loadTransferable(type: PickedMovieFile.self) {
+                    pendingTrimSource = TrimSourceTarget(url: movie.url, isVideo: true)
                 }
                 pickedVideoItem = nil
             }
         }
-        .sheet(item: $pendingTrimSource) { target in
+        .sheet(item: $pendingTrimSource, onDismiss: {
+            cleanupStudioTempFiles()
+        }) { target in
             AudioTrimEditView(
                 sourceUrl: target.url,
                 isFromVideo: target.isVideo
@@ -142,6 +141,9 @@ struct MusicPlayerView: View {
                 tracks.removeAll { $0.id == savedTrack.id }
                 tracks.insert(savedTrack, at: 0)
                 player.playQueue(tracks, startAt: 0)
+            }
+            .onDisappear {
+                cleanupTempFileIfOwned(target.url)
             }
         }
     }
@@ -390,6 +392,36 @@ struct MusicPlayerView: View {
             return dest
         } catch {
             return nil
+        }
+    }
+
+    private func cleanupTempFileIfOwned(_ url: URL) {
+        let tmpRoot = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        let targetPath = url.standardizedFileURL.path
+        let fileName = url.lastPathComponent
+        guard targetPath.hasPrefix(tmpRoot),
+              fileName.hasPrefix("studio_vid_") ||
+              fileName.hasPrefix("studio_aud_") ||
+              fileName.hasPrefix("doffzuck_pick_") else {
+            return
+        }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    private func cleanupStudioTempFiles() {
+        let tmpDir = FileManager.default.temporaryDirectory
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: tmpDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        for fileUrl in files {
+            let name = fileUrl.lastPathComponent
+            if name.hasPrefix("studio_vid_") || name.hasPrefix("studio_aud_") {
+                try? FileManager.default.removeItem(at: fileUrl)
+            }
         }
     }
 }

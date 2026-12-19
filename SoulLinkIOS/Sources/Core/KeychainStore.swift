@@ -773,7 +773,9 @@ final class KeychainStore: @unchecked Sendable {
     }
 
     private func normalizeUsername(_ raw: String) -> String {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "@", with: "")
+            .lowercased()
     }
 
     private func hashPin(_ pin: String) -> String {

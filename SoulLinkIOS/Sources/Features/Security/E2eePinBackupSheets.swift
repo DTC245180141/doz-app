@@ -101,7 +101,7 @@ struct CreateE2eePinBackupSheet: View {
                     .disabled(isLoading || pin.count != 6 || confirmPin.count != 6)
 
                     Button("Để sau") {
-                        engineManager.engine?.markPinKeyBackupPrompted()
+                        engineManager.dismissE2eeBackupPromptForSession()
                         dismiss()
                     }
                     .buttonStyle(SolidSecondaryButtonStyle())
@@ -115,7 +115,7 @@ struct CreateE2eePinBackupSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Đóng") {
-                        engineManager.engine?.markPinKeyBackupPrompted()
+                        engineManager.dismissE2eeBackupPromptForSession()
                         dismiss()
                     }
                     .disabled(isLoading)
@@ -239,7 +239,7 @@ struct RestoreE2eePinBackupSheet: View {
                     .disabled(isLoading || pin.count != 6)
 
                     Button("Bỏ qua (Dùng khóa mới)") {
-                        engineManager.engine?.markPinKeyBackupPrompted()
+                        engineManager.dismissE2eeBackupPromptForSession()
                         dismiss()
                     }
                     .buttonStyle(SolidSecondaryButtonStyle())
@@ -252,8 +252,11 @@ struct RestoreE2eePinBackupSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Đóng") { dismiss() }
-                        .disabled(isLoading)
+                    Button("Đóng") {
+                        engineManager.dismissE2eeBackupPromptForSession()
+                        dismiss()
+                    }
+                    .disabled(isLoading)
                 }
             }
         }
