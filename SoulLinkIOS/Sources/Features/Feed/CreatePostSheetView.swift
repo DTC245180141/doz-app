@@ -293,7 +293,7 @@ struct CreatePostSheetView: View {
                         .font(.caption.weight(.bold))
                         .foregroundColor(AppPalette.textPrimary)
                         .lineLimit(1)
-                    Text(music.artist.map { "\($0) · \(music.formattedDuration)" } ?? "Kho nhạc DoffZuck · \(music.formattedDuration)")
+                    Text(music.artist.map { "\($0) · \(music.formattedDuration)" } ?? "Kho nhạc Meyin · \(music.formattedDuration)")
                         .font(.caption2)
                         .foregroundColor(AppPalette.textSecondary)
                         .lineLimit(1)

@@ -209,7 +209,7 @@ struct MusicPickerSheetView: View {
                             VStack(spacing: 10) {
                                 ProgressView()
                                     .tint(AppPalette.primary)
-                                Text("Đang tải kho nhạc DoffZuck...")
+                                Text("Đang tải kho nhạc Meyin...")
                                     .font(.footnote)
                                     .foregroundColor(AppPalette.textSecondary)
                             }
@@ -263,7 +263,7 @@ struct MusicPickerSheetView: View {
                 }
             }
             .background(AppPalette.background.ignoresSafeArea())
-            .navigationTitle("Kho nhạc DoffZuck")
+            .navigationTitle("Kho nhạc Meyin")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

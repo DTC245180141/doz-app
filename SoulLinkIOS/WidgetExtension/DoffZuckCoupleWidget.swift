@@ -96,7 +96,7 @@ struct DoffZuckCoupleWidgetEntryView: View {
             Image(systemName: "heart.circle.fill")
                 .font(.system(size: 32))
                 .foregroundColor(accentColor)
-            Text("DoffZuck Couple")
+            Text("Meyin Couple")
                 .font(.caption.weight(.bold))
                 .foregroundColor(primaryTextColor)
             Text("Chạm để ghép đôi & đếm ngày yêu")
@@ -243,7 +243,7 @@ struct DoffZuckCoupleWidget: Widget {
         StaticConfiguration(kind: kind, provider: DoffZuckCoupleTimelineProvider()) { entry in
             DoffZuckCoupleWidgetEntryView(entry: entry)
         }
-        .configurationDisplayName("Đếm ngày yêu DoffZuck")
+        .configurationDisplayName("Đếm ngày yêu Meyin")
         .description("Theo dõi số ngày yêu và cột mốc kỷ niệm Couple ngay trên màn hình chính.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }

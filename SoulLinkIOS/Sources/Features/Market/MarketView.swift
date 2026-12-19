@@ -301,7 +301,7 @@ final class MarketViewModel: ObservableObject {
             "title": item.title,
             "price": item.price,
             "thumbnail_url": item.mediaUrls.first ?? "",
-            "note": "Chào bạn, mình quan tâm sản phẩm \"\(item.title)\" trên DoffZuck.",
+            "note": "Chào bạn, mình quan tâm sản phẩm \"\(item.title)\" trên Meyin.",
         ]
         let contentStr: String
         if let data = try? JSONSerialization.data(withJSONObject: payloadDict, options: []),

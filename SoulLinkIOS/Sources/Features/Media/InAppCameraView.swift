@@ -559,7 +559,7 @@ struct InAppCameraSheetView: View {
             Image(systemName: "video.slash.fill")
                 .font(.system(size: 40))
                 .foregroundColor(AppPalette.warning)
-            Text("Cần cấp quyền Camera để chụp ảnh & quay video trong DoffZuck.")
+            Text("Cần cấp quyền Camera để chụp ảnh & quay video trong Meyin.")
                 .font(.subheadline)
                 .foregroundColor(.white)
                 .multilineTextAlignment(.center)

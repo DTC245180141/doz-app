@@ -65,7 +65,7 @@ struct DeveloperGateView: View {
                     .foregroundColor(AppPalette.primary)
             }
 
-            Text("DoffZuck Developer Gate")
+            Text("Meyin Developer Gate")
                 .font(.title2.bold())
                 .foregroundColor(AppPalette.textPrimary)
 

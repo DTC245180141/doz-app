@@ -312,7 +312,7 @@ struct ReelsClipsView: View {
                                         let author = clip.authorDisplayName.isEmpty ? clip.authorUsername : clip.authorDisplayName
                                         let snippet = clip.content.trimmingCharacters(in: .whitespacesAndNewlines)
                                         sharingClipText = snippet.isEmpty
-                                            ? "Xem Video Clip của \(author) trên DoffZuck"
+                                            ? "Xem Video Clip của \(author) trên Meyin"
                                             : "\(author): \(snippet)"
                                     }
                                 )
@@ -657,7 +657,7 @@ private struct ReelClipPageView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "music.note")
                         .font(.caption2.bold())
-                    Text("Âm thanh từ Kho nhạc DoffZuck")
+                    Text("Âm thanh từ Kho nhạc Meyin")
                         .font(.caption2.weight(.semibold))
                         .lineLimit(1)
                 }

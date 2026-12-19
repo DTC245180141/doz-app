@@ -464,11 +464,11 @@ struct NotificationsTabView: View {
     private func resolvedActorName(for notif: NotificationRecord, normalizedType: String) -> String {
         switch normalizedType {
         case "POST_MODERATION":
-            return "Quản trị viên DoffZuck"
+            return "Quản trị viên Meyin"
         case "ACCOUNT_MODERATION", "SYSTEM_NOTICE", "APP_UPDATE", "SECURITY_ALERT":
-            return "Hệ thống DoffZuck"
+            return "Hệ thống Meyin"
         case "ANNIVERSARY_REMINDER", "COUPLE_REMINDER", "REMINDER", "SCHEDULE_REMINDER":
-            return notif.actorDisplayName.isEmpty ? "Nhắc lịch DoffZuck" : notif.actorDisplayName
+            return notif.actorDisplayName.isEmpty ? "Nhắc lịch Meyin" : notif.actorDisplayName
         default:
             return notif.actorDisplayName.isEmpty ? notif.actorUsername : notif.actorDisplayName
         }
@@ -495,7 +495,7 @@ struct NotificationsTabView: View {
         case "SECURITY_ALERT":
             return ("Cảnh báo bảo mật tài khoản", "lock.shield.fill", AppPalette.danger)
         case "SYSTEM_NOTICE", "APP_UPDATE":
-            return ("Thông báo hệ thống DoffZuck", "bell.badge.fill", AppPalette.secondary)
+            return ("Thông báo hệ thống Meyin", "bell.badge.fill", AppPalette.secondary)
         default:
             return ("đã tương tác với bạn", "bell.fill", AppPalette.secondary)
         }

@@ -118,21 +118,26 @@ struct RootRouterView: View {
     }
 
     private func loadingView(maxWidth: CGFloat?, minHeight: CGFloat) -> some View {
-        blockingContainer(maxWidth: maxWidth, minHeight: minHeight) {
-            Image(systemName: "heart.circle.fill")
-                .font(.system(size: 56))
-                .foregroundColor(AppPalette.primary)
-            Text("DoffZuck")
-                .font(.title2.bold())
-                .foregroundColor(AppPalette.textPrimary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .fixedSize(horizontal: false, vertical: true)
-            ProgressView("Đang khởi tạo Rust Core...")
-                .font(.footnote)
-                .foregroundColor(AppPalette.textSecondary)
-                .multilineTextAlignment(.center)
+        ZStack {
+            MeyinLuminousBackground(darkScrimOpacity: 0.24, lightScrimOpacity: 0.04)
+
+            VStack(spacing: 14) {
+                MeyinRefreshIndicator(size: 52, isRefreshing: true)
+                Text("Meyin")
+                    .font(.title2.bold())
+                    .foregroundColor(.white)
+                    .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                Text("Đang khởi tạo...")
+                    .font(.footnote)
+                    .foregroundColor(.white.opacity(0.88))
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24)
+            .frame(maxWidth: maxWidth ?? .infinity)
+            .frame(minHeight: minHeight)
         }
+        .frame(width: maxWidth)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func initErrorView(message: String, maxWidth: CGFloat?, minHeight: CGFloat) -> some View {
@@ -140,7 +145,7 @@ struct RootRouterView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 48))
                 .foregroundColor(AppPalette.danger)
-            Text("Không thể khởi tạo DoffZuck Core")
+            Text("Không thể khởi tạo Meyin Core")
                 .font(.headline)
                 .foregroundColor(AppPalette.textPrimary)
                 .multilineTextAlignment(.center)
@@ -172,7 +177,7 @@ struct RootRouterView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(notice.message.isEmpty ? "Phiên bản hiện tại đã cũ. Vui lòng cập nhật DoffZuck để tiếp tục." : notice.message)
+            Text(notice.message.isEmpty ? "Phiên bản hiện tại đã cũ. Vui lòng cập nhật Meyin để tiếp tục." : notice.message)
                 .font(.subheadline)
                 .foregroundColor(AppPalette.textSecondary)
                 .multilineTextAlignment(.center)

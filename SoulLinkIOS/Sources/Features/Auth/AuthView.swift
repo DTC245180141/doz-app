@@ -22,29 +22,32 @@ struct AuthView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 18) {
-                    headerSection
+            ZStack {
+                MeyinLuminousBackground(darkScrimOpacity: 0.52, lightScrimOpacity: 0.25)
 
-                    if let sessionNotice = engineManager.sessionExpiredNotice, !sessionNotice.isEmpty {
-                        bannerView(text: sessionNotice, color: AppPalette.warning, bg: AppPalette.warningSoft)
+                ScrollView {
+                    VStack(spacing: 18) {
+                        headerSection
+
+                        if let sessionNotice = engineManager.sessionExpiredNotice, !sessionNotice.isEmpty {
+                            bannerView(text: sessionNotice, color: AppPalette.warning, bg: AppPalette.warningSoft)
+                        }
+
+                        if !isRegisterMode && !engineManager.savedQuickAccounts.isEmpty {
+                            savedAccountsSection
+                        }
+
+                        if !isRegisterMode && !engineManager.savedBiometricAccounts.isEmpty {
+                            biometricAccountsSection
+                        }
+
+                        credentialsCard
+                        footerActionsSection
                     }
-
-                    if !isRegisterMode && !engineManager.savedQuickAccounts.isEmpty {
-                        savedAccountsSection
-                    }
-
-                    if !isRegisterMode && !engineManager.savedBiometricAccounts.isEmpty {
-                        biometricAccountsSection
-                    }
-
-                    credentialsCard
-                    footerActionsSection
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 24)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 24)
             }
-            .background(AppPalette.background.ignoresSafeArea())
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 if engineManager.hasAcceptedCurrentTerms {
@@ -93,7 +96,7 @@ struct AuthView: View {
                     .font(.system(size: 28, weight: .semibold))
                     .foregroundColor(AppPalette.primary)
             }
-            Text(isRegisterMode ? "Tạo tài khoản DoffZuck" : "Đăng nhập DoffZuck")
+            Text(isRegisterMode ? "Tạo tài khoản Meyin" : "Đăng nhập Meyin")
                 .font(.title2.bold())
                 .foregroundColor(AppPalette.textPrimary)
             Text("Khóa E2EE X25519 đã sẵn sàng trên thiết bị iOS")
@@ -306,7 +309,7 @@ struct AuthView: View {
                             .foregroundColor(termsAccepted ? AppPalette.primary : AppPalette.textSecondary)
                     }
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Tôi đồng ý với Điều khoản sử dụng & Chính sách bảo mật của DoffZuck.")
+                        Text("Tôi đồng ý với Điều khoản sử dụng & Chính sách bảo mật của Meyin.")
                             .font(.caption)
                             .foregroundColor(AppPalette.textPrimary)
                         Button("Xem chi tiết") {
@@ -836,7 +839,7 @@ private struct TermsSummarySheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Điều khoản sử dụng & Chính sách bảo mật DoffZuck")
+                    Text("Điều khoản sử dụng & Chính sách bảo mật Meyin")
                         .font(.headline)
                         .foregroundColor(AppPalette.textPrimary)
                     Text("1. Tin nhắn cá nhân được mã hóa đầu cuối (E2EE X25519 + AES-GCM) trực tiếp trên thiết bị của bạn.")

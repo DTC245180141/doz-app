@@ -152,7 +152,7 @@ struct ProfileView: View {
     private var resolvedDisplayName: String {
         if let dn = profile?.displayName, !dn.isEmpty { return dn }
         if !resolvedPublicHandle.isEmpty { return resolvedPublicHandle }
-        return "Người dùng DoffZuck"
+        return "Người dùng Meyin"
     }
 
     private var resolvedPublicHandle: String {
@@ -372,7 +372,7 @@ struct ProfileView: View {
                     .toolbar(.hidden, for: .tabBar)
             }
         }
-        .alert("Đăng xuất khỏi DoffZuck?", isPresented: $showLogoutConfirm) {
+        .alert("Đăng xuất khỏi Meyin?", isPresented: $showLogoutConfirm) {
             Button("Hủy", role: .cancel) {}
             Button("Đăng xuất", role: .destructive) {
                 HapticFeedback.medium()

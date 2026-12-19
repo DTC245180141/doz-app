@@ -562,8 +562,8 @@ struct FeedTabView: View {
 
                         if vm.isLoadingFeed && displayedPosts.isEmpty {
                             VStack(spacing: 10) {
-                                ProgressView()
-                                Text("Đang tải bảng tin DoffZuck...")
+                                MeyinRefreshIndicator(size: 34, isRefreshing: true)
+                                Text("Đang tải bảng tin Meyin...")
                                     .font(.footnote)
                                     .foregroundColor(AppPalette.textSecondary)
                             }
@@ -581,7 +581,7 @@ struct FeedTabView: View {
                                 Text(
                                     activeTabMode == .friendsOnly
                                         ? "Khi bạn bè đăng bài mới hoặc chia sẻ khoảnh khắc, bài viết sẽ xuất hiện tại đây."
-                                        : "Hãy chia sẻ khoảnh khắc, hình ảnh hoặc video đầu tiên lên bảng tin DoffZuck."
+                                        : "Hãy chia sẻ khoảnh khắc, hình ảnh hoặc video đầu tiên lên bảng tin Meyin."
                                 )
                                 .font(.footnote)
                                 .foregroundColor(AppPalette.textSecondary)
@@ -628,7 +628,7 @@ struct FeedTabView: View {
                                         let shareHeader = post.authorDisplayName.isEmpty ? post.authorUsername : post.authorDisplayName
                                         let snippet = post.content.trimmingCharacters(in: .whitespacesAndNewlines)
                                         sharingPostText = snippet.isEmpty
-                                            ? "Xem bài viết của \(shareHeader) trên DoffZuck"
+                                            ? "Xem bài viết của \(shareHeader) trên Meyin"
                                             : "\(shareHeader): \(snippet)"
                                     },
                                     onToggleBookmark: {
@@ -756,19 +756,23 @@ struct FeedTabView: View {
         }
     }
 
-    // MARK: - Adaptive Top Header ("DoffZuck" never truncated + exact 1:1 circular buttons)
+    // MARK: - Adaptive Top Header ("Meyin" never truncated + exact 1:1 circular buttons)
 
     private var feedTopHeader: some View {
         let iconSize = layoutMetrics.headerIconSize
         let iconFont = layoutMetrics.headerIconFontSize
 
         return HStack(spacing: layoutMetrics.isCompact ? 8 : 10) {
-            Text("DoffZuck")
+            Text("Meyin")
                 .font(.system(size: layoutMetrics.brandTitleFontSize, weight: .heavy, design: .rounded))
                 .foregroundColor(AppPalette.primary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .layoutPriority(2)
+
+            if vm.isLoadingFeed {
+                MeyinRefreshIndicator(size: 20, isRefreshing: true)
+            }
 
             feedConnectionPill
                 .layoutPriority(0)

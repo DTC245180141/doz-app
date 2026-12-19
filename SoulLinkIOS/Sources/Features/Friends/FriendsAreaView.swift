@@ -115,7 +115,7 @@ struct CameraQrScannerView: View {
             default:
                 scannerMessageOverlay(
                     icon: "video.slash.fill",
-                    message: "Quyền Camera đang bị từ chối. Hãy mở Cài đặt iOS để cấp quyền Camera cho DoffZuck.",
+                    message: "Quyền Camera đang bị từ chối. Hãy mở Cài đặt iOS để cấp quyền Camera cho Meyin.",
                     showSettingsButton: true
                 )
             }

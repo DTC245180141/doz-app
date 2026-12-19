@@ -121,7 +121,7 @@ final class CallSessionManager: NSObject, ObservableObject {
         }
 
         let cleanName = peerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "Người dùng DoffZuck"
+            ? "Người dùng Meyin"
             : peerName
         let uuid = UUID()
         let callId = uuid.uuidString.lowercased()
@@ -441,7 +441,7 @@ final class CallSessionManager: NSObject, ObservableObject {
         callIdByUuid[uuid] = signal.callId
         let callerName = (signal.peerName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? signal.peerName!
-            : "Người dùng DoffZuck"
+            : "Người dùng Meyin"
 
         isMuted = false
         isSpeakerEnabled = signal.isVideo

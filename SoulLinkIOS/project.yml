@@ -37,7 +37,8 @@ targets:
     info:
       path: Resources/Info.plist
       properties:
-        CFBundleDisplayName: DoffZuck
+        CFBundleDisplayName: Meyin
+        CFBundleName: Meyin
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
             CFBundleURLName: com.doffzuck.ios
@@ -60,13 +61,13 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        NSCameraUsageDescription: "DoffZuck cần quyền truy cập Camera để chụp ảnh, quay video và gọi video."
-        NSMicrophoneUsageDescription: "DoffZuck cần quyền truy cập Micro để ghi âm tin nhắn thoại và thực hiện cuộc gọi."
-        NSPhotoLibraryUsageDescription: "DoffZuck cần quyền truy cập Thư viện ảnh để chọn ảnh và video chia sẻ."
-        NSPhotoLibraryAddUsageDescription: "DoffZuck cần quyền lưu ảnh và video kỷ niệm về Thư viện ảnh của bạn."
-        NSLocationWhenInUseUsageDescription: "DoffZuck sử dụng vị trí khi bạn bật tính năng chia sẻ vị trí với bạn bè."
-        NSLocationAlwaysAndWhenInUseUsageDescription: "DoffZuck sử dụng vị trí nền khi bạn bật tính năng chia sẻ vị trí liên tục với bạn bè và người thương."
-        NSFaceIDUsageDescription: "DoffZuck sử dụng Face ID để mở khóa ứng dụng và bảo mật phiên đăng nhập."
+        NSCameraUsageDescription: "Meyin cần quyền truy cập Camera để chụp ảnh, quay video và gọi video."
+        NSMicrophoneUsageDescription: "Meyin cần quyền truy cập Micro để ghi âm tin nhắn thoại và thực hiện cuộc gọi."
+        NSPhotoLibraryUsageDescription: "Meyin cần quyền truy cập Thư viện ảnh để chọn ảnh và video chia sẻ."
+        NSPhotoLibraryAddUsageDescription: "Meyin cần quyền lưu ảnh và video kỷ niệm về Thư viện ảnh của bạn."
+        NSLocationWhenInUseUsageDescription: "Meyin sử dụng vị trí khi bạn bật tính năng chia sẻ vị trí với bạn bè."
+        NSLocationAlwaysAndWhenInUseUsageDescription: "Meyin sử dụng vị trí nền khi bạn bật tính năng chia sẻ vị trí liên tục với bạn bè và người thương."
+        NSFaceIDUsageDescription: "Meyin sử dụng Face ID để mở khóa ứng dụng và bảo mật phiên đăng nhập."
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
           NSExceptionDomains:
@@ -125,7 +126,8 @@ targets:
     info:
       path: WidgetExtension/Info.plist
       properties:
-        CFBundleDisplayName: DoffZuck Couple
+        CFBundleDisplayName: Meyin
+        CFBundleName: Meyin Couple
         CFBundlePackageType: "$(PRODUCT_BUNDLE_PACKAGE_TYPE)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension

@@ -31,7 +31,7 @@ struct SharedCoupleWidgetSnapshot: Codable, Equatable {
         frozenDays: nil,
         myDisplayName: "Bạn",
         partnerName: nil,
-        myInitials: "DZ",
+        myInitials: "MY",
         partnerInitials: "♥",
         displayHeadline: "Chưa ghép đôi",
         milestoneBadgeText: nil,

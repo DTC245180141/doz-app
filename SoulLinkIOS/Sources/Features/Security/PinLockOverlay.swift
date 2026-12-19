@@ -47,7 +47,7 @@ struct PinLockOverlay: View {
                         .foregroundColor(AppPalette.primary)
                 }
 
-                Text("DoffZuck đã khóa")
+                Text("Meyin đã khóa")
                     .font(.title3.bold())
                     .foregroundColor(AppPalette.textPrimary)
 
@@ -251,7 +251,7 @@ struct PinLockOverlay: View {
         do {
             let bioKind = engineManager.keychain.availableBiometricKind()
             try await engineManager.keychain.evaluateBiometrics(
-                reason: "Mở khóa DoffZuck bằng \(bioKind.displayName)"
+                reason: "Mở khóa Meyin bằng \(bioKind.displayName)"
             )
             engineManager.unlockAppAfterBiometric()
             enteredPin = ""

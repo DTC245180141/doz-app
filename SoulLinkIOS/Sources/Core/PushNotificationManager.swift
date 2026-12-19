@@ -172,7 +172,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let dict = payload.dictionaryPayload
         let callId = ((dict["call_id"] as? String) ?? UUID().uuidString).lowercased()
         let peerId = (dict["peer_id"] as? String) ?? (dict["caller_id"] as? String) ?? ""
-        let peerName = (dict["peer_name"] as? String) ?? (dict["caller_name"] as? String) ?? "Người dùng DoffZuck"
+        let peerName = (dict["peer_name"] as? String) ?? (dict["caller_name"] as? String) ?? "Người dùng Meyin"
         let peerAvatar = (dict["peer_avatar"] as? String) ?? (dict["caller_avatar"] as? String)
         let isVideo = (dict["is_video"] as? Bool) ?? ((dict["is_video"] as? NSNumber)?.boolValue ?? false)
         let sdpOffer = (dict["sdp"] as? String) ?? (dict["sdp_offer"] as? String)
