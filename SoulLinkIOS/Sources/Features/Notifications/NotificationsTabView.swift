@@ -238,7 +238,7 @@ struct NotificationsTabView: View {
 
                 if vm.isLoading && visibleItems.isEmpty {
                     VStack(spacing: 10) {
-                        ProgressView()
+                        MeyinLoadingView()
                         Text("Đang tải thông báo...")
                             .font(.footnote)
                             .foregroundColor(AppPalette.textSecondary)

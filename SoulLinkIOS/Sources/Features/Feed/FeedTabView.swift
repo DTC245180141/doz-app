@@ -658,7 +658,7 @@ struct FeedTabView: View {
 
                             if vm.isLoadingMore {
                                 HStack(spacing: 8) {
-                                    ProgressView()
+                                    MeyinLoadingView()
                                         .scaleEffect(0.85)
                                     Text("Đang tải thêm bài viết...")
                                         .font(.caption)
@@ -1051,8 +1051,26 @@ private struct FeedPostCardView: View {
             VStack(alignment: .leading, spacing: 7) {
                 postHeader
 
-                if !post.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(post.content)
+                let isLiveReplay = post.content.hasPrefix("[Đã phát trực tiếp]")
+                let displayBody = isLiveReplay
+                    ? post.content.replacingOccurrences(of: "[Đã phát trực tiếp]", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    : post.content
+                if isLiveReplay {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 6, height: 6)
+                        Text("Đã phát trực tiếp")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.red)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.red.opacity(0.14))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                if !displayBody.isEmpty {
+                    Text(displayBody)
                         .font(layoutMetrics.bodyFont)
                         .foregroundColor(AppPalette.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)

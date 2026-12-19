@@ -327,7 +327,7 @@ struct CreateStorySheetView: View {
                     } label: {
                         HStack(spacing: 8) {
                             if isUploading {
-                                ProgressView()
+                                MeyinLoadingView()
                                     .progressViewStyle(CircularProgressViewStyle(tint: .white))
                             }
                             Text(isUploading ? "Đang đăng Story..." : "Đăng Khoảnh khắc 24h")
@@ -501,7 +501,7 @@ struct StoryArchiveSheetView: View {
             Group {
                 if isLoading && archivedStories.isEmpty {
                     VStack(spacing: 12) {
-                        ProgressView()
+                        MeyinLoadingView()
                         Text("Đang tải Kho lưu trữ Story...")
                             .font(.footnote)
                             .foregroundColor(AppPalette.textSecondary)

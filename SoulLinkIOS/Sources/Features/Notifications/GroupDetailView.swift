@@ -505,7 +505,7 @@ struct GroupDetailView: View {
                 } label: {
                     HStack(spacing: 6) {
                         if vm.isPosting {
-                            ProgressView()
+                            MeyinLoadingView()
                                 .progressViewStyle(CircularProgressViewStyle(tint: .white))
                         }
                         Text(vm.isPosting ? "Đang đăng..." : "Đăng bài")
@@ -765,7 +765,7 @@ private struct CreateCommunityGroupSheet: View {
                 } label: {
                     HStack {
                         if isSubmitting {
-                            ProgressView()
+                            MeyinLoadingView()
                                 .progressViewStyle(CircularProgressViewStyle(tint: .white))
                         }
                         Text(isSubmitting ? "Đang tạo..." : "Tạo nhóm cộng đồng")

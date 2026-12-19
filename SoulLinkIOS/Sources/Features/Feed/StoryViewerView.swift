@@ -74,7 +74,7 @@ struct StoryViewerView: View {
                 if story.mediaType.lowercased() == "video" {
                     if isPreparingVideo {
                         VStack(spacing: 10) {
-                            ProgressView()
+                            MeyinLoadingView()
                                 .progressViewStyle(CircularProgressViewStyle(tint: .white))
                                 .scaleEffect(1.1)
                             Text("Đang tải video Story...")
@@ -325,7 +325,7 @@ struct StoryViewerView: View {
                         .fill(cleanText.isEmpty || isSendingReply ? Color.white.opacity(0.22) : AppPalette.primary)
                         .frame(width: 40, height: 40)
                     if isSendingReply {
-                        ProgressView()
+                        MeyinLoadingView()
                             .progressViewStyle(CircularProgressViewStyle(tint: .white))
                     } else {
                         Image(systemName: "paperplane.fill")

@@ -90,7 +90,7 @@ struct CreatePostSheetView: View {
                     } label: {
                         HStack(spacing: 8) {
                             if isPublishing {
-                                ProgressView()
+                                MeyinLoadingView()
                                     .progressViewStyle(CircularProgressViewStyle(tint: .white))
                             }
                             Text(isPublishing ? "Đang đăng..." : "Đăng bài viết")

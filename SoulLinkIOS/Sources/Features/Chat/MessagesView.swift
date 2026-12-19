@@ -1086,7 +1086,7 @@ private struct CreateChatGroupSheet: View {
                 } label: {
                     HStack {
                         if isCreating {
-                            ProgressView()
+                            MeyinLoadingView()
                                 .progressViewStyle(CircularProgressViewStyle(tint: .white))
                         }
                         Text(isCreating ? "Đang tạo nhóm..." : "Tạo nhóm chat (\(selectedMemberIds.count))")

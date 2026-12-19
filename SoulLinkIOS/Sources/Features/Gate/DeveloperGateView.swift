@@ -30,7 +30,7 @@ struct DeveloperGateView: View {
                     } label: {
                         HStack(spacing: 10) {
                             if isProceeding {
-                                ProgressView()
+                                MeyinLoadingView()
                                     .progressViewStyle(CircularProgressViewStyle(tint: .white))
                             } else {
                                 Image(systemName: "arrow.right.circle.fill")
@@ -140,7 +140,7 @@ struct DeveloperGateView: View {
             } label: {
                 HStack(spacing: 8) {
                     if isSyncingClock {
-                        ProgressView()
+                        MeyinLoadingView()
                     } else {
                         Image(systemName: "clock.arrow.2.circlepath")
                     }

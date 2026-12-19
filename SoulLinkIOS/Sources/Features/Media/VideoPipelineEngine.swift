@@ -495,7 +495,7 @@ struct FullScreenVideoPlayerSheet: View {
                 }
             } else if isPreparing {
                 VStack(spacing: 10) {
-                    ProgressView()
+                    MeyinLoadingView()
                         .progressViewStyle(CircularProgressViewStyle(tint: .white))
                         .scaleEffect(1.1)
                     Text("Đang tải video...")

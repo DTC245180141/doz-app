@@ -1034,7 +1034,7 @@ struct ChatThreadView: View {
 
             if let typingLabel = vm.typingLabel {
                 HStack(spacing: 6) {
-                    ProgressView()
+                    MeyinLoadingView()
                         .scaleEffect(0.7)
                     Text(typingLabel)
                         .font(.caption)
@@ -1274,7 +1274,7 @@ struct ChatThreadView: View {
             Group {
                 if vm.isLoading && vm.messages.isEmpty {
                     VStack(spacing: 10) {
-                        ProgressView()
+                        MeyinLoadingView()
                         Text("Đang giải mã E2EE & tải hội thoại...")
                             .font(.footnote)
                             .foregroundColor(AppPalette.textSecondary)
@@ -1527,7 +1527,7 @@ struct ChatThreadView: View {
                                 } label: {
                                     HStack(spacing: 10) {
                                         if isDownloadingFile {
-                                            ProgressView()
+                                            MeyinLoadingView()
                                                 .tint(msg.isMine ? .white : AppPalette.primary)
                                         } else {
                                             Image(systemName: "doc.fill")
@@ -1815,7 +1815,7 @@ struct ChatThreadView: View {
                         .fill(canSendText ? AppPalette.primary : AppPalette.primary.opacity(0.4))
                         .frame(width: 38, height: 38)
                     if vm.isSending {
-                        ProgressView()
+                        MeyinLoadingView()
                             .progressViewStyle(CircularProgressViewStyle(tint: .white))
                     } else {
                         Image(systemName: "paperplane.fill")

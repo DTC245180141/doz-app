@@ -368,7 +368,7 @@ struct CoupleView: View {
                     Task { await vm.refreshDashboard(using: engineManager) }
                 } label: {
                     if vm.isLoading {
-                        ProgressView()
+                        MeyinLoadingView()
                     } else {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -465,7 +465,7 @@ struct CoupleView: View {
 
     private var loadingStateCard: some View {
         VStack(spacing: 12) {
-            ProgressView()
+            MeyinLoadingView()
             Text("Đang tải bảng điều khiển Couple...")
                 .font(.footnote)
                 .foregroundColor(AppPalette.textSecondary)
@@ -842,7 +842,7 @@ struct CoupleView: View {
             } label: {
                 HStack(spacing: 8) {
                     if vm.isSavingNickname {
-                        ProgressView()
+                        MeyinLoadingView()
                             .progressViewStyle(CircularProgressViewStyle(tint: .white))
                     }
                     Text(vm.isSavingNickname ? "Đang lưu..." : "Lưu biệt danh")
@@ -1116,7 +1116,7 @@ struct CouplePairingSheet: View {
                             } label: {
                                 HStack(spacing: 8) {
                                     if isSubmitting {
-                                        ProgressView()
+                                        MeyinLoadingView()
                                             .progressViewStyle(CircularProgressViewStyle(tint: .white))
                                     }
                                     Text(isSubmitting ? "Đang kết nối..." : "Gửi lời mời / Ghép đôi ngay")
@@ -1355,7 +1355,7 @@ private struct MarryCoupleSheet: View {
                     } label: {
                         HStack(spacing: 8) {
                             if isBusy {
-                                ProgressView()
+                                MeyinLoadingView()
                                     .progressViewStyle(CircularProgressViewStyle(tint: .white))
                             }
                             Text(isBusy ? "Đang xác nhận..." : "Xác nhận Kết hôn")

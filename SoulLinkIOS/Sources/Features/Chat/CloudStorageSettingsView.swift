@@ -183,7 +183,7 @@ struct CloudStorageSettingsView: View {
                     .foregroundColor(progressColor)
                 Spacer()
                 if isLoading {
-                    ProgressView()
+                    MeyinLoadingView()
                 }
             }
 
@@ -238,7 +238,7 @@ struct CloudStorageSettingsView: View {
             } label: {
                 HStack(spacing: 8) {
                     if isSyncing {
-                        ProgressView()
+                        MeyinLoadingView()
                             .progressViewStyle(CircularProgressViewStyle(tint: .white))
                     } else {
                         Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
@@ -254,7 +254,7 @@ struct CloudStorageSettingsView: View {
             } label: {
                 HStack(spacing: 8) {
                     if isExportingBackup {
-                        ProgressView()
+                        MeyinLoadingView()
                     } else {
                         Image(systemName: "tray.and.arrow.down.fill")
                     }

@@ -314,7 +314,7 @@ struct MyQrInviteSheet: View {
                                 .foregroundColor(AppPalette.danger)
                                 .multilineTextAlignment(.center)
                         } else {
-                            ProgressView()
+                            MeyinLoadingView()
                                 .frame(width: 220, height: 220)
                         }
 
@@ -905,7 +905,7 @@ struct FriendsAreaView: View {
                 } label: {
                     HStack(spacing: 6) {
                         if vm.isSyncingLocation || locationService.isLocating {
-                            ProgressView()
+                            MeyinLoadingView()
                                 .scaleEffect(0.8)
                         } else {
                             Image(systemName: "location.circle.fill")
@@ -1077,7 +1077,7 @@ struct FriendsAreaView: View {
 
             if vm.isSearching {
                 HStack(spacing: 10) {
-                    ProgressView()
+                    MeyinLoadingView()
                     Text("Đang tìm người dùng...")
                         .font(.footnote)
                         .foregroundColor(AppPalette.textSecondary)
@@ -1223,7 +1223,7 @@ struct FriendsAreaView: View {
 
             if vm.isLoading && items.isEmpty {
                 VStack(spacing: 10) {
-                    ProgressView()
+                    MeyinLoadingView()
                     Text("Đang tải danh sách bạn bè...")
                         .font(.footnote)
                         .foregroundColor(AppPalette.textSecondary)
@@ -1397,7 +1397,7 @@ private struct QrFriendLookupSheet: View {
                         } label: {
                             HStack(spacing: 8) {
                                 if isResolving {
-                                    ProgressView()
+                                    MeyinLoadingView()
                                         .progressViewStyle(CircularProgressViewStyle(tint: .white))
                                 }
                                 Text(isResolving ? "Đang tra cứu..." : "Tra cứu tài khoản")

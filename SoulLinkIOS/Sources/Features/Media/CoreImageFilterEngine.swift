@@ -195,7 +195,7 @@ struct PhotoFilterEditorSheet: View {
                             .scaledToFit()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        ProgressView()
+                        MeyinLoadingView()
                             .progressViewStyle(CircularProgressViewStyle(tint: .white))
                     }
                 }

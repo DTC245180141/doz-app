@@ -208,7 +208,7 @@ struct SavedAndLikedView: View {
 
     private var loadingStateView: some View {
         VStack(spacing: 12) {
-            ProgressView()
+            MeyinLoadingView()
                 .tint(AppPalette.primary)
             Text(selectedTab == .saved ? "Đang tải bài viết đã lưu..." : "Đang tải bài viết đã thích...")
                 .font(.footnote)

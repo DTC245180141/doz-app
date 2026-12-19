@@ -139,6 +139,7 @@ struct ProfileView: View {
     @State private var showMyQrSheet: Bool = false
     @State private var showPublicSelfProfile: Bool = false
     @State private var showSavedAndLiked: Bool = false
+    @State private var showAppInfoSheet: Bool = false
     @State private var showLogoutConfirm: Bool = false
 
     @State private var pickedAvatarItem: PhotosPickerItem?
@@ -288,6 +289,10 @@ struct ProfileView: View {
                 }
             )
             .environmentObject(engineManager)
+        }
+        .sheet(isPresented: $showAppInfoSheet) {
+            AppInfoSheetView()
+                .environmentObject(engineManager)
         }
         .sheet(isPresented: $showEditProfileSheet) {
             EditProfileSheet(
@@ -849,6 +854,24 @@ struct ProfileView: View {
                 }
                 .padding(.vertical, 3)
             }
+
+            Divider()
+
+            Button {
+                HapticFeedback.light()
+                showAppInfoSheet = true
+            } label: {
+                HStack {
+                    Label("Thông tin ứng dụng", systemImage: "info.circle.fill")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.textPrimary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                .padding(.vertical, 3)
+            }
         }
         .solidCard()
     }
@@ -1088,7 +1111,7 @@ private struct CccdVerificationSheet: View {
                     } label: {
                         HStack(spacing: 8) {
                             if isSubmitting {
-                                ProgressView()
+                                MeyinLoadingView()
                                     .progressViewStyle(CircularProgressViewStyle(tint: .white))
                             }
                             Text(isSubmitting ? "Đang xác thực..." : "Gửi xác thực nhận ngôi sao xanh")
@@ -1167,6 +1190,125 @@ private struct CccdVerificationSheet: View {
         } catch {
             HapticFeedback.error()
             errorMessage = EngineManager.formatCoreError(error)
+        }
+    }
+}
+
+// MARK: - AppInfoSheetView
+
+private struct AppInfoSheetView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isCheckingUpdate: Bool = false
+    @State private var updateStatusText: String?
+    @State private var updateErrorText: String?
+    @State private var lastCheckAt: Date = .distantPast
+
+    private var versionName: String {
+        EngineManager.resolvedAppVersionName()
+    }
+
+    private var versionCode: Int32 {
+        EngineManager.resolvedAppVersionCode()
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                MeyinRefreshIndicator(size: 58, isRefreshing: isCheckingUpdate)
+                    .padding(.top, 8)
+
+                Text("Meyin")
+                    .font(.title2.weight(.bold))
+                    .foregroundColor(AppPalette.textPrimary)
+
+                VStack(spacing: 10) {
+                    HStack {
+                        Text("Phiên bản")
+                            .font(.subheadline)
+                            .foregroundColor(AppPalette.textSecondary)
+                        Spacer()
+                        Text("v\(versionName)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                    }
+                    Divider()
+                    HStack {
+                        Text("Mã build")
+                            .font(.subheadline)
+                            .foregroundColor(AppPalette.textSecondary)
+                        Spacer()
+                        Text("\(versionCode)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                    }
+                }
+                .solidCard()
+
+                if let status = updateStatusText, !status.isEmpty {
+                    Text(status)
+                        .font(.footnote)
+                        .foregroundColor(AppPalette.primary)
+                        .multilineTextAlignment(.center)
+                }
+
+                if let err = updateErrorText, !err.isEmpty {
+                    Text(err)
+                        .font(.footnote)
+                        .foregroundColor(AppPalette.danger)
+                        .multilineTextAlignment(.center)
+                }
+
+                Button {
+                    Task { await checkForUpdate() }
+                } label: {
+                    if isCheckingUpdate {
+                        HStack(spacing: 8) {
+                            MeyinLoadingView(size: 18)
+                            Text("Đang kiểm tra...")
+                        }
+                    } else {
+                        Text("Kiểm tra cập nhật")
+                    }
+                }
+                .buttonStyle(SolidSecondaryButtonStyle())
+                .disabled(isCheckingUpdate)
+
+                Spacer()
+            }
+            .padding(20)
+            .background(AppPalette.canvas.ignoresSafeArea())
+            .navigationTitle("Thông tin ứng dụng")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func checkForUpdate() async {
+        let now = Date()
+        guard let engine = engineManager.engine,
+              !isCheckingUpdate,
+              now.timeIntervalSince(lastCheckAt) >= 0.6 else { return }
+        lastCheckAt = now
+        isCheckingUpdate = true
+        updateStatusText = nil
+        updateErrorText = nil
+        defer { isCheckingUpdate = false }
+
+        do {
+            let policy = try await engine.fetchAppVersionPolicy()
+            if policy.latestVersionCode > versionCode {
+                updateStatusText = "Đã có phiên bản mới (Build \(policy.latestVersionCode))."
+            } else {
+                updateStatusText = "Bạn đang dùng phiên bản mới nhất."
+            }
+        } catch {
+            updateErrorText = EngineManager.formatCoreError(error)
         }
     }
 }
@@ -1260,6 +1402,125 @@ private struct RevokeCccdSheet: View {
         } catch {
             HapticFeedback.error()
             errorMessage = EngineManager.formatCoreError(error)
+        }
+    }
+}
+
+// MARK: - AppInfoSheetView
+
+private struct AppInfoSheetView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isCheckingUpdate: Bool = false
+    @State private var updateStatusText: String?
+    @State private var updateErrorText: String?
+    @State private var lastCheckAt: Date = .distantPast
+
+    private var versionName: String {
+        EngineManager.resolvedAppVersionName()
+    }
+
+    private var versionCode: Int32 {
+        EngineManager.resolvedAppVersionCode()
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                MeyinRefreshIndicator(size: 58, isRefreshing: isCheckingUpdate)
+                    .padding(.top, 8)
+
+                Text("Meyin")
+                    .font(.title2.weight(.bold))
+                    .foregroundColor(AppPalette.textPrimary)
+
+                VStack(spacing: 10) {
+                    HStack {
+                        Text("Phiên bản")
+                            .font(.subheadline)
+                            .foregroundColor(AppPalette.textSecondary)
+                        Spacer()
+                        Text("v\(versionName)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                    }
+                    Divider()
+                    HStack {
+                        Text("Mã build")
+                            .font(.subheadline)
+                            .foregroundColor(AppPalette.textSecondary)
+                        Spacer()
+                        Text("\(versionCode)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                    }
+                }
+                .solidCard()
+
+                if let status = updateStatusText, !status.isEmpty {
+                    Text(status)
+                        .font(.footnote)
+                        .foregroundColor(AppPalette.primary)
+                        .multilineTextAlignment(.center)
+                }
+
+                if let err = updateErrorText, !err.isEmpty {
+                    Text(err)
+                        .font(.footnote)
+                        .foregroundColor(AppPalette.danger)
+                        .multilineTextAlignment(.center)
+                }
+
+                Button {
+                    Task { await checkForUpdate() }
+                } label: {
+                    if isCheckingUpdate {
+                        HStack(spacing: 8) {
+                            MeyinLoadingView(size: 18)
+                            Text("Đang kiểm tra...")
+                        }
+                    } else {
+                        Text("Kiểm tra cập nhật")
+                    }
+                }
+                .buttonStyle(SolidSecondaryButtonStyle())
+                .disabled(isCheckingUpdate)
+
+                Spacer()
+            }
+            .padding(20)
+            .background(AppPalette.canvas.ignoresSafeArea())
+            .navigationTitle("Thông tin ứng dụng")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func checkForUpdate() async {
+        let now = Date()
+        guard let engine = engineManager.engine,
+              !isCheckingUpdate,
+              now.timeIntervalSince(lastCheckAt) >= 0.6 else { return }
+        lastCheckAt = now
+        isCheckingUpdate = true
+        updateStatusText = nil
+        updateErrorText = nil
+        defer { isCheckingUpdate = false }
+
+        do {
+            let policy = try await engine.fetchAppVersionPolicy()
+            if policy.latestVersionCode > versionCode {
+                updateStatusText = "Đã có phiên bản mới (Build \(policy.latestVersionCode))."
+            } else {
+                updateStatusText = "Bạn đang dùng phiên bản mới nhất."
+            }
+        } catch {
+            updateErrorText = EngineManager.formatCoreError(error)
         }
     }
 }
@@ -1371,7 +1632,7 @@ private struct ChangeHandleSheet: View {
                     } label: {
                         HStack(spacing: 8) {
                             if isSaving {
-                                ProgressView()
+                                MeyinLoadingView()
                                     .progressViewStyle(CircularProgressViewStyle(tint: .white))
                             }
                             Text(isSaving ? "Đang cập nhật..." : "Lưu @handle mới")
@@ -1414,6 +1675,125 @@ private struct ChangeHandleSheet: View {
         } catch {
             HapticFeedback.error()
             errorMessage = EngineManager.formatCoreError(error)
+        }
+    }
+}
+
+// MARK: - AppInfoSheetView
+
+private struct AppInfoSheetView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isCheckingUpdate: Bool = false
+    @State private var updateStatusText: String?
+    @State private var updateErrorText: String?
+    @State private var lastCheckAt: Date = .distantPast
+
+    private var versionName: String {
+        EngineManager.resolvedAppVersionName()
+    }
+
+    private var versionCode: Int32 {
+        EngineManager.resolvedAppVersionCode()
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                MeyinRefreshIndicator(size: 58, isRefreshing: isCheckingUpdate)
+                    .padding(.top, 8)
+
+                Text("Meyin")
+                    .font(.title2.weight(.bold))
+                    .foregroundColor(AppPalette.textPrimary)
+
+                VStack(spacing: 10) {
+                    HStack {
+                        Text("Phiên bản")
+                            .font(.subheadline)
+                            .foregroundColor(AppPalette.textSecondary)
+                        Spacer()
+                        Text("v\(versionName)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                    }
+                    Divider()
+                    HStack {
+                        Text("Mã build")
+                            .font(.subheadline)
+                            .foregroundColor(AppPalette.textSecondary)
+                        Spacer()
+                        Text("\(versionCode)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                    }
+                }
+                .solidCard()
+
+                if let status = updateStatusText, !status.isEmpty {
+                    Text(status)
+                        .font(.footnote)
+                        .foregroundColor(AppPalette.primary)
+                        .multilineTextAlignment(.center)
+                }
+
+                if let err = updateErrorText, !err.isEmpty {
+                    Text(err)
+                        .font(.footnote)
+                        .foregroundColor(AppPalette.danger)
+                        .multilineTextAlignment(.center)
+                }
+
+                Button {
+                    Task { await checkForUpdate() }
+                } label: {
+                    if isCheckingUpdate {
+                        HStack(spacing: 8) {
+                            MeyinLoadingView(size: 18)
+                            Text("Đang kiểm tra...")
+                        }
+                    } else {
+                        Text("Kiểm tra cập nhật")
+                    }
+                }
+                .buttonStyle(SolidSecondaryButtonStyle())
+                .disabled(isCheckingUpdate)
+
+                Spacer()
+            }
+            .padding(20)
+            .background(AppPalette.canvas.ignoresSafeArea())
+            .navigationTitle("Thông tin ứng dụng")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func checkForUpdate() async {
+        let now = Date()
+        guard let engine = engineManager.engine,
+              !isCheckingUpdate,
+              now.timeIntervalSince(lastCheckAt) >= 0.6 else { return }
+        lastCheckAt = now
+        isCheckingUpdate = true
+        updateStatusText = nil
+        updateErrorText = nil
+        defer { isCheckingUpdate = false }
+
+        do {
+            let policy = try await engine.fetchAppVersionPolicy()
+            if policy.latestVersionCode > versionCode {
+                updateStatusText = "Đã có phiên bản mới (Build \(policy.latestVersionCode))."
+            } else {
+                updateStatusText = "Bạn đang dùng phiên bản mới nhất."
+            }
+        } catch {
+            updateErrorText = EngineManager.formatCoreError(error)
         }
     }
 }
@@ -1694,6 +2074,125 @@ private struct EditProfileSheet: View {
     }
 }
 
+// MARK: - AppInfoSheetView
+
+private struct AppInfoSheetView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isCheckingUpdate: Bool = false
+    @State private var updateStatusText: String?
+    @State private var updateErrorText: String?
+    @State private var lastCheckAt: Date = .distantPast
+
+    private var versionName: String {
+        EngineManager.resolvedAppVersionName()
+    }
+
+    private var versionCode: Int32 {
+        EngineManager.resolvedAppVersionCode()
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                MeyinRefreshIndicator(size: 58, isRefreshing: isCheckingUpdate)
+                    .padding(.top, 8)
+
+                Text("Meyin")
+                    .font(.title2.weight(.bold))
+                    .foregroundColor(AppPalette.textPrimary)
+
+                VStack(spacing: 10) {
+                    HStack {
+                        Text("Phiên bản")
+                            .font(.subheadline)
+                            .foregroundColor(AppPalette.textSecondary)
+                        Spacer()
+                        Text("v\(versionName)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                    }
+                    Divider()
+                    HStack {
+                        Text("Mã build")
+                            .font(.subheadline)
+                            .foregroundColor(AppPalette.textSecondary)
+                        Spacer()
+                        Text("\(versionCode)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                    }
+                }
+                .solidCard()
+
+                if let status = updateStatusText, !status.isEmpty {
+                    Text(status)
+                        .font(.footnote)
+                        .foregroundColor(AppPalette.primary)
+                        .multilineTextAlignment(.center)
+                }
+
+                if let err = updateErrorText, !err.isEmpty {
+                    Text(err)
+                        .font(.footnote)
+                        .foregroundColor(AppPalette.danger)
+                        .multilineTextAlignment(.center)
+                }
+
+                Button {
+                    Task { await checkForUpdate() }
+                } label: {
+                    if isCheckingUpdate {
+                        HStack(spacing: 8) {
+                            MeyinLoadingView(size: 18)
+                            Text("Đang kiểm tra...")
+                        }
+                    } else {
+                        Text("Kiểm tra cập nhật")
+                    }
+                }
+                .buttonStyle(SolidSecondaryButtonStyle())
+                .disabled(isCheckingUpdate)
+
+                Spacer()
+            }
+            .padding(20)
+            .background(AppPalette.canvas.ignoresSafeArea())
+            .navigationTitle("Thông tin ứng dụng")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func checkForUpdate() async {
+        let now = Date()
+        guard let engine = engineManager.engine,
+              !isCheckingUpdate,
+              now.timeIntervalSince(lastCheckAt) >= 0.6 else { return }
+        lastCheckAt = now
+        isCheckingUpdate = true
+        updateStatusText = nil
+        updateErrorText = nil
+        defer { isCheckingUpdate = false }
+
+        do {
+            let policy = try await engine.fetchAppVersionPolicy()
+            if policy.latestVersionCode > versionCode {
+                updateStatusText = "Đã có phiên bản mới (Build \(policy.latestVersionCode))."
+            } else {
+                updateStatusText = "Bạn đang dùng phiên bản mới nhất."
+            }
+        } catch {
+            updateErrorText = EngineManager.formatCoreError(error)
+        }
+    }
+}
+
 private struct ChangePasswordSheet: View {
     @EnvironmentObject private var engineManager: EngineManager
     @Environment(\.dismiss) private var dismiss
@@ -1787,6 +2286,125 @@ private struct ChangePasswordSheet: View {
     }
 }
 
+// MARK: - AppInfoSheetView
+
+private struct AppInfoSheetView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isCheckingUpdate: Bool = false
+    @State private var updateStatusText: String?
+    @State private var updateErrorText: String?
+    @State private var lastCheckAt: Date = .distantPast
+
+    private var versionName: String {
+        EngineManager.resolvedAppVersionName()
+    }
+
+    private var versionCode: Int32 {
+        EngineManager.resolvedAppVersionCode()
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                MeyinRefreshIndicator(size: 58, isRefreshing: isCheckingUpdate)
+                    .padding(.top, 8)
+
+                Text("Meyin")
+                    .font(.title2.weight(.bold))
+                    .foregroundColor(AppPalette.textPrimary)
+
+                VStack(spacing: 10) {
+                    HStack {
+                        Text("Phiên bản")
+                            .font(.subheadline)
+                            .foregroundColor(AppPalette.textSecondary)
+                        Spacer()
+                        Text("v\(versionName)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                    }
+                    Divider()
+                    HStack {
+                        Text("Mã build")
+                            .font(.subheadline)
+                            .foregroundColor(AppPalette.textSecondary)
+                        Spacer()
+                        Text("\(versionCode)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                    }
+                }
+                .solidCard()
+
+                if let status = updateStatusText, !status.isEmpty {
+                    Text(status)
+                        .font(.footnote)
+                        .foregroundColor(AppPalette.primary)
+                        .multilineTextAlignment(.center)
+                }
+
+                if let err = updateErrorText, !err.isEmpty {
+                    Text(err)
+                        .font(.footnote)
+                        .foregroundColor(AppPalette.danger)
+                        .multilineTextAlignment(.center)
+                }
+
+                Button {
+                    Task { await checkForUpdate() }
+                } label: {
+                    if isCheckingUpdate {
+                        HStack(spacing: 8) {
+                            MeyinLoadingView(size: 18)
+                            Text("Đang kiểm tra...")
+                        }
+                    } else {
+                        Text("Kiểm tra cập nhật")
+                    }
+                }
+                .buttonStyle(SolidSecondaryButtonStyle())
+                .disabled(isCheckingUpdate)
+
+                Spacer()
+            }
+            .padding(20)
+            .background(AppPalette.canvas.ignoresSafeArea())
+            .navigationTitle("Thông tin ứng dụng")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func checkForUpdate() async {
+        let now = Date()
+        guard let engine = engineManager.engine,
+              !isCheckingUpdate,
+              now.timeIntervalSince(lastCheckAt) >= 0.6 else { return }
+        lastCheckAt = now
+        isCheckingUpdate = true
+        updateStatusText = nil
+        updateErrorText = nil
+        defer { isCheckingUpdate = false }
+
+        do {
+            let policy = try await engine.fetchAppVersionPolicy()
+            if policy.latestVersionCode > versionCode {
+                updateStatusText = "Đã có phiên bản mới (Build \(policy.latestVersionCode))."
+            } else {
+                updateStatusText = "Bạn đang dùng phiên bản mới nhất."
+            }
+        } catch {
+            updateErrorText = EngineManager.formatCoreError(error)
+        }
+    }
+}
+
 // MARK: - PublicUserProfileView (`getPublicUserProfile`, mirroring `UserProfileScreen.kt`)
 
 struct PublicUserProfileView: View {
@@ -1798,6 +2416,8 @@ struct PublicUserProfileView: View {
     @State private var profile: PublicUserProfileRecord?
     @State private var isLoading: Bool = true
     @State private var isMutatingRelation: Bool = false
+    @State private var showCancelFriendConfirm: Bool = false
+    @State private var lastMutationAt: Date = .distantPast
     @State private var errorMessage: String?
     @State private var statusFeedback: String?
     @State private var commentingPost: FeedPostRecord?
@@ -1822,7 +2442,7 @@ struct PublicUserProfileView: View {
             VStack(spacing: 14) {
                 if isLoading && profile == nil {
                     VStack(spacing: 12) {
-                        ProgressView()
+                        MeyinLoadingView()
                         Text("Đang tải trang cá nhân...")
                             .font(.footnote)
                             .foregroundColor(AppPalette.textSecondary)
@@ -1929,6 +2549,17 @@ struct PublicUserProfileView: View {
                 }
                 .environmentObject(engineManager)
             }
+        }
+        .alert("Hủy lời mời kết bạn", isPresented: $showCancelFriendConfirm) {
+            Button("Hủy lời mời", role: .destructive) {
+                if let loaded = profile {
+                    Task { await cancelFriendRequest(loaded) }
+                }
+            }
+            Button("Đóng", role: .cancel) {}
+        } message: {
+            let handle = (profile?.username ?? "").isEmpty ? (profile?.displayName ?? "") : (profile?.username ?? "")
+            Text("Hủy lời mời kết bạn với @\(handle)?")
         }
     }
 
@@ -2048,13 +2679,28 @@ struct PublicUserProfileView: View {
             .disabled(isMutatingRelation)
 
         case "PENDING":
-            Label("Đã gửi lời mời", systemImage: "clock.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(AppPalette.textSecondary)
-                .frame(maxWidth: .infinity)
-                .frame(height: 46)
-                .background(AppPalette.surfaceElevated)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            Button {
+                let now = Date()
+                guard !isMutatingRelation, now.timeIntervalSince(lastMutationAt) >= 0.6 else { return }
+                lastMutationAt = now
+                HapticFeedback.light()
+                showCancelFriendConfirm = true
+            } label: {
+                if isMutatingRelation {
+                    MeyinLoadingView(size: 20)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                } else {
+                    Label("Đã gửi lời mời", systemImage: "clock.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(AppPalette.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                }
+            }
+            .background(AppPalette.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .disabled(isMutatingRelation)
 
         default:
             Button {
@@ -2101,8 +2747,26 @@ struct PublicUserProfileView: View {
                             Spacer()
                         }
 
-                        if !post.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text(post.content)
+                        let isLiveReplay = post.content.hasPrefix("[Đã phát trực tiếp]")
+                        let displayBody = isLiveReplay
+                            ? post.content.replacingOccurrences(of: "[Đã phát trực tiếp]", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                            : post.content
+                        if isLiveReplay {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(Color.red)
+                                    .frame(width: 6, height: 6)
+                                Text("Đã phát trực tiếp")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(.red)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.red.opacity(0.14))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        if !displayBody.isEmpty {
+                            Text(displayBody)
                                 .font(.body)
                                 .foregroundColor(AppPalette.textPrimary)
                         }
@@ -2165,7 +2829,11 @@ struct PublicUserProfileView: View {
     }
 
     private func sendFriendRequest(_ loaded: PublicUserProfileRecord) async {
-        guard let engine = engineManager.engine, !isMutatingRelation else { return }
+        let now = Date()
+        guard let engine = engineManager.engine,
+              !isMutatingRelation,
+              now.timeIntervalSince(lastMutationAt) >= 0.6 else { return }
+        lastMutationAt = now
         isMutatingRelation = true
         defer { isMutatingRelation = false }
 
@@ -2173,6 +2841,26 @@ struct PublicUserProfileView: View {
             _ = try await engine.sendFriendRequest(targetUserId: loaded.id, relationType: "friend")
             HapticFeedback.success()
             statusFeedback = "Đã gửi lời mời kết bạn."
+            await loadProfile()
+        } catch {
+            HapticFeedback.error()
+            statusFeedback = EngineManager.formatCoreError(error)
+        }
+    }
+
+    private func cancelFriendRequest(_ loaded: PublicUserProfileRecord) async {
+        let now = Date()
+        guard let engine = engineManager.engine,
+              !isMutatingRelation,
+              now.timeIntervalSince(lastMutationAt) >= 0.6 else { return }
+        lastMutationAt = now
+        isMutatingRelation = true
+        defer { isMutatingRelation = false }
+
+        do {
+            _ = try await engine.cancelFriendRequest(targetUserId: loaded.id)
+            HapticFeedback.success()
+            statusFeedback = nil
             await loadProfile()
         } catch {
             HapticFeedback.error()
@@ -2308,6 +2996,125 @@ private struct ReportUserSheet: View {
         } catch {
             HapticFeedback.error()
             errorMessage = EngineManager.formatCoreError(error)
+        }
+    }
+}
+
+// MARK: - AppInfoSheetView
+
+private struct AppInfoSheetView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isCheckingUpdate: Bool = false
+    @State private var updateStatusText: String?
+    @State private var updateErrorText: String?
+    @State private var lastCheckAt: Date = .distantPast
+
+    private var versionName: String {
+        EngineManager.resolvedAppVersionName()
+    }
+
+    private var versionCode: Int32 {
+        EngineManager.resolvedAppVersionCode()
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                MeyinRefreshIndicator(size: 58, isRefreshing: isCheckingUpdate)
+                    .padding(.top, 8)
+
+                Text("Meyin")
+                    .font(.title2.weight(.bold))
+                    .foregroundColor(AppPalette.textPrimary)
+
+                VStack(spacing: 10) {
+                    HStack {
+                        Text("Phiên bản")
+                            .font(.subheadline)
+                            .foregroundColor(AppPalette.textSecondary)
+                        Spacer()
+                        Text("v\(versionName)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                    }
+                    Divider()
+                    HStack {
+                        Text("Mã build")
+                            .font(.subheadline)
+                            .foregroundColor(AppPalette.textSecondary)
+                        Spacer()
+                        Text("\(versionCode)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                    }
+                }
+                .solidCard()
+
+                if let status = updateStatusText, !status.isEmpty {
+                    Text(status)
+                        .font(.footnote)
+                        .foregroundColor(AppPalette.primary)
+                        .multilineTextAlignment(.center)
+                }
+
+                if let err = updateErrorText, !err.isEmpty {
+                    Text(err)
+                        .font(.footnote)
+                        .foregroundColor(AppPalette.danger)
+                        .multilineTextAlignment(.center)
+                }
+
+                Button {
+                    Task { await checkForUpdate() }
+                } label: {
+                    if isCheckingUpdate {
+                        HStack(spacing: 8) {
+                            MeyinLoadingView(size: 18)
+                            Text("Đang kiểm tra...")
+                        }
+                    } else {
+                        Text("Kiểm tra cập nhật")
+                    }
+                }
+                .buttonStyle(SolidSecondaryButtonStyle())
+                .disabled(isCheckingUpdate)
+
+                Spacer()
+            }
+            .padding(20)
+            .background(AppPalette.canvas.ignoresSafeArea())
+            .navigationTitle("Thông tin ứng dụng")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func checkForUpdate() async {
+        let now = Date()
+        guard let engine = engineManager.engine,
+              !isCheckingUpdate,
+              now.timeIntervalSince(lastCheckAt) >= 0.6 else { return }
+        lastCheckAt = now
+        isCheckingUpdate = true
+        updateStatusText = nil
+        updateErrorText = nil
+        defer { isCheckingUpdate = false }
+
+        do {
+            let policy = try await engine.fetchAppVersionPolicy()
+            if policy.latestVersionCode > versionCode {
+                updateStatusText = "Đã có phiên bản mới (Build \(policy.latestVersionCode))."
+            } else {
+                updateStatusText = "Bạn đang dùng phiên bản mới nhất."
+            }
+        } catch {
+            updateErrorText = EngineManager.formatCoreError(error)
         }
     }
 }

@@ -207,7 +207,7 @@ struct MusicPickerSheetView: View {
 
                         if vm.isLoading && vm.tracks.isEmpty {
                             VStack(spacing: 10) {
-                                ProgressView()
+                                MeyinLoadingView()
                                     .tint(AppPalette.primary)
                                 Text("Đang tải kho nhạc Meyin...")
                                     .font(.footnote)

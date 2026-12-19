@@ -231,7 +231,7 @@ struct ReelsClipsView: View {
 
             if vm.isLoading && vm.clips.isEmpty {
                 VStack(spacing: 12) {
-                    ProgressView()
+                    MeyinLoadingView()
                         .tint(.white)
                     Text("Đang tải Reels / Video Clips...")
                         .font(.footnote)

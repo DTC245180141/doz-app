@@ -200,7 +200,7 @@ struct CommentsSheetView: View {
     private var contentListArea: some View {
         if isLoading && comments.isEmpty {
             VStack(spacing: 10) {
-                ProgressView()
+                MeyinLoadingView()
                 Text("Đang tải bình luận...")
                     .font(.footnote)
                     .foregroundColor(AppPalette.textSecondary)
@@ -507,7 +507,7 @@ struct CommentsSheetView: View {
                         .fill(canSend ? AppPalette.primary : AppPalette.primary.opacity(0.4))
                         .frame(width: 40, height: 40)
                     if isSending {
-                        ProgressView()
+                        MeyinLoadingView()
                             .progressViewStyle(CircularProgressViewStyle(tint: .white))
                     } else {
                         Image(systemName: "paperplane.fill")

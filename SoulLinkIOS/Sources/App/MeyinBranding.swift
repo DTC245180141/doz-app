@@ -92,6 +92,20 @@ struct MeyinLuminousBackground: View {
 }
 
 /// Biểu tượng chữ "Y" mềm mại đồng bộ logo Meyin kèm vòng sáng xoay 360° mượt 60 FPS.
+struct MeyinLoadingView: View {
+    var size: CGFloat = 22
+    var isRefreshing: Bool = true
+    var tint: Color? = nil
+
+    var body: some View {
+        MeyinRefreshIndicator(
+            size: size,
+            isRefreshing: isRefreshing,
+            customTint: tint
+        )
+    }
+}
+
 struct MeyinRefreshIndicator: View {
     var size: CGFloat = 28
     var isRefreshing: Bool = true

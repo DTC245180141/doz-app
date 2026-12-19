@@ -53,7 +53,7 @@ struct AlbumMemoriesView: View {
 
                 if isRefreshing && memories.isEmpty {
                     VStack(spacing: 12) {
-                        ProgressView()
+                        MeyinLoadingView()
                         Text("Đang tải album kỷ niệm...")
                             .font(.footnote)
                             .foregroundColor(AppPalette.textSecondary)
@@ -88,7 +88,7 @@ struct AlbumMemoriesView: View {
                     Task { await refreshMemories() }
                 } label: {
                     if isRefreshing {
-                        ProgressView()
+                        MeyinLoadingView()
                     } else {
                         Image(systemName: "arrow.clockwise")
                     }

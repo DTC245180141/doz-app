@@ -464,7 +464,7 @@ struct MarketView: View {
 
                 if vm.isLoading && displayedItems.isEmpty {
                     VStack(spacing: 12) {
-                        ProgressView()
+                        MeyinLoadingView()
                         Text("Đang tải sản phẩm DoZ Marketplace...")
                             .font(.footnote)
                             .foregroundColor(AppPalette.textSecondary)
@@ -1255,7 +1255,7 @@ private struct RateSellerSheet: View {
                     } label: {
                         HStack(spacing: 8) {
                             if isSubmitting {
-                                ProgressView()
+                                MeyinLoadingView()
                                     .progressViewStyle(CircularProgressViewStyle(tint: .white))
                             }
                             Text(isSubmitting ? "Đang gửi..." : "Gửi đánh giá")
@@ -1437,7 +1437,7 @@ private struct CreateMarketItemSheet: View {
                     } label: {
                         HStack(spacing: 8) {
                             if isSubmitting {
-                                ProgressView()
+                                MeyinLoadingView()
                                     .progressViewStyle(CircularProgressViewStyle(tint: .white))
                             }
                             Text(isSubmitting ? "Đang đăng bán..." : "Đăng bán ngay")

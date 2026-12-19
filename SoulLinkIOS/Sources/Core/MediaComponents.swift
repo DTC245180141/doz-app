@@ -468,7 +468,7 @@ struct ProtectedAsyncImage: View {
             } else {
                 ZStack {
                     AppPalette.surfaceElevated
-                    ProgressView()
+                    MeyinLoadingView()
                         .scaleEffect(0.75)
                 }
             }
@@ -671,7 +671,7 @@ struct FeedVideoPlayerView: View {
 
                     VStack(spacing: 10) {
                         if isPreparing {
-                            ProgressView()
+                            MeyinLoadingView()
                                 .progressViewStyle(CircularProgressViewStyle(tint: .white))
                                 .scaleEffect(1.1)
                             Text("Đang tải video...")

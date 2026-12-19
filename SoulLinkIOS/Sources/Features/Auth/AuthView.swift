@@ -331,7 +331,7 @@ struct AuthView: View {
             } label: {
                 HStack(spacing: 8) {
                     if isLoading {
-                        ProgressView()
+                        MeyinLoadingView()
                             .progressViewStyle(CircularProgressViewStyle(tint: .white))
                     }
                     Text(isRegisterMode ? "Đăng ký E2EE" : "Đăng nhập")
@@ -617,7 +617,7 @@ private struct ForgotPasswordSheet: View {
                             } label: {
                                 HStack {
                                     if isProcessing {
-                                        ProgressView()
+                                        MeyinLoadingView()
                                             .progressViewStyle(CircularProgressViewStyle(tint: .white))
                                     }
                                     Text("Xác thực \(bioKind.displayName) để đặt lại")
@@ -647,7 +647,7 @@ private struct ForgotPasswordSheet: View {
                         } label: {
                             HStack {
                                 if isProcessing {
-                                    ProgressView()
+                                    MeyinLoadingView()
                                 }
                                 Text("Gửi OTP qua Email")
                             }
@@ -776,7 +776,7 @@ private struct ServerUrlConfigSheet: View {
                 } label: {
                     HStack {
                         if isTesting {
-                            ProgressView()
+                            MeyinLoadingView()
                                 .progressViewStyle(CircularProgressViewStyle(tint: .white))
                         }
                         Text("Lưu & Kiểm tra kết nối")
