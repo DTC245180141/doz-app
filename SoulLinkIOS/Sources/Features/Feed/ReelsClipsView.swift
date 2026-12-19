@@ -214,6 +214,15 @@ private final class ReelsClipsViewModel: ObservableObject {
         clips[idx] = item.updating(commentsCount: item.commentsCount + 1)
     }
 
+    func setCommentCount(postId: String, count: Int64) {
+        guard let idx = clips.firstIndex(where: { $0.id == postId }) else { return }
+        let item = clips[idx]
+        let clamped = max(0, count)
+        if item.commentsCount != clamped {
+            clips[idx] = item.updating(commentsCount: clamped)
+        }
+    }
+
     private func updateClip(
         id: String,
         isLiked: Bool? = nil,
@@ -432,10 +441,16 @@ struct ReelsClipsView: View {
             previousActivePostId = nil
         }
         .sheet(item: $commentingClip) { clip in
-            CommentsSheetView(post: clip) {
-                vm.incrementCommentCount(postId: clip.id)
-                FeedEventTracker.shared.trackComment(post: clip)
-            }
+            CommentsSheetView(
+                post: clip,
+                onCommentAdded: {
+                    vm.incrementCommentCount(postId: clip.id)
+                    FeedEventTracker.shared.trackComment(post: clip)
+                },
+                onCommentsCountSynced: { syncedCount in
+                    vm.setCommentCount(postId: clip.id, count: syncedCount)
+                }
+            )
             .environmentObject(engineManager)
             .environmentObject(layoutMetrics)
         }

@@ -94,6 +94,7 @@ struct CommentsSheetView: View {
 
     let post: FeedPostRecord
     let onCommentAdded: () -> Void
+    var onCommentsCountSynced: ((Int64) -> Void)? = nil
 
     @State private var comments: [ThreadedCommentItem] = []
     @State private var friends: [FriendLocationInfo] = []
@@ -594,11 +595,19 @@ struct CommentsSheetView: View {
             ), let items = raw["data"] as? [[String: Any]] {
                 let parsed = items.compactMap { ThreadedCommentItem.fromApiJson($0, fallbackPostId: post.id) }
                 self.comments = parsed
+                let syncedCount = parsed.count < 200 ? Int64(parsed.count) : max(post.commentsCount, Int64(parsed.count))
+                if syncedCount != post.commentsCount {
+                    onCommentsCountSynced?(syncedCount)
+                }
                 return
             }
 
             let coreRecords = try await engine.fetchPostComments(postId: post.id)
             self.comments = coreRecords.map { ThreadedCommentItem(record: $0) }
+            let syncedCount = coreRecords.count < 200 ? Int64(coreRecords.count) : max(post.commentsCount, Int64(coreRecords.count))
+            if syncedCount != post.commentsCount {
+                onCommentsCountSynced?(syncedCount)
+            }
         } catch {
             errorMessage = EngineManager.formatCoreError(error)
         }

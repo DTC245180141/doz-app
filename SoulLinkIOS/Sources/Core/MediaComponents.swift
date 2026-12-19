@@ -935,3 +935,252 @@ struct PickedMovieFile: Transferable {
         }
     }
 }
+
+// MARK: - Reusable Square / Circular Image Crop Sheet
+
+/// Pure-SwiftUI crop preview sheet supporting drag-to-pan and pinch-to-zoom,
+/// shared by Profile Avatar upload and Music Track Cover upload.
+struct SquareImageCropSheet: View {
+    let title: String
+    let sourceImage: UIImage
+    var isCircularMask: Bool = false
+    var previewSubtitle: String? = nil
+    var outputSize: CGFloat = 720
+    var isSaving: Bool = false
+    let onCancel: () -> Void
+    let onConfirm: (Data, UIImage) -> Void
+
+    @State private var scale: CGFloat = 1.0
+    @State private var lastScale: CGFloat = 1.0
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+
+    private let cropSide: CGFloat = 280
+
+    private var baseImageSize: CGSize {
+        let w = max(1, sourceImage.size.width)
+        let h = max(1, sourceImage.size.height)
+        let ratio = max(cropSide / w, cropSide / h)
+        return CGSize(width: w * ratio, height: h * ratio)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 20) {
+                Spacer(minLength: 8)
+
+                ZStack {
+                    Color.black.opacity(0.92)
+                    Image(uiImage: sourceImage)
+                        .resizable()
+                        .frame(width: baseImageSize.width, height: baseImageSize.height)
+                        .scaleEffect(scale)
+                        .offset(offset)
+                        .gesture(
+                            DragGesture()
+                                .onChanged { value in
+                                    let proposed = CGSize(
+                                        width: lastOffset.width + value.translation.width,
+                                        height: lastOffset.height + value.translation.height
+                                    )
+                                    offset = clampedOffset(proposed, for: scale)
+                                }
+                                .onEnded { _ in
+                                    lastOffset = offset
+                                }
+                        )
+                        .simultaneousGesture(
+                            MagnificationGesture()
+                                .onChanged { value in
+                                    let next = min(max(1.0, lastScale * value), 4.0)
+                                    scale = next
+                                    offset = clampedOffset(offset, for: next)
+                                }
+                                .onEnded { _ in
+                                    lastScale = scale
+                                    lastOffset = offset
+                                }
+                        )
+
+                    if isCircularMask {
+                        Circle()
+                            .stroke(Color.white.opacity(0.9), lineWidth: 2)
+                            .frame(width: cropSide, height: cropSide)
+                            .allowsHitTesting(false)
+                    } else {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(Color.white.opacity(0.9), lineWidth: 2)
+                            .frame(width: cropSide, height: cropSide)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(width: cropSide, height: cropSide)
+                .clipShape(
+                    isCircularMask
+                        ? AnyShape(Circle())
+                        : AnyShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                )
+                .overlay(
+                    isCircularMask
+                        ? AnyView(Circle().stroke(AppPalette.border.opacity(0.5), lineWidth: 1))
+                        : AnyView(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(AppPalette.border.opacity(0.5), lineWidth: 1))
+                )
+
+                if let previewSubtitle, !previewSubtitle.isEmpty {
+                    Text(previewSubtitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(AppPalette.textPrimary)
+                }
+
+                Text("Kéo để căn chỉnh · Chụm hai ngón tay để phóng to / thu nhỏ")
+                    .font(.caption)
+                    .foregroundColor(AppPalette.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        scale = 1.0
+                        lastScale = 1.0
+                        offset = .zero
+                        lastOffset = .zero
+                    }
+                } label: {
+                    Label("Đặt lại khung hình", systemImage: "arrow.counterclockwise")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(AppPalette.primary)
+                }
+                .disabled(isSaving)
+
+                Spacer(minLength: 8)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") {
+                        onCancel()
+                    }
+                    .disabled(isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if isSaving {
+                        ProgressView()
+                    } else {
+                        Button("Lưu") {
+                            let rendered = renderCroppedImage()
+                            let jpeg = rendered.jpegData(compressionQuality: 0.86) ?? Data()
+                            onConfirm(jpeg, rendered)
+                        }
+                        .fontWeight(.bold)
+                    }
+                }
+            }
+        }
+        .interactiveDismissDisabled(isSaving)
+    }
+
+    private func clampedOffset(_ proposed: CGSize, for currentScale: CGFloat) -> CGSize {
+        let scaledW = baseImageSize.width * currentScale
+        let scaledH = baseImageSize.height * currentScale
+        let maxX = max(0, (scaledW - cropSide) / 2.0)
+        let maxY = max(0, (scaledH - cropSide) / 2.0)
+        return CGSize(
+            width: min(max(proposed.width, -maxX), maxX),
+            height: min(max(proposed.height, -maxY), maxY)
+        )
+    }
+
+    private func renderCroppedImage() -> UIImage {
+        let targetSide = max(128, outputSize)
+        let factor = targetSide / cropSide
+        let drawW = baseImageSize.width * scale * factor
+        let drawH = baseImageSize.height * scale * factor
+        let originX = (targetSide - drawW) / 2.0 + offset.width * factor
+        let originY = (targetSide - drawH) / 2.0 + offset.height * factor
+
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: targetSide, height: targetSide), format: format)
+        return renderer.image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: targetSide, height: targetSide))
+            sourceImage.draw(in: CGRect(x: originX, y: originY, width: drawW, height: drawH))
+        }
+    }
+}
+
+// MARK: - Full Screen Image Gallery Sheet
+
+/// Full-screen swipeable + pinch-zoomable viewer for multi-image posts.
+struct FullScreenImageGallerySheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let imageUrls: [String]
+    var initialIndex: Int = 0
+    var title: String = "Xem ảnh"
+
+    @State private var currentIndex: Int = 0
+    @State private var zoomScale: CGFloat = 1.0
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if imageUrls.isEmpty {
+                    Text("Không có ảnh để hiển thị.")
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.7))
+                } else {
+                    TabView(selection: $currentIndex) {
+                        ForEach(Array(imageUrls.enumerated()), id: \.offset) { idx, url in
+                            ProtectedAsyncImage(urlOrPath: url, contentMode: .fit)
+                                .scaleEffect(idx == currentIndex ? zoomScale : 1.0)
+                                .gesture(
+                                    MagnificationGesture()
+                                        .onChanged { value in
+                                            zoomScale = min(max(1.0, value), 4.0)
+                                        }
+                                        .onEnded { _ in
+                                            if zoomScale < 1.1 {
+                                                withAnimation(.easeOut(duration: 0.2)) {
+                                                    zoomScale = 1.0
+                                                }
+                                            }
+                                        }
+                                )
+                                .onTapGesture(count: 2) {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        zoomScale = zoomScale > 1.2 ? 1.0 : 2.2
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .tag(idx)
+                        }
+                    }
+                    .tabViewStyle(.page(indexDisplayMode: imageUrls.count > 1 ? .automatic : .never))
+                    .onChange(of: currentIndex) { _ in
+                        zoomScale = 1.0
+                    }
+                }
+            }
+            .navigationTitle(imageUrls.count > 1 ? "\(currentIndex + 1) / \(imageUrls.count)" : title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(Color.black.opacity(0.85), for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                        .foregroundColor(.white)
+                }
+            }
+        }
+        .onAppear {
+            currentIndex = min(max(0, initialIndex), max(0, imageUrls.count - 1))
+        }
+    }
+}

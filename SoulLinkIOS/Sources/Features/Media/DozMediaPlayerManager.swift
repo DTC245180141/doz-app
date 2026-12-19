@@ -50,6 +50,7 @@ enum DozRepeatMode: Int, CaseIterable {
 /// Quản lý thư viện nhạc cắt cục bộ (Meyin Studio) lưu trong `Documents/MeyinMusicStudio`.
 enum LocalMusicLibraryStore {
     private static let indexFileName = "local_tracks_index.json"
+    private static let coverOverridesFileName = "track_cover_overrides.json"
 
     static func studioDirectory() -> URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -57,6 +58,72 @@ enum LocalMusicLibraryStore {
         let dir = docs.appendingPathComponent("MeyinMusicStudio", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    static func coversDirectory() -> URL {
+        let dir = studioDirectory().appendingPathComponent("Covers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static func loadTrackCoverOverrides() -> [String: String] {
+        let url = studioDirectory().appendingPathComponent(coverOverridesFileName)
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else {
+            return [:]
+        }
+        var valid: [String: String] = [:]
+        for (trackId, value) in decoded {
+            if value.hasPrefix("file://"), let fileUrl = URL(string: value),
+               FileManager.default.fileExists(atPath: fileUrl.path) {
+                valid[trackId] = value
+            } else if value.hasPrefix("/") {
+                if FileManager.default.fileExists(atPath: value) ||
+                    value.hasPrefix("/uploads/") ||
+                    value.hasPrefix("/media/") ||
+                    value.hasPrefix("/api/") {
+                    valid[trackId] = value
+                }
+            } else if value.hasPrefix("http://") || value.hasPrefix("https://") {
+                valid[trackId] = value
+            }
+        }
+        return valid
+    }
+
+    @discardableResult
+    static func saveTrackCoverOverride(trackId: String, imageData: Data) -> String? {
+        let safeId = trackId
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+        guard !safeId.isEmpty else { return nil }
+        let fileUrl = coversDirectory().appendingPathComponent("\(safeId).jpg")
+        do {
+            try imageData.write(to: fileUrl, options: [.atomic])
+            let uriString = fileUrl.absoluteString
+            var overrides = loadTrackCoverOverrides()
+            overrides[trackId] = uriString
+            persistCoverOverrides(overrides)
+            return uriString
+        } catch {
+            return nil
+        }
+    }
+
+    static func setTrackCoverOverrideUrl(trackId: String, artworkUrl: String) {
+        let clean = artworkUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        var overrides = loadTrackCoverOverrides()
+        overrides[trackId] = clean
+        persistCoverOverrides(overrides)
+    }
+
+    private static func persistCoverOverrides(_ overrides: [String: String]) {
+        let url = studioDirectory().appendingPathComponent(coverOverridesFileName)
+        if let data = try? JSONEncoder().encode(overrides) {
+            try? data.write(to: url, options: [.atomic])
+        }
     }
 
     static func loadLocalTracks() -> [DozMusicTrack] {
@@ -107,6 +174,7 @@ final class DozMediaPlayerManager: ObservableObject {
     @Published private(set) var isBuffering: Bool = false
     @Published private(set) var currentPositionMs: Int64 = 0
     @Published private(set) var durationMs: Int64 = 0
+    @Published private(set) var currentArtworkImage: UIImage?
     @Published var isShuffleEnabled: Bool = false
     @Published var repeatMode: DozRepeatMode = .off
 
@@ -124,6 +192,8 @@ final class DozMediaPlayerManager: ObservableObject {
     private var endObserver: NSObjectProtocol?
     private var statusObserver: NSKeyValueObservation?
     private var timeControlObserver: NSKeyValueObservation?
+    private var artworkLoadTask: Task<Void, Never>?
+    private var artworkCache: [String: UIImage] = [:]
     private var remoteConfigured = false
 
     private init() {
@@ -156,7 +226,36 @@ final class DozMediaPlayerManager: ObservableObject {
         updateNowPlayingInfo()
     }
 
+    func updateTrackArtwork(trackId: String, artworkUrl: String?, image: UIImage? = nil) {
+        for idx in queue.indices where queue[idx].id == trackId {
+            let old = queue[idx]
+            queue[idx] = DozMusicTrack(
+                id: old.id,
+                title: old.title,
+                artist: old.artist,
+                genre: old.genre,
+                durationMs: old.durationMs,
+                streamPath: old.streamPath,
+                artworkUrl: artworkUrl,
+                localFilePath: old.localFilePath,
+                isLocalTrim: old.isLocalTrim
+            )
+        }
+        if let image {
+            let key = "\(trackId)|\(artworkUrl ?? "")"
+            artworkCache[key] = image
+            if currentTrack?.id == trackId {
+                currentArtworkImage = image
+                updateNowPlayingInfo()
+            }
+        } else if currentTrack?.id == trackId {
+            loadArtworkForCurrentTrackIfNeeded()
+        }
+    }
+
     func stopAndDismiss() {
+        artworkLoadTask?.cancel()
+        artworkLoadTask = nil
         cleanupPlayer()
         queue = []
         currentIndex = -1
@@ -164,6 +263,7 @@ final class DozMediaPlayerManager: ObservableObject {
         isBuffering = false
         currentPositionMs = 0
         durationMs = 0
+        currentArtworkImage = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
@@ -307,6 +407,7 @@ final class DozMediaPlayerManager: ObservableObject {
         }
 
         avPlayer.play()
+        loadArtworkForCurrentTrackIfNeeded()
         updateNowPlayingInfo()
     }
 
@@ -359,6 +460,91 @@ final class DozMediaPlayerManager: ObservableObject {
         }
     }
 
+    private func loadArtworkForCurrentTrackIfNeeded() {
+        artworkLoadTask?.cancel()
+        artworkLoadTask = nil
+
+        guard let track = currentTrack else {
+            currentArtworkImage = nil
+            return
+        }
+        let overrides = LocalMusicLibraryStore.loadTrackCoverOverrides()
+        let rawUrl = (track.artworkUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? track.artworkUrl!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : (overrides[track.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+        guard !rawUrl.isEmpty else {
+            currentArtworkImage = nil
+            return
+        }
+
+        let cacheKey = "\(track.id)|\(rawUrl)"
+        if let cached = artworkCache[cacheKey] {
+            currentArtworkImage = cached
+            updateNowPlayingInfo()
+            return
+        }
+
+        currentArtworkImage = nil
+        let targetTrackId = track.id
+        artworkLoadTask = Task { [weak self] in
+            let loaded = await Self.fetchArtworkImage(from: rawUrl)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self, let loaded else { return }
+                self.artworkCache[cacheKey] = loaded
+                if self.currentTrack?.id == targetTrackId {
+                    self.currentArtworkImage = loaded
+                    self.updateNowPlayingInfo()
+                }
+            }
+        }
+    }
+
+    private static func fetchArtworkImage(from rawUrl: String) async -> UIImage? {
+        let clean = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+
+        if clean.hasPrefix("file://"), let fileUrl = URL(string: clean) {
+            return await Task.detached(priority: .utility) {
+                guard let data = try? Data(contentsOf: fileUrl) else { return nil }
+                return UIImage(data: data)
+            }.value
+        }
+
+        if clean.hasPrefix("/") {
+            if clean.hasPrefix("/uploads/") || clean.hasPrefix("/media/") || clean.hasPrefix("/api/") {
+                guard let engine = EngineManager.shared.engine,
+                      let bytes = try? await engine.fetchProtectedMediaBytes(pathOrUrl: clean) else {
+                    return nil
+                }
+                return UIImage(data: bytes)
+            }
+            return await Task.detached(priority: .utility) {
+                guard let data = try? Data(contentsOf: URL(fileURLWithPath: clean)) else { return nil }
+                return UIImage(data: data)
+            }.value
+        }
+
+        if clean.lowercased().hasPrefix("http://") || clean.lowercased().hasPrefix("https://") {
+            if clean.contains("/uploads/") || clean.contains("/media/") || clean.contains("/api/") {
+                if let engine = EngineManager.shared.engine,
+                   let bytes = try? await engine.fetchProtectedMediaBytes(pathOrUrl: clean),
+                   let img = UIImage(data: bytes) {
+                    return img
+                }
+            }
+            guard let url = URL(string: clean) else { return nil }
+            guard let (data, resp) = try? await URLSession.shared.data(from: url),
+                  let http = resp as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            return UIImage(data: data)
+        }
+
+        return nil
+    }
+
     private func updateNowPlayingInfo() {
         guard let track = currentTrack else { return }
         var info: [String: Any] = [
@@ -368,8 +554,8 @@ final class DozMediaPlayerManager: ObservableObject {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(currentPositionMs) / 1000.0,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
         ]
-        if let appIcon = UIImage(named: "AppIcon") {
-            let artwork = MPMediaItemArtwork(boundsSize: appIcon.size) { _ in appIcon }
+        if let artworkImg = currentArtworkImage ?? UIImage(named: "AppIcon") {
+            let artwork = MPMediaItemArtwork(boundsSize: artworkImg.size) { _ in artworkImg }
             info[MPMediaItemPropertyArtwork] = artwork
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info

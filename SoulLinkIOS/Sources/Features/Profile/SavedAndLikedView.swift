@@ -82,6 +82,12 @@ private final class SavedAndLikedViewModel: ObservableObject {
         }
     }
 
+    func setCommentCount(postId: String, count: Int64) {
+        let clamped = max(0, count)
+        savedPosts = savedPosts.map { $0.id == postId ? $0.updating(commentsCount: clamped) : $0 }
+        likedPosts = likedPosts.map { $0.id == postId ? $0.updating(commentsCount: clamped) : $0 }
+    }
+
     func toggleBookmark(post: FeedPostRecord, in tab: SavedAndLikedTab) async {
         guard let engine = EngineManager.shared.engine else { return }
         HapticFeedback.light()
@@ -171,9 +177,15 @@ struct SavedAndLikedView: View {
             Task { await vm.loadTabIfNeeded(nextTab) }
         }
         .sheet(item: $commentingPost) { activePost in
-            CommentsSheetView(post: activePost) {
-                Task { await vm.refresh(tab: selectedTab) }
-            }
+            CommentsSheetView(
+                post: activePost,
+                onCommentAdded: {
+                    vm.setCommentCount(postId: activePost.id, count: activePost.commentsCount + 1)
+                },
+                onCommentsCountSynced: { syncedCount in
+                    vm.setCommentCount(postId: activePost.id, count: syncedCount)
+                }
+            )
             .environmentObject(engineManager)
             .environmentObject(layoutMetrics)
         }

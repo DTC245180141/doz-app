@@ -14,13 +14,27 @@ struct DynamicMediaPillHost: View {
                     onOpenMusicPlayer()
                 } label: {
                     HStack(spacing: 10) {
-                        ZStack {
-                            Circle()
-                                .fill(AppPalette.primarySoft)
-                                .frame(width: 34, height: 34)
-                            Image(systemName: player.isPlaying ? "waveform" : "music.note")
-                                .font(.caption.weight(.bold))
-                                .foregroundColor(AppPalette.primary)
+                        Group {
+                            if let artwork = player.currentArtworkImage {
+                                Image(uiImage: artwork)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 34, height: 34)
+                                    .clipShape(Circle())
+                            } else if let artUrl = track.artworkUrl, !artUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                ProtectedAsyncImage(urlOrPath: artUrl, contentMode: .fill)
+                                    .frame(width: 34, height: 34)
+                                    .clipShape(Circle())
+                            } else {
+                                ZStack {
+                                    Circle()
+                                        .fill(AppPalette.primarySoft)
+                                        .frame(width: 34, height: 34)
+                                    Image(systemName: player.isPlaying ? "waveform" : "music.note")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundColor(AppPalette.primary)
+                                }
+                            }
                         }
 
                         VStack(alignment: .leading, spacing: 1) {

@@ -162,8 +162,14 @@ struct ProfileView: View {
     @State private var contactFeedbackIsError: Bool = false
 
     @State private var pickedAvatarItem: PhotosPickerItem?
+    @State private var pendingAvatarCrop: PendingAvatarCrop?
     @State private var pickedCoverItem: PhotosPickerItem?
     @State private var activeChatTarget: ChatConversationTarget?
+
+    private struct PendingAvatarCrop: Identifiable {
+        let id = UUID()
+        let image: UIImage
+    }
 
     private var profile: UserProfileRecord? {
         engineManager.currentProfile
@@ -248,11 +254,33 @@ struct ProfileView: View {
         .onChange(of: pickedAvatarItem) { newItem in
             guard let newItem else { return }
             Task {
-                if let data = try? await newItem.loadTransferable(type: Data.self) {
-                    await vm.uploadAvatar(data: data, using: engineManager)
+                if let data = try? await newItem.loadTransferable(type: Data.self),
+                   let uiImage = UIImage(data: data) {
+                    pendingAvatarCrop = PendingAvatarCrop(image: uiImage)
                 }
                 pickedAvatarItem = nil
             }
+        }
+        .sheet(item: $pendingAvatarCrop) { payload in
+            SquareImageCropSheet(
+                title: "Cắt ảnh đại diện",
+                sourceImage: payload.image,
+                isCircularMask: true,
+                previewSubtitle: "@\(resolvedPublicHandle)",
+                outputSize: 720,
+                isSaving: vm.isUploadingMedia,
+                onCancel: {
+                    if !vm.isUploadingMedia {
+                        pendingAvatarCrop = nil
+                    }
+                },
+                onConfirm: { jpegData, _ in
+                    Task {
+                        await vm.uploadAvatar(data: jpegData, using: engineManager)
+                        pendingAvatarCrop = nil
+                    }
+                }
+            )
         }
         .onChange(of: pickedCoverItem) { newItem in
             guard let newItem else { return }
@@ -2023,7 +2051,11 @@ private struct ChangeHandleSheet: View {
             dismiss()
         } catch {
             HapticFeedback.error()
-            errorMessage = EngineManager.formatCoreError(error)
+            let parsed = EngineManager.parseHandleUpdateError(error)
+            errorMessage = parsed.message
+            if let unlockAt = parsed.unlockAt {
+                engineManager.nextHandleAvailableAt = unlockAt
+            }
         }
     }
 }
@@ -2410,11 +2442,21 @@ struct PublicUserProfileView: View {
     @State private var isLoading: Bool = true
     @State private var isMutatingRelation: Bool = false
     @State private var showCancelFriendConfirm: Bool = false
+    @State private var showRemoveFriendConfirm: Bool = false
     @State private var lastMutationAt: Date = .distantPast
     @State private var errorMessage: String?
     @State private var statusFeedback: String?
     @State private var commentingPost: FeedPostRecord?
+    @State private var sharingPostTarget: FeedPostRecord?
+    @State private var reportingPostTarget: FeedPostRecord?
+    @State private var viewerGalleryTarget: PostImageGalleryTarget?
     @State private var showReportSheet: Bool = false
+
+    private struct PostImageGalleryTarget: Identifiable {
+        let id = UUID()
+        let urls: [String]
+        let initialIndex: Int
+    }
 
     private var relationUpper: String {
         (profile?.relationStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -2527,10 +2569,35 @@ struct PublicUserProfileView: View {
             get: { commentingPost.map { IdentifiablePostBox(record: $0) } },
             set: { commentingPost = $0?.record }
         )) { box in
-            CommentsSheetView(post: box.record) {
-                Task { await loadProfile() }
+            CommentsSheetView(
+                post: box.record,
+                onCommentAdded: {
+                    updatePostCommentCount(postId: box.record.id, newCount: box.record.commentsCount + 1)
+                },
+                onCommentsCountSynced: { syncedCount in
+                    updatePostCommentCount(postId: box.record.id, newCount: syncedCount)
+                }
+            )
+            .environmentObject(engineManager)
+        }
+        .sheet(item: $sharingPostTarget) { target in
+            SharePostToFriendsSheet(post: target) {
+                reportingPostTarget = target
             }
             .environmentObject(engineManager)
+        }
+        .sheet(item: $reportingPostTarget) { target in
+            ReportSheetView(
+                reportedUserId: target.authorId,
+                reportedDisplayName: target.authorDisplayName.isEmpty ? target.authorUsername : target.authorDisplayName,
+                targetType: "public_post"
+            ) { reportId in
+                statusFeedback = "Đã gửi báo cáo bài viết (#\(reportId.prefix(8)))."
+            }
+            .environmentObject(engineManager)
+        }
+        .fullScreenCover(item: $viewerGalleryTarget) { gallery in
+            FullScreenImageGallerySheet(imageUrls: gallery.urls, initialIndex: gallery.initialIndex)
         }
         .sheet(isPresented: $showReportSheet) {
             if let loaded = profile {
@@ -2554,6 +2621,17 @@ struct PublicUserProfileView: View {
         } message: {
             let handle = (profile?.username ?? "").isEmpty ? (profile?.displayName ?? "") : (profile?.username ?? "")
             Text("Hủy lời mời kết bạn với @\(handle)?")
+        }
+        .alert("Hủy kết bạn", isPresented: $showRemoveFriendConfirm) {
+            Button("Hủy kết bạn", role: .destructive) {
+                if let loaded = profile {
+                    Task { await removeExistingFriend(loaded) }
+                }
+            }
+            Button("Đóng", role: .cancel) {}
+        } message: {
+            let name = (profile?.displayName ?? "").isEmpty ? (profile?.username ?? "người dùng này") : (profile?.displayName ?? "")
+            Text("Bạn có chắc muốn hủy kết bạn với \(name)?")
         }
     }
 
@@ -2655,13 +2733,28 @@ struct PublicUserProfileView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
         case "FRIEND", "ACCEPTED":
-            Label("Bạn bè", systemImage: "checkmark.circle.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(AppPalette.success)
-                .frame(maxWidth: .infinity)
-                .frame(height: 46)
-                .background(AppPalette.successSoft)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            Button {
+                let now = Date()
+                guard !isMutatingRelation, now.timeIntervalSince(lastMutationAt) >= 0.6 else { return }
+                lastMutationAt = now
+                HapticFeedback.light()
+                showRemoveFriendConfirm = true
+            } label: {
+                if isMutatingRelation {
+                    MeyinLoadingView(size: 20)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                } else {
+                    Label("Bạn bè", systemImage: "checkmark.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(AppPalette.success)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                }
+            }
+            .background(AppPalette.successSoft)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .disabled(isMutatingRelation)
 
         case "PENDING" where pendingDirectionUpper == "PENDING_RECEIVED":
             Button {
@@ -2766,11 +2859,17 @@ struct PublicUserProfileView: View {
                         }
 
                         if let firstImg = post.imageUrls.first {
-                            ProtectedAsyncImage(urlOrPath: firstImg, contentMode: .fill)
-                                .frame(maxWidth: .infinity)
-                                .frame(maxHeight: 260)
-                                .clipped()
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            Button {
+                                HapticFeedback.light()
+                                viewerGalleryTarget = PostImageGalleryTarget(urls: post.imageUrls, initialIndex: 0)
+                            } label: {
+                                ProtectedAsyncImage(urlOrPath: firstImg, contentMode: .fill)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(maxHeight: 260)
+                                    .clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
                         } else if let videoUrl = post.videoUrl, !videoUrl.isEmpty {
                             FeedVideoPlayerView(videoPath: videoUrl, thumbnailUrl: post.videoThumbnailUrl, height: 220)
                         }
@@ -2791,6 +2890,16 @@ struct PublicUserProfileView: View {
                                     .font(.caption.weight(.semibold))
                                     .foregroundColor(AppPalette.textSecondary)
                             }
+
+                            Button {
+                                HapticFeedback.light()
+                                sharingPostTarget = post
+                            } label: {
+                                Image(systemName: "arrowshape.turn.up.right")
+                                    .font(.subheadline)
+                                    .foregroundColor(AppPalette.textSecondary)
+                            }
+                            .accessibilityLabel("Chia sẻ bài viết")
 
                             Spacer()
 
@@ -2876,6 +2985,51 @@ struct PublicUserProfileView: View {
         } catch {
             HapticFeedback.error()
             statusFeedback = EngineManager.formatCoreError(error)
+        }
+    }
+
+    private func removeExistingFriend(_ loaded: PublicUserProfileRecord) async {
+        let now = Date()
+        guard let engine = engineManager.engine,
+              !isMutatingRelation,
+              now.timeIntervalSince(lastMutationAt) >= 0.6 else { return }
+        lastMutationAt = now
+        isMutatingRelation = true
+        defer { isMutatingRelation = false }
+
+        do {
+            _ = try await engine.removeFriend(friendId: loaded.id)
+            HapticFeedback.success()
+            statusFeedback = "Đã hủy kết bạn."
+            await loadProfile()
+        } catch {
+            HapticFeedback.error()
+            statusFeedback = EngineManager.formatCoreError(error)
+        }
+    }
+
+    private func updatePostCommentCount(postId: String, newCount: Int64) {
+        guard let current = profile else { return }
+        let updatedPosts = current.posts.map { post in
+            post.id == postId ? post.updating(commentsCount: max(0, newCount)) : post
+        }
+        profile = PublicUserProfileRecord(
+            id: current.id,
+            displayName: current.displayName,
+            username: current.username,
+            avatarUrl: current.avatarUrl,
+            coverUrl: current.coverUrl,
+            bio: current.bio,
+            isVerified: current.isVerified,
+            isPrivate: current.isPrivate,
+            isOnline: current.isOnline,
+            relationStatus: current.relationStatus,
+            pendingDirection: current.pendingDirection,
+            friendshipId: current.friendshipId,
+            posts: updatedPosts
+        )
+        if let active = commentingPost, active.id == postId {
+            commentingPost = active.updating(commentsCount: max(0, newCount))
         }
     }
 

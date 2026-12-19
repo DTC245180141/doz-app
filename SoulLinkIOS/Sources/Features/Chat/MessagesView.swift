@@ -48,7 +48,7 @@ final class MessagesViewModel: ObservableObject {
                 switch event {
                 case .directMessageReceived(let peerId, let msg, _, _):
                     let key = "DIRECT:\(peerId.lowercased())"
-                    let rawPreview = msg.isRecalled ? "Tin nhắn đã bị thu hồi" : self.formatPreview(msg.content)
+                    let rawPreview = msg.isRecalled ? "Tin nhắn đã bị thu hồi" : self.formatPreview(msg.content, messageType: msg.messageType)
                     let preview = msg.isMine ? "Bạn: \(rawPreview)" : rawPreview
                     let prevUnread = self.previewByKey[key]?.unread ?? 0
                     self.previewByKey[key] = (preview, msg.sentAt, msg.isMine ? 0 : prevUnread + 1)
@@ -70,7 +70,7 @@ final class MessagesViewModel: ObservableObject {
                     if let p = thread.lastMessagePreview, !p.isEmpty {
                         self.previewByKey[key] = (self.formatPreview(p), thread.lastMessageAt ?? "", Int(thread.unreadCount))
                     } else if let newest = thread.messages.first {
-                        let rawPreview = newest.isRecalled ? "Tin nhắn đã bị thu hồi" : self.formatPreview(newest.content)
+                        let rawPreview = newest.isRecalled ? "Tin nhắn đã bị thu hồi" : self.formatPreview(newest.content, messageType: newest.messageType)
                         let preview = newest.isMine ? "Bạn: \(rawPreview)" : rawPreview
                         self.previewByKey[key] = (preview, newest.sentAt, Int(thread.unreadCount))
                     }
@@ -375,27 +375,50 @@ final class MessagesViewModel: ObservableObject {
     }
 
     private func formatThreadItemPreview(_ item: ChatMessageItem) -> String {
-        let base = formatPreview(item.content)
+        let base = formatPreview(item.content, messageType: item.messageType)
         if !base.isEmpty { return base }
         if !(item.videoUrl?.isEmpty ?? true) { return "🎬 Video" }
         if !item.imageMediaIds.isEmpty { return "📷 Hình ảnh" }
         return "Tin nhắn"
     }
 
-    private func formatPreview(_ raw: String) -> String {
+    private func formatPreview(_ raw: String, messageType: String = "") -> String {
+        let upperType = messageType.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upperType == "VOICE_OPUS" {
+            return "🎤 Tin nhắn thoại"
+        }
+        if upperType == "PRODUCT_INQUIRY" || upperType == "MARKET_INQUIRY" {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let data = trimmed.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let title = ((obj["item_title"] as? String) ?? (obj["title"] as? String))?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !title.isEmpty {
+                return "🛍️ Hỏi mua: \(title)"
+            }
+            return "🛍️ Quan tâm sản phẩm"
+        }
         if let file = ChatFileAttachmentInfo.parse(from: raw) {
             return "📎 \(file.fileName)"
         }
         if raw.contains("[[SOULLINK_POST]]") || raw.contains("[[SOULLINK_POST_SHARE]]") || (raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") && raw.contains("\"post_share\"")) {
             return "📝 Đã chia sẻ bài viết"
         }
-        if raw.contains("[[SOULLINK_LOCATION]]") {
+        if raw.contains("[[SOULLINK_LOCATION]]") || upperType == "LOCATION" {
             return "📍 Đã chia sẻ vị trí"
         }
-        if raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{"), raw.contains("\"item_id\"") {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("{"), trimmed.contains("\"item_id\"") {
+            if let data = trimmed.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let title = ((obj["item_title"] as? String) ?? (obj["title"] as? String))?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !title.isEmpty {
+                return "🛍️ Hỏi mua: \(title)"
+            }
             return "🛍️ Hỏi mua sản phẩm"
         }
-        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed
     }
 }
 

@@ -16,6 +16,19 @@ struct MusicPlayerView: View {
     @State private var pickedVideoItem: PhotosPickerItem?
     @State private var pendingTrimSource: TrimSourceTarget?
 
+    @State private var coverPickerTargetTrack: DozMusicTrack?
+    @State private var pickedCoverItem: PhotosPickerItem?
+    @State private var showCoverPhotosPicker: Bool = false
+    @State private var pendingCoverCrop: PendingCoverCrop?
+    @State private var isSavingTrackCover: Bool = false
+    @State private var coverFeedbackMessage: String?
+
+    private struct PendingCoverCrop: Identifiable {
+        let id = UUID()
+        let track: DozMusicTrack
+        let image: UIImage
+    }
+
     private struct TrimSourceTarget: Identifiable {
         let id = UUID()
         let url: URL
@@ -146,6 +159,48 @@ struct MusicPlayerView: View {
                 cleanupTempFileIfOwned(target.url)
             }
         }
+        .photosPicker(isPresented: $showCoverPhotosPicker, selection: $pickedCoverItem, matching: .images)
+        .onChange(of: pickedCoverItem) { newItem in
+            guard let newItem else { return }
+            let target = coverPickerTargetTrack
+            coverPickerTargetTrack = nil
+            Task {
+                if let target,
+                   let data = try? await newItem.loadTransferable(type: Data.self),
+                   let uiImage = UIImage(data: data) {
+                    pendingCoverCrop = PendingCoverCrop(track: target, image: uiImage)
+                }
+                pickedCoverItem = nil
+            }
+        }
+        .sheet(item: $pendingCoverCrop) { payload in
+            SquareImageCropSheet(
+                title: "Đổi ảnh bìa bài nhạc",
+                sourceImage: payload.image,
+                isCircularMask: false,
+                previewSubtitle: payload.track.title,
+                outputSize: 640,
+                isSaving: isSavingTrackCover,
+                onCancel: {
+                    if !isSavingTrackCover {
+                        pendingCoverCrop = nil
+                    }
+                },
+                onConfirm: { jpegData, croppedImage in
+                    Task {
+                        await saveTrackCover(for: payload.track, jpegData: jpegData, croppedImage: croppedImage)
+                    }
+                }
+            )
+        }
+        .alert("Ảnh bìa nhạc", isPresented: Binding(
+            get: { coverFeedbackMessage != nil },
+            set: { if !$0 { coverFeedbackMessage = nil } }
+        )) {
+            Button("Đóng", role: .cancel) {}
+        } message: {
+            Text(coverFeedbackMessage ?? "")
+        }
     }
 
     private var searchBar: some View {
@@ -177,14 +232,26 @@ struct MusicPlayerView: View {
         let current = min(total, Double(player.currentPositionMs))
         return VStack(spacing: 12) {
             HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(AppPalette.primarySoft)
-                        .frame(width: 56, height: 56)
-                    Image(systemName: "music.note")
-                        .font(.title2)
-                        .foregroundColor(AppPalette.primary)
+                Button {
+                    HapticFeedback.light()
+                    coverPickerTargetTrack = track
+                    showCoverPhotosPicker = true
+                } label: {
+                    ZStack(alignment: .bottomTrailing) {
+                        trackArtworkView(track: track, size: 56, cornerRadius: 14, isCurrent: true)
+                        Image(systemName: "camera.fill")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(4)
+                            .background(AppPalette.primary)
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(AppPalette.surface, lineWidth: 1.5))
+                            .offset(x: 3, y: 3)
+                    }
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Đổi ảnh bìa cho \(track.title)")
+
                 VStack(alignment: .leading, spacing: 3) {
                     Text(track.title)
                         .font(.headline.bold())
@@ -285,13 +352,7 @@ struct MusicPlayerView: View {
     private func trackRow(_ track: DozMusicTrack, index: Int) -> some View {
         let isCurrent = player.currentTrack?.id == track.id
         return HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(isCurrent ? AppPalette.primarySoft : AppPalette.surfaceElevated)
-                    .frame(width: 44, height: 44)
-                Image(systemName: isCurrent && player.isPlaying ? "waveform" : "music.note")
-                    .foregroundColor(isCurrent ? AppPalette.primary : AppPalette.textSecondary)
-            }
+            trackArtworkView(track: track, size: 44, cornerRadius: 10, isCurrent: isCurrent)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(track.title)
@@ -305,6 +366,19 @@ struct MusicPlayerView: View {
             }
 
             Spacer()
+
+            Button {
+                HapticFeedback.light()
+                coverPickerTargetTrack = track
+                showCoverPhotosPicker = true
+            } label: {
+                Image(systemName: "photo")
+                    .font(.caption)
+                    .foregroundColor(AppPalette.textSecondary)
+                    .padding(6)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Đổi ảnh bìa bài nhạc")
 
             if track.isLocalTrim {
                 Button {
@@ -337,12 +411,108 @@ struct MusicPlayerView: View {
         }
     }
 
+    @ViewBuilder
+    private func trackArtworkView(track: DozMusicTrack, size: CGFloat, cornerRadius: CGFloat, isCurrent: Bool) -> some View {
+        let cleanArt = track.artworkUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if isCurrent, let liveImage = player.currentArtworkImage {
+            Image(uiImage: liveImage)
+                .resizable()
+                .scaledToFill()
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        } else if !cleanArt.isEmpty {
+            if cleanArt.hasPrefix("file://"), let fileUrl = URL(string: cleanArt),
+               let data = try? Data(contentsOf: fileUrl),
+               let img = UIImage(data: data) {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            } else {
+                ProtectedAsyncImage(urlOrPath: cleanArt, contentMode: .fill)
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            }
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(isCurrent ? AppPalette.primarySoft : AppPalette.surfaceElevated)
+                    .frame(width: size, height: size)
+                Image(systemName: isCurrent && player.isPlaying ? "waveform" : "music.note")
+                    .font(size >= 52 ? .title2 : .body)
+                    .foregroundColor(isCurrent ? AppPalette.primary : AppPalette.textSecondary)
+            }
+        }
+    }
+
+    private func saveTrackCover(for track: DozMusicTrack, jpegData: Data, croppedImage: UIImage) async {
+        guard !isSavingTrackCover, !jpegData.isEmpty else { return }
+        isSavingTrackCover = true
+        defer { isSavingTrackCover = false }
+
+        let localUri = LocalMusicLibraryStore.saveTrackCoverOverride(trackId: track.id, imageData: jpegData)
+        var effectiveArtworkUrl = localUri ?? track.artworkUrl
+        var syncedToServer = false
+
+        if !track.isLocalTrim, let engine = engineManager.engine {
+            if let remoteArtworkUrl = try? await engine.uploadMusicCoverBytes(
+                trackId: track.id,
+                imageBytes: jpegData
+            ), !remoteArtworkUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                effectiveArtworkUrl = remoteArtworkUrl
+                LocalMusicLibraryStore.setTrackCoverOverrideUrl(trackId: track.id, artworkUrl: remoteArtworkUrl)
+                syncedToServer = true
+            }
+        }
+
+        for idx in tracks.indices where tracks[idx].id == track.id {
+            let old = tracks[idx]
+            tracks[idx] = DozMusicTrack(
+                id: old.id,
+                title: old.title,
+                artist: old.artist,
+                genre: old.genre,
+                durationMs: old.durationMs,
+                streamPath: old.streamPath,
+                artworkUrl: effectiveArtworkUrl,
+                localFilePath: old.localFilePath,
+                isLocalTrim: old.isLocalTrim
+            )
+        }
+        player.updateTrackArtwork(trackId: track.id, artworkUrl: effectiveArtworkUrl, image: croppedImage)
+        pendingCoverCrop = nil
+        HapticFeedback.success()
+        if track.isLocalTrim || syncedToServer {
+            coverFeedbackMessage = syncedToServer
+                ? "Đã cập nhật ảnh bìa và đồng bộ lên máy chủ."
+                : "Đã lưu ảnh bìa cho bài nhạc."
+        } else {
+            coverFeedbackMessage = "Đã lưu ảnh bìa trên thiết bị (chưa đồng bộ lên máy chủ)."
+        }
+    }
+
     private func loadLibrary() async {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
 
-        let local = LocalMusicLibraryStore.loadLocalTracks()
+        let overrides = LocalMusicLibraryStore.loadTrackCoverOverrides()
+        let local = LocalMusicLibraryStore.loadLocalTracks().map { track -> DozMusicTrack in
+            let overrideArt = overrides[track.id]
+            guard let overrideArt, !overrideArt.isEmpty else { return track }
+            return DozMusicTrack(
+                id: track.id,
+                title: track.title,
+                artist: track.artist,
+                genre: track.genre,
+                durationMs: track.durationMs,
+                streamPath: track.streamPath,
+                artworkUrl: overrideArt,
+                localFilePath: track.localFilePath,
+                isLocalTrim: track.isLocalTrim
+            )
+        }
         var remote: [DozMusicTrack] = []
         do {
             let resp = try await engineManager.sendSignedJsonRequest(method: "GET", path: "/api/v1/music/library")
@@ -353,6 +523,8 @@ struct MusicPlayerView: View {
                     let artist = (item["artist"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                     let genre = (item["genre"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                     let durMs = (item["duration_ms"] as? NSNumber)?.int64Value ?? 180_000
+                    let serverArt = (item["artwork_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let effectiveArt = (serverArt?.isEmpty == false ? serverArt : nil) ?? overrides[id]
                     remote.append(
                         DozMusicTrack(
                             id: id,
@@ -361,7 +533,7 @@ struct MusicPlayerView: View {
                             genre: (genre?.isEmpty == false ? genre! : "320kbps"),
                             durationMs: durMs,
                             streamPath: "/api/v1/music/stream/\(id)",
-                            artworkUrl: item["artwork_url"] as? String,
+                            artworkUrl: effectiveArt,
                             localFilePath: nil,
                             isLocalTrim: false
                         )

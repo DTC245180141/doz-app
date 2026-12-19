@@ -462,6 +462,15 @@ final class FeedViewModel: ObservableObject {
         posts[idx] = copyPost(p, commentsCount: p.commentsCount + 1)
     }
 
+    func setCommentCount(postId: String, count: Int64) {
+        guard let idx = posts.firstIndex(where: { $0.id == postId }) else { return }
+        let p = posts[idx]
+        let clamped = max(0, count)
+        if p.commentsCount != clamped {
+            posts[idx] = copyPost(p, commentsCount: clamped)
+        }
+    }
+
     func deletePost(_ post: FeedPostRecord, using engineManager: EngineManager) async {
         guard let engine = engineManager.engine else { return }
         let backup = posts
@@ -852,10 +861,16 @@ struct FeedTabView: View {
             .environmentObject(layoutMetrics)
         }
         .sheet(item: $commentingPost) { activePost in
-            CommentsSheetView(post: activePost) {
-                vm.incrementCommentCount(postId: activePost.id)
-                FeedEventTracker.shared.trackComment(post: activePost)
-            }
+            CommentsSheetView(
+                post: activePost,
+                onCommentAdded: {
+                    vm.incrementCommentCount(postId: activePost.id)
+                    FeedEventTracker.shared.trackComment(post: activePost)
+                },
+                onCommentsCountSynced: { syncedCount in
+                    vm.setCommentCount(postId: activePost.id, count: syncedCount)
+                }
+            )
             .environmentObject(engineManager)
             .environmentObject(layoutMetrics)
         }

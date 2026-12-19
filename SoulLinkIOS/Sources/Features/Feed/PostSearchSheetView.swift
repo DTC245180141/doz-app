@@ -49,6 +49,7 @@ struct PostSearchSheetView: View {
     @State private var remoteResults: [FeedPostRecord] = []
     @State private var recentKeywords: [String] = []
     @State private var selectedVideoPost: FeedPostRecord?
+    @State private var selectedImagePost: FeedPostRecord?
     @State private var selectedDetailPost: FeedPostRecord?
     @State private var searchTask: Task<Void, Never>?
 
@@ -191,6 +192,13 @@ struct PostSearchSheetView: View {
                     .environmentObject(engineManager)
                 }
             }
+            .fullScreenCover(item: $selectedImagePost) { post in
+                FullScreenImageGallerySheet(
+                    imageUrls: post.imageUrls,
+                    initialIndex: 0,
+                    title: post.authorDisplayName.isEmpty ? post.authorUsername : post.authorDisplayName
+                )
+            }
             .sheet(item: $selectedDetailPost) { post in
                 NavigationStack {
                     ScrollView {
@@ -288,6 +296,8 @@ struct PostSearchSheetView: View {
             saveRecentKeyword(query)
             if isVideo {
                 selectedVideoPost = post
+            } else if !post.imageUrls.isEmpty {
+                selectedImagePost = post
             } else {
                 selectedDetailPost = post
             }

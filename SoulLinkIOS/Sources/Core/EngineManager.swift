@@ -2044,6 +2044,84 @@ final class EngineManager: ObservableObject {
         return formatter.string(from: date)
     }
 
+    static func formatHandleCooldownVietnamTime(_ isoRaw: String?) -> String? {
+        guard let date = parseIso8601Date(isoRaw) else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "vi_VN")
+        formatter.timeZone = TimeZone(identifier: "Asia/Ho_Chi_Minh")
+        formatter.dateFormat = "HH:mm 'ngày' dd/MM/yyyy"
+        return formatter.string(from: date)
+    }
+
+    static func parseHandleUpdateError(_ error: Error) -> (message: String, unlockAt: Date?) {
+        var code = ""
+        var rawDetail = ""
+        if let coreError = error as? SoulLinkError, case .Api(let apiCode, let detail) = coreError {
+            code = apiCode
+            rawDetail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if rawDetail.isEmpty {
+            rawDetail = formatCoreError(error)
+        }
+
+        let unlockIso = extractFirstRegexMatch(
+            pattern: "\\[unlock_at=([^\\]]+)\\]",
+            in: rawDetail
+        ) ?? extractFirstRegexMatch(
+            pattern: "(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2}))",
+            in: rawDetail
+        )
+        let unlockDate = parseIso8601Date(unlockIso)
+        let formattedVnTime = formatHandleCooldownVietnamTime(unlockIso)
+
+        if code.caseInsensitiveCompare("SENSITIVE_ACTION_COOLDOWN") == .orderedSame ||
+            rawDetail.localizedCaseInsensitiveContains("SENSITIVE_ACTION_COOLDOWN") ||
+            rawDetail.localizedCaseInsensitiveContains("đóng băng 7 ngày") {
+            let msg: String
+            if let formattedVnTime {
+                msg = "Tài khoản đang trong thời gian bảo vệ 7 ngày do đăng nhập từ thiết bị mới. Bạn có thể đổi @handle lại vào \(formattedVnTime) (giờ Việt Nam)."
+            } else {
+                msg = "Tài khoản đang trong thời gian bảo vệ 7 ngày do đăng nhập từ thiết bị mới. Vui lòng thử lại sau."
+            }
+            return (msg, unlockDate)
+        }
+
+        if code.caseInsensitiveCompare("ERR_HANDLE_COOLDOWN") == .orderedSame ||
+            rawDetail.localizedCaseInsensitiveContains("ERR_HANDLE_COOLDOWN") ||
+            rawDetail.localizedCaseInsensitiveContains("7 ngày một lần") {
+            let msg: String
+            if let formattedVnTime {
+                msg = "Bạn chỉ có thể đổi @handle 7 ngày một lần. Có thể đổi lại vào \(formattedVnTime) (giờ Việt Nam)."
+            } else {
+                msg = "Bạn chỉ có thể đổi @handle 7 ngày một lần. Vui lòng thử lại sau."
+            }
+            return (msg, unlockDate)
+        }
+
+        var cleaned = rawDetail
+        if let bracketRegex = try? NSRegularExpression(pattern: "\\[unlock_at=[^\\]]+\\]") {
+            let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+            cleaned = bracketRegex.stringByReplacingMatches(in: cleaned, options: [], range: range, withTemplate: "")
+        }
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty {
+            cleaned = "Không thể cập nhật @handle. Vui lòng thử lại."
+        }
+        return (cleaned, nil)
+    }
+
+    private static func extractFirstRegexMatch(pattern: String, in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, options: [], range: range),
+              match.numberOfRanges >= 2,
+              let captureRange = Range(match.range(at: 1), in: text) else {
+            return nil
+        }
+        let value = String(text[captureRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
+
     static func buildSessionKickedNotice(
         reason: String,
         newDeviceModel: String?,
