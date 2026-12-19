@@ -63,6 +63,7 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import com.soullink.android.ui.SoulLinkStateViewModel
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
+import com.soullink.android.ui.media.ProtectedRemoteImageModel
 import com.soullink.android.ui.model.FeedPostUiModel
 import kotlinx.coroutines.delay
 import uniffi.soullink_core.SoulLinkEngine
@@ -191,9 +192,10 @@ fun PostSearchBottomSheet(
         isSearchingRemote = false
     }
 
-    val localFiltered = remember(searchQuery, selectedTab, stateViewModel.feedPosts) {
+    val localFiltered = remember(searchQuery, selectedTab, stateViewModel.feedPosts, stateViewModel.clipPosts) {
         val trimmed = searchQuery.trim()
-        val pool = stateViewModel.feedPosts.filter { post ->
+        val combinedPool = (stateViewModel.clipPosts + stateViewModel.feedPosts).distinctBy { it.id }
+        val pool = combinedPool.filter { post ->
             val isVideo = !resolvePostVideoPath(post).isNullOrBlank()
             if (selectedTab == PostSearchTab.VIDEO) isVideo else !isVideo
         }
@@ -421,11 +423,26 @@ fun PostSearchBottomSheet(
                                 key = { it.id },
                                 contentType = { "search_post_result" },
                             ) { post ->
-                                val isVideo = !resolvePostVideoPath(post).isNullOrBlank()
-                                val previewImage = post.videoThumbnailMediaId
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?.let { engine.resolveServerUrl(it) }
-                                    ?: post.imageUrls.firstOrNull()?.let { engine.resolveServerUrl(it) }
+                                val videoPath = resolvePostVideoPath(post)
+                                val isVideo = !videoPath.isNullOrBlank()
+                                val previewPath = post.videoThumbnailUrl?.takeIf { it.isNotBlank() }
+                                    ?: post.imageUrls.firstOrNull { it.isNotBlank() && !isVideoMediaUrl(it) }
+                                    ?: videoPath?.takeIf { it.isNotBlank() }
+                                val previewModel: Any? = previewPath?.let { path ->
+                                    if (path.startsWith("http://", ignoreCase = true) ||
+                                        path.startsWith("https://", ignoreCase = true) ||
+                                        path.startsWith("content://", ignoreCase = true) ||
+                                        path.startsWith("file://", ignoreCase = true)
+                                    ) {
+                                        if (path.contains("/uploads/") || path.contains("/media/")) {
+                                            ProtectedRemoteImageModel(path = path)
+                                        } else {
+                                            path
+                                        }
+                                    } else {
+                                        ProtectedRemoteImageModel(path = path)
+                                    }
+                                }
 
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -449,7 +466,7 @@ fun PostSearchBottomSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        if (!previewImage.isNullOrBlank()) {
+                                        if (previewModel != null) {
                                             Box(
                                                 modifier = Modifier
                                                     .size(56.dp)
@@ -458,7 +475,7 @@ fun PostSearchBottomSheet(
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 AsyncImage(
-                                                    model = previewImage,
+                                                    model = previewModel,
                                                     imageLoader = imageLoader,
                                                     contentDescription = null,
                                                     contentScale = ContentScale.Crop,

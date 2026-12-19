@@ -59,6 +59,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.soullink.android.service.DozMediaPlaybackController
 import com.soullink.android.ui.media.BackgroundMediaJobKind
 import com.soullink.android.ui.media.GlobalVideoUploadState
+import com.soullink.android.ui.media.LocalFeedImageLoader
 import com.soullink.android.ui.media.LocalSoulLinkImageLoader
 import com.soullink.android.ui.model.FeedPostUiModel
 import com.soullink.android.ui.model.toUiModel
@@ -86,6 +87,7 @@ fun ReelsTabContent(
     val scope = rememberCoroutineScope()
     val haptics = LocalSoulLinkHaptics.current
     val imageLoader = LocalSoulLinkImageLoader.current
+    val feedImageLoader = LocalFeedImageLoader.current
     val globalUploadState by stateViewModel.globalUploadState.collectAsState()
 
     var pendingScrollToClipId by remember { mutableStateOf<String?>(null) }
@@ -172,6 +174,7 @@ fun ReelsTabContent(
     var reportSuccessNotice by remember { mutableStateOf<String?>(null) }
     var isSearchSheetOpen by remember { mutableStateOf(false) }
     var searchVideoTarget by remember { mutableStateOf<Pair<FeedPostUiModel, List<FeedPostUiModel>>?>(null) }
+    var searchImagePost by remember { mutableStateOf<FeedPostUiModel?>(null) }
 
     fun toggleLike(post: FeedPostUiModel) {
         if (post.id in reactingPostIds) return
@@ -383,6 +386,16 @@ fun ReelsTabContent(
                     nextTarget to nextList
                 }
             },
+            onCommentsCountSynced = { syncedCount ->
+                val updated = stateViewModel.setPostCommentCount(activePost.id, syncedCount)
+                val nextActive = updated ?: activePost.copy(commentsCount = syncedCount)
+                commentingPost = nextActive
+                searchVideoTarget = searchVideoTarget?.let { (target, list) ->
+                    val nextTarget = if (target.id == activePost.id) nextActive else target
+                    val nextList = list.map { if (it.id == activePost.id) nextActive else it }
+                    nextTarget to nextList
+                }
+            },
             onFetchComments = {
                 stateViewModel.fetchCommentsDetailed(activePost.id)
                     .getOrNull()?.toImmutableList()
@@ -511,9 +524,30 @@ fun ReelsTabContent(
             },
             onOpenPost = { postItem ->
                 isSearchSheetOpen = false
-                commentingPost = postItem
+                if (postItem.imageUrls.isNotEmpty()) {
+                    searchImagePost = postItem
+                } else {
+                    commentingPost = postItem
+                }
             },
             onDismiss = { isSearchSheetOpen = false },
+        )
+    }
+
+    searchImagePost?.let { imgPost ->
+        FullScreenImageViewerDialog(
+            post = imgPost,
+            initialIndex = 0,
+            engine = engine,
+            imageLoader = feedImageLoader,
+            isOwnPost = isOwnFeedPost(imgPost, currentUserId, currentUserUsername),
+            isDeletingPost = isDeletingPost,
+            onDeletePost = {
+                val res = deletePost(imgPost)
+                if (res.isSuccess) searchImagePost = null
+                res
+            },
+            onDismiss = { searchImagePost = null },
         )
     }
 

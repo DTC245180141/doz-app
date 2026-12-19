@@ -690,13 +690,17 @@ fn normalize_and_validate_handle(raw: &str) -> AppResult<String> {
 }
 
 async fn check_sensitive_action_cooldown(
-    pool: &sqlx::PgPool,
+    state: &AppState,
     user_id: Uuid,
 ) -> AppResult<Option<Response>> {
+    if state.config.sensitive_action_cooldown_days <= 0 {
+        return Ok(None);
+    }
+
     let locked_until: Option<DateTime<Utc>> =
         sqlx::query_scalar("SELECT sensitive_change_locked_until FROM users WHERE id = $1")
             .bind(user_id)
-            .fetch_optional(pool)
+            .fetch_optional(&state.db.pg_pool)
             .await?
             .flatten();
 
@@ -718,13 +722,15 @@ async fn check_sensitive_action_cooldown(
     Ok(None)
 }
 
-/// PUT /api/v1/users/me/handle -> Update public @handle (enforces 7-day cooldown)
+/// PUT /api/v1/users/me/handle -> Update public @handle (enforces 7-day ERR_HANDLE_COOLDOWN)
 pub async fn update_my_handle(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedUser>,
     Json(payload): Json<UpdateHandleRequest>,
 ) -> AppResult<Response> {
-    if let Some(blocked) = check_sensitive_action_cooldown(&state.db.pg_pool, auth.user_id).await? {
+    if state.config.enforce_sensitive_cooldown_on_handle
+        && let Some(blocked) = check_sensitive_action_cooldown(&state, auth.user_id).await?
+    {
         return Ok(blocked);
     }
     let new_handle = normalize_and_validate_handle(&payload.new_handle)?;
@@ -883,7 +889,7 @@ pub async fn update_my_profile(
     Json(payload): Json<UpdateProfileRequest>,
 ) -> AppResult<Response> {
     if payload.public_key_x25519.is_some()
-        && let Some(blocked) = check_sensitive_action_cooldown(&state.db.pg_pool, auth.user_id).await?
+        && let Some(blocked) = check_sensitive_action_cooldown(&state, auth.user_id).await?
     {
         return Ok(blocked);
     }
@@ -1196,7 +1202,7 @@ pub async fn change_password(
     Extension(auth): Extension<AuthenticatedUser>,
     Json(payload): Json<ChangePasswordRequest>,
 ) -> AppResult<Response> {
-    if let Some(blocked) = check_sensitive_action_cooldown(&state.db.pg_pool, auth.user_id).await? {
+    if let Some(blocked) = check_sensitive_action_cooldown(&state, auth.user_id).await? {
         return Ok(blocked);
     }
     validate_password(&payload.new_password)?;
@@ -1991,7 +1997,7 @@ pub async fn verify_cccd(
     headers: HeaderMap,
     Json(payload): Json<VerifyCccdRequest>,
 ) -> AppResult<Response> {
-    if let Some(blocked) = check_sensitive_action_cooldown(&state.db.pg_pool, auth.user_id).await? {
+    if let Some(blocked) = check_sensitive_action_cooldown(&state, auth.user_id).await? {
         return Ok(blocked);
     }
     let (cccd_number, full_name) = validate_and_extract_cccd_number(&payload)?;
@@ -2088,7 +2094,7 @@ pub async fn revoke_cccd(
     headers: HeaderMap,
     Json(payload): Json<RevokeCccdRequest>,
 ) -> AppResult<Response> {
-    if let Some(blocked) = check_sensitive_action_cooldown(&state.db.pg_pool, auth.user_id).await? {
+    if let Some(blocked) = check_sensitive_action_cooldown(&state, auth.user_id).await? {
         return Ok(blocked);
     }
     let row = sqlx::query(

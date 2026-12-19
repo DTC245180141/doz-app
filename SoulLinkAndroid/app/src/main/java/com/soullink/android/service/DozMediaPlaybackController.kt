@@ -2,6 +2,8 @@ package com.soullink.android.service
 
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
@@ -24,7 +26,11 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.soullink_core.SoulLinkEngine
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 data class DozMusicQueueItem(
     val id: String,
@@ -81,6 +87,8 @@ object DozMediaPlaybackController {
     private var mediaController: MediaController? = null
     private var isConnecting = false
     private var positionTickerJob: Job? = null
+    private var artworkFetchJob: Job? = null
+    private var appContextRef: Context? = null
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -138,6 +146,11 @@ object DozMediaPlaybackController {
                         ?.coerceAtMost(MAX_AUDIO_BITRATE_KBPS)
                         ?: it.bitrateKbps,
                 )
+            }
+            if (!nextArtwork.isNullOrBlank() && index >= 0) {
+                appContextRef?.let { ctx ->
+                    syncArtworkBitmapToMediaItem(ctx, nextId, index, nextArtwork)
+                }
             }
         }
 
@@ -253,6 +266,7 @@ object DozMediaPlaybackController {
         title: String,
         artist: String,
         artworkUrl: String?,
+        artworkData: ByteArray? = null,
     ): MediaItem {
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(title)
@@ -265,12 +279,143 @@ object DozMediaPlaybackController {
                 metadataBuilder.setArtworkUri(uri)
             }
         }
+        if (artworkData != null && artworkData.isNotEmpty()) {
+            metadataBuilder.setArtworkData(artworkData, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+        }
 
         return MediaItem.Builder()
             .setMediaId(mediaId)
             .setUri(appendMaxBitrateCap(streamUrl))
             .setMediaMetadata(metadataBuilder.build())
             .build()
+    }
+
+    private suspend fun loadArtworkJpegBytes(
+        appContext: Context,
+        artworkUrl: String,
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        val clean = artworkUrl.trim()
+        if (clean.isEmpty()) return@withContext null
+        val decoded = runCatching {
+            when {
+                clean.startsWith("content://", ignoreCase = true) ||
+                    clean.startsWith("file://", ignoreCase = true) -> {
+                    appContext.contentResolver.openInputStream(Uri.parse(clean))?.use { stream ->
+                        BitmapFactory.decodeStream(stream)
+                    }
+                }
+                clean.startsWith("/") -> {
+                    val engine = currentEngine
+                    if (engine != null && (clean.startsWith("/uploads/") || clean.startsWith("/media/") || clean.startsWith("/api/"))) {
+                        val bytes = engine.fetchProtectedMediaBytes(clean)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    } else {
+                        BitmapFactory.decodeFile(clean)
+                    }
+                }
+                clean.startsWith("http://", ignoreCase = true) ||
+                    clean.startsWith("https://", ignoreCase = true) -> {
+                    val engine = currentEngine
+                    if (engine != null && (clean.contains("/uploads/") || clean.contains("/media/"))) {
+                        val bytes = engine.fetchProtectedMediaBytes(clean)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    } else {
+                        val conn = (URL(clean).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 8_000
+                            readTimeout = 10_000
+                            instanceFollowRedirects = true
+                        }
+                        try {
+                            if (conn.responseCode in 200..299) {
+                                conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                            } else {
+                                null
+                            }
+                        } finally {
+                            conn.disconnect()
+                        }
+                    }
+                }
+                else -> null
+            }
+        }.getOrNull() ?: return@withContext null
+
+        try {
+            val maxDim = 512
+            val w = decoded.width.coerceAtLeast(1)
+            val h = decoded.height.coerceAtLeast(1)
+            val scaled = if (w > maxDim || h > maxDim) {
+                val ratio = minOf(maxDim.toFloat() / w, maxDim.toFloat() / h)
+                Bitmap.createScaledBitmap(decoded, (w * ratio).toInt().coerceAtLeast(1), (h * ratio).toInt().coerceAtLeast(1), true)
+            } else {
+                decoded
+            }
+            try {
+                ByteArrayOutputStream(32 * 1024).use { out ->
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
+                    out.toByteArray()
+                }
+            } finally {
+                if (scaled !== decoded) scaled.recycle()
+            }
+        } finally {
+            decoded.recycle()
+        }
+    }
+
+    private fun syncArtworkBitmapToMediaItem(
+        context: Context,
+        mediaId: String,
+        itemIndex: Int,
+        artworkUrl: String,
+    ) {
+        val appContext = context.applicationContext
+        artworkFetchJob?.cancel()
+        artworkFetchJob = scope.launch {
+            val jpegBytes = loadArtworkJpegBytes(appContext, artworkUrl) ?: return@launch
+            val controller = mediaController ?: return@launch
+            if (itemIndex !in 0 until controller.mediaItemCount) return@launch
+            val existingItem = controller.getMediaItemAt(itemIndex)
+            if (existingItem.mediaId != mediaId) return@launch
+            val updatedMeta = existingItem.mediaMetadata.buildUpon()
+                .setArtworkUri(Uri.parse(artworkUrl))
+                .setArtworkData(jpegBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                .build()
+            val updatedItem = existingItem.buildUpon()
+                .setMediaMetadata(updatedMeta)
+                .build()
+            controller.replaceMediaItem(itemIndex, updatedItem)
+        }
+    }
+
+    fun updateTrackArtwork(
+        context: Context,
+        trackId: String,
+        artworkUrl: String,
+    ) {
+        val cleanUrl = artworkUrl.trim()
+        if (trackId.isBlank() || cleanUrl.isEmpty()) return
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        activeQueue = activeQueue.map { item ->
+            if (item.id == trackId) item.copy(artworkUrl = cleanUrl) else item
+        }
+        val current = _state.value
+        if (current.isActive && current.mediaId == trackId) {
+            _state.update { it.copy(artworkUrl = cleanUrl) }
+            val controller = mediaController
+            if (controller != null) {
+                val idx = controller.currentMediaItemIndex
+                if (idx in 0 until controller.mediaItemCount) {
+                    val existing = controller.getMediaItemAt(idx)
+                    val nextMeta = existing.mediaMetadata.buildUpon()
+                        .setArtworkUri(Uri.parse(cleanUrl))
+                        .build()
+                    controller.replaceMediaItem(idx, existing.buildUpon().setMediaMetadata(nextMeta).build())
+                    syncArtworkBitmapToMediaItem(appContext, trackId, idx, cleanUrl)
+                }
+            }
+        }
     }
 
     fun playBackgroundAudio(
@@ -285,6 +430,7 @@ object DozMediaPlaybackController {
     ) {
         if (engine != null) currentEngine = engine
         val appContext = context.applicationContext
+        appContextRef = appContext
         val cleanTitle = title.ifBlank { "Meyin Audio" }
         val cleanArtist = artist.ifBlank { "Meyin" }
         val formatLabel = inferAudioFormatLabel(streamUrl).ifBlank { "MP3" }
@@ -331,6 +477,9 @@ object DozMediaPlaybackController {
             controller.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
             controller.prepare()
             controller.play()
+            if (!artworkUrl.isNullOrBlank()) {
+                syncArtworkBitmapToMediaItem(appContext, mediaId, 0, artworkUrl)
+            }
         }
     }
 
@@ -343,6 +492,7 @@ object DozMediaPlaybackController {
         if (tracks.isEmpty()) return
         if (engine != null) currentEngine = engine
         val appContext = context.applicationContext
+        appContextRef = appContext
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
         val normalizedQueue = tracks.map { item ->
             val fmt = item.formatLabel.ifBlank { inferAudioFormatLabel(item.streamUrl).ifBlank { "MP3" } }
@@ -396,6 +546,9 @@ object DozMediaPlaybackController {
             controller.setMediaItems(mediaItems, safeIndex, 0L)
             controller.prepare()
             controller.play()
+            if (!selected.artworkUrl.isNullOrBlank()) {
+                syncArtworkBitmapToMediaItem(appContext, selected.id, safeIndex, selected.artworkUrl)
+            }
         }
     }
 

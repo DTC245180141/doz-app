@@ -2185,6 +2185,63 @@ impl SoulLinkEngine {
         Ok(resp.image_url)
     }
 
+    pub async fn upload_music_cover_bytes(
+        &self,
+        track_id: String,
+        image_bytes: Vec<u8>,
+    ) -> Result<String, AppError> {
+        let clean_id = track_id.trim();
+        if clean_id.is_empty()
+            || clean_id.len() > 64
+            || !clean_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(AppError::InvalidInput {
+                reason: "ID bài nhạc không hợp lệ".to_string(),
+            });
+        }
+        if image_bytes.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "Ảnh bìa tải lên bị trống".to_string(),
+            });
+        }
+        if image_bytes.len() > 2 * 1024 * 1024 {
+            return Err(AppError::InvalidInput {
+                reason: "Ảnh bìa vượt quá giới hạn 2MB".to_string(),
+            });
+        }
+        let content_type = if image_bytes.len() >= 12
+            && &image_bytes[0..4] == b"RIFF"
+            && &image_bytes[8..12] == b"WEBP"
+        {
+            "image/webp"
+        } else if image_bytes.len() >= 3
+            && image_bytes[0] == 0xFF
+            && image_bytes[1] == 0xD8
+            && image_bytes[2] == 0xFF
+        {
+            "image/jpeg"
+        } else if image_bytes.len() >= 8 && &image_bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+            "image/png"
+        } else {
+            return Err(AppError::InvalidInput {
+                reason: "Định dạng ảnh bìa không hợp lệ (hỗ trợ WebP, JPEG, PNG)".to_string(),
+            });
+        };
+
+        #[derive(serde::Deserialize)]
+        struct MusicCoverResp {
+            artwork_url: String,
+        }
+
+        let path = format!("/api/v1/music/library/{clean_id}/cover");
+        let resp: MusicCoverResp = self
+            .authenticated_binary_post(&path, content_type, image_bytes)
+            .await?;
+        Ok(resp.artwork_url)
+    }
+
     pub async fn change_password(
         &self,
         current_password: String,

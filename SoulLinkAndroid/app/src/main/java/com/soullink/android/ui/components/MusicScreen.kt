@@ -3,9 +3,11 @@ package com.soullink.android.ui.components
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,7 +30,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Movie
@@ -67,12 +71,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
@@ -81,13 +87,17 @@ import coil3.compose.AsyncImage
 import com.soullink.android.service.DozMediaPlaybackController
 import com.soullink.android.service.DozMediaPlaybackState
 import com.soullink.android.service.DozMusicQueueItem
+import com.soullink.android.ui.media.ImageFilterProcessor
 import com.soullink.android.ui.media.LocalMusicLibraryStore
 import com.soullink.android.ui.media.MusicCacheManager
+import com.soullink.android.ui.media.ProtectedRemoteImageModel
 import com.soullink.android.ui.media.rememberPerformanceProfile
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.soullink_core.SoulLinkEngine
 
 private val OledPureBlack = Color(0xFF000000)
@@ -113,6 +123,9 @@ fun MusicScreen(
     var lastTrackTapMs by remember { mutableLongStateOf(0L) }
     var showStudioMenu by remember { mutableStateOf(false) }
     var pendingEditorSource by remember { mutableStateOf<Pair<Uri, Boolean>?>(null) }
+    var coverPickTargetTrack by remember { mutableStateOf<RoyaltyFreeTrack?>(null) }
+    var pendingCoverCropPair by remember { mutableStateOf<Pair<RoyaltyFreeTrack, Uri>?>(null) }
+    var isSavingTrackCover by remember { mutableStateOf(false) }
 
     val pickVideoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -130,12 +143,34 @@ fun MusicScreen(
         }
     }
 
-    BackHandler(enabled = pendingEditorSource == null) {
+    val pickMusicCoverLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        val targetTrack = coverPickTargetTrack
+        coverPickTargetTrack = null
+        if (uri != null && targetTrack != null) {
+            haptics.onSegmentTick()
+            pendingCoverCropPair = targetTrack to uri
+        }
+    }
+
+    fun launchCoverPickerForTrack(track: RoyaltyFreeTrack) {
+        haptics.onSegmentTick()
+        coverPickTargetTrack = track
+        pickMusicCoverLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+        )
+    }
+
+    BackHandler(enabled = pendingEditorSource == null && pendingCoverCropPair == null) {
         onBack()
     }
 
     suspend fun loadLibrary() {
         catalogState = MusicCatalogUiState.Loading
+        val localOverrides = runCatching {
+            LocalMusicLibraryStore.loadTrackCoverOverrides(context)
+        }.getOrDefault(emptyMap())
         val localTracks = runCatching {
             LocalMusicLibraryStore.loadLocalTracks(context)
         }.getOrDefault(emptyList())
@@ -149,7 +184,14 @@ fun MusicScreen(
                 } else {
                     RoyaltyFreeMusicCatalog.tracks
                 }
-                val combined = (localTracks + baseTracks).distinctBy { it.id }.toImmutableList()
+                val combined = (localTracks + baseTracks)
+                    .distinctBy { it.id }
+                    .map { track ->
+                        val effectiveArt = track.artworkUrl?.takeIf { it.isNotBlank() }
+                            ?: localOverrides[track.id]
+                        if (effectiveArt != track.artworkUrl) track.copy(artworkUrl = effectiveArt) else track
+                    }
+                    .toImmutableList()
                 catalogState = if (combined.isEmpty()) {
                     MusicCatalogUiState.Empty
                 } else {
@@ -157,7 +199,13 @@ fun MusicScreen(
                 }
             },
             onFailure = { err ->
-                val fallback = (localTracks + RoyaltyFreeMusicCatalog.tracks).distinctBy { it.id }
+                val fallback = (localTracks + RoyaltyFreeMusicCatalog.tracks)
+                    .distinctBy { it.id }
+                    .map { track ->
+                        val effectiveArt = track.artworkUrl?.takeIf { it.isNotBlank() }
+                            ?: localOverrides[track.id]
+                        if (effectiveArt != track.artworkUrl) track.copy(artworkUrl = effectiveArt) else track
+                    }
                 catalogState = if (fallback.isNotEmpty()) {
                     MusicCatalogUiState.Success(fallback.toImmutableList())
                 } else {
@@ -205,7 +253,7 @@ fun MusicScreen(
                 title = track.title,
                 artist = track.artist?.takeIf { it.isNotBlank() } ?: track.genre.ifBlank { "Meyin" },
                 streamUrl = resolvedUrl,
-                artworkUrl = null,
+                artworkUrl = track.artworkUrl,
                 formatLabel = fmt,
                 estimatedBitrateKbps = estBitrate,
                 durationMs = parseDurationLabelToMs(track.durationLabel),
@@ -391,12 +439,19 @@ fun MusicScreen(
             }
         }
 
-        // Now Playing Card
+        // Now Playing Card (Hero Artwork + Controls)
+        val activeTrackInCatalog = remember(mediaState.mediaId, allTracks) {
+            allTracks.firstOrNull { it.id == mediaState.mediaId } ?: allTracks.firstOrNull()
+        }
         NowPlayingOledCard(
             state = mediaState,
             imageLoader = imageLoader,
             isLowEndDevice = perfProfile.isLowEndDevice,
             animateWaveform = perfProfile.allowFullWaveformAnimation && mediaState.isPlaying,
+            canEditCover = activeTrackInCatalog != null,
+            onChangeCover = {
+                activeTrackInCatalog?.let { launchCoverPickerForTrack(it) }
+            },
             onPlayDefaultFirst = {
                 val queue = buildQueueItems(filteredTracks.ifEmpty { allTracks })
                 if (queue.isNotEmpty()) {
@@ -574,8 +629,10 @@ fun MusicScreen(
                                 index = index + 1,
                                 track = track,
                                 formatLabel = formatLabel,
+                                imageLoader = imageLoader,
                                 isCurrent = isCurrent,
                                 isPlaying = isCurrent && mediaState.isPlaying,
+                                onChangeCover = { launchCoverPickerForTrack(track) },
                                 onClick = {
                                     val now = System.currentTimeMillis()
                                     if (now - lastTrackTapMs < 350L) return@MusicTrackRow
@@ -601,6 +658,79 @@ fun MusicScreen(
                 }
             }
         }
+    }
+
+    pendingCoverCropPair?.let { (targetTrack, pickedUri) ->
+        SquareImageCropAndPreviewDialog(
+            uri = pickedUri,
+            title = "Gắn ảnh bìa bài nhạc",
+            confirmButtonText = "Lưu ảnh bìa",
+            previewName = targetTrack.title,
+            previewHandle = targetTrack.artist?.takeIf { it.isNotBlank() } ?: targetTrack.genre.ifBlank { "Meyin" },
+            isCircularMask = false,
+            isUploading = isSavingTrackCover,
+            onDismiss = {
+                if (!isSavingTrackCover) {
+                    pendingCoverCropPair = null
+                }
+            },
+            onConfirm = { cropRect ->
+                scope.launch {
+                    isSavingTrackCover = true
+                    try {
+                        val webpBytes = ImageFilterProcessor.renderAvatarWebpBytes(
+                            context = context,
+                            uri = pickedUri,
+                            cropRect = cropRect,
+                            maxDimension = 1024,
+                        )
+                        val localUri = LocalMusicLibraryStore.saveTrackCoverOverride(
+                            context = context,
+                            trackId = targetTrack.id,
+                            webpBytes = webpBytes,
+                        )
+                        val isRemoteTrack = !targetTrack.id.startsWith("local_") &&
+                            targetTrack.rawResId == 0 &&
+                            targetTrack.streamUrl.startsWith("http", ignoreCase = true)
+                        val finalArtworkUrl = if (isRemoteTrack) {
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    engine.uploadMusicCoverBytes(targetTrack.id, webpBytes)
+                                }.getOrNull()?.takeIf { it.isNotBlank() }
+                            } ?: localUri
+                        } else {
+                            localUri
+                        }
+
+                        val updatedList = allTracks.map { item ->
+                            if (item.id == targetTrack.id) item.copy(artworkUrl = finalArtworkUrl) else item
+                        }.toImmutableList()
+                        catalogState = MusicCatalogUiState.Success(updatedList)
+                        DozMediaPlaybackController.updateTrackArtwork(
+                            context = context,
+                            trackId = targetTrack.id,
+                            artworkUrl = finalArtworkUrl,
+                        )
+                        pendingCoverCropPair = null
+                        haptics.onPinUnlockSuccess()
+                        android.widget.Toast.makeText(
+                            context,
+                            "Đã cập nhật ảnh bìa cho \"${targetTrack.title}\"",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    } catch (err: Exception) {
+                        haptics.onPinUnlockError()
+                        android.widget.Toast.makeText(
+                            context,
+                            err.message ?: "Không thể lưu ảnh bìa bài nhạc",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    } finally {
+                        isSavingTrackCover = false
+                    }
+                }
+            },
+        )
     }
 
     pendingEditorSource?.let { (sourceUri, isFromVideo) ->
@@ -634,6 +764,8 @@ private fun NowPlayingOledCard(
     imageLoader: ImageLoader,
     isLowEndDevice: Boolean,
     animateWaveform: Boolean,
+    canEditCover: Boolean,
+    onChangeCover: () -> Unit,
     onPlayDefaultFirst: () -> Unit,
 ) {
     val haptics = LocalSoulLinkHaptics.current
@@ -667,92 +799,160 @@ private fun NowPlayingOledCard(
     }
 
     Surface(
-        color = OledCardSurface,
-        shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(0.5.dp, OledBorder),
-        shadowElevation = if (isLowEndDevice) 0.dp else 4.dp,
+        color = OledPureBlack,
+        shape = RoundedCornerShape(26.dp),
+        border = BorderStroke(1.dp, Color(0xFF22222A)),
+        shadowElevation = if (isLowEndDevice) 0.dp else 10.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFF16161E),
+                            Color(0xFF0A0A0D),
+                            OledPureBlack,
+                        ),
+                    ),
+                )
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            // Hero Rounded Album Artwork + Interactive Cover Badge
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(164.dp),
             ) {
-                // Rounded Album Artwork
                 val cleanArtwork = state.artworkUrl?.takeIf { it.isNotBlank() }
                 if (cleanArtwork != null) {
                     AsyncImage(
-                        model = cleanArtwork,
+                        model = resolveMusicArtworkModel(cleanArtwork),
                         imageLoader = imageLoader,
-                        contentDescription = null,
+                        contentDescription = "Ảnh bìa bài hát",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(64.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(OledSubtleChip),
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(24.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp)),
                     )
                 } else {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(64.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(OledSubtleChip),
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        Color(0xFF2B1E38),
+                                        Color(0xFF181822),
+                                        Color(0xFF0D0D12),
+                                    ),
+                                ),
+                            )
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp)),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MusicNote,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(30.dp),
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(92.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Album,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(46.dp),
+                            )
+                        }
                     }
                 }
 
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = if (state.isActive && state.title.isNotBlank()) state.title else "Chưa phát bài hát",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = if (state.isActive && state.artist.isNotBlank()) state.artist else "Chọn một bài bên dưới để phát",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = OledMutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                if (canEditCover) {
                     Surface(
-                        color = OledSubtleChip,
-                        shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(0.5.dp, OledBorder),
+                        onClick = onChangeCover,
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.28f)),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AddPhotoAlternate,
+                                contentDescription = "Gắn ảnh bìa",
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "Ảnh bìa",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Title, Artist & Audio Quality Pill
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = if (state.isActive && state.title.isNotBlank()) state.title else "Chưa phát bài hát",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (state.isActive && state.artist.isNotBlank()) state.artist else "Chọn một bài bên dưới để thưởng thức",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = OledMutedText,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    Surface(
+                        color = Color(0xFF1A1A22),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(0.5.dp, Color(0xFF2D2D38)),
                     ) {
                         Text(
                             text = if (state.isActive) qualityBadge else "Tối đa 320kbps",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFFD1D1D6),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                         )
                     }
-                }
-
-                if (state.isActive) {
-                    NowPlayingMiniBars(
-                        isPlaying = state.isPlaying,
-                        animate = animateWaveform,
-                    )
+                    if (state.isActive) {
+                        NowPlayingMiniBars(
+                            isPlaying = state.isPlaying,
+                            animate = animateWaveform,
+                        )
+                    }
                 }
             }
 
@@ -781,7 +981,7 @@ private fun NowPlayingOledCard(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(28.dp),
+                        .height(26.dp),
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -831,7 +1031,7 @@ private fun NowPlayingOledCard(
                         imageVector = Icons.Rounded.SkipPrevious,
                         contentDescription = "Bài trước",
                         tint = if (state.isActive) Color.White else Color(0xFF48484A),
-                        modifier = Modifier.size(30.dp),
+                        modifier = Modifier.size(32.dp),
                     )
                 }
 
@@ -846,14 +1046,14 @@ private fun NowPlayingOledCard(
                     },
                     shape = CircleShape,
                     color = Color.White,
-                    modifier = Modifier.size(54.dp),
+                    modifier = Modifier.size(60.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (state.isPlaying) "Tạm dừng" else "Phát",
                             tint = Color.Black,
-                            modifier = Modifier.size(30.dp),
+                            modifier = Modifier.size(34.dp),
                         )
                     }
                 }
@@ -869,7 +1069,7 @@ private fun NowPlayingOledCard(
                         imageVector = Icons.Rounded.SkipNext,
                         contentDescription = "Bài kế tiếp",
                         tint = if (state.isActive) Color.White else Color(0xFF48484A),
-                        modifier = Modifier.size(30.dp),
+                        modifier = Modifier.size(32.dp),
                     )
                 }
 
@@ -906,8 +1106,10 @@ private fun MusicTrackRow(
     index: Int,
     track: RoyaltyFreeTrack,
     formatLabel: String,
+    imageLoader: ImageLoader,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    onChangeCover: () -> Unit,
     onClick: () -> Unit,
 ) {
     val artistName = track.artist?.takeIf { it.isNotBlank() } ?: track.genre.ifBlank { "Meyin" }
@@ -921,10 +1123,10 @@ private fun MusicTrackRow(
 
     Surface(
         onClick = onClick,
-        color = if (isCurrent) Color(0xFF151517) else OledCardSurface,
-        shape = RoundedCornerShape(14.dp),
+        color = if (isCurrent) Color(0xFF16161C) else OledCardSurface,
+        shape = RoundedCornerShape(16.dp),
         border = BorderStroke(
-            width = if (isCurrent) 0.8.dp else 0.5.dp,
+            width = if (isCurrent) 0.9.dp else 0.5.dp,
             color = if (isCurrent) Color.White.copy(alpha = 0.45f) else OledBorder,
         ),
         modifier = Modifier.fillMaxWidth(),
@@ -932,23 +1134,53 @@ private fun MusicTrackRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 11.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (isCurrent) Color.White else OledSubtleChip),
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (isCurrent) {
+                            Color.White
+                        } else {
+                            Color(0xFF1A1A22)
+                        },
+                    ),
             ) {
-                if (isCurrent) {
+                val artUrl = track.artworkUrl?.takeIf { it.isNotBlank() }
+                if (artUrl != null) {
+                    AsyncImage(
+                        model = resolveMusicArtworkModel(artUrl),
+                        imageLoader = imageLoader,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (isCurrent) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.48f)),
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                } else if (isCurrent) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = null,
                         tint = Color.Black,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 } else {
                     Text(
@@ -980,7 +1212,32 @@ private fun MusicTrackRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+
+            IconButton(
+                onClick = onChangeCover,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AddPhotoAlternate,
+                    contentDescription = "Đổi ảnh bìa bài nhạc",
+                    tint = OledMutedText,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
+    }
+}
+
+private fun resolveMusicArtworkModel(rawUrl: String): Any {
+    val clean = rawUrl.trim()
+    return if (
+        clean.startsWith("/uploads/") ||
+        clean.startsWith("/media/") ||
+        (clean.startsWith("http", ignoreCase = true) && clean.contains("/uploads/"))
+    ) {
+        ProtectedRemoteImageModel(path = clean)
+    } else {
+        clean
     }
 }
 

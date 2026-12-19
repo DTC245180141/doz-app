@@ -266,6 +266,7 @@ data class RoyaltyFreeTrack(
     @RawRes val rawResId: Int = 0,
     val artist: String? = null,
     val sizeBytes: Long = 0L,
+    val artworkUrl: String? = null,
 )
 
 internal fun formatMusicDurationLabel(durationMs: Long): String {
@@ -326,6 +327,20 @@ internal suspend fun fetchMusicLibraryFromServer(
             } else {
                 ""
             }
+            val rawArtworkUrl = if (obj.isNull("artwork_url")) {
+                null
+            } else {
+                obj.optString("artwork_url").trim().takeIf { it.isNotEmpty() }
+            }
+            val artworkUrl = rawArtworkUrl?.let { rawArt ->
+                if (rawArt.startsWith("http://", ignoreCase = true) ||
+                    rawArt.startsWith("https://", ignoreCase = true)
+                ) {
+                    rawArt
+                } else {
+                    engine.resolveServerUrl(rawArt)
+                }
+            }
             add(
                 RoyaltyFreeTrack(
                     id = id,
@@ -336,6 +351,7 @@ internal suspend fun fetchMusicLibraryFromServer(
                     rawResId = 0,
                     artist = artist,
                     sizeBytes = sizeBytes,
+                    artworkUrl = artworkUrl,
                 )
             )
         }

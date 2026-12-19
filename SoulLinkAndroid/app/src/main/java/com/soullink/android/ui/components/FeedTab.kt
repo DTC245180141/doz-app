@@ -1869,6 +1869,7 @@ fun FeedTabContent(
             }
         } else {
         item(key = "feed_stories", contentType = "stories") {
+            Spacer(modifier = Modifier.height(10.dp))
             StoryHorizontalStrip(
                 buckets = storyBuckets,
                 myDisplayName = currentUserName,
@@ -2796,15 +2797,12 @@ fun FeedTabContent(
             },
             onCommentAdded = {
                 stateViewModel.feedTracker.trackAction(activePost.id, activePost.tags, "comment")
-                stateViewModel.feedPosts = posts.map { item ->
-                    if (item.id == activePost.id) {
-                        val updated = item.copy(commentsCount = item.commentsCount + 1)
-                        commentingPost = updated
-                        updated
-                    } else {
-                        item
-                    }
-                }.toImmutableList()
+                val updated = stateViewModel.incrementPostCommentCount(activePost.id)
+                commentingPost = updated ?: activePost.copy(commentsCount = activePost.commentsCount + 1)
+            },
+            onCommentsCountSynced = { syncedCount ->
+                val updated = stateViewModel.setPostCommentCount(activePost.id, syncedCount)
+                commentingPost = updated ?: activePost.copy(commentsCount = syncedCount)
             },
             onFetchComments = {
                 stateViewModel.fetchCommentsDetailed(activePost.id)
@@ -4701,6 +4699,7 @@ internal fun CommentsBottomSheet(
     friends: List<FriendLocationUiModel> = emptyList(),
     onDismiss: () -> Unit,
     onCommentAdded: () -> Unit,
+    onCommentsCountSynced: ((Long) -> Unit)? = null,
     onFetchComments: (suspend () -> ImmutableList<PostCommentUiModel>)? = null,
     onCreateComment: (suspend (String) -> PostCommentUiModel)? = null,
     onCreateCommentWithParent: (suspend (String, String?) -> PostCommentUiModel)? = null,
@@ -4779,6 +4778,14 @@ internal fun CommentsBottomSheet(
         fetched.onSuccess { loaded ->
             comments = loaded
             diagnosticError = null
+            val syncedCount = if (loaded.size < 200) {
+                loaded.size.toLong()
+            } else {
+                maxOf(post.commentsCount, loaded.size.toLong())
+            }
+            if (syncedCount != post.commentsCount) {
+                onCommentsCountSynced?.invoke(syncedCount)
+            }
         }.onFailure { err ->
             if (showSpinner) {
                 val baseUrl = withContext(Dispatchers.IO) {

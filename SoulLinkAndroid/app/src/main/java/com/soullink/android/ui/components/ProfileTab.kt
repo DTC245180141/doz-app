@@ -21,6 +21,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -152,10 +153,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import com.soullink.android.ui.media.NormalizedCropRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -239,7 +244,69 @@ import uniffi.soullink_core.PinAutoLockTimeout
 import uniffi.soullink_core.SoulLinkEngine
 
 private val HANDLE_COOLDOWN_FORMATTER: java.time.format.DateTimeFormatter =
-    java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
+    java.time.format.DateTimeFormatter.ofPattern("HH:mm 'ngày' dd/MM/yyyy")
+
+private val VIETNAM_ZONE_ID: java.time.ZoneId = java.time.ZoneId.of("Asia/Ho_Chi_Minh")
+
+private val UNLOCK_AT_BRACKET_REGEX = Regex("\\[unlock_at=([^\\]]+)]")
+private val ISO_TIMESTAMP_FALLBACK_REGEX = Regex("(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2}))")
+
+private fun formatHandleCooldownVietnamTime(isoRaw: String?): String? {
+    val clean = isoRaw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return runCatching {
+        java.time.OffsetDateTime.parse(clean)
+            .atZoneSameInstant(VIETNAM_ZONE_ID)
+            .format(HANDLE_COOLDOWN_FORMATTER)
+    }.getOrElse {
+        runCatching {
+            Instant.parse(clean)
+                .atZone(VIETNAM_ZONE_ID)
+                .format(HANDLE_COOLDOWN_FORMATTER)
+        }.getOrNull()
+    }
+}
+
+private fun parseHandleUpdateError(err: Throwable): Pair<String, String?> {
+    val apiErr = err as? uniffi.soullink_core.SoulLinkException.Api
+    val code = apiErr?.code.orEmpty()
+    val rawDetail = apiErr?.detail?.takeIf { it.isNotBlank() } ?: err.message.orEmpty()
+
+    val unlockIso = UNLOCK_AT_BRACKET_REGEX.find(rawDetail)?.groupValues?.getOrNull(1)?.trim()
+        ?: ISO_TIMESTAMP_FALLBACK_REGEX.find(rawDetail)?.groupValues?.getOrNull(1)?.trim()
+    val formattedVnTime = formatHandleCooldownVietnamTime(unlockIso)
+
+    if (code.equals("SENSITIVE_ACTION_COOLDOWN", ignoreCase = true) ||
+        rawDetail.contains("SENSITIVE_ACTION_COOLDOWN", ignoreCase = true) ||
+        rawDetail.contains("đóng băng 7 ngày", ignoreCase = true)
+    ) {
+        val msg = if (formattedVnTime != null) {
+            "Tài khoản đang trong thời gian bảo vệ 7 ngày do đăng nhập từ thiết bị mới. Bạn có thể đổi @handle lại vào $formattedVnTime (giờ Việt Nam)."
+        } else {
+            "Tài khoản đang trong thời gian bảo vệ 7 ngày do đăng nhập từ thiết bị mới. Vui lòng thử lại sau."
+        }
+        return msg to unlockIso
+    }
+
+    if (code.equals("ERR_HANDLE_COOLDOWN", ignoreCase = true) ||
+        rawDetail.contains("ERR_HANDLE_COOLDOWN", ignoreCase = true) ||
+        rawDetail.contains("7 ngày một lần", ignoreCase = true)
+    ) {
+        val msg = if (formattedVnTime != null) {
+            "Bạn chỉ có thể đổi @handle 7 ngày một lần. Có thể đổi lại vào $formattedVnTime (giờ Việt Nam)."
+        } else {
+            "Bạn chỉ có thể đổi @handle 7 ngày một lần. Vui lòng thử lại sau."
+        }
+        return msg to unlockIso
+    }
+
+    val cleaned = rawDetail
+        .replace(UNLOCK_AT_BRACKET_REGEX, "")
+        .replace(Regex("^API error \\([^)]*\\):\\s*", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("^HTTP \\d{3}[^:]*:\\s*", RegexOption.IGNORE_CASE), "")
+        .trim()
+        .ifBlank { "Không thể cập nhật @handle. Vui lòng thử lại." }
+    return cleaned to null
+}
 
 private val SESSION_LAST_ACTIVE_FORMATTER: java.time.format.DateTimeFormatter =
     java.time.format.DateTimeFormatter.ofPattern("HH:mm · dd/MM/yyyy")
@@ -485,6 +552,7 @@ fun ProfileTabContent(
 
     var isSavingProfile by remember { mutableStateOf(false) }
     var isUploadingAvatar by remember { mutableStateOf(false) }
+    var pendingAvatarUri by remember { mutableStateOf<Uri?>(null) }
     var isUploadingCover by remember { mutableStateOf(false) }
     var pendingCoverUri by remember { mutableStateOf<Uri?>(null) }
     var profileFeedback by remember { mutableStateOf<String?>(null) }
@@ -495,12 +563,48 @@ fun ProfileTabContent(
     var selectedContentTab by rememberSaveable { mutableIntStateOf(0) }
     var myProfilePosts by remember { mutableStateOf<List<FeedPostUiModel>>(emptyList()) }
     var isLoadingProfileTabs by remember { mutableStateOf(false) }
-    var detailPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
-    var reelsViewerTarget by remember { mutableStateOf<Pair<FeedPostUiModel, List<FeedPostUiModel>>?>(null) }
-    var reelsCommentPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var detailPostId by remember { mutableStateOf<String?>(null) }
+    var reelsViewerIds by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
+    var reelsCommentPostId by remember { mutableStateOf<String?>(null) }
     var reelsSharePost by remember { mutableStateOf<FeedPostUiModel?>(null) }
     var reelsReportingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
     var reelsReportSuccessNotice by remember { mutableStateOf<String?>(null) }
+
+    val detailPost = remember(
+        detailPostId,
+        myProfilePosts,
+        stateViewModel.feedPosts,
+        stateViewModel.clipPosts,
+        stateViewModel.savedPosts,
+        stateViewModel.likedPosts,
+    ) {
+        val pid = detailPostId ?: return@remember null
+        myProfilePosts.firstOrNull { it.id == pid }
+            ?: stateViewModel.clipPosts.firstOrNull { it.id == pid }
+            ?: stateViewModel.feedPosts.firstOrNull { it.id == pid }
+            ?: stateViewModel.savedPosts.firstOrNull { it.id == pid }
+            ?: stateViewModel.likedPosts.firstOrNull { it.id == pid }
+    }
+    val reelsCommentPost = remember(
+        reelsCommentPostId,
+        myProfilePosts,
+        stateViewModel.feedPosts,
+        stateViewModel.clipPosts,
+        stateViewModel.savedPosts,
+        stateViewModel.likedPosts,
+    ) {
+        val pid = reelsCommentPostId ?: return@remember null
+        myProfilePosts.firstOrNull { it.id == pid }
+            ?: stateViewModel.clipPosts.firstOrNull { it.id == pid }
+            ?: stateViewModel.feedPosts.firstOrNull { it.id == pid }
+            ?: stateViewModel.savedPosts.firstOrNull { it.id == pid }
+            ?: stateViewModel.likedPosts.firstOrNull { it.id == pid }
+    }
+    fun updateMyProfilePost(postId: String, transform: (FeedPostUiModel) -> FeedPostUiModel) {
+        myProfilePosts = myProfilePosts.map { item ->
+            if (item.id == postId) transform(item) else item
+        }
+    }
     var viewerTarget by remember { mutableStateOf<FeedImageViewerTarget?>(null) }
     var showChangeHandleDialog by rememberSaveable { mutableStateOf(false) }
     var handleInput by rememberSaveable(profile.username) { mutableStateOf(profile.username) }
@@ -557,7 +661,10 @@ fun ProfileTabContent(
             withContext(Dispatchers.IO) {
                 runCatching { engine.getPublicUserProfile(profile.id).toUiModel() }
                     .onSuccess { detail ->
-                        withContext(Dispatchers.Main) { myProfilePosts = detail.posts }
+                        withContext(Dispatchers.Main) {
+                            myProfilePosts = detail.posts
+                            stateViewModel.syncPostsSnapshot(detail.posts)
+                        }
                     }
                 runCatching {
                     val saved = engine.fetchMyBookmarkedPosts().map { it.toUiModel() }.toImmutableList()
@@ -657,40 +764,7 @@ fun ProfileTabContent(
     ) { uri ->
         if (uri != null) {
             haptics.onSegmentTick()
-            scope.launch {
-                isUploadingAvatar = true
-                profileFeedback = null
-                try {
-                    val webpBytes = ImageFilterProcessor.renderFilteredWebpBytes(
-                        context = context,
-                        uri = uri,
-                        filter = SoulLinkFilterPreset.ORIGINAL,
-                    )
-                    val localMediaId = "avatar-local-${System.currentTimeMillis()}"
-                    withContext(Dispatchers.IO) {
-                        engine.storeEncryptedMedia(localMediaId, webpBytes)
-                    }
-                    val remoteAvatarUrl = withContext(Dispatchers.IO) {
-                        engine.uploadAvatarBytes(webpBytes)
-                    }
-                    onProfileUpdated(profile.copy(avatarUrl = remoteAvatarUrl))
-                    haptics.onPinUnlockSuccess()
-                    stateViewModel.profileDiagnosticError = null
-                    profileFeedback = "Đã cập nhật ảnh đại diện thành công!"
-                    profileFeedbackIsError = false
-                } catch (e: Exception) {
-                    haptics.onPinUnlockError()
-                    val baseUrl = withContext(Dispatchers.IO) {
-                        runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
-                    }
-                    stateViewModel.profileDiagnosticError = e.toDiagnosticError(
-                        featureName = "Profile_Avatar",
-                        endpointOrSource = "$baseUrl/api/v1/users/avatar",
-                    )
-                } finally {
-                    isUploadingAvatar = false
-                }
-            }
+            pendingAvatarUri = uri
         }
     }
 
@@ -1192,8 +1266,10 @@ fun ProfileTabContent(
                 isLoading = isLoadingProfileTabs && publicPosts.isEmpty(),
                 emptyText = "Chưa có bài đăng hoặc video công khai nào.",
                 feedImageLoader = feedImageLoader,
-                onOpenPostDetail = { detailPost = it },
-                onOpenVideoReels = { video, allVideos -> reelsViewerTarget = video to allVideos },
+                onOpenPostDetail = { detailPostId = it.id },
+                onOpenVideoReels = { video, allVideos ->
+                    reelsViewerIds = video.id to allVideos.map { it.id }
+                },
             )
             1 -> {
                 val marketList = stateViewModel.myMarketItems
@@ -1295,26 +1371,88 @@ fun ProfileTabContent(
                 isLoading = isLoadingProfileTabs && privatePosts.isEmpty(),
                 emptyText = "Chưa có nội dung riêng tư nào.",
                 feedImageLoader = feedImageLoader,
-                onOpenPostDetail = { detailPost = it },
-                onOpenVideoReels = { video, allVideos -> reelsViewerTarget = video to allVideos },
+                onOpenPostDetail = { detailPostId = it.id },
+                onOpenVideoReels = { video, allVideos ->
+                    reelsViewerIds = video.id to allVideos.map { it.id }
+                },
             )
             3 -> ProfilePostsAndVideosCarousels(
                 posts = stateViewModel.savedPosts,
                 isLoading = isLoadingProfileTabs && stateViewModel.savedPosts.isEmpty(),
                 emptyText = "Chưa có nội dung đã lưu.",
                 feedImageLoader = feedImageLoader,
-                onOpenPostDetail = { detailPost = it },
-                onOpenVideoReels = { video, allVideos -> reelsViewerTarget = video to allVideos },
+                onOpenPostDetail = { detailPostId = it.id },
+                onOpenVideoReels = { video, allVideos ->
+                    reelsViewerIds = video.id to allVideos.map { it.id }
+                },
             )
             else -> ProfilePostsAndVideosCarousels(
                 posts = stateViewModel.likedPosts,
                 isLoading = isLoadingProfileTabs && stateViewModel.likedPosts.isEmpty(),
                 emptyText = "Chưa có nội dung đã thích.",
                 feedImageLoader = feedImageLoader,
-                onOpenPostDetail = { detailPost = it },
-                onOpenVideoReels = { video, allVideos -> reelsViewerTarget = video to allVideos },
+                onOpenPostDetail = { detailPostId = it.id },
+                onOpenVideoReels = { video, allVideos ->
+                    reelsViewerIds = video.id to allVideos.map { it.id }
+                },
             )
         }
+    }
+
+    // Dialog: Cắt 1:1 & Xem trước Ảnh đại diện trước khi tải lên
+    pendingAvatarUri?.let { selectedAvatarUri ->
+        SquareImageCropAndPreviewDialog(
+            uri = selectedAvatarUri,
+            title = "Cắt ảnh đại diện",
+            confirmButtonText = "Xác nhận & Lưu",
+            previewName = effectiveDisplayName,
+            previewHandle = handlePart.ifBlank { "@user" },
+            isCircularMask = true,
+            isUploading = isUploadingAvatar,
+            onDismiss = {
+                if (!isUploadingAvatar) {
+                    pendingAvatarUri = null
+                }
+            },
+            onConfirm = { cropRect ->
+                scope.launch {
+                    isUploadingAvatar = true
+                    profileFeedback = null
+                    stateViewModel.profileDiagnosticError = null
+                    try {
+                        val webpBytes = ImageFilterProcessor.renderAvatarWebpBytes(
+                            context = context,
+                            uri = selectedAvatarUri,
+                            cropRect = cropRect,
+                        )
+                        val localMediaId = "avatar-local-${System.currentTimeMillis()}"
+                        withContext(Dispatchers.IO) {
+                            engine.storeEncryptedMedia(localMediaId, webpBytes)
+                        }
+                        val remoteAvatarUrl = withContext(Dispatchers.IO) {
+                            engine.uploadAvatarBytes(webpBytes)
+                        }
+                        onProfileUpdated(profile.copy(avatarUrl = remoteAvatarUrl))
+                        pendingAvatarUri = null
+                        haptics.onPinUnlockSuccess()
+                        profileFeedback = "Đã cập nhật ảnh đại diện thành công!"
+                        profileFeedbackIsError = false
+                    } catch (e: Exception) {
+                        haptics.onPinUnlockError()
+                        val baseUrl = withContext(Dispatchers.IO) {
+                            runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                        }
+                        stateViewModel.profileDiagnosticError = e.toDiagnosticError(
+                            featureName = "Profile_Avatar",
+                            endpointOrSource = "$baseUrl/api/v1/users/avatar",
+                        )
+                        pendingAvatarUri = null
+                    } finally {
+                        isUploadingAvatar = false
+                    }
+                }
+            },
+        )
     }
 
     // Dialog: Cắt & xem trước Ảnh bìa 16:9 trước khi nén & tải lên
@@ -1327,7 +1465,7 @@ fun ProfileTabContent(
                     pendingCoverUri = null
                 }
             },
-            onConfirm = { panXFraction, panYFraction, zoom ->
+            onConfirm = { cropRect ->
                 scope.launch {
                     isUploadingCover = true
                     profileFeedback = null
@@ -1336,9 +1474,7 @@ fun ProfileTabContent(
                         val coverBytes = ImageFilterProcessor.renderCoverPhotoBytes(
                             context = context,
                             uri = selectedUri,
-                            panXFraction = panXFraction,
-                            panYFraction = panYFraction,
-                            zoom = zoom,
+                            cropRect = cropRect,
                         )
                         val localMediaId = "cover-local-${System.currentTimeMillis()}"
                         withContext(Dispatchers.IO) {
@@ -1663,13 +1799,7 @@ fun ProfileTabContent(
             } ?: false
         }
         val nextAvailableFormatted = remember(nextAvailableAtIso) {
-            nextAvailableAtIso?.let { iso ->
-                runCatching {
-                    java.time.OffsetDateTime.parse(iso)
-                        .atZoneSameInstant(java.time.ZoneId.systemDefault())
-                        .format(HANDLE_COOLDOWN_FORMATTER)
-                }.getOrNull()
-            }
+            formatHandleCooldownVietnamTime(nextAvailableAtIso)
         }
         val isHandleValid = handleInput.length in 3..15 &&
             handleInput != profile.username &&
@@ -1711,9 +1841,9 @@ fun ProfileTabContent(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (isCooldownActive && nextAvailableFormatted != null) {
+                    if (nextAvailableFormatted != null) {
                         Text(
-                            text = "Bạn có thể đổi lại vào: $nextAvailableFormatted",
+                            text = "Có thể đổi lại vào: $nextAvailableFormatted (giờ Việt Nam)",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.error,
                         )
@@ -1747,8 +1877,11 @@ fun ProfileTabContent(
                                 haptics.onPinUnlockSuccess()
                             }.onFailure { err ->
                                 haptics.onPinUnlockError()
-                                handleError = err.message?.takeIf { it.isNotBlank() }
-                                    ?: "Không thể cập nhật @handle. Vui lòng thử lại."
+                                val (friendlyMsg, unlockIso) = parseHandleUpdateError(err)
+                                if (!unlockIso.isNullOrBlank()) {
+                                    nextAvailableAtIso = unlockIso
+                                }
+                                handleError = friendlyMsg
                             }
                             isUpdatingHandle = false
                         }
@@ -1924,14 +2057,14 @@ fun ProfileTabContent(
 
     detailPost?.let { selectedPost ->
         Dialog(
-            onDismissRequest = { detailPost = null },
+            onDismissRequest = { detailPostId = null },
             properties = DialogProperties(
                 usePlatformDefaultWidth = false,
                 decorFitsSystemWindows = false,
             ),
         ) {
             ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
-            BackHandler { detailPost = null }
+            BackHandler { detailPostId = null }
             Surface(
                 color = MaterialTheme.colorScheme.background,
                 modifier = Modifier.fillMaxSize(),
@@ -1948,7 +2081,7 @@ fun ProfileTabContent(
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(onClick = { detailPost = null }) {
+                        IconButton(onClick = { detailPostId = null }) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Đóng chi tiết bài viết",
@@ -1989,24 +2122,43 @@ fun ProfileTabContent(
                             onOpenVideoFullScreen = { _ ->
                                 val vList = myProfilePosts.filter { !resolvePostVideoPath(it).isNullOrBlank() }
                                     .ifEmpty { listOf(selectedPost) }
-                                detailPost = null
-                                reelsViewerTarget = selectedPost to vList
+                                detailPostId = null
+                                reelsViewerIds = selectedPost.id to vList.map { it.id }
                             },
                             onRetryVideo = {},
                             onToggleLike = {
-                                scope.launch { stateViewModel.reactToPost(selectedPost, if (selectedPost.isLiked) null else "heart") }
+                                scope.launch {
+                                    stateViewModel.reactToPost(selectedPost, if (selectedPost.isLiked) null else "heart")
+                                        .onSuccess { authPost ->
+                                            updateMyProfilePost(authPost.id) {
+                                                it.copy(
+                                                    isLiked = authPost.isLiked,
+                                                    likesCount = authPost.likesCount,
+                                                    userReaction = authPost.userReaction,
+                                                    reactionsCount = authPost.reactionsCount,
+                                                )
+                                            }
+                                        }
+                                }
                             },
                             onToggleBookmark = {
-                                scope.launch(Dispatchers.IO) { runCatching { engine.togglePostBookmark(selectedPost.id) } }
+                                scope.launch(Dispatchers.IO) {
+                                    runCatching { engine.togglePostBookmark(selectedPost.id) }.onSuccess { saved ->
+                                        withContext(Dispatchers.Main) {
+                                            updateMyProfilePost(selectedPost.id) { it.copy(isBookmarked = saved) }
+                                            stateViewModel.applyPostBookmarkState(selectedPost, saved)
+                                        }
+                                    }
+                                }
                             },
                             onImageClick = { idx ->
                                 viewerTarget = FeedImageViewerTarget(post = selectedPost, initialIndex = idx)
                             },
-                            onOpenComments = { reelsCommentPost = selectedPost },
+                            onOpenComments = { reelsCommentPostId = selectedPost.id },
                             onSharePost = { reelsSharePost = selectedPost },
                             onRequestDeletePost = {},
                             onAuthorClick = { uid ->
-                                detailPost = null
+                                detailPostId = null
                                 onOpenUserProfile(uid)
                             },
                         )
@@ -2029,19 +2181,39 @@ fun ProfileTabContent(
         )
     }
 
-    reelsViewerTarget?.let { (startVideo, allVideos) ->
+    reelsViewerIds?.let { (startVideoId, videoIds) ->
+        val liveVideos = remember(
+            videoIds,
+            myProfilePosts,
+            stateViewModel.clipPosts,
+            stateViewModel.feedPosts,
+            stateViewModel.savedPosts,
+            stateViewModel.likedPosts,
+        ) {
+            val byId = (
+                stateViewModel.savedPosts +
+                    stateViewModel.likedPosts +
+                    stateViewModel.feedPosts +
+                    stateViewModel.clipPosts +
+                    myProfilePosts
+                ).associateBy { it.id }
+            videoIds.mapNotNull { byId[it] }
+        }
+        if (liveVideos.isEmpty()) {
+            reelsViewerIds = null
+        } else {
         Dialog(
-            onDismissRequest = { reelsViewerTarget = null },
+            onDismissRequest = { reelsViewerIds = null },
             properties = DialogProperties(
                 usePlatformDefaultWidth = false,
                 decorFitsSystemWindows = false,
             ),
         ) {
             ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
-            BackHandler { reelsViewerTarget = null }
+            BackHandler { reelsViewerIds = null }
             VerticalVideoFeedScreen(
-                videoPosts = allVideos.toImmutableList(),
-                initialPostId = startVideo.id,
+                videoPosts = liveVideos.toImmutableList(),
+                initialPostId = startVideoId,
                 initialPositionMs = 0L,
                 currentUserId = profile.id,
                 currentUserUsername = profile.username,
@@ -2049,25 +2221,58 @@ fun ProfileTabContent(
                 engine = engine,
                 imageLoader = imageLoader,
                 onToggleLike = { postItem ->
-                    scope.launch { stateViewModel.reactToPost(postItem, if (postItem.isLiked) null else "heart") }
+                    scope.launch {
+                        stateViewModel.reactToPost(postItem, if (postItem.isLiked) null else "heart")
+                            .onSuccess { authPost ->
+                                updateMyProfilePost(authPost.id) {
+                                    it.copy(
+                                        isLiked = authPost.isLiked,
+                                        likesCount = authPost.likesCount,
+                                        userReaction = authPost.userReaction,
+                                        reactionsCount = authPost.reactionsCount,
+                                    )
+                                }
+                            }
+                    }
                 },
                 onSelectReaction = { postItem, rx ->
-                    scope.launch { stateViewModel.reactToPost(postItem, rx.key) }
+                    scope.launch {
+                        stateViewModel.reactToPost(postItem, rx.key).onSuccess { authPost ->
+                            updateMyProfilePost(authPost.id) {
+                                it.copy(
+                                    isLiked = authPost.isLiked,
+                                    likesCount = authPost.likesCount,
+                                    userReaction = authPost.userReaction,
+                                    reactionsCount = authPost.reactionsCount,
+                                )
+                            }
+                        }
+                    }
                 },
                 onToggleBookmark = { postItem ->
-                    scope.launch(Dispatchers.IO) { runCatching { engine.togglePostBookmark(postItem.id) } }
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { engine.togglePostBookmark(postItem.id) }.onSuccess { saved ->
+                            withContext(Dispatchers.Main) {
+                                updateMyProfilePost(postItem.id) { it.copy(isBookmarked = saved) }
+                                stateViewModel.applyPostBookmarkState(postItem, saved)
+                            }
+                        }
+                    }
                 },
-                onOpenComments = { postItem -> reelsCommentPost = postItem },
+                onOpenComments = { postItem -> reelsCommentPostId = postItem.id },
                 onSharePost = { postItem -> reelsSharePost = postItem },
                 onAuthorClick = { uid ->
-                    reelsViewerTarget = null
+                    reelsViewerIds = null
                     onOpenUserProfile(uid)
                 },
                 onDeletePost = { postItem ->
-                    stateViewModel.deleteFeedPost(postItem, featureName = "Profile_Delete")
+                    stateViewModel.deleteFeedPost(postItem, featureName = "Profile_Delete").onSuccess {
+                        myProfilePosts = myProfilePosts.filterNot { it.id == postItem.id }
+                    }
                 },
-                onDismiss = { _, _ -> reelsViewerTarget = null },
+                onDismiss = { _, _ -> reelsViewerIds = null },
             )
+        }
         }
     }
 
@@ -2077,13 +2282,20 @@ fun ProfileTabContent(
             engine = engine,
             imageLoader = imageLoader,
             friends = stateViewModel.cachedFriends,
-            onDismiss = { reelsCommentPost = null },
+            onDismiss = { reelsCommentPostId = null },
             onAuthorClick = { uid ->
-                reelsCommentPost = null
-                reelsViewerTarget = null
+                reelsCommentPostId = null
+                reelsViewerIds = null
                 onOpenUserProfile(uid)
             },
-            onCommentAdded = {},
+            onCommentAdded = {
+                updateMyProfilePost(activePost.id) { it.copy(commentsCount = it.commentsCount + 1) }
+                stateViewModel.incrementPostCommentCount(activePost.id)
+            },
+            onCommentsCountSynced = { syncedCount ->
+                updateMyProfilePost(activePost.id) { it.copy(commentsCount = syncedCount) }
+                stateViewModel.setPostCommentCount(activePost.id, syncedCount)
+            },
             onFetchComments = {
                 stateViewModel.fetchCommentsDetailed(activePost.id)
                     .getOrNull()?.toImmutableList()
@@ -3524,11 +3736,16 @@ private fun prepareBugReportShareUris(context: Context, sourceUris: List<Uri>): 
 }
 
 @Composable
-private fun CoverPhotoCropDialog(
+internal fun SquareImageCropAndPreviewDialog(
     uri: Uri,
+    title: String,
+    confirmButtonText: String,
+    previewName: String = "",
+    previewHandle: String = "",
+    isCircularMask: Boolean = true,
     isUploading: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (panXFraction: Float, panYFraction: Float, zoom: Float) -> Unit,
+    onConfirm: (NormalizedCropRect) -> Unit,
 ) {
     val context = LocalContext.current
     val haptics = LocalSoulLinkHaptics.current
@@ -3537,9 +3754,390 @@ private fun CoverPhotoCropDialog(
         value = ImageFilterProcessor.loadPreviewBitmap(context, uri, maxDimension = 1600)
     }
     var zoom by remember(uri) { mutableFloatStateOf(1f) }
-    var panXFraction by remember(uri) { mutableFloatStateOf(0f) }
-    var panYFraction by remember(uri) { mutableFloatStateOf(0f) }
+    var offsetX by remember(uri) { mutableFloatStateOf(0f) }
+    var offsetY by remember(uri) { mutableFloatStateOf(0f) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    var isPreviewStep by remember(uri) { mutableStateOf(false) }
+    var pendingCropRect by remember(uri) { mutableStateOf<NormalizedCropRect?>(null) }
+    var croppedPreviewBitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
+
+    DisposableEffect(uri) {
+        onDispose {
+            croppedPreviewBitmap?.let { if (!it.isRecycled) it.recycle() }
+            croppedPreviewBitmap = null
+        }
+    }
+
+    fun applyClampedTransform(nextZoom: Float, nextX: Float, nextY: Float) {
+        val clampedZoom = nextZoom.coerceIn(1f, 4f)
+        val bmp = previewBitmap
+        if (bmp != null && boxSize.width > 0 && boxSize.height > 0) {
+            val (maxX, maxY) = ImageFilterProcessor.computeViewportPanBounds(
+                imageWidth = bmp.width,
+                imageHeight = bmp.height,
+                viewportWidth = boxSize.width.toFloat(),
+                viewportHeight = boxSize.height.toFloat(),
+                zoom = clampedZoom,
+            )
+            zoom = clampedZoom
+            offsetX = nextX.coerceIn(-maxX, maxX)
+            offsetY = nextY.coerceIn(-maxY, maxY)
+        } else {
+            zoom = clampedZoom
+            offsetX = nextX
+            offsetY = nextY
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { if (!isUploading) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+            shadowElevation = 8.dp,
+            tonalElevation = 0.dp,
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CameraAlt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = if (isPreviewStep) "Xem trước kết quả" else title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    IconButton(
+                        onClick = { if (!isUploading) onDismiss() },
+                        enabled = !isUploading,
+                    ) {
+                        Icon(imageVector = Icons.Default.Close, contentDescription = "Đóng")
+                    }
+                }
+
+                if (!isPreviewStep) {
+                    Text(
+                        text = "Kéo hoặc chụm 2 ngón tay để phóng to và căn chỉnh vùng hiển thị chính xác.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .clipToBounds()
+                            .background(Color.Black)
+                            .onSizeChanged { newSize ->
+                                boxSize = newSize
+                                applyClampedTransform(zoom, offsetX, offsetY)
+                            }
+                            .pointerInput(uri, previewBitmap, boxSize) {
+                                detectTransformGestures { _, pan, gestureZoom, _ ->
+                                    val nextZoom = (zoom * gestureZoom).coerceIn(1f, 4f)
+                                    applyClampedTransform(
+                                        nextZoom = nextZoom,
+                                        nextX = offsetX + pan.x,
+                                        nextY = offsetY + pan.y,
+                                    )
+                                }
+                            },
+                    ) {
+                        val bmp = previewBitmap
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Căn chỉnh vùng cắt",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = zoom
+                                        scaleY = zoom
+                                        translationX = offsetX
+                                        translationY = offsetY
+                                    },
+                            )
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+                            ) {
+                                drawRect(Color.Black.copy(alpha = 0.56f))
+                                if (isCircularMask) {
+                                    val r = size.minDimension / 2f
+                                    drawCircle(
+                                        color = Color.Transparent,
+                                        radius = r,
+                                        center = center,
+                                        blendMode = BlendMode.Clear,
+                                    )
+                                    drawCircle(
+                                        color = Color.White.copy(alpha = 0.9f),
+                                        radius = r,
+                                        center = center,
+                                        style = Stroke(width = 1.5.dp.toPx()),
+                                    )
+                                } else {
+                                    val pad = 8.dp.toPx()
+                                    val side = (size.minDimension - pad * 2f).coerceAtLeast(1f)
+                                    val left = (size.width - side) / 2f
+                                    val top = (size.height - side) / 2f
+                                    val corner = androidx.compose.ui.geometry.CornerRadius(20.dp.toPx())
+                                    drawRoundRect(
+                                        color = Color.Transparent,
+                                        topLeft = Offset(left, top),
+                                        size = androidx.compose.ui.geometry.Size(side, side),
+                                        cornerRadius = corner,
+                                        blendMode = BlendMode.Clear,
+                                    )
+                                    drawRoundRect(
+                                        color = Color.White.copy(alpha = 0.9f),
+                                        topLeft = Offset(left, top),
+                                        size = androidx.compose.ui.geometry.Size(side, side),
+                                        cornerRadius = corner,
+                                        style = Stroke(width = 1.5.dp.toPx()),
+                                    )
+                                }
+                            }
+                        } else {
+                            DoffZuckRefreshIndicator(size = 36.dp)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Thu phóng",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Slider(
+                            value = zoom,
+                            onValueChange = { nextZoom ->
+                                applyClampedTransform(nextZoom, offsetX, offsetY)
+                            },
+                            valueRange = 1f..4f,
+                            enabled = !isUploading && previewBitmap != null,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { applyClampedTransform(1f, 0f, 0f) },
+                            enabled = !isUploading && (zoom > 1.01f || offsetX != 0f || offsetY != 0f),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text("Đặt lại", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    ) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            enabled = !isUploading,
+                        ) {
+                            Text("Hủy")
+                        }
+                        Button(
+                            onClick = {
+                                val bmp = previewBitmap ?: return@Button
+                                haptics.onSegmentTick()
+                                val rect = ImageFilterProcessor.computeViewportNormalizedCropRect(
+                                    imageWidth = bmp.width,
+                                    imageHeight = bmp.height,
+                                    viewportWidth = boxSize.width.coerceAtLeast(1).toFloat(),
+                                    viewportHeight = boxSize.height.coerceAtLeast(1).toFloat(),
+                                    zoom = zoom,
+                                    offsetX = offsetX,
+                                    offsetY = offsetY,
+                                )
+                                val nextPreview = ImageFilterProcessor.cropBitmapByNormalizedRect(
+                                    source = bmp,
+                                    cropRect = rect,
+                                    maxOutDimension = 720,
+                                )
+                                croppedPreviewBitmap?.let { old -> if (!old.isRecycled && old !== nextPreview) old.recycle() }
+                                croppedPreviewBitmap = nextPreview
+                                pendingCropRect = rect
+                                isPreviewStep = true
+                            },
+                            enabled = !isUploading && previewBitmap != null && boxSize.width > 0,
+                        ) {
+                            Text("Xem trước")
+                        }
+                    }
+                } else {
+                    val previewOut = croppedPreviewBitmap
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        if (previewOut != null) {
+                            Image(
+                                bitmap = previewOut.asImageBitmap(),
+                                contentDescription = "Ảnh sau khi cắt",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(164.dp)
+                                    .clip(if (isCircularMask) CircleShape else RoundedCornerShape(22.dp))
+                                    .border(
+                                        2.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                                        if (isCircularMask) CircleShape else RoundedCornerShape(22.dp),
+                                    ),
+                            )
+                            if (previewName.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Image(
+                                            bitmap = previewOut.asImageBitmap(),
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(if (isCircularMask) CircleShape else RoundedCornerShape(10.dp)),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = previewName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (previewHandle.isNotBlank()) {
+                                                Text(
+                                                    text = previewHandle,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Ảnh lưu lên máy chủ sẽ khớp 100% khung xem trước này.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    ) {
+                        OutlinedButton(
+                            onClick = { isPreviewStep = false },
+                            enabled = !isUploading,
+                        ) {
+                            Text("Chỉnh lại")
+                        }
+                        Button(
+                            onClick = {
+                                val rect = pendingCropRect ?: return@Button
+                                haptics.onSegmentTick()
+                                onConfirm(rect)
+                            },
+                            enabled = !isUploading && pendingCropRect != null,
+                        ) {
+                            if (isUploading) {
+                                MeyinLoadingIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Text(if (isUploading) "Đang lưu..." else confirmButtonText)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoverPhotoCropDialog(
+    uri: Uri,
+    isUploading: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (NormalizedCropRect) -> Unit,
+) {
+    val context = LocalContext.current
+    val haptics = LocalSoulLinkHaptics.current
+
+    val previewBitmap by produceState<Bitmap?>(initialValue = null, key1 = uri) {
+        value = ImageFilterProcessor.loadPreviewBitmap(context, uri, maxDimension = 1600)
+    }
+    var zoom by remember(uri) { mutableFloatStateOf(1f) }
+    var offsetX by remember(uri) { mutableFloatStateOf(0f) }
+    var offsetY by remember(uri) { mutableFloatStateOf(0f) }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+
+    fun applyClampedCoverTransform(nextZoom: Float, nextX: Float, nextY: Float) {
+        val clampedZoom = nextZoom.coerceIn(1f, 3f)
+        val bmp = previewBitmap
+        if (bmp != null && boxSize.width > 0 && boxSize.height > 0) {
+            val (maxX, maxY) = ImageFilterProcessor.computeViewportPanBounds(
+                imageWidth = bmp.width,
+                imageHeight = bmp.height,
+                viewportWidth = boxSize.width.toFloat(),
+                viewportHeight = boxSize.height.toFloat(),
+                zoom = clampedZoom,
+            )
+            zoom = clampedZoom
+            offsetX = nextX.coerceIn(-maxX, maxX)
+            offsetY = nextY.coerceIn(-maxY, maxY)
+        } else {
+            zoom = clampedZoom
+            offsetX = nextX
+            offsetY = nextY
+        }
+    }
 
     Dialog(
         onDismissRequest = { if (!isUploading) onDismiss() },
@@ -3607,14 +4205,17 @@ private fun CoverPhotoCropDialog(
                             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                             RoundedCornerShape(16.dp),
                         )
-                        .onSizeChanged { boxSize = it }
-                        .pointerInput(uri, boxSize, zoom) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                val w = boxSize.width.coerceAtLeast(1).toFloat()
-                                val h = boxSize.height.coerceAtLeast(1).toFloat()
-                                panXFraction = (panXFraction + dragAmount.x / w).coerceIn(-0.5f, 0.5f)
-                                panYFraction = (panYFraction + dragAmount.y / h).coerceIn(-0.5f, 0.5f)
+                        .onSizeChanged { newSize ->
+                            boxSize = newSize
+                            applyClampedCoverTransform(zoom, offsetX, offsetY)
+                        }
+                        .pointerInput(uri, previewBitmap, boxSize) {
+                            detectTransformGestures { _, pan, gestureZoom, _ ->
+                                applyClampedCoverTransform(
+                                    nextZoom = (zoom * gestureZoom).coerceIn(1f, 3f),
+                                    nextX = offsetX + pan.x,
+                                    nextY = offsetY + pan.y,
+                                )
                             }
                         },
                 ) {
@@ -3629,8 +4230,8 @@ private fun CoverPhotoCropDialog(
                                 .graphicsLayer {
                                     scaleX = zoom
                                     scaleY = zoom
-                                    translationX = panXFraction * boxSize.width * 0.65f
-                                    translationY = panYFraction * boxSize.height * 0.65f
+                                    translationX = offsetX
+                                    translationY = offsetY
                                 },
                         )
                     } else {
@@ -3650,8 +4251,8 @@ private fun CoverPhotoCropDialog(
                     )
                     Slider(
                         value = zoom,
-                        onValueChange = { zoom = it.coerceIn(1f, 2.5f) },
-                        valueRange = 1f..2.5f,
+                        onValueChange = { nextZoom -> applyClampedCoverTransform(nextZoom, offsetX, offsetY) },
+                        valueRange = 1f..3f,
                         enabled = !isUploading && previewBitmap != null,
                         modifier = Modifier.weight(1f),
                     )
@@ -3674,10 +4275,20 @@ private fun CoverPhotoCropDialog(
                     }
                     Button(
                         onClick = {
+                            val bmp = previewBitmap ?: return@Button
                             haptics.onSegmentTick()
-                            onConfirm(panXFraction, panYFraction, zoom)
+                            val rect = ImageFilterProcessor.computeViewportNormalizedCropRect(
+                                imageWidth = bmp.width,
+                                imageHeight = bmp.height,
+                                viewportWidth = boxSize.width.coerceAtLeast(1).toFloat(),
+                                viewportHeight = boxSize.height.coerceAtLeast(1).toFloat(),
+                                zoom = zoom,
+                                offsetX = offsetX,
+                                offsetY = offsetY,
+                            )
+                            onConfirm(rect)
                         },
-                        enabled = !isUploading && previewBitmap != null,
+                        enabled = !isUploading && previewBitmap != null && boxSize.width > 0,
                     ) {
                         if (isUploading) {
                             MeyinLoadingIndicator(

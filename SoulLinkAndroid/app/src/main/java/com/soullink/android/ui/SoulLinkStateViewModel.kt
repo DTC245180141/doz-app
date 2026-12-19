@@ -2476,6 +2476,71 @@ class SoulLinkStateViewModel(
         return updatedPost
     }
 
+    fun setPostCommentCount(postId: String, authoritativeCount: Long): FeedPostUiModel? {
+        val safeCount = authoritativeCount.coerceAtLeast(0L)
+        var updatedPost: FeedPostUiModel? = null
+        val updateList: (ImmutableList<FeedPostUiModel>) -> ImmutableList<FeedPostUiModel> = { list ->
+            var changed = false
+            val mapped = list.map { item ->
+                if (item.id == postId) {
+                    val nextItem = if (item.commentsCount != safeCount) {
+                        changed = true
+                        item.copy(commentsCount = safeCount)
+                    } else {
+                        item
+                    }
+                    if (updatedPost == null) updatedPost = nextItem
+                    nextItem
+                } else {
+                    item
+                }
+            }
+            if (changed) mapped.toImmutableList() else list
+        }
+        feedPosts = updateList(feedPosts)
+        clipPosts = updateList(clipPosts)
+        savedPosts = updateList(savedPosts)
+        likedPosts = updateList(likedPosts)
+        return updatedPost
+    }
+
+    fun syncPostsSnapshot(authoritativePosts: List<FeedPostUiModel>) {
+        if (authoritativePosts.isEmpty()) return
+        val byId = authoritativePosts.associateBy { it.id }
+        val syncList: (ImmutableList<FeedPostUiModel>) -> ImmutableList<FeedPostUiModel> = { list ->
+            var changed = false
+            val mapped = list.map { existing ->
+                val fresh = byId[existing.id]
+                if (fresh != null && (
+                        existing.commentsCount != fresh.commentsCount ||
+                            existing.likesCount != fresh.likesCount ||
+                            existing.isLiked != fresh.isLiked ||
+                            existing.userReaction != fresh.userReaction ||
+                            existing.reactionsCount != fresh.reactionsCount ||
+                            existing.isBookmarked != fresh.isBookmarked
+                        )
+                ) {
+                    changed = true
+                    existing.copy(
+                        commentsCount = fresh.commentsCount,
+                        likesCount = fresh.likesCount,
+                        isLiked = fresh.isLiked,
+                        userReaction = fresh.userReaction,
+                        reactionsCount = fresh.reactionsCount,
+                        isBookmarked = fresh.isBookmarked,
+                    )
+                } else {
+                    existing
+                }
+            }
+            if (changed) mapped.toImmutableList() else list
+        }
+        feedPosts = syncList(feedPosts)
+        clipPosts = syncList(clipPosts)
+        savedPosts = syncList(savedPosts)
+        likedPosts = syncList(likedPosts)
+    }
+
     // TODO(network-ssl-pinning): Hiện request ký Zero-Trust này đi qua HttpURLConnection ở Kotlin
     // (không dùng CertificatePinner của Rust reqwest). Cần chuyển sang Rust Core HTTP client ở đợt refactor network sau.
     suspend fun sendSignedApiRequest(

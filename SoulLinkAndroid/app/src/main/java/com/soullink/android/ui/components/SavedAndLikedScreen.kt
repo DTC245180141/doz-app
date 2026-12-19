@@ -510,13 +510,12 @@ fun SavedAndLikedScreen(
                 onOpenUserProfile(uid)
             },
             onCommentAdded = {
-                val bump: (FeedPostUiModel) -> FeedPostUiModel = { item ->
-                    if (item.id == activePost.id) item.copy(commentsCount = item.commentsCount + 1) else item
-                }
-                stateViewModel.feedPosts = stateViewModel.feedPosts.map(bump).toImmutableList()
-                stateViewModel.savedPosts = stateViewModel.savedPosts.map(bump).toImmutableList()
-                stateViewModel.likedPosts = stateViewModel.likedPosts.map(bump).toImmutableList()
-                commentingPost = activePost.copy(commentsCount = activePost.commentsCount + 1)
+                val updated = stateViewModel.incrementPostCommentCount(activePost.id)
+                commentingPost = updated ?: activePost.copy(commentsCount = activePost.commentsCount + 1)
+            },
+            onCommentsCountSynced = { syncedCount ->
+                val updated = stateViewModel.setPostCommentCount(activePost.id, syncedCount)
+                commentingPost = updated ?: activePost.copy(commentsCount = syncedCount)
             },
         )
     }

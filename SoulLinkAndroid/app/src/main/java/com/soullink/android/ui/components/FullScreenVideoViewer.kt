@@ -1132,6 +1132,7 @@ fun VerticalVideoFeedScreen(
 
     var showDeleteConfirmForPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
     var deleteErrorMessage by remember { mutableStateOf<String?>(null) }
+    var isSavingVideo by remember(activePost.id) { mutableStateOf(false) }
 
     val preferSoftware = activePost.id in softwareFallbackPostIds
     val player = remember(context, engine, preferSoftware) {
@@ -1768,7 +1769,14 @@ fun VerticalVideoFeedScreen(
                             }
                         }
 
-                        if (isOwnActivePost) {
+                        val activeVideoPath = resolvePostVideoPath(activePost)
+                        val downloadEligibility = remember(activePost.id, activePost.allowDownload, activePost.hasMusic, activePost.musicId) {
+                            com.soullink.android.ui.media.MediaDownloadManager.evaluatePostVideoDownload(activePost)
+                        }
+                        val canSaveVideo = !activeVideoPath.isNullOrBlank() &&
+                            downloadEligibility != com.soullink.android.ui.media.VideoDownloadEligibility.BLOCKED_SYSTEM_MUSIC
+
+                        if (isOwnActivePost || canSaveVideo) {
                             var authorMenuExpanded by remember(activePost.id) { mutableStateOf(false) }
                             val moreReelInteraction = remember { MutableInteractionSource() }
                             Box {
@@ -1804,29 +1812,104 @@ fun VerticalVideoFeedScreen(
                                     expanded = authorMenuExpanded,
                                     onDismissRequest = { authorMenuExpanded = false },
                                 ) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "Xóa clip",
-                                                color = MaterialTheme.colorScheme.error,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DeleteOutline,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error,
-                                            )
-                                        },
-                                        onClick = {
-                                            authorMenuExpanded = false
-                                            haptics.onSegmentTick()
-                                            player.pause()
-                                            deleteErrorMessage = null
-                                            showDeleteConfirmForPost = activePost
-                                        },
-                                    )
+                                    if (canSaveVideo && !activeVideoPath.isNullOrBlank()) {
+                                        val isDownloadAllowed = downloadEligibility == com.soullink.android.ui.media.VideoDownloadEligibility.ALLOWED
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = when {
+                                                        isSavingVideo -> "Đang lưu video..."
+                                                        isDownloadAllowed -> "Lưu video về máy"
+                                                        else -> "Lưu video (Tác giả đã tắt)"
+                                                    },
+                                                    color = if (isDownloadAllowed || isSavingVideo) {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    fontWeight = FontWeight.Medium,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Bookmark,
+                                                    contentDescription = null,
+                                                    tint = if (isDownloadAllowed) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                )
+                                            },
+                                            enabled = !isSavingVideo,
+                                            onClick = {
+                                                authorMenuExpanded = false
+                                                haptics.onSegmentTick()
+                                                if (!isDownloadAllowed) {
+                                                    haptics.onPinUnlockError()
+                                                    android.widget.Toast.makeText(
+                                                        context,
+                                                        downloadEligibility.blockMessage ?: "Tác giả đã tắt tải xuống",
+                                                        android.widget.Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                } else {
+                                                    isSavingVideo = true
+                                                    scope.launch {
+                                                        val res = runCatching {
+                                                            com.soullink.android.ui.media.MediaDownloadManager.downloadPostVideoToGallery(
+                                                                context = context,
+                                                                engine = engine,
+                                                                rawVideoPath = engine.resolveServerUrl(activeVideoPath),
+                                                                post = activePost,
+                                                                onProgress = {},
+                                                            )
+                                                        }
+                                                        isSavingVideo = false
+                                                        res.onSuccess {
+                                                            haptics.onPinUnlockSuccess()
+                                                            android.widget.Toast.makeText(
+                                                                context,
+                                                                "Đã lưu video vào Movies/Meyin",
+                                                                android.widget.Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                        }.onFailure { err ->
+                                                            haptics.onPinUnlockError()
+                                                            android.widget.Toast.makeText(
+                                                                context,
+                                                                err.message ?: "Không thể lưu video",
+                                                                android.widget.Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                    if (isOwnActivePost) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Xóa clip",
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                )
+                                            },
+                                            onClick = {
+                                                authorMenuExpanded = false
+                                                haptics.onSegmentTick()
+                                                player.pause()
+                                                deleteErrorMessage = null
+                                                showDeleteConfirmForPost = activePost
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }

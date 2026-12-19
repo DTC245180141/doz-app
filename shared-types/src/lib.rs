@@ -2395,6 +2395,8 @@ pub struct MusicLibraryTrackDto {
     pub duration_ms: u64,
     pub size_bytes: u64,
     pub stream_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork_url: Option<String>,
 }
 
 #[cfg(test)]

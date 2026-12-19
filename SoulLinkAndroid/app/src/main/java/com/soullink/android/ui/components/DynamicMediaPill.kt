@@ -64,6 +64,7 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import com.soullink.android.service.DozMediaPlaybackController
 import com.soullink.android.service.DozMediaPlaybackState
+import com.soullink.android.ui.media.ProtectedRemoteImageModel
 import com.soullink.android.ui.media.rememberPerformanceProfile
 import kotlin.math.abs
 
@@ -342,8 +343,17 @@ private fun MediaArtworkThumb(
 ) {
     val cleanUrl = artworkUrl?.takeIf { it.isNotBlank() }
     if (cleanUrl != null) {
+        val model: Any = if (
+            cleanUrl.startsWith("/uploads/") ||
+            cleanUrl.startsWith("/media/") ||
+            (cleanUrl.startsWith("http", ignoreCase = true) && cleanUrl.contains("/uploads/"))
+        ) {
+            ProtectedRemoteImageModel(path = cleanUrl)
+        } else {
+            cleanUrl
+        }
         AsyncImage(
-            model = cleanUrl,
+            model = model,
             imageLoader = imageLoader,
             contentDescription = null,
             contentScale = ContentScale.Crop,

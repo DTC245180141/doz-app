@@ -740,6 +740,14 @@ async fn run() -> AppResult<()> {
         )
         .route("/uploads/covers/{filename}", get(users::serve_cover_upload))
         .route("/media/covers/{filename}", get(users::serve_cover_upload))
+        .merge(
+            Router::new()
+                .route(
+                    "/api/v1/music/library/{id}/cover",
+                    post(music::upload_music_cover),
+                )
+                .layer(DefaultBodyLimit::max(3 * 1024 * 1024)),
+        )
         // Cloud Backup (1GB quota), 30-day delivery ack, & 7-day grace-period reactivation
         .route("/api/v1/cloud/status", get(cloud::get_cloud_status))
         .route("/api/v1/cloud/settings", post(cloud::update_cloud_settings))
@@ -1038,6 +1046,7 @@ async fn run() -> AppResult<()> {
         .route("/api/v1/music/library", get(music::list_music_library))
         .route("/api/music/library", get(music::list_music_library))
         .route("/api/v1/music/stream/{id}", get(music::stream_music_track))
+        .route("/api/v1/music/cover/{id}", get(music::get_music_cover))
         .nest_service("/media/music", ServeDir::new(&media_music_dir))
         .route("/media/{*path}", get(media::serve_signed_media))
         .merge(admin_api_router)

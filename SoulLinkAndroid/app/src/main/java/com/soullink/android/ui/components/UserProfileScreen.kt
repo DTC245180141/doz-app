@@ -149,12 +149,26 @@ fun UserProfileScreen(
     var statusFeedback by remember(userId) { mutableStateOf<String?>(null) }
     var refreshNonce by remember(userId) { mutableIntStateOf(0) }
 
-    var commentingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var commentingPostId by remember { mutableStateOf<String?>(null) }
+    var sharingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var reportingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var reportPostSuccessNotice by remember { mutableStateOf<String?>(null) }
     var viewerTarget by remember { mutableStateOf<FeedImageViewerTarget?>(null) }
-    var detailPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
-    var reelsViewerTarget by remember { mutableStateOf<Pair<FeedPostUiModel, List<FeedPostUiModel>>?>(null) }
+    var detailPostId by remember { mutableStateOf<String?>(null) }
+    var reelsViewerIds by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
     var showReportUserSheet by remember { mutableStateOf(false) }
     var reportUserSuccessNotice by remember { mutableStateOf<String?>(null) }
+
+    val detailPost = remember(detailPostId, profile) {
+        val pid = detailPostId ?: return@remember null
+        profile?.posts?.firstOrNull { it.id == pid }
+    }
+    val commentingPost = remember(commentingPostId, profile, stateViewModel.feedPosts, stateViewModel.clipPosts) {
+        val pid = commentingPostId ?: return@remember null
+        profile?.posts?.firstOrNull { it.id == pid }
+            ?: stateViewModel.clipPosts.firstOrNull { it.id == pid }
+            ?: stateViewModel.feedPosts.firstOrNull { it.id == pid }
+    }
 
     LaunchedEffect(userId, refreshNonce) {
         if (profile == null) isLoading = true
@@ -164,6 +178,7 @@ fun UserProfileScreen(
         }
         res.onSuccess { loaded ->
             profile = loaded
+            stateViewModel.syncPostsSnapshot(loaded.posts)
             isLoading = false
         }.onFailure { err ->
             isLoading = false
@@ -626,9 +641,9 @@ fun UserProfileScreen(
                                 isLoading = false,
                                 emptyText = "Người dùng này chưa có bài viết công khai nào.",
                                 feedImageLoader = feedImageLoader,
-                                onOpenPostDetail = { detailPost = it },
+                                onOpenPostDetail = { detailPostId = it.id },
                                 onOpenVideoReels = { video, allVideos ->
-                                    reelsViewerTarget = video to allVideos
+                                    reelsViewerIds = video.id to allVideos.map { it.id }
                                 },
                             )
                         }
@@ -657,14 +672,14 @@ fun UserProfileScreen(
 
     detailPost?.let { selectedPost ->
         androidx.compose.ui.window.Dialog(
-            onDismissRequest = { detailPost = null },
+            onDismissRequest = { detailPostId = null },
             properties = androidx.compose.ui.window.DialogProperties(
                 usePlatformDefaultWidth = false,
                 decorFitsSystemWindows = false,
             ),
         ) {
             com.soullink.android.ui.theme.ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
-            BackHandler { detailPost = null }
+            BackHandler { detailPostId = null }
             Surface(
                 color = MaterialTheme.colorScheme.background,
                 modifier = Modifier.fillMaxSize(),
@@ -681,7 +696,7 @@ fun UserProfileScreen(
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(onClick = { detailPost = null }) {
+                        IconButton(onClick = { detailPostId = null }) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Đóng chi tiết bài viết",
@@ -723,8 +738,8 @@ fun UserProfileScreen(
                                 val allVideos = (profile?.posts ?: emptyList())
                                     .filter { !resolvePostVideoPath(it).isNullOrBlank() }
                                     .ifEmpty { listOf(selectedPost) }
-                                detailPost = null
-                                reelsViewerTarget = selectedPost to allVideos
+                                detailPostId = null
+                                reelsViewerIds = selectedPost.id to allVideos.map { it.id }
                             },
                             onRetryVideo = {},
                             onToggleLike = { togglePostLike(selectedPost) },
@@ -734,14 +749,14 @@ fun UserProfileScreen(
                                 haptics.onSegmentTick()
                                 viewerTarget = FeedImageViewerTarget(post = selectedPost, initialIndex = index)
                             },
-                            onOpenComments = { commentingPost = selectedPost },
+                            onOpenComments = { commentingPostId = selectedPost.id },
                             onRequestDeletePost = {
                                 haptics.onSegmentTick()
                                 postPendingDelete = selectedPost
                             },
                             onAuthorClick = { authorId ->
                                 if (!authorId.equals(userId, ignoreCase = true)) {
-                                    detailPost = null
+                                    detailPostId = null
                                     onNavigateToUserProfile(authorId)
                                 }
                             },
@@ -752,19 +767,26 @@ fun UserProfileScreen(
         }
     }
 
-    reelsViewerTarget?.let { (startVideo, allVideos) ->
+    reelsViewerIds?.let { (startVideoId, videoIds) ->
+        val liveVideos = remember(videoIds, profile) {
+            val byId = (profile?.posts ?: emptyList()).associateBy { it.id }
+            videoIds.mapNotNull { byId[it] }
+        }
+        if (liveVideos.isEmpty()) {
+            reelsViewerIds = null
+        } else {
         androidx.compose.ui.window.Dialog(
-            onDismissRequest = { reelsViewerTarget = null },
+            onDismissRequest = { reelsViewerIds = null },
             properties = androidx.compose.ui.window.DialogProperties(
                 usePlatformDefaultWidth = false,
                 decorFitsSystemWindows = false,
             ),
         ) {
             com.soullink.android.ui.theme.ConfigureEdgeToEdgeDialogWindow(isDarkBackground = true)
-            BackHandler { reelsViewerTarget = null }
+            BackHandler { reelsViewerIds = null }
             VerticalVideoFeedScreen(
-                videoPosts = allVideos.toImmutableList(),
-                initialPostId = startVideo.id,
+                videoPosts = liveVideos.toImmutableList(),
+                initialPostId = startVideoId,
                 initialPositionMs = 0L,
                 currentUserId = currentUserId,
                 currentUserUsername = currentUserUsername,
@@ -774,16 +796,18 @@ fun UserProfileScreen(
                 onToggleLike = { togglePostLike(it) },
                 onSelectReaction = { postItem, rx -> selectPostReaction(postItem, rx) },
                 onToggleBookmark = { togglePostBookmark(it) },
-                onOpenComments = { commentingPost = it },
+                onOpenComments = { commentingPostId = it.id },
+                onSharePost = { sharingPost = it },
                 onAuthorClick = { authorId ->
                     if (!authorId.equals(userId, ignoreCase = true)) {
-                        reelsViewerTarget = null
+                        reelsViewerIds = null
                         onNavigateToUserProfile(authorId)
                     }
                 },
                 onDeletePost = { postItem -> deleteProfilePost(postItem) },
-                onDismiss = { _, _ -> reelsViewerTarget = null },
+                onDismiss = { _, _ -> reelsViewerIds = null },
             )
+        }
         }
     }
 
@@ -884,16 +908,97 @@ fun UserProfileScreen(
             post = activePost,
             engine = engine,
             imageLoader = imageLoader,
-            onDismiss = { commentingPost = null },
+            friends = stateViewModel.cachedFriends,
+            onDismiss = { commentingPostId = null },
             onCommentAdded = {
                 updateProfilePost(activePost.id) { it.copy(commentsCount = it.commentsCount + 1) }
                 stateViewModel.incrementPostCommentCount(activePost.id)
-                commentingPost = activePost.copy(commentsCount = activePost.commentsCount + 1)
+            },
+            onCommentsCountSynced = { syncedCount ->
+                updateProfilePost(activePost.id) { it.copy(commentsCount = syncedCount) }
+                stateViewModel.setPostCommentCount(activePost.id, syncedCount)
+            },
+            onFetchComments = {
+                stateViewModel.fetchCommentsDetailed(activePost.id)
+                    .getOrNull()?.toImmutableList()
+                    ?: engine.fetchPostComments(activePost.id).map { it.toUiModel() }.toImmutableList()
+            },
+            onCreateCommentWithParent = { content, parentId ->
+                stateViewModel.createCommentDetailed(activePost.id, content, parentId)
+                    .getOrNull()
+                    ?: engine.createPostComment(activePost.id, content).toUiModel()
+            },
+            onReactComment = { comment, rxKey ->
+                stateViewModel.reactToComment(comment, rxKey).getOrNull() ?: comment
             },
             onAuthorClick = { authorId ->
-                commentingPost = null
+                commentingPostId = null
                 if (!authorId.equals(userId, ignoreCase = true)) {
                     onNavigateToUserProfile(authorId)
+                }
+            },
+        )
+    }
+
+    sharingPost?.let { targetPost ->
+        val shareActionItems = rememberPostShareActionItems(
+            post = targetPost,
+            engine = engine,
+            onDismiss = { sharingPost = null },
+            onReportClick = { reportingPost = targetPost },
+        )
+        SharePostToFriendsBottomSheet(
+            titleText = "Chia sẻ",
+            previewLabel = buildPostShareSummaryLine(targetPost),
+            engine = engine,
+            imageLoader = imageLoader,
+            cachedFriends = stateViewModel.cachedFriends,
+            actionItems = shareActionItems,
+            onSendToFriend = { friend ->
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val payload = buildPostShareMessagePayload(targetPost, engine)
+                        engine.sendDirectMessage(
+                            peerId = friend.userId,
+                            messageType = "TEXT",
+                            content = payload,
+                            imageUrls = emptyList(),
+                            videoUrl = null,
+                            videoThumbnailMediaId = null,
+                            replyToId = null,
+                            replyPreview = null,
+                        )
+                        Unit
+                    }
+                }
+            },
+            onDismiss = { sharingPost = null },
+        )
+    }
+
+    reportingPost?.let { targetPost ->
+        ReportBottomSheet(
+            engine = engine,
+            reportedUserId = targetPost.authorId,
+            reportedDisplayName = targetPost.authorDisplayName.ifBlank { targetPost.authorUsername },
+            targetType = "public_video",
+            onDismiss = { reportingPost = null },
+            onSubmitted = { msg ->
+                reportingPost = null
+                reportPostSuccessNotice = msg
+            },
+        )
+    }
+
+    reportPostSuccessNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = { reportPostSuccessNotice = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Đã gửi báo cáo") },
+            text = { Text(notice) },
+            confirmButton = {
+                TextButton(onClick = { reportPostSuccessNotice = null }) {
+                    Text("Đóng")
                 }
             },
         )

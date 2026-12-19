@@ -159,6 +159,8 @@ pub struct AppConfig {
     pub min_supported_version_ios: i32,
     pub ios_enforce_force_update: bool,
     pub feed_max_age_days: i32,
+    pub enforce_sensitive_cooldown_on_handle: bool,
+    pub sensitive_action_cooldown_days: i64,
     version_policy_cache: Arc<RwLock<CachedVersionPolicy>>,
 }
 
@@ -605,6 +607,21 @@ impl AppConfig {
             .map(|d| d.max(1))
             .unwrap_or(DEFAULT_FEED_MAX_AGE_DAYS);
 
+        let enforce_sensitive_cooldown_on_handle = std::env::var("ENFORCE_SENSITIVE_COOLDOWN_ON_HANDLE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "ENFORCE_SENSITIVE_COOLDOWN_ON_HANDLE"))
+            .map(|raw| parse_env_bool(&raw))
+            .unwrap_or(false);
+
+        let sensitive_action_cooldown_days = std::env::var("SENSITIVE_ACTION_COOLDOWN_DAYS")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "SENSITIVE_ACTION_COOLDOWN_DAYS"))
+            .and_then(|raw| raw.trim().parse::<i64>().ok())
+            .map(|d| d.max(0))
+            .unwrap_or(7);
+
         let initial_policy = AppVersionPolicy::new(
             latest_app_version_code,
             max_version_lag,
@@ -658,6 +675,8 @@ impl AppConfig {
             min_supported_version_ios,
             ios_enforce_force_update,
             feed_max_age_days,
+            enforce_sensitive_cooldown_on_handle,
+            sensitive_action_cooldown_days,
             version_policy_cache,
         })
     }

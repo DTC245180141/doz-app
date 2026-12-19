@@ -6,12 +6,13 @@ use std::{
 };
 
 use axum::{
-    extract::{Path as AxumPath, Query, State},
-    http::{header, HeaderMap},
+    body::Bytes,
+    extract::{Extension, Path as AxumPath, Query, State},
+    http::{header, HeaderMap, StatusCode},
     response::IntoResponse,
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use shared_types::{ApiResponse, MusicLibraryTrackDto, MusicTrackDto};
 use tokio::sync::RwLock;
@@ -19,13 +20,77 @@ use tokio::sync::RwLock;
 use crate::{
     error::{AppError, AppResult},
     handlers::media::stream_file_with_range,
+    middleware::jwt_auth::AuthenticatedUser,
     state::{AppState, IndexedMusicTrack},
 };
 
 const VALID_AUDIO_EXTENSIONS: &[&str] = &["mp3", "m4a", "aac", "ogg", "opus", "wav", "flac"];
 const MAX_SCAN_DEPTH: usize = 4;
 const MUSIC_STREAM_CACHE_CONTROL: &str = "public, max-age=2592000, immutable";
+const MUSIC_COVER_CACHE_CONTROL: &str = "public, max-age=86400";
 const MUSIC_CACHE_TTL: Duration = Duration::from_secs(60);
+const MAX_MUSIC_COVER_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Serialize)]
+pub struct UploadMusicCoverResponse {
+    pub track_id: String,
+    pub artwork_url: String,
+}
+
+fn music_covers_dir(state: &AppState) -> PathBuf {
+    state.config.upload_dir.join("music_covers")
+}
+
+fn validate_music_track_id(id: &str) -> AppResult<()> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(AppError::BadRequest("ID bài nhạc không hợp lệ".to_string()));
+    }
+    Ok(())
+}
+
+fn detect_cover_image_ext(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some(("webp", "image/webp"));
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some(("jpg", "image/jpeg"));
+    }
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        return Some(("png", "image/png"));
+    }
+    None
+}
+
+async fn find_cover_file_for_track(
+    covers_dir: &Path,
+    track_id: &str,
+) -> Option<(PathBuf, &'static str, u128)> {
+    for (ext, mime) in [
+        ("webp", "image/webp"),
+        ("jpg", "image/jpeg"),
+        ("png", "image/png"),
+    ] {
+        let candidate = covers_dir.join(format!("{track_id}.{ext}"));
+        if let Ok(meta) = tokio::fs::metadata(&candidate).await
+            && meta.is_file()
+            && meta.len() > 0
+        {
+            let version = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            return Some((candidate, mime, version));
+        }
+    }
+    None
+}
 
 static LAST_MUSIC_SCAN: OnceLock<RwLock<Option<Instant>>> = OnceLock::new();
 
@@ -230,6 +295,7 @@ pub async fn scan_music_directories(dirs: &[&Path]) -> HashMap<String, IndexedMu
                     filename,
                     path,
                     content_type,
+                    artwork_url: None,
                 },
             );
         }
@@ -244,7 +310,14 @@ pub async fn refresh_music_library(state: &AppState) -> usize {
         state.config.music_import_dir.as_path(),
         state.config.media_music_dir.as_path(),
     ];
-    let scanned = scan_music_directories(&dirs).await;
+    let mut scanned = scan_music_directories(&dirs).await;
+    let covers_dir = music_covers_dir(state);
+    let base_media_url = state.config.base_media_url.trim_end_matches('/');
+    for (id, track) in scanned.iter_mut() {
+        if let Some((_, _, ver)) = find_cover_file_for_track(&covers_dir, id).await {
+            track.artwork_url = Some(format!("{base_media_url}/api/v1/music/cover/{id}?v={ver}"));
+        }
+    }
     let count = scanned.len();
     {
         let mut guard = state.music_library.write().await;
@@ -341,6 +414,7 @@ pub async fn list_music_library(
             duration_ms: track.duration_ms,
             size_bytes: track.size_bytes,
             stream_url: format!("{base_media_url}/api/v1/music/stream/{}", track.id),
+            artwork_url: track.artwork_url.clone(),
         })
         .collect();
 
@@ -396,6 +470,101 @@ pub async fn stream_music_track(
         "Không tìm thấy bài nhạc",
     )
     .await
+}
+
+/// GET /api/v1/music/cover/{id}
+/// Phục vụ ảnh bìa bài nhạc công khai để Media3 / SystemUI / Dynamic Island và Coil tải trực tiếp.
+pub async fn get_music_cover(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> AppResult<impl IntoResponse> {
+    validate_music_track_id(&id)?;
+    let covers_dir = music_covers_dir(&state);
+    let Some((cover_path, content_type, _)) = find_cover_file_for_track(&covers_dir, &id).await
+    else {
+        return Err(AppError::NotFound("Bài nhạc chưa có ảnh bìa".to_string()));
+    };
+    let bytes = tokio::fs::read(&cover_path)
+        .await
+        .map_err(|err| AppError::Internal(format!("Không thể đọc ảnh bìa nhạc: {err}")))?;
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, MUSIC_COVER_CACHE_CONTROL),
+        ],
+        bytes,
+    ))
+}
+
+/// POST /api/v1/music/library/{id}/cover
+/// Tải lên hoặc cập nhật ảnh bìa cho một bài nhạc trong kho hệ thống (tối đa 2MB, WebP/JPEG/PNG).
+pub async fn upload_music_cover(
+    State(state): State<AppState>,
+    Extension(_auth): Extension<AuthenticatedUser>,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> AppResult<Json<ApiResponse<UploadMusicCoverResponse>>> {
+    validate_music_track_id(&id)?;
+    if body.is_empty() {
+        return Err(AppError::BadRequest("Ảnh bìa tải lên bị trống".to_string()));
+    }
+    if body.len() > MAX_MUSIC_COVER_UPLOAD_BYTES {
+        return Err(AppError::BadRequest("Ảnh bìa vượt quá giới hạn 2MB".to_string()));
+    }
+    let Some((ext, _mime)) = detect_cover_image_ext(&body) else {
+        return Err(AppError::BadRequest(
+            "Định dạng ảnh không hợp lệ (hỗ trợ WebP, JPEG, PNG)".to_string(),
+        ));
+    };
+
+    let exists = {
+        let guard = state.music_library.read().await;
+        guard.contains_key(&id)
+    };
+    if !exists {
+        let _ = refresh_music_library(&state).await;
+        let guard = state.music_library.read().await;
+        if !guard.contains_key(&id) {
+            return Err(AppError::NotFound("Không tìm thấy bài nhạc".to_string()));
+        }
+    }
+
+    let covers_dir = music_covers_dir(&state);
+    tokio::fs::create_dir_all(&covers_dir)
+        .await
+        .map_err(|err| AppError::Internal(format!("Không thể tạo thư mục ảnh bìa: {err}")))?;
+
+    for old_ext in ["webp", "jpg", "png"] {
+        let old_path = covers_dir.join(format!("{id}.{old_ext}"));
+        if old_ext != ext && old_path.exists() {
+            let _ = tokio::fs::remove_file(old_path).await;
+        }
+    }
+
+    let target_path = covers_dir.join(format!("{id}.{ext}"));
+    tokio::fs::write(&target_path, &body)
+        .await
+        .map_err(|err| AppError::Internal(format!("Không thể lưu ảnh bìa nhạc: {err}")))?;
+
+    let ver = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let base_media_url = state.config.base_media_url.trim_end_matches('/');
+    let artwork_url = format!("{base_media_url}/api/v1/music/cover/{id}?v={ver}");
+
+    {
+        let mut guard = state.music_library.write().await;
+        if let Some(track) = guard.get_mut(&id) {
+            track.artwork_url = Some(artwork_url.clone());
+        }
+    }
+
+    Ok(Json(ApiResponse::ok(UploadMusicCoverResponse {
+        track_id: id,
+        artwork_url,
+    })))
 }
 
 #[cfg(test)]
