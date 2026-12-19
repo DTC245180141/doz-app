@@ -31,7 +31,6 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -395,7 +394,7 @@ fun PostSearchBottomSheet(
                                 .height(160.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            CircularProgressIndicator(strokeWidth = 2.5.dp)
+                            MeyinLoadingIndicator(strokeWidth = 2.5.dp)
                         }
                     }
                     displayedResults.isEmpty() -> {

@@ -124,7 +124,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -1612,13 +1611,13 @@ fun FeedTabContent(
                                     runCatching { engine.fetchActiveLiveRooms().map { it.toUiModel() } }.getOrNull()
                                 }
                                 if (rooms != null) {
-                                    stateViewModel.activeLiveRooms = rooms.toImmutableList()
+                                    stateViewModel.activeLiveRooms = rooms.filter { it.isActive }.toImmutableList()
                                 }
                                 isLoadingLiveRooms = false
                             }
                         },
                     )
-                    val hasActiveLive = stateViewModel.activeLiveRooms.isNotEmpty()
+                    val hasActiveLive = stateViewModel.activeLiveRooms.any { it.isActive }
                     tabs.forEach { (label, selected, onClick) ->
                         Column(
                             modifier = Modifier
@@ -1845,7 +1844,7 @@ fun FeedTabContent(
         if (showLiveTab) {
             item(key = "feed_live_tab", contentType = "live_tab") {
                 FeedLiveRoomsTabSection(
-                    rooms = stateViewModel.activeLiveRooms,
+                    rooms = stateViewModel.activeLiveRooms.filter { it.isActive },
                     isLoading = isLoadingLiveRooms,
                     imageLoader = imageLoader,
                     onRefresh = {
@@ -1855,7 +1854,7 @@ fun FeedTabContent(
                                 runCatching { engine.fetchActiveLiveRooms().map { it.toUiModel() } }.getOrNull()
                             }
                             if (rooms != null) {
-                                stateViewModel.activeLiveRooms = rooms.toImmutableList()
+                                stateViewModel.activeLiveRooms = rooms.filter { it.isActive }.toImmutableList()
                             }
                             isLoadingLiveRooms = false
                         }
@@ -2094,7 +2093,7 @@ fun FeedTabContent(
                             .fillMaxWidth()
                             .padding(vertical = 16.dp),
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.4.dp)
+                        MeyinLoadingIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.4.dp)
                     }
                 }
             } else if (stateViewModel.feedLoadMoreError != null && stateViewModel.hasMoreFeedPosts) {
@@ -3370,7 +3369,7 @@ internal fun FeedPostCard(
                                 },
                                 leadingIcon = {
                                     if (isDownloadingVideo) {
-                                        CircularProgressIndicator(
+                                        MeyinLoadingIndicator(
                                             strokeWidth = 2.dp,
                                             modifier = Modifier.size(18.dp),
                                         )
@@ -3520,9 +3519,41 @@ internal fun FeedPostCard(
                 }
             }
 
-            if (post.content.isNotBlank()) {
+            val isLiveReplayPost = post.content.startsWith("[Đã phát trực tiếp]")
+            val displayContent = if (isLiveReplayPost) {
+                post.content.removePrefix("[Đã phát trực tiếp]").trim()
+            } else {
+                post.content
+            }
+            if (isLiveReplayPost) {
+                Surface(
+                    color = Color(0xFFFF3B30).copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, Color(0xFFFF3B30).copy(alpha = 0.35f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFFF3B30)),
+                        )
+                        Text(
+                            text = "Đã phát trực tiếp",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFFF3B30),
+                        )
+                    }
+                }
+            }
+            if (displayContent.isNotBlank()) {
                 Text(
-                    text = post.content,
+                    text = displayContent,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -4397,7 +4428,7 @@ internal fun FullScreenImageViewerDialog(
                         .background(Color.White.copy(alpha = 0.14f)),
                 ) {
                     if (isSaving) {
-                        CircularProgressIndicator(
+                        MeyinLoadingIndicator(
                             color = Color.White,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(18.dp),
@@ -5442,7 +5473,7 @@ internal fun CommentsBottomSheet(
                         ),
                 ) {
                     if (isSending) {
-                        CircularProgressIndicator(
+                        MeyinLoadingIndicator(
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(18.dp),
@@ -6606,7 +6637,7 @@ internal fun SharePostToFriendsBottomSheet(
                                 .height(92.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            CircularProgressIndicator(strokeWidth = 2.5.dp)
+                            MeyinLoadingIndicator(strokeWidth = 2.5.dp)
                         }
                     }
                     filteredFriends.isEmpty() -> {
@@ -6693,7 +6724,7 @@ internal fun SharePostToFriendsBottomSheet(
                                                     .clip(CircleShape)
                                                     .background(Color.Black.copy(alpha = 0.45f)),
                                             ) {
-                                                CircularProgressIndicator(
+                                                MeyinLoadingIndicator(
                                                     modifier = Modifier.size(20.dp),
                                                     strokeWidth = 2.dp,
                                                     color = Color.White,
@@ -6771,7 +6802,7 @@ internal fun SharePostToFriendsBottomSheet(
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     if (action.isLoading) {
-                                        CircularProgressIndicator(
+                                        MeyinLoadingIndicator(
                                             modifier = Modifier.size(20.dp),
                                             strokeWidth = 2.dp,
                                         )
@@ -6953,7 +6984,7 @@ private fun FriendsManagementBottomSheet(
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 if (isRefreshing) {
-                    CircularProgressIndicator(
+                    MeyinLoadingIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
                         color = sheetText,
@@ -7079,7 +7110,7 @@ private fun FriendsManagementBottomSheet(
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                     ) {
                                         if (isBusy) {
-                                            CircularProgressIndicator(
+                                            MeyinLoadingIndicator(
                                                 modifier = Modifier.size(14.dp),
                                                 strokeWidth = 2.dp,
                                                 color = MaterialTheme.colorScheme.onPrimary,
@@ -7244,7 +7275,7 @@ private fun FriendsManagementBottomSheet(
                                 .weight(1f),
                             contentAlignment = Alignment.Center,
                         ) {
-                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                            MeyinLoadingIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                         }
                     } else if (discoverResults.isEmpty()) {
                         Box(
@@ -7355,7 +7386,7 @@ private fun FriendsManagementBottomSheet(
                                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                             ) {
                                                 if (isSending) {
-                                                    CircularProgressIndicator(
+                                                    MeyinLoadingIndicator(
                                                         modifier = Modifier.size(14.dp),
                                                         strokeWidth = 2.dp,
                                                         color = MaterialTheme.colorScheme.onPrimary,
@@ -7498,7 +7529,7 @@ private fun FeedLiveRoomsTabSection(
                     .padding(vertical = 36.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(color = Color(0xFFFF3B30), strokeWidth = 2.dp)
+                MeyinLoadingIndicator(color = Color(0xFFFF3B30), strokeWidth = 2.dp)
             }
         } else if (rooms.isEmpty()) {
             Surface(

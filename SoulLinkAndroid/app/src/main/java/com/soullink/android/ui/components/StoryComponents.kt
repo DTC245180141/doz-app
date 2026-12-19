@@ -90,7 +90,6 @@ import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -787,7 +786,7 @@ fun StoryHorizontalStrip(
                                 )
                             }
                             if (isUploadingStory) {
-                                CircularProgressIndicator(
+                                MeyinLoadingIndicator(
                                     progress = { animatedUploadProgress },
                                     modifier = Modifier.fillMaxSize(),
                                     color = Color(0xFF1E88E5),
@@ -1945,7 +1944,7 @@ fun StoryCreatorDialog(
                         modifier = Modifier.weight(1f),
                     ) {
                         if (isPublishing) {
-                            CircularProgressIndicator(
+                            MeyinLoadingIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                                 color = MaterialTheme.colorScheme.onPrimary,
@@ -2386,7 +2385,7 @@ private fun StoryMusicPickerBottomSheet(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            CircularProgressIndicator(
+                            MeyinLoadingIndicator(
                                 modifier = Modifier.size(36.dp),
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -2506,7 +2505,7 @@ private fun StoryMusicPickerBottomSheet(
                                             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                                     ) {
                                         if (isDownloading) {
-                                            CircularProgressIndicator(
+                                            MeyinLoadingIndicator(
                                                 modifier = Modifier.size(18.dp),
                                                 strokeWidth = 2.dp,
                                                 color = MaterialTheme.colorScheme.primary,
@@ -3675,7 +3674,7 @@ fun StoryViewerDialog(
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             if (isSendingReply) {
-                                                CircularProgressIndicator(
+                                                MeyinLoadingIndicator(
                                                     strokeWidth = 2.dp,
                                                     color = Color.White,
                                                     modifier = Modifier.size(18.dp),
@@ -4186,7 +4185,7 @@ private fun StoryViewersBottomSheet(
                             .fillMaxWidth()
                             .padding(vertical = 32.dp),
                     ) {
-                        CircularProgressIndicator()
+                        MeyinLoadingIndicator()
                     }
                 }
                 state.error != null && state.viewers.isEmpty() -> {
@@ -4438,7 +4437,7 @@ fun StoryArchiveSubScreen(
                             .fillMaxWidth()
                             .padding(vertical = 48.dp),
                     ) {
-                        CircularProgressIndicator()
+                        MeyinLoadingIndicator()
                     }
                 }
             } else if (archivedStories.isEmpty()) {

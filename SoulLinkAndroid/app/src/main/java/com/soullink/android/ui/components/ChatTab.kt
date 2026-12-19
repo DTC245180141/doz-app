@@ -132,7 +132,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -1186,7 +1185,7 @@ fun MessagesScreen(
                                     .padding(top = listTopPadding, bottom = listBottomPadding),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                CircularProgressIndicator()
+                                MeyinLoadingIndicator()
                             }
                         }
                         messages.isEmpty() -> {
@@ -2553,7 +2552,7 @@ private fun ClearConversationDialog(
                 onClick = { onConfirmClear(selectedScope) },
             ) {
                 if (isClearing) {
-                    CircularProgressIndicator(
+                    MeyinLoadingIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
                     )
@@ -4141,7 +4140,7 @@ private fun CreateGroupChatDialog(
                         enabled = !isCreating && (groupName.isNotBlank() || selectedIds.isNotEmpty()),
                     ) {
                         if (isCreating) {
-                            CircularProgressIndicator(
+                            MeyinLoadingIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                             )
@@ -6426,7 +6425,7 @@ private fun SharedPostViewerDialog(
                                     modifier = Modifier.fillMaxSize(),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    CircularProgressIndicator()
+                                    MeyinLoadingIndicator()
                                 }
                             }
                         }

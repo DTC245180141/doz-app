@@ -109,7 +109,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -1221,7 +1220,7 @@ fun ProfileTabContent(
                             .height(160.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        CircularProgressIndicator(strokeWidth = 2.dp)
+                        MeyinLoadingIndicator(strokeWidth = 2.dp)
                     }
                 } else if (marketList.isEmpty()) {
                     Box(
@@ -2207,7 +2206,7 @@ internal fun ProfilePostsAndVideosCarousels(
                     .height(160.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(strokeWidth = 2.dp)
+                MeyinLoadingIndicator(strokeWidth = 2.dp)
             }
         }
         posts.isEmpty() -> {
@@ -2660,7 +2659,7 @@ private fun AppInfoDialog(
                         shape = RoundedCornerShape(12.dp),
                     ) {
                         if (isCheckingUpdate) {
-                            CircularProgressIndicator(
+                            MeyinLoadingIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                             )
@@ -3123,7 +3122,7 @@ private fun ProSellerApplyBottomSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 if (isSubmitting) {
-                    CircularProgressIndicator(
+                    MeyinLoadingIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.onPrimary,
@@ -3465,7 +3464,7 @@ private fun BugReportModalBottomSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 if (isSendingEmail) {
-                    CircularProgressIndicator(
+                    MeyinLoadingIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.onPrimary,
@@ -3697,7 +3696,7 @@ private fun CoverPhotoCropDialog(
                         enabled = !isUploading && previewBitmap != null,
                     ) {
                         if (isUploading) {
-                            CircularProgressIndicator(
+                            MeyinLoadingIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                                 color = MaterialTheme.colorScheme.onPrimary,
@@ -4836,7 +4835,7 @@ private fun ProfileSettingsSubScreen(
                                     modifier = Modifier.height(34.dp),
                                 ) {
                                     if (isClearingCache) {
-                                        CircularProgressIndicator(
+                                        MeyinLoadingIndicator(
                                             modifier = Modifier.size(14.dp),
                                             strokeWidth = 2.dp,
                                             color = Color(0xFFFFFFFF),
@@ -5353,7 +5352,7 @@ private fun ActiveDevicesDialog(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
                             horizontalArrangement = Arrangement.Center,
                         ) {
-                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                            MeyinLoadingIndicator(modifier = Modifier.size(28.dp))
                         }
                     }
                     errorMessage != null -> {
@@ -5584,7 +5583,7 @@ private fun ShareProfileBottomSheet(
                             modifier = Modifier.size(210.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            CircularProgressIndicator(strokeWidth = 2.dp)
+                            MeyinLoadingIndicator(strokeWidth = 2.dp)
                         }
                     }
 
@@ -5641,7 +5640,7 @@ private fun ShareProfileBottomSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 if (isSavingQr) {
-                    CircularProgressIndicator(
+                    MeyinLoadingIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
                     )
@@ -6061,7 +6060,7 @@ private fun ChangePasswordDialog(
                         enabled = !isSubmitting,
                     ) {
                         if (isSubmitting) {
-                            CircularProgressIndicator(
+                            MeyinLoadingIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                             )
@@ -6569,7 +6568,7 @@ private fun DataQualityPreferenceDialog(
                             modifier = Modifier.height(30.dp),
                         ) {
                             if (networkStatus.isTestingSpeed) {
-                                CircularProgressIndicator(
+                                MeyinLoadingIndicator(
                                     modifier = Modifier.size(13.dp),
                                     strokeWidth = 1.8.dp,
                                 )

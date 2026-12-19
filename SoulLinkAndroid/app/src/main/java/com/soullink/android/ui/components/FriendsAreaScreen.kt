@@ -59,7 +59,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -686,7 +685,7 @@ fun FriendsAreaScreen(
                             },
                         ) {
                             if (isLoadingData) {
-                                CircularProgressIndicator(
+                                MeyinLoadingIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
                                 )
@@ -889,7 +888,7 @@ fun FriendsAreaScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    MeyinLoadingIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     Text("Đang mở trang cá nhân...", style = MaterialTheme.typography.bodyMedium)
                 }
             }
@@ -974,7 +973,7 @@ private fun LocationAreaHeaderCard(
                     enabled = !isSyncing,
                 ) {
                     if (isSyncing) {
-                        CircularProgressIndicator(
+                        MeyinLoadingIndicator(
                             modifier = Modifier.size(20.dp),
                             strokeWidth = 2.dp,
                         )
@@ -1848,7 +1847,7 @@ private fun ScanProfileQrOrLinkDialog(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         if (isResolving) {
-                            CircularProgressIndicator(
+                            MeyinLoadingIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                             )
@@ -2216,7 +2215,7 @@ private fun DirectUserProfileDialog(
                                 modifier = Modifier.weight(1f),
                             ) {
                                 if (isSending) {
-                                    CircularProgressIndicator(
+                                    MeyinLoadingIndicator(
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
                                     )

@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -217,7 +216,7 @@ fun UnifiedSearchBarCard(
                     },
                     trailingIcon = {
                         if (isSearching) {
-                            CircularProgressIndicator(
+                            MeyinLoadingIndicator(
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
                             )
@@ -601,7 +600,7 @@ private fun SearchUserResultRow(
                         modifier = Modifier.height(34.dp),
                     ) {
                         if (isSending) {
-                            CircularProgressIndicator(
+                            MeyinLoadingIndicator(
                                 modifier = Modifier.size(14.dp),
                                 strokeWidth = 2.dp,
                             )

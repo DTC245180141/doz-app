@@ -292,15 +292,6 @@ class MainActivity : FragmentActivity() {
                             onConsumeIncomingOpenGroupId = { incomingOpenGroupIdState = null },
                             isInPictureInPictureMode = isInPictureInPictureModeState,
                         )
-
-                        Text(
-                            text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                            fontSize = 9.sp,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(end = 10.dp, bottom = 2.dp),
-                        )
                     }
                 }
             }

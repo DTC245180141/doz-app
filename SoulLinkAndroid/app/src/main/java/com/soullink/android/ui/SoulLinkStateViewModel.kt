@@ -1,8 +1,10 @@
 package com.soullink.android.ui
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import com.soullink.android.BuildConfig
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -438,6 +440,61 @@ class SoulLinkStateViewModel(
         liveChatMessages = persistentListOf()
         liveHeartBurstCount = 0
         activeLiveRoom = room
+    }
+
+    fun endLiveRoomAndClear(
+        context: Context,
+        engine: SoulLinkEngine,
+        roomId: String,
+        recordedVideoFile: File? = null,
+        liveTitle: String = "",
+    ) {
+        val appContext = context.applicationContext
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            activeLiveRooms = activeLiveRooms
+                .filterNot { it.id == roomId || !it.isActive }
+                .toImmutableList()
+            if (activeLiveRoom?.id == roomId) {
+                activeLiveRoom = null
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { engine.endLiveRoom(roomId) }
+            if (recordedVideoFile != null && recordedVideoFile.exists() && recordedVideoFile.length() > 10_240L) {
+                try {
+                    val (uploaded, _) = VideoProcessor.compressAndUploadVideo(
+                        context = appContext,
+                        engine = engine,
+                        sourceUri = Uri.fromFile(recordedVideoFile),
+                        videoFilter = SoulLinkFilterPreset.ORIGINAL,
+                        preExportedFilePath = recordedVideoFile.absolutePath,
+                    )
+                    val cleanTitle = liveTitle.trim().ifBlank { "Phát trực tiếp trên Meyin" }
+                    val created = engine.createFeedPost(
+                        content = "[Đã phát trực tiếp] $cleanTitle",
+                        imageUrls = emptyList(),
+                        videoUrl = uploaded.videoUrl,
+                        videoThumbnailUrl = uploaded.thumbnailUrl,
+                        postKind = "post",
+                    ).toUiModel().copy(
+                        isMine = true,
+                        province = homeLocationAreaLabel
+                            ?: myLocationState.cityDistrict.takeIf { it.isNotBlank() },
+                    )
+                    withContext(Dispatchers.Main.immediate) {
+                        if (feedPosts.none { it.id == created.id }) {
+                            feedPosts = (listOf(created) + feedPosts).toImmutableList()
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w("SoulLinkLive", "Auto-save live replay post failed: ${e.message}")
+                } finally {
+                    runCatching { recordedVideoFile.delete() }
+                }
+            } else {
+                runCatching { recordedVideoFile?.delete() }
+            }
+        }
     }
     var unreadMessagesCount by mutableIntStateOf(0)
     var homeReselectTrigger by mutableIntStateOf(0)
@@ -2034,7 +2091,9 @@ class SoulLinkStateViewModel(
                             is CoreEvent.LiveRoomStarted -> {
                                 val started = event.room.toUiModel()
                                 viewModelScope.launch(Dispatchers.Main.immediate) {
-                                    activeLiveRooms = (listOf(started) + activeLiveRooms.filterNot { it.id == started.id }).toImmutableList()
+                                    if (started.isActive) {
+                                        activeLiveRooms = (listOf(started) + activeLiveRooms.filter { it.isActive && it.id != started.id }).toImmutableList()
+                                    }
                                 }
                             }
                             is CoreEvent.LiveRoomEnded -> {

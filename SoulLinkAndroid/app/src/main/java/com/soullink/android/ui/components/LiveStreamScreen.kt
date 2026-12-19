@@ -1,6 +1,7 @@
 package com.soullink.android.ui.components
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
@@ -14,6 +15,13 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -52,7 +60,6 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -93,9 +100,15 @@ import com.soullink.android.ui.SoulLinkStateViewModel
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import com.soullink.android.ui.media.PerformanceConfig
 import com.soullink.android.ui.model.LiveRoomUiModel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
@@ -235,15 +248,58 @@ fun LiveStreamScreen(
         }
     }
 
+    val liveReplayFile = remember(room.id) {
+        File(context.cacheDir, "live_replay_${room.id}.mp4")
+    }
+    val hasEndedLiveRef = remember(room.id) { AtomicBoolean(false) }
+    var isEndingLive by remember(room.id) { mutableStateOf(false) }
+    var activeRecording by remember(room.id) { mutableStateOf<Recording?>(null) }
+    var recordingFinalized by remember(room.id) { mutableStateOf<CompletableDeferred<File?>?>(null) }
+
+    fun finishHostLiveAndClose() {
+        if (!isHost) {
+            onClose()
+            return
+        }
+        if (!hasEndedLiveRef.compareAndSet(false, true)) return
+        isEndingLive = true
+        val rec = activeRecording
+        val finalizedDeferred = recordingFinalized
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            runCatching { rec?.stop() }
+            val readyFile = if (finalizedDeferred != null) {
+                withTimeoutOrNull(1800L) { finalizedDeferred.await() }
+            } else {
+                liveReplayFile.takeIf { it.exists() && it.length() > 10_240L }
+            }
+            stateViewModel.endLiveRoomAndClear(
+                context = context,
+                engine = engine,
+                roomId = room.id,
+                recordedVideoFile = readyFile,
+                liveTitle = stateViewModel.activeLiveRoom?.title ?: room.title,
+            )
+            withContext(Dispatchers.Main) {
+                onClose()
+            }
+        }
+    }
+
     // Join/Leave WS Live room
     DisposableEffect(room.id) {
         runCatching { engine.joinLiveRoom(room.id) }
         onDispose {
             runCatching { engine.leaveLiveRoom(room.id) }
-            if (isHost) {
-                scope.launch(Dispatchers.IO) {
-                    runCatching { engine.endLiveRoom(room.id) }
-                }
+            if (isHost && hasEndedLiveRef.compareAndSet(false, true)) {
+                val rec = activeRecording
+                runCatching { rec?.stop() }
+                stateViewModel.endLiveRoomAndClear(
+                    context = context,
+                    engine = engine,
+                    roomId = room.id,
+                    recordedVideoFile = liveReplayFile.takeIf { it.exists() && it.length() > 10_240L },
+                    liveTitle = stateViewModel.activeLiveRoom?.title ?: room.title,
+                )
             }
         }
     }
@@ -416,10 +472,10 @@ fun LiveStreamScreen(
     }
 
     Dialog(
-        onDismissRequest = onClose,
+        onDismissRequest = { if (!isEndingLive) finishHostLiveAndClose() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        BackHandler { onClose() }
+        BackHandler(enabled = !isEndingLive) { finishHostLiveAndClose() }
 
         Box(
             modifier = Modifier
@@ -432,6 +488,11 @@ fun LiveStreamScreen(
                         lifecycleOwner = lifecycleOwner,
                         useFrontCamera = useFrontCamera,
                         videoSource = hostVideoSource,
+                        replayOutputFile = liveReplayFile,
+                        onRecordingChanged = { rec, deferred ->
+                            activeRecording = rec
+                            recordingFinalized = deferred
+                        },
                     )
                 } else {
                     Column(
@@ -478,7 +539,7 @@ fun LiveStreamScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        CircularProgressIndicator(color = Color(0xFFFF3B30))
+                        MeyinLoadingIndicator(color = Color(0xFFFF3B30))
                         Text("Đang kết nối luồng Live...", color = Color(0xFFD1D5DB), style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -588,14 +649,20 @@ fun LiveStreamScreen(
 
                 if (isHost) {
                     Button(
+                        enabled = !isEndingLive,
                         onClick = {
                             haptics.onSegmentTick()
-                            onClose()
+                            finishHostLiveAndClose()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3B30)),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     ) {
-                        Text("Kết thúc Live", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (isEndingLive) "Đang kết thúc..." else "Kết thúc Live",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 } else {
                     IconButton(onClick = onClose) {
@@ -757,20 +824,27 @@ private fun FloatingLiveHeart(keyId: Long) {
     }
 }
 
+@SuppressLint("MissingPermission")
 @Composable
 private fun HostCameraXLivePreview(
     lifecycleOwner: androidx.lifecycle.LifecycleOwner,
     useFrontCamera: Boolean,
     videoSource: VideoSource?,
+    replayOutputFile: File,
+    onRecordingChanged: (Recording?, CompletableDeferred<File?>?) -> Unit,
 ) {
     val context = LocalContext.current
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val previewView = remember {
         PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
     }
+    var currentRecording by remember { mutableStateOf<Recording?>(null) }
 
     DisposableEffect(Unit) {
-        onDispose { runCatching { analysisExecutor.shutdown() } }
+        onDispose {
+            runCatching { currentRecording?.stop() }
+            runCatching { analysisExecutor.shutdown() }
+        }
     }
 
     LaunchedEffect(useFrontCamera) {
@@ -811,9 +885,32 @@ private fun HostCameraXLivePreview(
             imageProxy.close()
         }
 
+        val recorder = Recorder.Builder()
+            .setQualitySelector(QualitySelector.from(Quality.SD))
+            .build()
+        val videoCapture = VideoCapture.withOutput(recorder)
+
         runCatching {
+            runCatching { currentRecording?.stop() }
             cameraProvider.unbindAll()
-            cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+            cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, analysis, videoCapture)
+
+            val outputOptions = FileOutputOptions.Builder(replayOutputFile).build()
+            val finalizedDeferred = CompletableDeferred<File?>()
+            val startedRecording = videoCapture.output
+                .prepareRecording(context, outputOptions)
+                .withAudioEnabled()
+                .start(ContextCompat.getMainExecutor(context)) { event ->
+                    if (event is VideoRecordEvent.Finalize) {
+                        if (event.hasError() && (!replayOutputFile.exists() || replayOutputFile.length() <= 10_240L)) {
+                            finalizedDeferred.complete(null)
+                        } else {
+                            finalizedDeferred.complete(replayOutputFile)
+                        }
+                    }
+                }
+            currentRecording = startedRecording
+            onRecordingChanged(startedRecording, finalizedDeferred)
         }
     }
 

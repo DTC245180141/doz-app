@@ -1,5 +1,7 @@
 package com.soullink.android.ui
 
+import com.soullink.android.ui.components.MeyinLoadingIndicator
+
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -74,7 +76,6 @@ import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -1256,7 +1257,7 @@ private fun AuthScreen(
                     .height(48.dp),
             ) {
                 if (loading) {
-                    CircularProgressIndicator(strokeWidth = 2.dp)
+                    MeyinLoadingIndicator(strokeWidth = 2.dp)
                 } else {
                     Text(if (isRegister) "Đăng ký E2EE" else "Đăng nhập")
                 }

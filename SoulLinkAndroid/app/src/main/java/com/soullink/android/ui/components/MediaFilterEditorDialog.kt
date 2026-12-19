@@ -33,7 +33,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -299,7 +298,7 @@ fun MediaFilterEditorDialog(
                                         .clip(RoundedCornerShape(20.dp)),
                                 )
                             } else if (isLoadingPreview) {
-                                CircularProgressIndicator(color = Color.White)
+                                MeyinLoadingIndicator(color = Color.White)
                             }
                         }
 

@@ -38,7 +38,6 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -438,7 +437,7 @@ fun UserProfileScreen(
                         .fillMaxSize()
                         .padding(scaffoldPadding),
                 ) {
-                    CircularProgressIndicator()
+                    MeyinLoadingIndicator()
                 }
             }
 
@@ -1198,7 +1197,7 @@ private fun UserProfileHeaderCard(
                                 modifier = Modifier.weight(1f),
                             ) {
                                 if (isMutatingRelation) {
-                                    CircularProgressIndicator(
+                                    MeyinLoadingIndicator(
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
                                         color = Color.White,
@@ -1234,7 +1233,7 @@ private fun UserProfileHeaderCard(
                                 modifier = Modifier.weight(1f),
                             ) {
                                 if (isMutatingRelation) {
-                                    CircularProgressIndicator(
+                                    MeyinLoadingIndicator(
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
                                     )
@@ -1269,7 +1268,7 @@ private fun UserProfileHeaderCard(
                                 modifier = Modifier.weight(1f),
                             ) {
                                 if (isMutatingRelation) {
-                                    CircularProgressIndicator(
+                                    MeyinLoadingIndicator(
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
                                         color = Color.White,

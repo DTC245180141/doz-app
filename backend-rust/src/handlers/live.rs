@@ -46,7 +46,8 @@ pub(crate) async fn load_active_live_hosts_map(
     pool: &sqlx::PgPool,
 ) -> std::collections::HashMap<Uuid, Uuid> {
     let Ok(rows) = sqlx::query(
-        "SELECT host_user_id, id FROM live_rooms WHERE is_active = TRUE",
+        "SELECT host_user_id, id FROM live_rooms \
+         WHERE is_active = TRUE AND started_at > NOW() - INTERVAL '12 hours'",
     )
     .fetch_all(pool)
     .await
@@ -94,6 +95,7 @@ pub async fn list_active_live_rooms(
          FROM live_rooms lr \
          INNER JOIN users u ON u.id = lr.host_user_id \
          WHERE lr.is_active = TRUE \
+           AND lr.started_at > NOW() - INTERVAL '12 hours' \
          ORDER BY lr.started_at DESC \
          LIMIT 50",
     )
@@ -195,7 +197,7 @@ pub async fn end_live_room(
 ) -> AppResult<(StatusCode, Json<ApiResponse<bool>>)> {
     let updated = sqlx::query(
         "UPDATE live_rooms \
-         SET is_active = FALSE, ended_at = NOW() \
+         SET is_active = FALSE, ended_at = COALESCE(ended_at, NOW()) \
          WHERE id = $1 AND host_user_id = $2 \
          RETURNING viewer_count, like_count",
     )

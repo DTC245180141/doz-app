@@ -31,7 +31,6 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -268,7 +267,7 @@ fun FeedAutoPlayVideoCard(
                 VideoErrorOverlay(message = playbackErrorMessage)
             }
             isActive && isBuffering -> {
-                CircularProgressIndicator(
+                MeyinLoadingIndicator(
                     color = Color.White,
                     strokeWidth = 2.5.dp,
                     modifier = Modifier.size(32.dp),
@@ -847,7 +846,7 @@ fun SoulLinkVideoPlayerCard(
         }
 
         if (isBuffering && activePlayer != null && playbackErrorMessage == null) {
-            CircularProgressIndicator(
+            MeyinLoadingIndicator(
                 color = Color.White,
                 strokeWidth = 2.5.dp,
                 modifier = Modifier.size(32.dp),

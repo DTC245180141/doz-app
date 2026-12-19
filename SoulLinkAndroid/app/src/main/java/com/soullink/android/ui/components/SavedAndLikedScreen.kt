@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -281,7 +280,7 @@ fun SavedAndLikedScreen(
                     enabled = !isLoading,
                 ) {
                     if (isLoading) {
-                        CircularProgressIndicator(
+                        MeyinLoadingIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
                         )
@@ -347,7 +346,7 @@ fun SavedAndLikedScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator()
+                MeyinLoadingIndicator()
             }
         } else if (activePosts.isEmpty()) {
             Box(

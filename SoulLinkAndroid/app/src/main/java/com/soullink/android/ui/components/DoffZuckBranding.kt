@@ -15,7 +15,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -162,15 +168,22 @@ fun DoffZuckSplashOverlay(
 }
 
 /**
- * Biểu tượng chữ "Y" mềm mại đồng bộ logo Meyin kèm vòng tròn vệt sáng xoay 360° mượt 60 FPS.
+ * Biểu tượng chữ "Y" gradient hồng–tím mềm mại đồng bộ thương hiệu Meyin kèm vòng tròn vệt sáng
+ * xoay 360° mượt 60 FPS — dùng chung thay cho MeyinLoadingIndicator trên toàn ứng dụng.
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
-fun DoffZuckRefreshIndicator(
+fun MeyinLoadingIndicator(
     modifier: Modifier = Modifier,
     size: Dp = 28.dp,
     tint: Color = MeyinPink,
+    color: Color = Color.Unspecified,
+    trackColor: Color = Color.Unspecified,
+    strokeWidth: Dp = 0.dp,
     isRefreshing: Boolean = true,
+    progress: (() -> Float)? = null,
 ) {
+    val resolvedTint = if (color != Color.Unspecified) color else tint
     val infiniteTransition = rememberInfiniteTransition(label = "meyin_y_refresh")
     val rotationAngle by infiniteTransition.animateFloat(
         initialValue = 0f,
@@ -193,9 +206,9 @@ fun DoffZuckRefreshIndicator(
         label = "meyin_ring_scale",
     )
 
-    val useCustomTint = tint != MeyinPink && tint != Color(0xFF38BDF8)
+    val useCustomTint = resolvedTint != MeyinPink && resolvedTint != Color(0xFF38BDF8)
     val yBrush = if (useCustomTint) {
-        Brush.linearGradient(listOf(tint, tint.copy(alpha = 0.85f)))
+        Brush.linearGradient(listOf(resolvedTint, resolvedTint.copy(alpha = 0.85f)))
     } else {
         Brush.linearGradient(listOf(MeyinPink, MeyinPurple))
     }
@@ -203,8 +216,8 @@ fun DoffZuckRefreshIndicator(
     val ringColors = if (useCustomTint) {
         listOf(
             Color.Transparent,
-            tint.copy(alpha = ringAlpha * 0.45f),
-            tint.copy(alpha = ringAlpha),
+            resolvedTint.copy(alpha = ringAlpha * 0.45f),
+            resolvedTint.copy(alpha = ringAlpha),
             Color.White.copy(alpha = ringAlpha * 0.85f),
             Color.Transparent,
         )
@@ -232,18 +245,23 @@ fun DoffZuckRefreshIndicator(
 
         // Vòng nền mờ cố định
         drawCircle(
-            color = (if (useCustomTint) tint else MeyinPurple).copy(alpha = ringAlpha * 0.16f),
+            color = (if (useCustomTint) resolvedTint else MeyinPurple).copy(alpha = ringAlpha * 0.16f),
             radius = ringRadius,
             center = center,
             style = Stroke(width = ringStrokeWidth * 0.7f),
         )
 
-        // Vệt sáng xoay 360°
+        // Vệt sáng xoay 360° (hoặc theo progress nếu có)
+        val sweep = if (progress != null) {
+            (progress().coerceIn(0f, 1f) * 360f).coerceAtLeast(24f)
+        } else {
+            300f
+        }
         rotate(degrees = if (isRefreshing) rotationAngle else 0f, pivot = center) {
             drawArc(
                 brush = Brush.sweepGradient(colors = ringColors, center = center),
                 startAngle = 0f,
-                sweepAngle = 300f,
+                sweepAngle = sweep,
                 useCenter = false,
                 topLeft = arcTopLeft,
                 size = arcSize,
@@ -272,12 +290,12 @@ fun DoffZuckRefreshIndicator(
         // Hào quang nhẹ sau chữ Y
         drawPath(
             path = yLeftWing,
-            color = (if (useCustomTint) tint else MeyinPink).copy(alpha = 0.24f),
+            color = (if (useCustomTint) resolvedTint else MeyinPink).copy(alpha = 0.24f),
             style = Stroke(width = yStrokeWidth * 1.7f, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
         drawPath(
             path = yRightWing,
-            color = (if (useCustomTint) tint else MeyinPurple).copy(alpha = 0.24f),
+            color = (if (useCustomTint) resolvedTint else MeyinPurple).copy(alpha = 0.24f),
             style = Stroke(width = yStrokeWidth * 1.7f, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
 
@@ -292,5 +310,58 @@ fun DoffZuckRefreshIndicator(
             brush = yBrush,
             style = Stroke(width = yStrokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
+    }
+}
+
+/**
+ * Alias tương thích ngược cho `MeyinLoadingIndicator`.
+ */
+@Composable
+fun DoffZuckRefreshIndicator(
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp,
+    tint: Color = MeyinPink,
+    isRefreshing: Boolean = true,
+) {
+    MeyinLoadingIndicator(
+        modifier = modifier,
+        size = size,
+        tint = tint,
+        isRefreshing = isRefreshing,
+    )
+}
+
+/**
+ * Indicator kéo-để-làm-mới (Pull-to-Refresh) chuẩn thương hiệu Meyin cho PullToRefreshBox.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MeyinPullToRefreshIndicator(
+    state: PullToRefreshState,
+    isRefreshing: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val fraction = state.distanceFraction.coerceIn(0f, 1.3f)
+    if (isRefreshing || fraction > 0.04f) {
+        Surface(
+            modifier = modifier
+                .padding(top = 12.dp)
+                .graphicsLayer {
+                    val scale = if (isRefreshing) 1f else fraction.coerceIn(0.45f, 1f)
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = if (isRefreshing) 1f else fraction.coerceIn(0f, 1f)
+                },
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shadowElevation = 4.dp,
+        ) {
+            MeyinLoadingIndicator(
+                modifier = Modifier.padding(7.dp),
+                size = 26.dp,
+                isRefreshing = isRefreshing,
+                progress = if (isRefreshing) null else ({ fraction.coerceIn(0f, 1f) }),
+            )
+        }
     }
 }

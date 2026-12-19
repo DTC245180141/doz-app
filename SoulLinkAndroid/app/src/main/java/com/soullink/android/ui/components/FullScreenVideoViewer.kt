@@ -65,7 +65,6 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -580,7 +579,7 @@ fun FullScreenVideoViewer(
                     }
                 }
             } else if (isBuffering) {
-                CircularProgressIndicator(
+                MeyinLoadingIndicator(
                     color = Color.White,
                     strokeWidth = 3.dp,
                     modifier = Modifier
@@ -1687,7 +1686,7 @@ fun VerticalVideoFeedScreen(
                                 color = Color.White,
                             )
                             AnimatedVisibility(visible = isRefreshing) {
-                                CircularProgressIndicator(
+                                MeyinLoadingIndicator(
                                     modifier = Modifier.size(14.dp),
                                     strokeWidth = 2.dp,
                                     color = Color.White.copy(alpha = 0.9f),
@@ -2294,7 +2293,7 @@ private fun ReelsVerticalVideoPage(
                 }
             }
             isSettledActivePage && !isInPip && isBuffering -> {
-                CircularProgressIndicator(
+                MeyinLoadingIndicator(
                     color = Color.White,
                     strokeWidth = 3.dp,
                     modifier = Modifier.size(42.dp),

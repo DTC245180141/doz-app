@@ -76,7 +76,6 @@ import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -363,7 +362,7 @@ fun GroupsTabContent(
                         enabled = !isLoadingMy,
                     ) {
                         if (isLoadingMy) {
-                            CircularProgressIndicator(
+                            MeyinLoadingIndicator(
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
                             )
@@ -577,7 +576,7 @@ fun GroupsTabContent(
                     leadingIcon = { Icon(imageVector = Icons.Default.Search, contentDescription = null) },
                     trailingIcon = {
                         if (isSearchingCommunity) {
-                            CircularProgressIndicator(
+                            MeyinLoadingIndicator(
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
                             )
@@ -829,7 +828,7 @@ private fun GroupCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     if (isJoining) {
-                        CircularProgressIndicator(
+                        MeyinLoadingIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
                         )
@@ -1000,7 +999,7 @@ internal fun CreateGroupDialog(
                         enabled = !isSubmitting && name.isNotBlank(),
                     ) {
                         if (isSubmitting) {
-                            CircularProgressIndicator(
+                            MeyinLoadingIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                             )
@@ -1252,7 +1251,7 @@ internal fun JoinGroupByInviteDialog(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         if (isJoining) {
-                            CircularProgressIndicator(
+                            MeyinLoadingIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                             )
@@ -1694,7 +1693,7 @@ internal fun GroupDetailScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             if (isJoiningGroup) {
-                                CircularProgressIndicator(
+                                MeyinLoadingIndicator(
                                     modifier = Modifier.size(16.dp),
                                     strokeWidth = 2.dp,
                                 )
@@ -1826,7 +1825,7 @@ internal fun GroupDetailScreen(
                     modifier = Modifier.size(46.dp),
                 ) {
                     if (isSendingChat) {
-                        CircularProgressIndicator(
+                        MeyinLoadingIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.onPrimary,
@@ -2026,7 +2025,7 @@ internal fun GroupDetailScreen(
                                 .padding(24.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            CircularProgressIndicator()
+                            MeyinLoadingIndicator()
                         }
                     }
                 } else if (postEntries.isEmpty()) {
@@ -2413,7 +2412,7 @@ private fun ShareGroupInviteBottomSheet(
                             modifier = Modifier.size(200.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            CircularProgressIndicator(strokeWidth = 2.dp)
+                            MeyinLoadingIndicator(strokeWidth = 2.dp)
                         }
                     }
                     Text(
@@ -2682,7 +2681,7 @@ internal fun GroupMembersDialog(
                             .height(140.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        CircularProgressIndicator(strokeWidth = 2.dp)
+                        MeyinLoadingIndicator(strokeWidth = 2.dp)
                     }
                 } else {
                     LazyColumn(

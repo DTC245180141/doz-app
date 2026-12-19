@@ -71,7 +71,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -953,7 +952,7 @@ fun MediaEditorOverlay(
                         contentAlignment = Alignment.Center,
                     ) {
                         if (isLoadingMedia) {
-                            CircularProgressIndicator(color = Color.White)
+                            MeyinLoadingIndicator(color = Color.White)
                         } else if (!draft.isVideo) {
                             PhotoEditorCanvasStage(
                                 isCropMode = activePhotoTab == PhotoToolTab.CROP_ROTATE,
@@ -1098,7 +1097,7 @@ fun MediaEditorOverlay(
                                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
                                     ) {
                                         if (isExporting) {
-                                            CircularProgressIndicator(
+                                            MeyinLoadingIndicator(
                                                 modifier = Modifier.size(15.dp),
                                                 strokeWidth = 2.dp,
                                                 color = Color.White,
@@ -3375,7 +3374,7 @@ private fun VideoEditorControlsPanel(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             if (isDownloading) {
-                                CircularProgressIndicator(
+                                MeyinLoadingIndicator(
                                     modifier = Modifier.size(14.dp),
                                     strokeWidth = 2.dp,
                                     color = MaterialTheme.colorScheme.primary,
@@ -3755,7 +3754,7 @@ private fun EditorMusicLibrarySheet(
                         .height(160.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                    MeyinLoadingIndicator(modifier = Modifier.size(32.dp))
                 }
             } else if (tracks.isEmpty()) {
                 Box(
@@ -3820,7 +3819,7 @@ private fun EditorMusicLibrarySheet(
                                         .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                                 ) {
                                     if (isDownloading) {
-                                        CircularProgressIndicator(
+                                        MeyinLoadingIndicator(
                                             modifier = Modifier.size(18.dp),
                                             strokeWidth = 2.dp,
                                             color = MaterialTheme.colorScheme.primary,

@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -269,7 +268,7 @@ fun AudioTrimEditOverlay(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                    MeyinLoadingIndicator(color = Color.White, strokeWidth = 2.dp)
                     Text(
                         text = "Đang phân tích track âm thanh...",
                         style = MaterialTheme.typography.bodySmall,

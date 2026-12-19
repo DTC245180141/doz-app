@@ -57,7 +57,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -433,7 +432,7 @@ fun MarketScreen(
                         .weight(1f)
                         .fillMaxWidth(),
                 ) {
-                    CircularProgressIndicator()
+                    MeyinLoadingIndicator()
                 }
             } else if (displayedItems.isEmpty()) {
                 Box(
@@ -1238,7 +1237,7 @@ private fun SellerReviewsBottomSheet(
                         .fillMaxWidth()
                         .padding(vertical = 24.dp),
                 ) {
-                    CircularProgressIndicator()
+                    MeyinLoadingIndicator()
                 }
             } else if (reviews.isEmpty()) {
                 Text(
@@ -1385,7 +1384,7 @@ private fun RateSellerDialog(
                 enabled = !isSubmitting,
             ) {
                 if (isSubmitting) {
-                    CircularProgressIndicator(
+                    MeyinLoadingIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.onPrimary,
@@ -1714,7 +1713,7 @@ private fun CreateMarketItemSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 if (isSubmitting) {
-                    CircularProgressIndicator(
+                    MeyinLoadingIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.onPrimary,
