@@ -1828,7 +1828,7 @@ private fun ScanProfileQrOrLinkDialog(
                             },
                         )
                         Text(
-                            text = "Hướng camera vào mã QR cá nhân DoffZuck để mở thẳng trang cá nhân.",
+                            text = "Hướng camera vào mã QR cá nhân Meyin để mở thẳng trang cá nhân.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

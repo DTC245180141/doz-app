@@ -871,7 +871,7 @@ private fun UserProfileHeaderCard(
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondaryContainer
-    val effectiveName = profile.displayName.ifBlank { profile.username }.ifBlank { "Người dùng DoffZuck" }
+    val effectiveName = profile.displayName.ifBlank { profile.username }.ifBlank { "Người dùng Meyin" }
     val cleanCover = profile.coverUrl?.trim()?.takeIf { it.isNotBlank() }
     val cleanAvatar = profile.avatarUrl?.trim()?.takeIf { it.isNotBlank() }
 

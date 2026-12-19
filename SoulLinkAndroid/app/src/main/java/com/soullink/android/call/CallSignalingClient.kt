@@ -266,7 +266,7 @@ object CallSignalingClient {
                 }
 
                 val callerName = signal.peerName?.takeIf { it.isNotBlank() }
-                    ?: "Người dùng SoulLink"
+                    ?: "Người dùng Meyin"
                 val invitation = IncomingCallInvitation(
                     callId = signal.callId,
                     callerId = signal.peerId,

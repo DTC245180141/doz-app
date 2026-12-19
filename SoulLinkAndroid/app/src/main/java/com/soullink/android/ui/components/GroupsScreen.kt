@@ -340,7 +340,7 @@ fun GroupsTabContent(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Nhóm DoffZuck",
+                        text = "Nhóm Meyin",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                     )
@@ -2497,7 +2497,7 @@ private fun ShareGroupInviteBottomSheet(
                 OutlinedButton(
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("DoffZuck Group Invite", inviteLink))
+                        cm.setPrimaryClip(ClipData.newPlainText("Meyin Group Invite", inviteLink))
                         haptics.onPinUnlockSuccess()
                         feedback = "Đã sao chép link mời: $inviteLink"
                     },
@@ -2518,10 +2518,10 @@ private fun ShareGroupInviteBottomSheet(
                             type = "text/plain"
                             putExtra(
                                 Intent.EXTRA_TEXT,
-                                "Tham gia nhóm \"${group.name}\" trên DoffZuck: $inviteLink (Mã: ${group.inviteCode})",
+                                "Tham gia nhóm \"${group.name}\" trên Meyin: $inviteLink (Mã: ${group.inviteCode})",
                             )
                         }
-                        context.startActivity(Intent.createChooser(sendIntent, "Mời tham gia nhóm DoffZuck"))
+                        context.startActivity(Intent.createChooser(sendIntent, "Mời tham gia nhóm Meyin"))
                     },
                     modifier = Modifier.weight(1f),
                 ) {
@@ -2874,7 +2874,7 @@ private fun saveGroupQrToGallery(context: Context, pngBytes: ByteArray, inviteCo
     val values = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, filename)
         put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/SoulLink")
+        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Meyin")
         put(MediaStore.Images.Media.IS_PENDING, 1)
     }
 

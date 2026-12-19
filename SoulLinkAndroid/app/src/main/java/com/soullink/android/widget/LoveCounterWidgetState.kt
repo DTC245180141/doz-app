@@ -188,7 +188,7 @@ fun requestPinLoveCounterWidget(context: Context): Pair<Boolean, String> {
     val appCtx = context.applicationContext
     val appWidgetManager = AppWidgetManager.getInstance(appCtx)
     if (!appWidgetManager.isRequestPinAppWidgetSupported) {
-        return false to "Launcher hiện tại chưa hỗ trợ ghim tự động. Bạn có thể nhấn giữ màn hình chính > Widget > SoulLink."
+        return false to "Launcher hiện tại chưa hỗ trợ ghim tự động. Bạn có thể nhấn giữ màn hình chính > Widget > Meyin."
     }
     val provider = ComponentName(appCtx, LoveCounterWidgetReceiver::class.java)
     val requested = runCatching {

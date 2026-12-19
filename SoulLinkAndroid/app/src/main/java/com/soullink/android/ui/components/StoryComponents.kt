@@ -2324,7 +2324,7 @@ private fun StoryMusicPickerBottomSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Thư viện nhạc DoffZuck",
+                        text = "Thư viện nhạc Meyin",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
@@ -4242,7 +4242,7 @@ private fun StoryViewersBottomSheet(
                             key = { it.userId },
                         ) { viewer ->
                             val titleName = viewer.displayName.ifBlank {
-                                viewer.username.ifBlank { "Người dùng DoffZuck" }
+                                viewer.username.ifBlank { "Người dùng Meyin" }
                             }
                             val relativeViewedAt = formatPostTimestamp(viewer.viewedAtIso).ifBlank { "Vừa xong" }
                             Row(

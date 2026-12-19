@@ -245,7 +245,7 @@ fun SystemErrorPopupDialog(
                                         showTechnicalDetail = !showTechnicalDetail
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                         cm?.setPrimaryClip(
-                                            ClipData.newPlainText("DoffZuck Error", technicalDetail),
+                                            ClipData.newPlainText("Meyin Error", technicalDetail),
                                         )
                                         Toast.makeText(context, "Đã sao chép chi tiết lỗi", Toast.LENGTH_SHORT).show()
                                     }

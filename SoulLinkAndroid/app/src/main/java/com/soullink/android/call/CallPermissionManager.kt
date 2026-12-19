@@ -434,15 +434,15 @@ private fun CallPermissionGuidanceDialog(
 ) {
     val titleText = when {
         state.isPermanentlyDenied -> "Cần cấp quyền trong Cài đặt"
-        state.mode == CallTriggerMode.VIDEO_CALL -> "Cấp quyền Gọi video SoulLink"
+        state.mode == CallTriggerMode.VIDEO_CALL -> "Cấp quyền Gọi video Meyin"
         state.mode == CallTriggerMode.INCOMING_CALL -> "Cấp quyền Nhận cuộc gọi"
-        else -> "Cấp quyền Gọi thoại SoulLink"
+        else -> "Cấp quyền Gọi thoại Meyin"
     }
 
     val subtitleText = if (state.isPermanentlyDenied) {
         "Bạn đã từ chối vĩnh viễn một hoặc nhiều quyền nghe gọi. Vui lòng mở Cài đặt ứng dụng > Quyền và bật lại các mục sau để thực hiện hoặc nhận cuộc gọi:"
     } else {
-        "Để đảm bảo âm thanh, hình ảnh, tai nghe Bluetooth và thông báo cuộc gọi đến hoạt động ổn định, SoulLink cần các quyền sau:"
+        "Để đảm bảo âm thanh, hình ảnh, tai nghe Bluetooth và thông báo cuộc gọi đến hoạt động ổn định, Meyin cần các quyền sau:"
     }
 
     AlertDialog(

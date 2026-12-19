@@ -704,7 +704,7 @@ class SoulLinkStateViewModel(
     fun sendDirectProductInquiryMessage(
         partnerId: String,
         item: MarketItemUiModel,
-        note: String = "Chào bạn, mình quan tâm sản phẩm này trên DoffZuck.",
+        note: String = "Chào bạn, mình quan tâm sản phẩm này trên Meyin.",
     ) {
         if (partnerId.equals(profile.id, ignoreCase = true)) return
         val inquiryKey = "$partnerId:${item.id}"

@@ -411,7 +411,7 @@ fun ReelsTabContent(
                     if (!videoPath.isNullOrBlank()) {
                         val streamUrl = engine.resolveServerUrl(videoPath)
                         val artist = targetPost.authorDisplayName.ifBlank { targetPost.authorUsername }
-                            .ifBlank { "DoffZuck" }
+                            .ifBlank { "Meyin" }
                         val title = targetPost.content.ifBlank { "Clip của $artist" }
                         val thumbPath = targetPost.videoThumbnailUrl?.takeIf { it.isNotBlank() }
                             ?: targetPost.imageUrls.firstOrNull { !isVideoMediaUrl(it) }

@@ -111,7 +111,7 @@ fun AudioTrimEditOverlay(
     var volumePercent by remember { mutableFloatStateOf(100f) }
     var fadeInOutEnabled by remember { mutableStateOf(false) }
     var titleInput by remember { mutableStateOf(initialTitle?.takeIf { it.isNotBlank() } ?: "") }
-    var artistInput by remember { mutableStateOf(initialArtist?.takeIf { it.isNotBlank() } ?: "DoffZuck Studio") }
+    var artistInput by remember { mutableStateOf(initialArtist?.takeIf { it.isNotBlank() } ?: "Meyin Studio") }
 
     var isPreviewPlaying by remember { mutableStateOf(false) }
     var previewPositionMs by remember { mutableLongStateOf(0L) }

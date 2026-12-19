@@ -29,7 +29,7 @@ class DirectReplyReceiver : BroadcastReceiver() {
         val conversationType = safeIntent.getStringExtra(EXTRA_CONVERSATION_TYPE)?.trim()?.uppercase() ?: "DIRECT"
         val targetId = safeIntent.getStringExtra(EXTRA_TARGET_ID)?.trim()?.takeIf { it.isNotEmpty() } ?: return
         val notificationId = safeIntent.getIntExtra(EXTRA_NOTIFICATION_ID, -1)
-        val senderTitle = safeIntent.getStringExtra(EXTRA_SENDER_TITLE)?.trim()?.takeIf { it.isNotEmpty() } ?: "SoulLink"
+        val senderTitle = safeIntent.getStringExtra(EXTRA_SENDER_TITLE)?.trim()?.takeIf { it.isNotEmpty() } ?: "Meyin"
 
         val appContext = context.applicationContext
         val pendingResult = goAsync()

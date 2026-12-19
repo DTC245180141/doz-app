@@ -214,7 +214,7 @@ private fun CenterCutoutDynamicPill(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = state.artist.ifBlank { "DoffZuck" },
+                            text = state.artist.ifBlank { "Meyin" },
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFF8E8E93),
                             maxLines = 1,
@@ -298,7 +298,7 @@ private fun MiniAudioPlayerBar(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = state.artist.ifBlank { "DoffZuck" },
+                    text = state.artist.ifBlank { "Meyin" },
                     style = MaterialTheme.typography.labelSmall,
                     color = Color(0xFF8E8E93),
                     maxLines = 1,

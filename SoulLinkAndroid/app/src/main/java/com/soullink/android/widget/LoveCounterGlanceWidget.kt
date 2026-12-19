@@ -105,7 +105,7 @@ class LoveCounterGlanceWidget : GlanceAppWidget() {
         throwable: Throwable,
     ) {
         val fallback = RemoteViews(context.packageName, android.R.layout.simple_list_item_1).apply {
-            setTextViewText(android.R.id.text1, "SoulLink Couple — Chạm để mở ứng dụng")
+            setTextViewText(android.R.id.text1, "Meyin Couple — Chạm để mở ứng dụng")
         }
         AppWidgetManager.getInstance(context).updateAppWidget(appWidgetId, fallback)
     }
@@ -423,7 +423,7 @@ private fun UnpairedWidgetLayout(
         horizontalAlignment = Alignment.Horizontal.CenterHorizontally,
     ) {
         Text(
-            text = "💞 Soul-Link",
+            text = "💞 Meyin",
             style = TextStyle(
                 color = ColorProvider(accent),
                 fontSize = 14.sp,

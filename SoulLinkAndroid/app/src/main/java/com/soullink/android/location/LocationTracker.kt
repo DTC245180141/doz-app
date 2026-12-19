@@ -386,9 +386,9 @@ fun LocationPermissionDialog(
         text = {
             Text(
                 text = if (isPermanentlyDenied) {
-                    "Bạn đã tắt quyền vị trí cho SoulLink. Vui lòng mở Cài đặt ứng dụng và bật quyền Vị trí để khám phá bài viết, Story và bạn bè gần bạn."
+                    "Bạn đã tắt quyền vị trí cho Meyin. Vui lòng mở Cài đặt ứng dụng và bật quyền Vị trí để khám phá bài viết, Story và bạn bè gần bạn."
                 } else {
-                    "SoulLink cần quyền vị trí (chính xác và tương đối) để nhận diện thành phố/quốc gia hiện tại và sắp xếp bài viết, Story, bạn bè gần bạn nhất."
+                    "Meyin cần quyền vị trí (chính xác và tương đối) để nhận diện thành phố/quốc gia hiện tại và sắp xếp bài viết, Story, bạn bè gần bạn nhất."
                 },
             )
         },

@@ -204,7 +204,7 @@ fun MusicScreen(
             DozMusicQueueItem(
                 id = track.id,
                 title = track.title,
-                artist = track.artist?.takeIf { it.isNotBlank() } ?: track.genre.ifBlank { "DoffZuck" },
+                artist = track.artist?.takeIf { it.isNotBlank() } ?: track.genre.ifBlank { "Meyin" },
                 streamUrl = resolvedUrl,
                 artworkUrl = null,
                 formatLabel = fmt,
@@ -911,7 +911,7 @@ private fun MusicTrackRow(
     isPlaying: Boolean,
     onClick: () -> Unit,
 ) {
-    val artistName = track.artist?.takeIf { it.isNotBlank() } ?: track.genre.ifBlank { "DoffZuck" }
+    val artistName = track.artist?.takeIf { it.isNotBlank() } ?: track.genre.ifBlank { "Meyin" }
     val sizeText = formatMusicSizeLabel(track.sizeBytes)
     val metaLine = listOfNotNull(
         artistName,

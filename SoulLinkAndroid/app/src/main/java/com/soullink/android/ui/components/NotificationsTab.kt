@@ -414,8 +414,8 @@ private fun NotificationTabRow(
         else -> MaterialTheme.colorScheme.secondary
     }
     val actorName = when (normalizedType) {
-        "POST_MODERATION" -> "Quản trị viên DoffZuck"
-        "ACCOUNT_MODERATION" -> "Hệ thống DoffZuck"
+        "POST_MODERATION" -> "Quản trị viên Meyin"
+        "ACCOUNT_MODERATION" -> "Hệ thống Meyin"
         else -> notification.actorDisplayName.ifBlank {
             notification.actorUsername.ifBlank { "Người dùng" }
         }

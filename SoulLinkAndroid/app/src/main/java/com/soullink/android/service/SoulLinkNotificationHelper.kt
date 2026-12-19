@@ -142,7 +142,7 @@ object SoulLinkNotificationHelper {
 
         return NotificationCompat.Builder(context, CHANNEL_ID_SYNC)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle("SoulLink")
+            .setContentTitle("Meyin")
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
@@ -228,7 +228,7 @@ object SoulLinkNotificationHelper {
                 if (notif.actorId.equals(myUserId, ignoreCase = true)) return
                 if (!markEventKeyIfNew("NOTIF:${notif.id}")) return
 
-                val actorName = notif.actorDisplayName.ifBlank { notif.actorUsername }.ifBlank { "SoulLink" }
+                val actorName = notif.actorDisplayName.ifBlank { notif.actorUsername }.ifBlank { "Meyin" }
                 val (title, body, targetTab) = when (notif.notificationType.trim().uppercase()) {
                     "POST_LIKE" -> Triple(
                         "$actorName đã thích bài viết của bạn ❤️",
@@ -247,7 +247,7 @@ object SoulLinkNotificationHelper {
                     )
                     "COUPLE_REQUEST" -> Triple(
                         "Lời mời ghép đôi ❤️",
-                        "$actorName muốn ghép đôi cùng bạn trên SoulLink!",
+                        "$actorName muốn ghép đôi cùng bạn trên Meyin!",
                         3,
                     )
                     else -> return

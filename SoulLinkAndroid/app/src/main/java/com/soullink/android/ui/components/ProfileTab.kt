@@ -734,7 +734,7 @@ fun ProfileTabContent(
 
     val effectiveDisplayName = profile.displayName
         .ifBlank { profile.username }
-        .ifBlank { "Tài khoản DoffZuck" }
+        .ifBlank { "Tài khoản Meyin" }
     val avatarInitial = effectiveDisplayName.trim().take(1).uppercase().ifBlank { "?" }
     val handlePart = profile.username.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty()
     val moodPart = profile.moodStatus.takeIf { it.isNotBlank() }.orEmpty()
@@ -1513,7 +1513,7 @@ fun ProfileTabContent(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                text = "@${profile.username.ifBlank { "doffzuck" }}",
+                                text = "@${profile.username.ifBlank { "meyin" }}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary,
@@ -3211,7 +3211,7 @@ private fun BugReportModalBottomSheet(
                             prepareBugReportShareUris(context, selectedImageUris)
                         }
                         val usernameSafe = profile.username.ifBlank { "user" }
-                        val subject = "[DoffZuck Bug Report] - @$usernameSafe - ${Build.MODEL} (Android ${Build.VERSION.RELEASE})"
+                        val subject = "[Meyin Bug Report] - @$usernameSafe - ${Build.MODEL} (Android ${Build.VERSION.RELEASE})"
                         val bodyText = buildString {
                             appendLine("Mô tả sự cố / góp ý:")
                             appendLine(description.trim().ifBlank { "(Chưa nhập mô tả)" })
@@ -4739,7 +4739,7 @@ private fun ProfileSettingsSubScreen(
                                 onDismissRequest = { showLogoutConfirmDialog = false },
                                 title = {
                                     Text(
-                                        text = "Đăng xuất khỏi DoffZuck",
+                                        text = "Đăng xuất khỏi Meyin",
                                         fontWeight = FontWeight.Bold,
                                     )
                                 },
@@ -5289,7 +5289,7 @@ private fun ShareProfileBottomSheet(
 
     val handle = profile.username.trim().ifBlank { profile.id.trim() }
     val shareLink = "soullink://user/$handle"
-    val displayName = profile.displayName.ifBlank { profile.username }.ifBlank { "Người dùng DoffZuck" }
+    val displayName = profile.displayName.ifBlank { profile.username }.ifBlank { "Người dùng Meyin" }
 
     val qrBitmap by produceState<Bitmap?>(initialValue = null, shareLink) {
         value = withContext(Dispatchers.Default) {
@@ -5406,7 +5406,7 @@ private fun ShareProfileBottomSheet(
                         text = if (profile.isPrivate) {
                             "Trang cá nhân riêng tư · Quét QR để kết bạn trực tiếp"
                         } else {
-                            "Quét mã QR bằng DoffZuck để mở hồ sơ & kết bạn"
+                            "Quét mã QR bằng Meyin để mở hồ sơ & kết bạn"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFF6B7280),
@@ -5432,7 +5432,7 @@ private fun ShareProfileBottomSheet(
                         }
                         saved.onSuccess {
                             haptics.onPinUnlockSuccess()
-                            feedbackMessage = "Đã lưu ảnh mã QR vào Thư viện (Pictures/SoulLink)"
+                            feedbackMessage = "Đã lưu ảnh mã QR vào Thư viện (Pictures/Meyin)"
                         }.onFailure { err ->
                             haptics.onPinUnlockError()
                             feedbackMessage = err.message ?: "Không thể lưu ảnh mã QR"
@@ -5493,7 +5493,7 @@ private fun ShareProfileBottomSheet(
                 OutlinedButton(
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("DoffZuck Profile Link", shareLink))
+                        cm.setPrimaryClip(ClipData.newPlainText("Meyin Profile Link", shareLink))
                         haptics.onPinUnlockSuccess()
                         feedbackMessage = "Đã sao chép liên kết: $shareLink"
                     },
@@ -5515,11 +5515,11 @@ private fun ShareProfileBottomSheet(
                                 type = "text/plain"
                                 putExtra(
                                     Intent.EXTRA_TEXT,
-                                    "Kết nối với $displayName trên DoffZuck: $shareLink",
+                                    "Kết nối với $displayName trên Meyin: $shareLink",
                                 )
                             }
                             context.startActivity(
-                                Intent.createChooser(sendIntent, "Chia sẻ trang cá nhân DoffZuck"),
+                                Intent.createChooser(sendIntent, "Chia sẻ trang cá nhân Meyin"),
                             )
                         },
                         modifier = Modifier.weight(1f),
@@ -5608,7 +5608,7 @@ private fun saveQrPngToGallery(context: Context, pngBytes: ByteArray, handle: St
     val values = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, filename)
         put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/SoulLink")
+        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Meyin")
         put(MediaStore.Images.Media.IS_PENDING, 1)
     }
 
@@ -6002,7 +6002,7 @@ private fun E2eeKeyManagementDialog(
                                 .onSuccess { exported ->
                                     backupBase64 = exported
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("DoffZuck E2EE Backup", exported))
+                                    cm.setPrimaryClip(ClipData.newPlainText("Meyin E2EE Backup", exported))
                                     haptics.onPinUnlockSuccess()
                                     diagnosticError = null
                                     feedback = "Đã xuất & sao chép bản sao lưu khóa Base64 vào Clipboard"

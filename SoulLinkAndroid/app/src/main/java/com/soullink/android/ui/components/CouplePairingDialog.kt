@@ -269,7 +269,7 @@ fun CouplePairingDialog(
                                 val textToCopy = myInviteCode.ifBlank { myUsername }
                                 if (textToCopy.isNotBlank()) {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("DoffZuck Couple Code", textToCopy))
+                                    cm.setPrimaryClip(ClipData.newPlainText("Meyin Couple Code", textToCopy))
                                     haptics.onPinUnlockSuccess()
                                     feedbackMessage = "Đã sao chép mã: $textToCopy"
                                     diagnosticError = null

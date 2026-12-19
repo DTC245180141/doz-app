@@ -162,7 +162,7 @@ fun StartLiveTitleDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onStart(title.trim().ifEmpty { "Phát trực tiếp trên DoffZuck" }) },
+                onClick = { onStart(title.trim().ifEmpty { "Phát trực tiếp trên Meyin" }) },
                 enabled = !isStarting,
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3B30)),
             ) {

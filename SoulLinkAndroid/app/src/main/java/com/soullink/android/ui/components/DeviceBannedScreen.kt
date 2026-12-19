@@ -104,7 +104,7 @@ fun DeviceBannedScreen(
             Spacer(modifier = Modifier.height(12.dp))
 
             Text(
-                text = "Thiết bị này không còn quyền truy cập vào DoffZuck do vi phạm nghiêm trọng tiêu chuẩn cộng đồng và chính sách bảo mật.",
+                text = "Thiết bị này không còn quyền truy cập vào Meyin do vi phạm nghiêm trọng tiêu chuẩn cộng đồng và chính sách bảo mật.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -130,7 +130,7 @@ fun DeviceBannedScreen(
                     )
                     Text(
                         text = reason.ifBlank {
-                            "Vi phạm nghiêm trọng chính sách an toàn của DoffZuck."
+                            "Vi phạm nghiêm trọng chính sách an toàn của Meyin."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,

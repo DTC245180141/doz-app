@@ -111,7 +111,7 @@ class CallForegroundService : Service() {
                     ?: _callState.value.peerId
                 val peerName = intent?.getStringExtra(EXTRA_PEER_NAME)
                     ?.takeIf { it.isNotBlank() }
-                    ?: _callState.value.peerName.ifBlank { "Cuộc gọi SoulLink" }
+                    ?: _callState.value.peerName.ifBlank { "Cuộc gọi Meyin" }
                 val peerAvatar = intent?.getStringExtra(EXTRA_PEER_AVATAR)
                     ?: _callState.value.peerAvatar
                 val isVideo = intent?.getBooleanExtra(EXTRA_IS_VIDEO, _callState.value.isVideoCall)
@@ -366,7 +366,7 @@ class CallForegroundService : Service() {
                     "Cuộc gọi đến",
                     NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
-                    description = "Nhạc chuông lặp lại và rung khi có cuộc gọi SoulLink đến"
+                    description = "Nhạc chuông lặp lại và rung khi có cuộc gọi Meyin đến"
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     enableVibration(true)
                     vibrationPattern = longArrayOf(0L, 600L, 400L, 600L)
@@ -444,7 +444,7 @@ class CallForegroundService : Service() {
             )
 
             val caller = Person.Builder()
-                .setName(state.peerName.ifBlank { "Người dùng SoulLink" })
+                .setName(state.peerName.ifBlank { "Người dùng Meyin" })
                 .setImportant(true)
                 .build()
 
@@ -482,7 +482,7 @@ class CallForegroundService : Service() {
                         android.R.drawable.sym_action_call
                     },
                 )
-                .setContentTitle(state.peerName.ifBlank { "Cuộc gọi SoulLink" })
+                .setContentTitle(state.peerName.ifBlank { "Cuộc gọi Meyin" })
                 .setContentText(statusSummary)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)

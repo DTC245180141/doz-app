@@ -1681,7 +1681,7 @@ private fun CameraPermissionPrompt(
             )
 
             Text(
-                text = "DoffZuck cần quyền Camera để chụp ảnh và quyền Micro để thu âm khi quay video trực tiếp.",
+                text = "Meyin cần quyền Camera để chụp ảnh và quyền Micro để thu âm khi quay video trực tiếp.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color.White.copy(alpha = 0.78f),
                 textAlign = TextAlign.Center,

@@ -655,7 +655,7 @@ private fun AuthScreen(
                     context = context,
                     username = account.username,
                     challengeB64 = challenge.challenge,
-                    title = "Đăng nhập nhanh DoffZuck",
+                    title = "Đăng nhập nhanh Meyin",
                     subtitle = "Xác thực sinh trắc học cho @${account.username}",
                     onSuccess = { signatureB64 ->
                         scope.launch {
@@ -725,16 +725,11 @@ private fun AuthScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        Image(
-            painter = painterResource(id = R.drawable.bg_doffzuck),
+        com.soullink.android.ui.components.MeyinLuminousBackground(
+            drawableRes = R.drawable.bg_meyin,
             contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.45f)),
+            darkScrimAlpha = 0.48f,
+            lightScrimAlpha = 0.30f,
         )
         Scaffold(
             containerColor = Color.Transparent,
@@ -769,7 +764,7 @@ private fun AuthScreen(
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = if (isRegister) "Tạo tài khoản DoffZuck" else "Đăng nhập DoffZuck",
+                            text = if (isRegister) "Tạo tài khoản Meyin" else "Đăng nhập Meyin",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                         )
@@ -1116,7 +1111,7 @@ private fun AuthScreen(
                     ) {
                         append("Điều khoản sử dụng & Chính sách bảo mật")
                     }
-                    append(" của DoffZuck.")
+                    append(" của Meyin.")
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -3755,7 +3750,7 @@ private fun MainHomeScreen(
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
                         Text(
-                            text = "Nhấn để cho phép DoffZuck chạy nền không giới hạn khi tắt màn hình",
+                            text = "Nhấn để cho phép Meyin chạy nền không giới hạn khi tắt màn hình",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )

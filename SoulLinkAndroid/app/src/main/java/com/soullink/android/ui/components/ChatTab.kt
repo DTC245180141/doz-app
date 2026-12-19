@@ -380,11 +380,11 @@ private suspend fun downloadAndOpenChatFile(
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, payload.fileName)
             put(MediaStore.MediaColumns.MIME_TYPE, payload.mimeType)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/DoffZuck")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Meyin")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: throw IllegalStateException("Không thể tạo tệp trong Download/DoffZuck")
+            ?: throw IllegalStateException("Không thể tạo tệp trong Download/Meyin")
         try {
             resolver.openOutputStream(itemUri)?.use { out ->
                 out.write(bytes)
@@ -455,7 +455,7 @@ private fun parsePostShareCard(rawContent: String): PostShareCardPayload? {
             postId = obj.optString("post_id", "").trim(),
             title = obj.optString("title", "").trim(),
             authorId = obj.optString("author_id", "").trim(),
-            authorName = obj.optString("author_name", "DoffZuck").trim().ifBlank { "DoffZuck" },
+            authorName = obj.optString("author_name", "Meyin").trim().ifBlank { "Meyin" },
             authorUsername = obj.optString("author_username", "").trim(),
             authorAvatar = obj.optString("author_avatar", "").trim().takeIf { it.isNotEmpty() },
             thumbnailUrl = obj.optString("thumbnail_url", "").trim().takeIf { it.isNotEmpty() },
@@ -1271,7 +1271,7 @@ fun MessagesScreen(
                                     screenScope.launch {
                                         snackbarHostState.currentSnackbarData?.dismiss()
                                         snackbarHostState.showSnackbar(
-                                            message = "Đang tải ${filePayload.fileName} vào Download/DoffZuck...",
+                                            message = "Đang tải ${filePayload.fileName} vào Download/Meyin...",
                                             duration = SnackbarDuration.Short,
                                         )
                                         val res = downloadAndOpenChatFile(context, engine, filePayload)
@@ -2671,7 +2671,7 @@ private fun UnifiedConversationPickerList(
         } else {
             val latest = systemModerationNotifications.firstOrNull()
             latest?.previewText?.takeIf { it.isNotBlank() }
-                ?: "Cảnh báo quản trị DoffZuck, bảo mật & cập nhật"
+                ?: "Cảnh báo quản trị Meyin, bảo mật & cập nhật"
         }
     }
     val rows = remember(partners, chatGroups, selectedFilter) {
@@ -3721,7 +3721,7 @@ private fun InboxNotificationsFolderScreen(
                     text = if (folder == InboxNotificationFolder.INTERACTION) {
                         "Chưa có thông báo tương tác nào."
                     } else {
-                        "Chưa có thông báo hệ thống nào từ DoffZuck."
+                        "Chưa có thông báo hệ thống nào từ Meyin."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = mutedColor,
@@ -3790,7 +3790,7 @@ private fun InboxNotificationsFolderScreen(
                         ) {
                             Text(
                                 text = if (folder == InboxNotificationFolder.SYSTEM) {
-                                    "Hệ thống DoffZuck"
+                                    "Hệ thống Meyin"
                                 } else {
                                     notif.actorDisplayName.ifBlank { notif.actorUsername }.ifBlank { "Thông báo" }
                                 },
@@ -5043,14 +5043,14 @@ private fun ProductInquiryMessageBubble(
     val parsed = remember(message.content) {
         runCatching {
             val obj = JSONObject(message.content)
-            val title = obj.optString("title", "Sản phẩm DoffZuck")
+            val title = obj.optString("title", "Sản phẩm Meyin")
             val price = obj.optLong("price", 0L)
             val thumb = obj.optString("thumbnail_url", "").trim().takeIf { it.isNotEmpty() }
             val note = obj.optString("note", "").trim()
             listOf(title, price, thumb, note)
         }.getOrNull()
     }
-    val title = (parsed?.getOrNull(0) as? String) ?: "Sản phẩm DoffZuck"
+    val title = (parsed?.getOrNull(0) as? String) ?: "Sản phẩm Meyin"
     val price = (parsed?.getOrNull(1) as? Long) ?: 0L
     val thumbUrl = parsed?.getOrNull(2) as? String
     val note = (parsed?.getOrNull(3) as? String).orEmpty()

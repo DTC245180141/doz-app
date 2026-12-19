@@ -14,9 +14,9 @@ object TermsContent {
     const val CURRENT_TERMS_VERSION = "v1.0"
 
     const val TITLE = "Điều khoản sử dụng & Miễn trừ trách nhiệm E2EE"
-    const val SUBTITLE = "DoffZuck · Phiên bản $CURRENT_TERMS_VERSION"
+    const val SUBTITLE = "Meyin · Phiên bản $CURRENT_TERMS_VERSION"
     const val INTRO =
-        "Chào mừng bạn đến với DoffZuck. Để bảo vệ quyền riêng tư tuyệt đối và duy trì một cộng đồng an toàn, vui lòng đọc kỹ và xác nhận 3 nguyên tắc cốt lõi dưới đây trước khi sử dụng:"
+        "Chào mừng bạn đến với Meyin. Để bảo vệ quyền riêng tư tuyệt đối và duy trì một cộng đồng an toàn, vui lòng đọc kỹ và xác nhận 3 nguyên tắc cốt lõi dưới đây trước khi sử dụng:"
 
     val sections: List<TermsSection> = listOf(
         TermsSection(
@@ -32,10 +32,10 @@ object TermsContent {
         TermsSection(
             index = 3,
             title = "Chống gian lận & Cấm mua bán tài khoản",
-            body = "Nghiêm cấm mọi hành vi lừa đảo, giả mạo danh tính, phát tán nội dung đồi trụy, bạo lực hoặc thù địch. Tuyệt đối cấm mua bán, trao đổi, chuyển nhượng hoặc cho người khác mượn tài khoản DoffZuck. Mọi vi phạm sẽ bị khóa tài khoản và chặn thiết bị vĩnh viễn.",
+            body = "Nghiêm cấm mọi hành vi lừa đảo, giả mạo danh tính, phát tán nội dung đồi trụy, bạo lực hoặc thù địch. Tuyệt đối cấm mua bán, trao đổi, chuyển nhượng hoặc cho người khác mượn tài khoản Meyin. Mọi vi phạm sẽ bị khóa tài khoản và chặn thiết bị vĩnh viễn.",
         ),
     )
 
     const val FOOTER_NOTE =
-        "Bằng việc tích chọn đồng ý và tiếp tục Đăng ký hoặc Đăng nhập, bạn xác nhận đã đọc, hiểu rõ và cam kết tuân thủ toàn bộ Điều khoản sử dụng & Chính sách bảo mật của DoffZuck."
+        "Bằng việc tích chọn đồng ý và tiếp tục Đăng ký hoặc Đăng nhập, bạn xác nhận đã đọc, hiểu rõ và cam kết tuân thủ toàn bộ Điều khoản sử dụng & Chính sách bảo mật của Meyin."
 }

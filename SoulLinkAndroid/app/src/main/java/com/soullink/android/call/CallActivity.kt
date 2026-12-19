@@ -38,7 +38,7 @@ class CallActivity : ComponentActivity() {
 
     private var callIdState by mutableStateOf("")
     private var peerIdState by mutableStateOf("")
-    private var peerNameState by mutableStateOf("Cuộc gọi SoulLink")
+    private var peerNameState by mutableStateOf("Cuộc gọi Meyin")
     private var peerAvatarState by mutableStateOf<String?>(null)
     private var isVideoCallState by mutableStateOf(false)
     private var isIncomingState by mutableStateOf(false)
@@ -409,7 +409,7 @@ class CallActivity : ComponentActivity() {
         peerIdState = intent?.getStringExtra(CallForegroundService.EXTRA_PEER_ID).orEmpty()
         peerNameState = intent?.getStringExtra(CallForegroundService.EXTRA_PEER_NAME)
             ?.takeIf { it.isNotBlank() }
-            ?: "Cuộc gọi SoulLink"
+            ?: "Cuộc gọi Meyin"
         peerAvatarState = intent?.getStringExtra(CallForegroundService.EXTRA_PEER_AVATAR)
         isVideoCallState = intent?.getBooleanExtra(CallForegroundService.EXTRA_IS_VIDEO, false) ?: false
         isIncomingState = intent?.getBooleanExtra(CallForegroundService.EXTRA_IS_INCOMING, false) ?: false

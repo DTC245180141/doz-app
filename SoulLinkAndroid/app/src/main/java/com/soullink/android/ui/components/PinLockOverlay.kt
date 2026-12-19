@@ -246,7 +246,7 @@ fun AppPinLockOverlay(
         isBiometricPromptShowing = true
         activeBiometricCancel = BiometricAuthHelper.authenticate(
             context = context,
-            title = "Mở khóa DoffZuck",
+            title = "Mở khóa Meyin",
             subtitle = "Xác thực bằng Khuôn mặt 3D hoặc Vân tay",
             description = "Đưa khuôn mặt vào khung hình hoặc chạm cảm biến. Chọn \"Dùng mã PIN\" để nhập PIN 4 số.",
             onSuccess = {
@@ -417,7 +417,7 @@ fun AppPinLockOverlay(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Text(
-                    text = "DoffZuck đang khóa",
+                    text = "Meyin đang khóa",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                 )

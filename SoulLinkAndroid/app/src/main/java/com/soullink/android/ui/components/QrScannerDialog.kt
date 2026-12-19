@@ -315,7 +315,7 @@ fun QrScannerDialog(
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                 ) {
                     Text(
-                        text = "Quét mã QR DoffZuck",
+                        text = "Quét mã QR Meyin",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
@@ -375,7 +375,7 @@ fun QrScannerDialog(
                     }
                 } else {
                     Text(
-                        text = "Đưa mã QR trang cá nhân DoffZuck vào khung ngắm",
+                        text = "Đưa mã QR trang cá nhân Meyin vào khung ngắm",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.85f),
                         textAlign = TextAlign.Center,

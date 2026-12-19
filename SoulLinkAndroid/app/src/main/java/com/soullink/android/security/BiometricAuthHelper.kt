@@ -96,7 +96,7 @@ object BiometricAuthHelper {
      */
     fun authenticate(
         context: Context,
-        title: String = "Mở khóa SoulLink",
+        title: String = "Mở khóa Meyin",
         subtitle: String = "Xác thực bằng Khuôn mặt hoặc Vân tay",
         description: String? = "Đưa khuôn mặt vào khung hình hoặc chạm cảm biến để mở khóa nhanh",
         onSuccess: () -> Unit,

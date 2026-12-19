@@ -442,7 +442,7 @@ fun CoupleTabContent(
                         onClick = {
                             haptics.onSegmentTick()
                             val (ok, feedback) = requestPinLoveCounterWidget(context)
-                            celebrationTitle = if (ok) "📌 Ghim Widget DoffZuck" else "Hướng dẫn thêm Widget"
+                            celebrationTitle = if (ok) "📌 Ghim Widget Meyin" else "Hướng dẫn thêm Widget"
                             celebrationBody = feedback
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -1935,7 +1935,7 @@ private fun MarryConfirmationDialog(
                         localDiagnosticError = null
                     },
                     label = {
-                        Text(if (usePinMode) "Nhập mã PIN DoffZuck" else "Nhập mật khẩu tài khoản")
+                        Text(if (usePinMode) "Nhập mã PIN Meyin" else "Nhập mật khẩu tài khoản")
                     },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,

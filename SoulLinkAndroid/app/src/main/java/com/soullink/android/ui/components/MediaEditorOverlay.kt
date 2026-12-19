@@ -3696,7 +3696,7 @@ private fun EditorMusicLibrarySheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Thư viện nhạc DoffZuck",
+                        text = "Thư viện nhạc Meyin",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )

@@ -1505,7 +1505,7 @@ fun FeedTabContent(
                             },
                         )
                         Text(
-                            text = "DoffZuck",
+                            text = "Meyin",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             color = feedTextColor,
@@ -3432,7 +3432,7 @@ internal fun FeedPostCard(
                                                     localHaptics.onPinUnlockSuccess()
                                                     android.widget.Toast.makeText(
                                                         cardContext,
-                                                        "Đã lưu video vào Movies/DoffZuck",
+                                                        "Đã lưu video vào Movies/Meyin",
                                                         android.widget.Toast.LENGTH_SHORT,
                                                     ).show()
                                                 }.onFailure { err ->
@@ -5596,7 +5596,7 @@ private fun saveImageBytesToGallery(context: Context, bytes: ByteArray) {
     val values = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, filename)
         put(MediaStore.Images.Media.MIME_TYPE, mimeType)
-        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/SoulLink")
+        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Meyin")
         put(MediaStore.Images.Media.IS_PENDING, 1)
     }
 
@@ -5848,7 +5848,7 @@ private fun FeedHomeNavigationDrawerSheet(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    text = "DoffZuck",
+                    text = "Meyin",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
@@ -6253,7 +6253,7 @@ internal const val POST_SHARE_MARKER = "\u200B__SL_POST_SHARE__:"
 
 internal fun buildPostShareSummaryLine(post: FeedPostUiModel): String {
     val hasVideo = !resolvePostVideoPath(post).isNullOrBlank()
-    val author = post.authorDisplayName.ifBlank { post.authorUsername }.ifBlank { "DoffZuck" }
+    val author = post.authorDisplayName.ifBlank { post.authorUsername }.ifBlank { "Meyin" }
     val snippet = post.content.trim().replace('\n', ' ').take(48)
     return when {
         hasVideo && snippet.isNotBlank() -> "🎬 Video từ $author · $snippet"
@@ -6272,7 +6272,7 @@ internal fun buildPostShareMessagePayload(
     val thumbRaw = post.videoThumbnailUrl?.takeIf { it.isNotBlank() }
         ?: post.videoThumbnailMediaId?.takeIf { it.isNotBlank() }
         ?: post.imageUrls.firstOrNull { !isVideoMediaUrl(it) }.orEmpty()
-    val authorName = post.authorDisplayName.ifBlank { post.authorUsername }.ifBlank { "DoffZuck" }
+    val authorName = post.authorDisplayName.ifBlank { post.authorUsername }.ifBlank { "Meyin" }
     val titleText = post.content.trim().ifBlank {
         if (fullVideoUrl.isNotBlank()) "Video của $authorName" else "Bài viết của $authorName"
     }
@@ -6353,7 +6353,7 @@ internal fun rememberPostShareActionItems(
                                 haptics.onPinUnlockSuccess()
                                 android.widget.Toast.makeText(
                                     context,
-                                    "Đã lưu video vào Movies/DoffZuck",
+                                    "Đã lưu video vào Movies/Meyin",
                                     android.widget.Toast.LENGTH_SHORT,
                                 ).show()
                                 onDismiss()
@@ -6425,7 +6425,7 @@ internal fun rememberPostShareActionItems(
                         as? android.content.ClipboardManager
                     val textToCopy = post.content.ifBlank { "https://api.duanlqd.tech/posts/${post.id}" }
                     clipboard?.setPrimaryClip(
-                        android.content.ClipData.newPlainText("DoffZuck Post", textToCopy)
+                        android.content.ClipData.newPlainText("Meyin Post", textToCopy)
                     )
                     android.widget.Toast.makeText(
                         context,

@@ -125,8 +125,8 @@ object DozMediaPlaybackController {
             _state.update {
                 it.copy(
                     mediaId = nextId,
-                    title = nextTitle.ifBlank { "DoffZuck Audio" },
-                    artist = nextArtist.ifBlank { "DoffZuck" },
+                    title = nextTitle.ifBlank { "Meyin Audio" },
+                    artist = nextArtist.ifBlank { "Meyin" },
                     artworkUrl = nextArtwork,
                     queueIndex = index,
                     queueSize = controller.mediaItemCount,
@@ -285,8 +285,8 @@ object DozMediaPlaybackController {
     ) {
         if (engine != null) currentEngine = engine
         val appContext = context.applicationContext
-        val cleanTitle = title.ifBlank { "DoffZuck Audio" }
-        val cleanArtist = artist.ifBlank { "DoffZuck" }
+        val cleanTitle = title.ifBlank { "Meyin Audio" }
+        val cleanArtist = artist.ifBlank { "Meyin" }
         val formatLabel = inferAudioFormatLabel(streamUrl).ifBlank { "MP3" }
         activeQueue = listOf(
             DozMusicQueueItem(
@@ -352,8 +352,8 @@ object DozMediaPlaybackController {
                 MAX_AUDIO_BITRATE_KBPS
             }
             item.copy(
-                title = item.title.ifBlank { "DoffZuck Audio" },
-                artist = item.artist.ifBlank { "DoffZuck" },
+                title = item.title.ifBlank { "Meyin Audio" },
+                artist = item.artist.ifBlank { "Meyin" },
                 formatLabel = fmt,
                 estimatedBitrateKbps = bitrate,
             )
