@@ -4007,6 +4007,19 @@ impl SoulLinkEngine {
         Ok(removed)
     }
 
+    pub async fn cancel_friend_request(&self, target_user_id: String) -> Result<bool, AppError> {
+        let parsed_uuid =
+            Uuid::parse_str(target_user_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "target_user_id phải là UUID hợp lệ".to_string(),
+            })?;
+
+        let path = format!("{}/{}", obfstr!("/api/v1/friends/request"), parsed_uuid);
+        let cancelled: bool = self
+            .authenticated_request::<(), bool>(reqwest::Method::DELETE, &path, None)
+            .await?;
+        Ok(cancelled)
+    }
+
     pub async fn update_my_location(
         &self,
         lat: f64,

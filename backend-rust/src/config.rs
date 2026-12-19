@@ -14,7 +14,7 @@ use shared_types::AppVersionPolicyResponse;
 use crate::error::{AppError, AppResult};
 
 pub const DEFAULT_LATEST_APP_VERSION_CODE: i32 = 56;
-pub const DEFAULT_MAX_VERSION_LAG: i32 = 0;
+pub const DEFAULT_MAX_VERSION_LAG: i32 = 5;
 pub const DEFAULT_MIN_SUPPORTED_VERSION_IOS: i32 = 35;
 pub const DEFAULT_LATEST_APP_VERSION_CODE_IOS: i32 = 35;
 pub const DEFAULT_IOS_ENFORCE_FORCE_UPDATE: bool = false;
@@ -74,8 +74,7 @@ impl AppVersionPolicy {
         ios_enforce_force_update: bool,
     ) -> Self {
         let clamped_lag = max_version_lag.max(0);
-        let min_supported_version_code =
-            latest_version_code.saturating_sub(clamped_lag).max(1);
+        let min_supported_version_code = latest_version_code.saturating_sub(clamped_lag).max(1);
         let min_ios = min_supported_version_code_ios.max(1);
         let latest_ios = latest_version_code_ios.max(min_ios);
         Self {
@@ -243,7 +242,9 @@ async fn parse_dotenv_file_async(env_path: &Path) -> HashMap<String, String> {
 
 /// Đọc biến `ADMIN_MASTER_KEY` từ môi trường hoặc từ file `env_path`; nếu chưa có thì tự sinh key an toàn
 /// và ghi nối vào cuối `env_path` mà không ghi đè các biến cấu hình hiện có.
-pub(crate) fn resolve_or_generate_admin_master_key_at(env_path: &Path) -> AppResult<(String, bool)> {
+pub(crate) fn resolve_or_generate_admin_master_key_at(
+    env_path: &Path,
+) -> AppResult<(String, bool)> {
     if let Ok(raw) = std::env::var("ADMIN_MASTER_KEY") {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
@@ -298,14 +299,19 @@ pub(crate) fn resolve_or_generate_admin_master_key_at(env_path: &Path) -> AppRes
         .create(true)
         .append(true)
         .open(env_path)
-        .map_err(|err| AppError::Config(format!("failed to open .env for appending ADMIN_MASTER_KEY: {err}")))?;
+        .map_err(|err| {
+            AppError::Config(format!(
+                "failed to open .env for appending ADMIN_MASTER_KEY: {err}"
+            ))
+        })?;
 
     if needs_leading_newline {
         writeln!(writer)
             .map_err(|err| AppError::Config(format!("failed to write newline to .env: {err}")))?;
     }
-    writeln!(writer, "ADMIN_MASTER_KEY={generated}")
-        .map_err(|err| AppError::Config(format!("failed to append ADMIN_MASTER_KEY to .env: {err}")))?;
+    writeln!(writer, "ADMIN_MASTER_KEY={generated}").map_err(|err| {
+        AppError::Config(format!("failed to append ADMIN_MASTER_KEY to .env: {err}"))
+    })?;
 
     Ok((generated, true))
 }
@@ -401,8 +407,8 @@ impl AppConfig {
         let database_url = std::env::var("DATABASE_URL")
             .map_err(|_| fatal_config_error("DATABASE_URL must be set"))?;
 
-        let redis_url = std::env::var("REDIS_URL")
-            .map_err(|_| fatal_config_error("REDIS_URL must be set"))?;
+        let redis_url =
+            std::env::var("REDIS_URL").map_err(|_| fatal_config_error("REDIS_URL must be set"))?;
 
         let db_max_connections = match std::env::var("DB_MAX_CONNECTIONS") {
             Ok(raw) => raw.parse::<u32>().map_err(|err| {
@@ -416,9 +422,7 @@ impl AppConfig {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                fatal_config_error("SOULLINK_HMAC_SECRET must be set and non-empty")
-            })?;
+            .ok_or_else(|| fatal_config_error("SOULLINK_HMAC_SECRET must be set and non-empty"))?;
         if hmac_secret == "dev-mock-hmac-secret-do-not-use-in-prod" {
             return Err(fatal_config_error(
                 "SOULLINK_HMAC_SECRET must not use the insecure development mock secret",
@@ -430,13 +434,14 @@ impl AppConfig {
 
         let workspace_env = workspace_root_dir().join(".env");
         let crate_env = Path::new(env!("CARGO_MANIFEST_DIR")).join(".env");
-        let dotenv_path = if read_nonempty_key_from_dotenv(&workspace_env, "ADMIN_MASTER_KEY").is_some() {
-            workspace_env
-        } else if read_nonempty_key_from_dotenv(&crate_env, "ADMIN_MASTER_KEY").is_some() {
-            crate_env
-        } else {
-            resolve_dotenv_path()
-        };
+        let dotenv_path =
+            if read_nonempty_key_from_dotenv(&workspace_env, "ADMIN_MASTER_KEY").is_some() {
+                workspace_env
+            } else if read_nonempty_key_from_dotenv(&crate_env, "ADMIN_MASTER_KEY").is_some() {
+                crate_env
+            } else {
+                resolve_dotenv_path()
+            };
         let (admin_master_key, admin_master_key_was_generated) =
             resolve_or_generate_admin_master_key_at(&dotenv_path)?;
 
@@ -701,8 +706,7 @@ impl AppConfig {
             .and_then(|raw| raw.parse::<i32>().ok())
             .unwrap_or(self.max_version_lag);
 
-        let update_url = read_key("APP_UPDATE_URL")
-            .unwrap_or_else(|| self.app_update_url.clone());
+        let update_url = read_key("APP_UPDATE_URL").unwrap_or_else(|| self.app_update_url.clone());
 
         let force_update_message = read_key("APP_FORCE_UPDATE_MESSAGE")
             .unwrap_or_else(|| self.app_force_update_message.clone());
@@ -753,10 +757,8 @@ mod tests {
 
     #[test]
     fn generates_and_appends_admin_master_key_when_missing() {
-        let temp_env = std::env::temp_dir().join(format!(
-            "soullink_test_env_{}.env",
-            uuid::Uuid::new_v4()
-        ));
+        let temp_env =
+            std::env::temp_dir().join(format!("soullink_test_env_{}.env", uuid::Uuid::new_v4()));
         std::fs::write(&temp_env, "PORT=8080").expect("write temp env");
 
         // Đảm bảo trường hợp env var đang trống sẽ tự sinh và ghi nối vào file tạm

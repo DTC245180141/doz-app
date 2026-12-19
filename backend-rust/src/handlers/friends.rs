@@ -812,6 +812,37 @@ pub async fn list_friends(
     Ok((StatusCode::OK, Json(ApiResponse::ok(friends))))
 }
 
+/// DELETE /api/v1/friends/request/{user_id}
+/// Cancel a pending outgoing friend/couple request by target user ID or request ID.
+pub async fn cancel_request(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    Path(user_id): Path<String>,
+) -> AppResult<(StatusCode, Json<ApiResponse<bool>>)> {
+    let target_id = Uuid::parse_str(user_id.trim()).map_err(|_| {
+        AppError::BadRequest("ID người dùng không hợp lệ (cần định dạng UUID)".to_string())
+    })?;
+
+    let result = sqlx::query(
+        "DELETE FROM friendships \
+         WHERE status = 'pending' \
+           AND requester_id = $2 \
+           AND (addressee_id = $1 OR id = $1)",
+    )
+    .bind(target_id)
+    .bind(auth.user_id)
+    .execute(&state.db.pg_pool)
+    .await?;
+
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound(
+            "Không tìm thấy lời mời kết bạn đang chờ để hủy".to_string(),
+        ));
+    }
+
+    Ok((StatusCode::OK, Json(ApiResponse::ok(true))))
+}
+
 /// DELETE /api/friends/:friend_id
 /// Delete friendship by target user ID or friendship ID.
 pub async fn delete_friend(

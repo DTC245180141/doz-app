@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -141,6 +142,8 @@ fun UserProfileScreen(
     var profile by remember(userId) { mutableStateOf<PublicUserProfileUiModel?>(null) }
     var isLoading by remember(userId) { mutableStateOf(true) }
     var isMutatingRelation by remember(userId) { mutableStateOf(false) }
+    var lastMutationClickMs by remember(userId) { mutableLongStateOf(0L) }
+    var showCancelFriendConfirm by remember(userId) { mutableStateOf(false) }
     var isDeletingPost by remember(userId) { mutableStateOf(false) }
     var postPendingDelete by remember { mutableStateOf<FeedPostUiModel?>(null) }
     var errorMessage by remember(userId) { mutableStateOf<String?>(null) }
@@ -506,7 +509,9 @@ fun UserProfileScreen(
                             onlineColor = palette.onlineBadgeColor,
                             heartColor = palette.heartColor,
                             onSendFriendRequest = {
-                                if (!isMutatingRelation) {
+                                val now = System.currentTimeMillis()
+                                if (!isMutatingRelation && now - lastMutationClickMs >= 600L) {
+                                    lastMutationClickMs = now
                                     haptics.onSegmentTick()
                                     scope.launch {
                                         isMutatingRelation = true
@@ -532,7 +537,9 @@ fun UserProfileScreen(
                             },
                             onAcceptFriendRequest = {
                                 val targetReq = loadedProfile.friendshipId ?: loadedProfile.id
-                                if (!isMutatingRelation) {
+                                val now = System.currentTimeMillis()
+                                if (!isMutatingRelation && now - lastMutationClickMs >= 600L) {
+                                    lastMutationClickMs = now
                                     haptics.onSegmentTick()
                                     scope.launch {
                                         isMutatingRelation = true
@@ -550,6 +557,14 @@ fun UserProfileScreen(
                                             statusFeedback = err.message ?: "Không thể chấp nhận lời mời"
                                         }
                                     }
+                                }
+                            },
+                            onCancelFriendRequest = {
+                                val now = System.currentTimeMillis()
+                                if (!isMutatingRelation && now - lastMutationClickMs >= 600L) {
+                                    lastMutationClickMs = now
+                                    haptics.onSegmentTick()
+                                    showCancelFriendConfirm = true
                                 }
                             },
                             onOpenDirectChat = {
@@ -773,6 +788,67 @@ fun UserProfileScreen(
         }
     }
 
+    val cancellingTarget = profile
+    if (showCancelFriendConfirm && cancellingTarget != null) {
+        val handleLabel = cancellingTarget.username.ifBlank { cancellingTarget.displayName }
+        AlertDialog(
+            onDismissRequest = {
+                if (!isMutatingRelation) showCancelFriendConfirm = false
+            },
+            title = { Text("Hủy lời mời kết bạn") },
+            text = {
+                Text("Hủy lời mời kết bạn với @$handleLabel?")
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isMutatingRelation,
+                    onClick = {
+                        val now = System.currentTimeMillis()
+                        if (!isMutatingRelation && now - lastMutationClickMs >= 600L) {
+                            lastMutationClickMs = now
+                            showCancelFriendConfirm = false
+                            haptics.onSegmentTick()
+                            scope.launch {
+                                isMutatingRelation = true
+                                statusFeedback = null
+                                val res = withContext(Dispatchers.IO) {
+                                    runCatching { engine.cancelFriendRequest(cancellingTarget.id) }
+                                }
+                                isMutatingRelation = false
+                                res.onSuccess {
+                                    haptics.onPinUnlockSuccess()
+                                    profile = cancellingTarget.copy(
+                                        relationStatus = "NONE",
+                                        pendingDirection = null,
+                                        friendshipId = null,
+                                    )
+                                    statusFeedback = null
+                                }.onFailure { err ->
+                                    haptics.onPinUnlockError()
+                                    statusFeedback = err.message ?: "Không thể hủy lời mời kết bạn"
+                                }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("Hủy lời mời")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isMutatingRelation,
+                    onClick = { showCancelFriendConfirm = false },
+                ) {
+                    Text("Đóng")
+                }
+            },
+        )
+    }
+
     postPendingDelete?.let { targetPost ->
         AlertDialog(
             onDismissRequest = { if (!isDeletingPost) postPendingDelete = null },
@@ -867,6 +943,7 @@ private fun UserProfileHeaderCard(
     heartColor: Color,
     onSendFriendRequest: () -> Unit,
     onAcceptFriendRequest: () -> Unit,
+    onCancelFriendRequest: () -> Unit,
     onOpenDirectChat: () -> Unit,
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -1152,17 +1229,24 @@ private fun UserProfileHeaderCard(
 
                         ProfileFriendActionState.PENDING_SENT -> {
                             OutlinedButton(
-                                onClick = {},
-                                enabled = false,
+                                onClick = onCancelFriendRequest,
+                                enabled = !isMutatingRelation,
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Schedule,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Đã gửi lời mời")
+                                if (isMutatingRelation) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Đã gửi lời mời")
+                                }
                             }
                             Button(
                                 onClick = onOpenDirectChat,

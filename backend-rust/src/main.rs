@@ -350,6 +350,10 @@ async fn run() -> AppResult<()> {
         // Friends, Nearby Location & Couple Pairing
         .route("/api/v1/friends/search", get(friends::search_friends))
         .route("/api/v1/friends/request", post(friends::send_request))
+        .route(
+            "/api/v1/friends/request/{user_id}",
+            delete(friends::cancel_request),
+        )
         .route("/api/v1/friends/requests", get(friends::list_requests))
         .route("/api/v1/friends/respond", post(friends::respond_request))
         .route("/api/v1/friends/accept", post(friends::accept_request))
@@ -361,6 +365,10 @@ async fn run() -> AppResult<()> {
         )
         .route("/api/friends/search", get(friends::search_friends))
         .route("/api/friends/request", post(friends::send_request))
+        .route(
+            "/api/friends/request/{user_id}",
+            delete(friends::cancel_request),
+        )
         .route("/api/friends/requests", get(friends::list_requests))
         .route("/api/friends/respond", post(friends::respond_request))
         .route("/api/friends/accept", post(friends::accept_request))

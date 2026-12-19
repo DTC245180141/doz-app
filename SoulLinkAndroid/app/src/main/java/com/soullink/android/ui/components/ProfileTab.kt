@@ -77,6 +77,7 @@ import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Password
@@ -139,6 +140,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -513,6 +515,7 @@ fun ProfileTabContent(
     var showShareProfileSheet by rememberSaveable { mutableStateOf(false) }
     var showAccountSwitcherSheet by rememberSaveable { mutableStateOf(false) }
     var showBugReportSheet by rememberSaveable { mutableStateOf(false) }
+    var showAppInfoDialog by rememberSaveable { mutableStateOf(false) }
     var showProSellerSheet by rememberSaveable { mutableStateOf(false) }
     var mediaActionTarget by remember { mutableStateOf<ProfileMediaActionTarget?>(null) }
     var fullScreenMediaViewerTarget by remember { mutableStateOf<ProfileMediaActionTarget?>(null) }
@@ -1434,6 +1437,13 @@ fun ProfileTabContent(
         )
     }
 
+    if (showAppInfoDialog) {
+        AppInfoDialog(
+            engine = engine,
+            onDismiss = { showAppInfoDialog = false },
+        )
+    }
+
     // BottomSheet: Sửa hồ sơ khi bấm trực tiếp vào Avatar
     if (showEditProfileSheet) {
         val editSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1857,6 +1867,15 @@ fun ProfileTabContent(
                         haptics.onSegmentTick()
                         showProfileMenuSheet = false
                         showBugReportSheet = true
+                    },
+                )
+                ProfileMenuSheetRow(
+                    icon = Icons.Default.Info,
+                    title = "Thông tin ứng dụng",
+                    onClick = {
+                        haptics.onSegmentTick()
+                        showProfileMenuSheet = false
+                        showAppInfoDialog = true
                     },
                 )
                 HorizontalDivider(
@@ -2482,6 +2501,184 @@ private fun formatCompactVideoViews(views: Long): String {
         safe >= 1_000L -> String.format(java.util.Locale.US, "%.1fK", safe / 1_000.0).replace(".0K", "K")
         else -> safe.toString()
     }
+}
+
+@Composable
+private fun AppInfoDialog(
+    engine: SoulLinkEngine,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val haptics = LocalSoulLinkHaptics.current
+    val scope = rememberCoroutineScope()
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateStatusText by remember { mutableStateOf<String?>(null) }
+    var updateErrorText by remember { mutableStateOf<String?>(null) }
+    var availableUpdateUrl by remember { mutableStateOf<String?>(null) }
+    var lastCheckMs by remember { mutableLongStateOf(0L) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = null,
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                DoffZuckRefreshIndicator(
+                    size = 56.dp,
+                    isRefreshing = isCheckingUpdate,
+                )
+                Text(
+                    text = "Meyin",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Phiên bản",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Mã build",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "${BuildConfig.VERSION_CODE}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+
+                if (!updateStatusText.isNullOrBlank()) {
+                    Text(
+                        text = updateStatusText.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (!updateErrorText.isNullOrBlank()) {
+                    Text(
+                        text = updateErrorText.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
+                val downloadUrl = availableUpdateUrl
+                if (!downloadUrl.isNullOrBlank()) {
+                    Button(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Tải bản cập nhật mới")
+                    }
+                } else {
+                    OutlinedButton(
+                        enabled = !isCheckingUpdate,
+                        onClick = {
+                            val now = System.currentTimeMillis()
+                            if (isCheckingUpdate || now - lastCheckMs < 600L) return@OutlinedButton
+                            lastCheckMs = now
+                            haptics.onSegmentTick()
+                            scope.launch {
+                                isCheckingUpdate = true
+                                updateStatusText = null
+                                updateErrorText = null
+                                val res = withContext(Dispatchers.IO) {
+                                    runCatching { engine.fetchAppVersionPolicy() }
+                                }
+                                isCheckingUpdate = false
+                                res.onSuccess { policy ->
+                                    if (policy.latestVersionCode > BuildConfig.VERSION_CODE) {
+                                        updateStatusText =
+                                            "Đã có phiên bản mới (Build ${policy.latestVersionCode})."
+                                        availableUpdateUrl = policy.updateUrl.trim().ifEmpty {
+                                            "https://api.duanlqd.tech/download/SoulLink-Share.apk"
+                                        }
+                                    } else {
+                                        updateStatusText = "Bạn đang dùng phiên bản mới nhất."
+                                        availableUpdateUrl = null
+                                    }
+                                }.onFailure { err ->
+                                    updateErrorText = err.message
+                                        ?: "Không thể kiểm tra cập nhật lúc này"
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        if (isCheckingUpdate) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Đang kiểm tra...")
+                        } else {
+                            Text("Kiểm tra cập nhật")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Đóng")
+            }
+        },
+    )
 }
 
 @Composable
