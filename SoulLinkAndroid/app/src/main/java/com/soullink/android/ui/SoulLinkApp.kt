@@ -1991,6 +1991,8 @@ private fun MainHomeScreen(
         }
         res.onSuccess {
             stateViewModel.chatGroups = it
+            stateViewModel.clearNetworkError()
+            stateViewModel.clearDiagnosticError(DiagnosticScope.CHAT_GROUP)
             if (stateViewModel.chatDiagnosticError?.featureName == "Chat_Groups") {
                 stateViewModel.chatDiagnosticError = null
             }
@@ -2013,6 +2015,8 @@ private fun MainHomeScreen(
         }
         res.onSuccess {
             stateViewModel.archivedConversations = it
+            stateViewModel.clearNetworkError()
+            stateViewModel.clearDiagnosticError(DiagnosticScope.CHAT_ARCHIVE)
             if (stateViewModel.archiveDiagnosticError?.featureName == "Chat_Archive") {
                 stateViewModel.archiveDiagnosticError = null
             }
@@ -2039,6 +2043,8 @@ private fun MainHomeScreen(
             stateViewModel.unreadNotificationsCount = snapshot.unreadNotificationsCount.toInt().coerceAtLeast(0)
             stateViewModel.unreadMessagesCount = snapshot.unreadMessagesCount.toInt().coerceAtLeast(0)
             stateViewModel.notificationsDiagnosticError = null
+            stateViewModel.clearNetworkError()
+            stateViewModel.clearDiagnosticError(DiagnosticScope.NOTIFICATIONS)
         }
         val sysRes = withContext(Dispatchers.IO) {
             runCatching { engine.fetchSystemNotifications() }
@@ -2073,6 +2079,8 @@ private fun MainHomeScreen(
         }
         profileRes.onSuccess { mappedProfile ->
             stateViewModel.profile = mappedProfile
+            stateViewModel.clearNetworkError()
+            stateViewModel.clearDiagnosticError(DiagnosticScope.PROFILE)
             if (stateViewModel.profileDiagnosticError?.featureName == "Profile_Fetch") {
                 stateViewModel.profileDiagnosticError = null
             }
@@ -2095,6 +2103,8 @@ private fun MainHomeScreen(
         dashboardRes.onSuccess { mappedDashboard ->
             stateViewModel.coupleState = mappedDashboard.first
             stateViewModel.albumMemories = mappedDashboard.second
+            stateViewModel.clearNetworkError()
+            stateViewModel.clearDiagnosticError(DiagnosticScope.COUPLE)
             if (stateViewModel.coupleDiagnosticError?.featureName == "Couple_Dashboard") {
                 stateViewModel.coupleDiagnosticError = null
             }
@@ -2115,6 +2125,8 @@ private fun MainHomeScreen(
         }
         friendsRes.onSuccess { fetchedFriends ->
             stateViewModel.cachedFriends = fetchedFriends
+            stateViewModel.clearNetworkError()
+            stateViewModel.clearDiagnosticError(DiagnosticScope.FRIENDS)
             if (stateViewModel.friendsDiagnosticError?.featureName == "Friends_Area") {
                 stateViewModel.friendsDiagnosticError = null
             }
@@ -3561,7 +3573,6 @@ private fun MainHomeScreen(
             !(selectedTab == 4 && (showProfileSettings || showStoryArchive || showSavedAndLiked || showCoupleSubScreen))
 
         val liveNetworkStatus by NetworkStateMonitor.networkStatus.collectAsState()
-        val liveWsState by stateViewModel.wsState.collectAsState()
         val liveDiagnosticErrors by stateViewModel.diagnosticErrors.collectAsState()
         val activeNetworkDiagnostic = liveDiagnosticErrors.values
             .map { it.toAppDiagnosticError() }
@@ -3569,98 +3580,79 @@ private fun MainHomeScreen(
             ?: stateViewModel.networkError?.takeIf { it.isNetworkOrGatewayError() }
 
         val isDeviceOffline = liveNetworkStatus.connectionType == ConnectionType.OFFLINE
-        val isWsTransportDown = when (val ws = liveWsState) {
-            is WsConnectionState.Reconnecting -> true
-            is WsConnectionState.Disconnected ->
-                ws.reason.isNotBlank() &&
-                    !ws.reason.contains("đăng xuất", ignoreCase = true) &&
-                    !ws.reason.contains("hết hạn", ignoreCase = true)
-            else -> false
-        }
-        val showGlobalNetworkBanner = !isAppLocked && (isDeviceOffline || isWsTransportDown || activeNetworkDiagnostic != null)
+        val isHealthCheckFailed = liveNetworkStatus.lastHealthCheckOk == false
+        val hasConnectionFailure = isDeviceOffline || isHealthCheckFailed || activeNetworkDiagnostic != null
+        var isConnectionDialogDismissed by remember { mutableStateOf(false) }
 
-        LaunchedEffect(liveNetworkStatus.connectionType) {
-            if (liveNetworkStatus.connectionType != ConnectionType.OFFLINE) {
+        LaunchedEffect(liveNetworkStatus.connectionType, liveNetworkStatus.lastHealthCheckOk) {
+            if (liveNetworkStatus.connectionType != ConnectionType.OFFLINE &&
+                liveNetworkStatus.lastHealthCheckOk == true
+            ) {
                 stateViewModel.clearNetworkError()
                 stateViewModel.clearDiagnosticError(DiagnosticScope.WEB_SOCKET)
             }
         }
 
-        AnimatedVisibility(
-            visible = showGlobalNetworkBanner,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-        ) {
-            val isDarkTheme = LocalLiquidGlassDarkTheme.current
-            val bannerBg = if (isDeviceOffline) {
-                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.96f)
-            } else if (isDarkTheme) {
-                Color(0xE63D2B0B)
-            } else {
-                Color(0xF5FFF3CD)
+        LaunchedEffect(hasConnectionFailure) {
+            if (!hasConnectionFailure) {
+                isConnectionDialogDismissed = false
             }
-            val bannerFg = if (isDeviceOffline) {
-                MaterialTheme.colorScheme.onErrorContainer
-            } else if (isDarkTheme) {
-                Color(0xFFFBBF24)
-            } else {
-                Color(0xFF92400E)
-            }
-            Surface(
-                color = bannerBg,
-                shape = RoundedCornerShape(14.dp),
-                tonalElevation = 4.dp,
-                shadowElevation = 6.dp,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+        }
+
+        if (!isAppLocked && hasConnectionFailure && !isConnectionDialogDismissed) {
+            AlertDialog(
+                onDismissRequest = { isConnectionDialogDismissed = true },
+                containerColor = MaterialTheme.colorScheme.surface,
+                icon = {
                     Icon(
                         imageVector = if (isDeviceOffline) Icons.Default.WifiOff else Icons.Default.Refresh,
                         contentDescription = null,
-                        tint = bannerFg,
-                        modifier = Modifier.size(18.dp),
+                        tint = if (isDeviceOffline) MaterialTheme.colorScheme.error else Color(0xFFF59E0B),
                     )
+                },
+                title = {
+                    Text(
+                        text = if (isDeviceOffline) "Mất kết nối mạng" else "Mất kết nối máy chủ",
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
+                text = {
                     Text(
                         text = if (isDeviceOffline) {
-                            "Mất kết nối mạng (Wi-Fi / 4G). Đang chờ kết nối lại..."
+                            "Thiết bị đang mất kết nối Wi-Fi / 4G. Vui lòng kiểm tra mạng và thử lại."
                         } else {
-                            "Kết nối máy chủ gián đoạn, đang thử lại..."
+                            "Kết nối tới máy chủ bị gián đoạn. Vui lòng kiểm tra mạng và thử lại."
                         },
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = bannerFg,
-                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
                     )
-                    if (!isDeviceOffline) {
-                        TextButton(
-                            onClick = {
-                                haptics.onSegmentTick()
-                                NetworkStateMonitor.triggerManualSpeedTest(context)
-                                scope.launch(Dispatchers.IO) {
-                                    runCatching { engine.notifyNetworkChanged() }
-                                }
-                                onRefreshStatus()
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        ) {
-                            Text(
-                                text = "Thử lại",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = bannerFg,
-                            )
-                        }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            isConnectionDialogDismissed = true
+                            stateViewModel.clearNetworkError()
+                            NetworkStateMonitor.triggerManualSpeedTest(context)
+                            scope.launch(Dispatchers.IO) {
+                                runCatching { engine.notifyNetworkChanged() }
+                            }
+                            onRefreshStatus()
+                        },
+                    ) {
+                        Text("Thử lại")
                     }
-                }
-            }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            isConnectionDialogDismissed = true
+                        },
+                    ) {
+                        Text("Đóng")
+                    }
+                },
+            )
         }
 
         if (showNotificationBlockedBanner && !hasNotificationPermission && !isNotificationBannerDismissed) {

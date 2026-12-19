@@ -13,81 +13,86 @@ struct MeyinLuminousBackground: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-
-            Image("MeyinBackground")
-                .resizable()
-                .scaledToFill()
-                .ignoresSafeArea()
-
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                let wavePhase = (t / 5.2).truncatingRemainder(dividingBy: 1.0)
-                let ripplePhase = (t / 3.6).truncatingRemainder(dividingBy: 1.0)
-
-                Canvas { context, size in
-                    let w = size.width
-                    let h = size.height
-                    let center = CGPoint(x: w * 0.5, y: h * 0.48)
-
-                    // 1. Sóng ánh sáng chéo lướt chậm nhẹ nhàng (opacity 0.08 - 0.16)
-                    let shift = CGFloat(wavePhase * 2.2 - 0.6) * (w + h)
-                    let shimmerGradient = Gradient(colors: [
-                        .clear,
-                        MeyinBrandColors.pink.opacity(0.09),
-                        Color.white.opacity(0.15),
-                        MeyinBrandColors.purple.opacity(0.10),
-                        .clear,
-                    ])
-                    context.fill(
-                        Path(CGRect(origin: .zero, size: size)),
-                        with: .linearGradient(
-                            shimmerGradient,
-                            startPoint: CGPoint(x: shift - w * 0.45, y: shift * 0.55 - h * 0.35),
-                            endPoint: CGPoint(x: shift + w * 0.35, y: shift * 0.55 + h * 0.45)
-                        )
-                    )
-
-                    // 2. Gợn sáng lan tỏa dịu mắt từ tâm logo
-                    let minRadius = w * 0.18
-                    let maxRadius = max(w, h) * 0.68
-                    let currentRadius = minRadius + (maxRadius - minRadius) * CGFloat(ripplePhase)
-                    let rippleOpacity = max(0.0, (1.0 - ripplePhase) * 0.14)
-                    let rippleGradient = Gradient(colors: [
-                        .clear,
-                        MeyinBrandColors.pink.opacity(rippleOpacity),
-                        Color.white.opacity(rippleOpacity * 0.85),
-                        .clear,
-                    ])
-                    let circleRect = CGRect(
-                        x: center.x - currentRadius,
-                        y: center.y - currentRadius,
-                        width: currentRadius * 2,
-                        height: currentRadius * 2
-                    )
-                    context.fill(
-                        Path(ellipseIn: circleRect),
-                        with: .radialGradient(
-                            rippleGradient,
-                            center: center,
-                            startRadius: max(0, currentRadius * 0.55),
-                            endRadius: currentRadius
-                        )
-                    )
-                }
-                .allowsHitTesting(false)
-                .ignoresSafeArea()
-            }
-
-            let scrim = colorScheme == .dark ? darkScrimOpacity : lightScrimOpacity
-            if scrim > 0 {
+        GeometryReader { proxy in
+            let size = proxy.size
+            ZStack {
                 Color.black
-                    .opacity(scrim)
-                    .ignoresSafeArea()
+
+                Image("MeyinBackground")
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+                    let t = timeline.date.timeIntervalSinceReferenceDate
+                    let wavePhase = (t / 5.2).truncatingRemainder(dividingBy: 1.0)
+                    let ripplePhase = (t / 3.6).truncatingRemainder(dividingBy: 1.0)
+
+                    Canvas { context, canvasSize in
+                        let w = canvasSize.width
+                        let h = canvasSize.height
+                        let center = CGPoint(x: w * 0.5, y: h * 0.48)
+
+                        // 1. Sóng ánh sáng chéo lướt chậm nhẹ nhàng (opacity 0.08 - 0.16)
+                        let shift = CGFloat(wavePhase * 2.2 - 0.6) * (w + h)
+                        let shimmerGradient = Gradient(colors: [
+                            .clear,
+                            MeyinBrandColors.pink.opacity(0.09),
+                            Color.white.opacity(0.15),
+                            MeyinBrandColors.purple.opacity(0.10),
+                            .clear,
+                        ])
+                        context.fill(
+                            Path(CGRect(origin: .zero, size: canvasSize)),
+                            with: .linearGradient(
+                                shimmerGradient,
+                                startPoint: CGPoint(x: shift - w * 0.45, y: shift * 0.55 - h * 0.35),
+                                endPoint: CGPoint(x: shift + w * 0.35, y: shift * 0.55 + h * 0.45)
+                            )
+                        )
+
+                        // 2. Gợn sáng lan tỏa dịu mắt từ tâm logo
+                        let minRadius = w * 0.18
+                        let maxRadius = max(w, h) * 0.68
+                        let currentRadius = minRadius + (maxRadius - minRadius) * CGFloat(ripplePhase)
+                        let rippleOpacity = max(0.0, (1.0 - ripplePhase) * 0.14)
+                        let rippleGradient = Gradient(colors: [
+                            .clear,
+                            MeyinBrandColors.pink.opacity(rippleOpacity),
+                            Color.white.opacity(rippleOpacity * 0.85),
+                            .clear,
+                        ])
+                        let circleRect = CGRect(
+                            x: center.x - currentRadius,
+                            y: center.y - currentRadius,
+                            width: currentRadius * 2,
+                            height: currentRadius * 2
+                        )
+                        context.fill(
+                            Path(ellipseIn: circleRect),
+                            with: .radialGradient(
+                                rippleGradient,
+                                center: center,
+                                startRadius: max(0, currentRadius * 0.55),
+                                endRadius: currentRadius
+                            )
+                        )
+                    }
                     .allowsHitTesting(false)
+                }
+
+                let scrim = colorScheme == .dark ? darkScrimOpacity : lightScrimOpacity
+                if scrim > 0 {
+                    Color.black
+                        .opacity(scrim)
+                        .allowsHitTesting(false)
+                }
             }
+            .frame(width: size.width, height: size.height)
+            .clipped()
         }
+        .ignoresSafeArea()
     }
 }
 

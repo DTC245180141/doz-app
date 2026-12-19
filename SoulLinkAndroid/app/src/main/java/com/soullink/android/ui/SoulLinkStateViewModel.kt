@@ -581,8 +581,21 @@ class SoulLinkStateViewModel(
     var profileDiagnosticError by mutableStateOf<AppDiagnosticError?>(null)
 
     fun clearNetworkError() {
+        NetworkStateMonitor.markServerHealthy()
         if (networkError != null) {
             networkError = null
+        }
+        val staleNetworkScopes = _diagnosticErrors.value
+            .filterValues { it.toAppDiagnosticError().isNetworkOrGatewayError() }
+            .keys
+            .toList()
+        if (staleNetworkScopes.isNotEmpty()) {
+            _diagnosticErrors.update { current -> current - staleNetworkScopes.toSet() }
+            viewModelScope.launch(Dispatchers.IO) {
+                for (scope in staleNetworkScopes) {
+                    runCatching { engine.clearDiagnosticError(scope) }
+                }
+            }
         }
         if (feedDiagnosticError?.isNetworkOrGatewayError() == true) {
             feedDiagnosticError = null
@@ -2117,6 +2130,9 @@ class SoulLinkStateViewModel(
                                     }
                                     savedPosts = event.snapshot.bookmarkedPosts.map { it.toUiModel() }.toImmutableList()
                                     likedPosts = event.snapshot.likedPosts.map { it.toUiModel() }.toImmutableList()
+                                    if (event.snapshot.feedPosts.isNotEmpty()) {
+                                        clearNetworkError()
+                                    }
                                 }
                             }
                             is CoreEvent.CoupleDashboardUpdated -> {
@@ -2124,6 +2140,7 @@ class SoulLinkStateViewModel(
                                 viewModelScope.launch(Dispatchers.Main.immediate) {
                                     coupleState = event.dashboard.toUiState()
                                     albumMemories = event.dashboard.memories.map { it.toUiModel() }.toImmutableList()
+                                    clearNetworkError()
                                 }
                             }
                             is CoreEvent.DiagnosticErrorRaised -> {

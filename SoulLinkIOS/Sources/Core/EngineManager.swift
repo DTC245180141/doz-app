@@ -660,6 +660,7 @@ final class EngineManager: ObservableObject {
                 autoReconnectTask?.cancel()
                 autoReconnectAttempt = 0
                 lastSyncErrorMessage = nil
+                clearDiagnosticError(.webSocket)
                 if wasPreviouslyDisconnected {
                     wasPreviouslyDisconnected = false
                     triggerFullRealtimeSync(force: false)

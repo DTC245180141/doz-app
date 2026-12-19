@@ -30,19 +30,25 @@ jobs:
 
       - name: Build soullink_core for aarch64-apple-ios (release)
         env:
-          SOULLINK_HMAC_SECRET: ${{ secrets.SOULLINK_HMAC_SECRET }}
+          RAW_SOULLINK_HMAC_SECRET: ${{ secrets.SOULLINK_HMAC_SECRET }}
         run: |
+          SOULLINK_HMAC_SECRET="$(printf '%s' "${RAW_SOULLINK_HMAC_SECRET}" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          export SOULLINK_HMAC_SECRET
           if [ -z "${SOULLINK_HMAC_SECRET}" ] || [ "${SOULLINK_HMAC_SECRET}" = "dev-mock-hmac-secret-do-not-use-in-prod" ]; then
-            echo "::error::Missing or mock SOULLINK_HMAC_SECRET in GitHub Actions secrets. Set repository secret SOULLINK_HMAC_SECRET to match backend-rust/.env SOULLINK_HMAC_SECRET so iOS Zero-Trust signatures do not fail with ERR_INVALID_SIGNATURE."
+            echo "::error::Missing or mock SOULLINK_HMAC_SECRET in GitHub Actions secrets. Set repository secret SOULLINK_HMAC_SECRET to match workspace root .env (NOT backend-rust/.env) so iOS Zero-Trust signatures match backend-rust and Android."
             exit 1
           fi
+          SECRET_FP="$(printf '%s' "${SOULLINK_HMAC_SECRET}" | shasum -a 256 | cut -c1-8)"
+          echo "Using SOULLINK_HMAC_SECRET fingerprint: sha256:${SECRET_FP} (len=${#SOULLINK_HMAC_SECRET})"
           cargo build --manifest-path SoulLinkAndroid/rust-core/Cargo.toml --release --target aarch64-apple-ios
           ls -lh target/aarch64-apple-ios/release/libsoullink_core.a
 
       - name: Generate Swift bindings, header, and modulemap via uniffi-bindgen
         env:
-          SOULLINK_HMAC_SECRET: ${{ secrets.SOULLINK_HMAC_SECRET }}
+          RAW_SOULLINK_HMAC_SECRET: ${{ secrets.SOULLINK_HMAC_SECRET }}
         run: |
+          SOULLINK_HMAC_SECRET="$(printf '%s' "${RAW_SOULLINK_HMAC_SECRET}" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          export SOULLINK_HMAC_SECRET
           mkdir -p SoulLinkIOS/Generated
           if ! cargo run --manifest-path SoulLinkAndroid/rust-core/Cargo.toml --features cli --bin uniffi-bindgen -- \
             generate --no-format \

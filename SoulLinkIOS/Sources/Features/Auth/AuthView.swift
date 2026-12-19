@@ -23,31 +23,32 @@ struct AuthView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                MeyinLuminousBackground(darkScrimOpacity: 0.52, lightScrimOpacity: 0.25)
+            ScrollView {
+                VStack(spacing: 18) {
+                    headerSection
 
-                ScrollView {
-                    VStack(spacing: 18) {
-                        headerSection
-
-                        if let sessionNotice = engineManager.sessionExpiredNotice, !sessionNotice.isEmpty {
-                            bannerView(text: sessionNotice, color: AppPalette.warning, bg: AppPalette.warningSoft)
-                        }
-
-                        if !isRegisterMode && !engineManager.savedQuickAccounts.isEmpty {
-                            savedAccountsSection
-                        }
-
-                        if !isRegisterMode && !engineManager.savedBiometricAccounts.isEmpty {
-                            biometricAccountsSection
-                        }
-
-                        credentialsCard
-                        footerActionsSection
+                    if let sessionNotice = engineManager.sessionExpiredNotice, !sessionNotice.isEmpty {
+                        bannerView(text: sessionNotice, color: AppPalette.warning, bg: AppPalette.warningSoft)
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 24)
+
+                    if !isRegisterMode && !engineManager.savedQuickAccounts.isEmpty {
+                        savedAccountsSection
+                    }
+
+                    if !isRegisterMode && !engineManager.savedBiometricAccounts.isEmpty {
+                        biometricAccountsSection
+                    }
+
+                    credentialsCard
+                    footerActionsSection
                 }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 24)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                MeyinLuminousBackground(darkScrimOpacity: 0.52, lightScrimOpacity: 0.25)
             }
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
@@ -104,9 +105,13 @@ struct AuthView: View {
             Text(isRegisterMode ? "Tạo tài khoản Meyin" : "Đăng nhập Meyin")
                 .font(.title2.bold())
                 .foregroundColor(AppPalette.textPrimary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
             Text("Khóa E2EE X25519 đã sẵn sàng trên thiết bị iOS")
                 .font(.caption)
                 .foregroundColor(AppPalette.textSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity)
     }
@@ -178,6 +183,7 @@ struct AuthView: View {
                 Text(quickLoginNotice)
                     .font(.caption)
                     .foregroundColor(AppPalette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -227,6 +233,7 @@ struct AuthView: View {
                 Text(biometricNotice)
                     .font(.caption)
                     .foregroundColor(AppPalette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -239,6 +246,7 @@ struct AuthView: View {
                 Text("Tên đăng nhập (riêng tư)")
                     .font(.caption.weight(.medium))
                     .foregroundColor(AppPalette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 TextField("chữ thường không dấu và số (3–32 ký tự)", text: $usernameInput)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -249,33 +257,41 @@ struct AuthView: View {
                             usernameInput = filtered
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
                     .background(AppPalette.surfaceElevated)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 Text("Chỉ gồm a-z, 0-9, dùng riêng để đăng nhập và tách biệt với @handle công khai.")
                     .font(.caption2)
                     .foregroundColor(AppPalette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if isRegisterMode {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Tên hiển thị")
                         .font(.caption.weight(.medium))
                         .foregroundColor(AppPalette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     TextField("Tên hiển thị của bạn", text: $displayNameInput)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
                         .background(AppPalette.surfaceElevated)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     Text("@handle công khai (3–15 ký tự) sẽ được cấp tự động và có thể đổi trong Hồ sơ (7 ngày/lần).")
                         .font(.caption2)
                         .foregroundColor(AppPalette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Mật khẩu")
                     .font(.caption.weight(.medium))
                     .foregroundColor(AppPalette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     Group {
                         if isPasswordVisible {
@@ -286,14 +302,18 @@ struct AuthView: View {
                     }
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     Button {
                         isPasswordVisible.toggle()
                     } label: {
                         Image(systemName: isPasswordVisible ? "eye.slash.fill" : "eye.fill")
                             .foregroundColor(AppPalette.textSecondary)
+                            .frame(width: 24, height: 24)
                     }
+                    .layoutPriority(1)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(AppPalette.surfaceElevated)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -302,6 +322,7 @@ struct AuthView: View {
                     passwordStrengthView(password: passwordInput)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if !engineManager.hasAcceptedCurrentTerms {
                 HStack(alignment: .top, spacing: 10) {
@@ -313,17 +334,21 @@ struct AuthView: View {
                             .font(.title3)
                             .foregroundColor(termsAccepted ? AppPalette.primary : AppPalette.textSecondary)
                     }
+                    .layoutPriority(1)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Tôi đồng ý với Điều khoản sử dụng & Chính sách bảo mật của Meyin.")
                             .font(.caption)
                             .foregroundColor(AppPalette.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Button("Xem chi tiết") {
                             showTermsSheet = true
                         }
                         .font(.caption.weight(.semibold))
                         .foregroundColor(AppPalette.primary)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 2)
             }
 
@@ -341,6 +366,7 @@ struct AuthView: View {
                     }
                     Text(isRegisterMode ? "Đăng ký E2EE" : "Đăng nhập")
                 }
+                .frame(maxWidth: .infinity)
             }
             .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSubmitDisabled))
             .disabled(isSubmitDisabled)
@@ -351,6 +377,7 @@ struct AuthView: View {
                 errorMessage = nil
             } label: {
                 Text(isRegisterMode ? "Đã có tài khoản? Đăng nhập" : "Chưa có tài khoản? Đăng ký ngay")
+                    .frame(maxWidth: .infinity)
             }
             .buttonStyle(SolidSecondaryButtonStyle())
             .disabled(isLoading)
@@ -369,6 +396,7 @@ struct AuthView: View {
                 .disabled(isLoading)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .solidCard()
     }
 
@@ -377,6 +405,8 @@ struct AuthView: View {
             Text("API: \(engineManager.apiBaseUrl)")
                 .font(.caption2.monospaced())
                 .foregroundColor(AppPalette.textSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
 
             Button {
                 HapticFeedback.light()
@@ -388,6 +418,7 @@ struct AuthView: View {
             }
             .disabled(isLoading)
         }
+        .frame(maxWidth: .infinity)
         .padding(.bottom, 8)
     }
 
@@ -453,7 +484,9 @@ struct AuthView: View {
             Text(password.isEmpty ? label : "Độ mạnh mật khẩu: \(label)")
                 .font(.caption2)
                 .foregroundColor(color)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Actions
