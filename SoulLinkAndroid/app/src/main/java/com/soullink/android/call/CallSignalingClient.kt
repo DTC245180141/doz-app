@@ -345,7 +345,13 @@ object CallSignalingClient {
                 )
             }
             "call_reject" -> {
-                WebRtcCallManager.endCall()
+                if (!isTerminalSignalForCurrentCall(signal.callId)) {
+                    Log.i(TAG, "Ignoring call_reject for non-active callId=${signal.callId}")
+                    return
+                }
+                if (isWebRtcActiveForCall(signal.callId)) {
+                    WebRtcCallManager.endCall()
+                }
                 clearSessionIfMatching(appContext, signal.callId)
                 enqueueSignalingEvent(
                     CallSignalingEvent.Reject(
@@ -356,7 +362,13 @@ object CallSignalingClient {
                 )
             }
             "call_end" -> {
-                WebRtcCallManager.endCall()
+                if (!isTerminalSignalForCurrentCall(signal.callId)) {
+                    Log.i(TAG, "Ignoring call_end for non-active callId=${signal.callId}")
+                    return
+                }
+                if (isWebRtcActiveForCall(signal.callId)) {
+                    WebRtcCallManager.endCall()
+                }
                 clearSessionIfMatching(appContext, signal.callId)
                 enqueueSignalingEvent(
                     CallSignalingEvent.End(
@@ -367,7 +379,13 @@ object CallSignalingClient {
                 )
             }
             "call_busy" -> {
-                WebRtcCallManager.endCall()
+                if (!isTerminalSignalForCurrentCall(signal.callId)) {
+                    Log.i(TAG, "Ignoring call_busy for non-active callId=${signal.callId}")
+                    return
+                }
+                if (isWebRtcActiveForCall(signal.callId)) {
+                    WebRtcCallManager.endCall()
+                }
                 clearSessionIfMatching(appContext, signal.callId)
                 enqueueSignalingEvent(
                     CallSignalingEvent.Busy(
@@ -539,6 +557,39 @@ object CallSignalingClient {
                 _signalingDiagnosticError.value = err.toDiagnosticError("WebRTC_Call", "rust-core::send_ws_call_busy")
             }
         }
+    }
+
+    private fun isWebRtcActiveForCall(callId: String): Boolean {
+        val cleanSignalId = callId.trim()
+        if (cleanSignalId.isEmpty()) return false
+        val rtcState = WebRtcCallManager.callState.value
+        return rtcState.callId == cleanSignalId &&
+            rtcState.stage != WebRtcConnectionStage.IDLE &&
+            rtcState.stage != WebRtcConnectionStage.ENDED
+    }
+
+    private fun isTerminalSignalForCurrentCall(callId: String): Boolean {
+        val cleanSignalId = callId.trim()
+        if (cleanSignalId.isEmpty()) return false
+        val rtcState = WebRtcCallManager.callState.value
+        val activeRtcCallId = rtcState.callId.takeIf {
+            it.isNotBlank() &&
+                rtcState.stage != WebRtcConnectionStage.IDLE &&
+                rtcState.stage != WebRtcConnectionStage.ENDED
+        }
+        val activeMachineCallId = getActiveCallId()?.takeIf { it.isNotBlank() }
+        val pendingInviteCallId = _incomingInvitation.value?.callId?.takeIf { it.isNotBlank() }
+
+        if (activeRtcCallId != null) {
+            return activeRtcCallId == cleanSignalId
+        }
+        if (activeMachineCallId != null && activeMachineCallId != cleanSignalId) {
+            return false
+        }
+        if (pendingInviteCallId != null) {
+            return pendingInviteCallId == cleanSignalId
+        }
+        return true
     }
 
     private fun clearSessionIfMatching(context: Context, callId: String) {

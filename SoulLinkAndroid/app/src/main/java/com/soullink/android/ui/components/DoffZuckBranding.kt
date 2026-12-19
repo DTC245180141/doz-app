@@ -15,13 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -329,39 +323,4 @@ fun DoffZuckRefreshIndicator(
         tint = tint,
         isRefreshing = isRefreshing,
     )
-}
-
-/**
- * Indicator kéo-để-làm-mới (Pull-to-Refresh) chuẩn thương hiệu Meyin cho PullToRefreshBox.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun MeyinPullToRefreshIndicator(
-    state: PullToRefreshState,
-    isRefreshing: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val fraction = state.distanceFraction.coerceIn(0f, 1.3f)
-    if (isRefreshing || fraction > 0.04f) {
-        Surface(
-            modifier = modifier
-                .padding(top = 12.dp)
-                .graphicsLayer {
-                    val scale = if (isRefreshing) 1f else fraction.coerceIn(0.45f, 1f)
-                    scaleX = scale
-                    scaleY = scale
-                    alpha = if (isRefreshing) 1f else fraction.coerceIn(0f, 1f)
-                },
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 4.dp,
-        ) {
-            MeyinLoadingIndicator(
-                modifier = Modifier.padding(7.dp),
-                size = 26.dp,
-                isRefreshing = isRefreshing,
-                progress = if (isRefreshing) null else ({ fraction.coerceIn(0f, 1f) }),
-            )
-        }
-    }
 }

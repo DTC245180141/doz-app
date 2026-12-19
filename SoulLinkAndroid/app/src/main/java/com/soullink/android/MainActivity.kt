@@ -78,6 +78,7 @@ class MainActivity : FragmentActivity() {
     private var incomingProfileLinkState by mutableStateOf<String?>(null)
     private var incomingGroupInviteState by mutableStateOf<String?>(null)
     private var incomingOpenCoupleTabState by mutableStateOf(false)
+    private var incomingOpenFriendsTabState by mutableStateOf(false)
     private var incomingOpenTabState by mutableStateOf<Int?>(null)
     private var incomingOpenPeerIdState by mutableStateOf<String?>(null)
     private var incomingOpenGroupIdState by mutableStateOf<String?>(null)
@@ -284,6 +285,8 @@ class MainActivity : FragmentActivity() {
                             onConsumeIncomingGroupInviteCode = { incomingGroupInviteState = null },
                             incomingOpenCoupleTab = incomingOpenCoupleTabState,
                             onConsumeIncomingOpenCoupleTab = { incomingOpenCoupleTabState = false },
+                            incomingOpenFriendsTab = incomingOpenFriendsTabState,
+                            onConsumeIncomingOpenFriendsTab = { incomingOpenFriendsTabState = false },
                             incomingOpenTab = incomingOpenTabState,
                             onConsumeIncomingOpenTab = { incomingOpenTabState = null },
                             incomingOpenDirectPeerId = incomingOpenPeerIdState,
@@ -333,9 +336,19 @@ class MainActivity : FragmentActivity() {
 
     private fun consumeNotificationIntentExtras(intent: Intent?) {
         if (intent == null) return
+        val openCouple = intent.getBooleanExtra(SoulLinkNotificationHelper.EXTRA_OPEN_COUPLE_SUBSCREEN, false)
+        if (openCouple) {
+            incomingOpenCoupleTabState = true
+            intent.removeExtra(SoulLinkNotificationHelper.EXTRA_OPEN_COUPLE_SUBSCREEN)
+        }
+        val openFriends = intent.getBooleanExtra(SoulLinkNotificationHelper.EXTRA_OPEN_FRIENDS_SUBSCREEN, false)
+        if (openFriends) {
+            incomingOpenFriendsTabState = true
+            intent.removeExtra(SoulLinkNotificationHelper.EXTRA_OPEN_FRIENDS_SUBSCREEN)
+        }
         if (intent.hasExtra(SoulLinkNotificationHelper.EXTRA_OPEN_TAB)) {
             val tab = intent.getIntExtra(SoulLinkNotificationHelper.EXTRA_OPEN_TAB, -1)
-            if (tab in 0..4) {
+            if (tab in 0..4 && !openCouple && !openFriends) {
                 incomingOpenTabState = tab
             }
             intent.removeExtra(SoulLinkNotificationHelper.EXTRA_OPEN_TAB)

@@ -618,6 +618,8 @@ private suspend fun fetchStoryViewersRemote(
     }
 }
 
+// TODO(network-ssl-pinning): Hiện reactToStoryRemote dùng HttpURLConnection ở Kotlin nên chưa đi qua CertificatePinner của Rust reqwest.
+// Cần đưa endpoint react story vào Rust Core UniFFI ở đợt refactor network sau để đồng bộ SSL Pinning.
 private suspend fun reactToStoryRemote(
     engine: SoulLinkEngine,
     storyId: String,
@@ -628,41 +630,65 @@ private suspend fun reactToStoryRemote(
         .put("reaction_type", reactionType)
         .put("reaction", reactionType)
         .toString()
-    val auth = engine.getMediaAuthHeaders(path)
-    val signed = engine.signZeroTrustRequest("POST", path, body)
-    val conn = (URL(auth.fullUrl).openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"
-        connectTimeout = 15000
-        readTimeout = 20000
-        doOutput = true
-        setRequestProperty("Authorization", auth.authorization)
-        setRequestProperty("x-device-id", signed.deviceId)
-        setRequestProperty("x-timestamp", signed.timestamp)
-        setRequestProperty("x-nonce", signed.nonce)
-        setRequestProperty("x-signature", signed.signature)
-        setRequestProperty("x-app-version-code", com.soullink.android.BuildConfig.VERSION_CODE.toString())
-        setRequestProperty("x-app-version", com.soullink.android.BuildConfig.VERSION_NAME)
-        setRequestProperty("x-platform", "android")
-        setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        setRequestProperty("Accept", "application/json")
-    }
-    try {
-        conn.outputStream.use { os -> os.write(body.toByteArray(Charsets.UTF_8)) }
-        val statusCode = conn.responseCode
-        val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
-        val respText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        if (statusCode !in 200..299) {
-            val msg = runCatching { JSONObject(respText).optString("message") }.getOrNull()
-                ?: "HTTP $statusCode: $respText"
-            throw IllegalStateException(msg)
+    var didResyncClock = false
+    var didRefreshToken = false
+
+    for (attempt in 0 until 3) {
+        val auth = engine.getMediaAuthHeaders(path)
+        val signed = engine.signZeroTrustRequest("POST", path, body)
+        val conn = (URL(auth.fullUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15000
+            readTimeout = 20000
+            doOutput = true
+            setRequestProperty("Authorization", auth.authorization)
+            setRequestProperty("x-device-id", signed.deviceId)
+            setRequestProperty("x-timestamp", signed.timestamp)
+            setRequestProperty("x-nonce", signed.nonce)
+            setRequestProperty("x-signature", signed.signature)
+            setRequestProperty("x-app-version-code", com.soullink.android.BuildConfig.VERSION_CODE.toString())
+            setRequestProperty("x-app-version", com.soullink.android.BuildConfig.VERSION_NAME)
+            setRequestProperty("x-platform", "android")
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept", "application/json")
         }
-        val data = JSONObject(respText).optJSONObject("data") ?: JSONObject()
-        val savedReaction = data.optString("user_reaction", reactionType).ifBlank { reactionType }
-        val totalReactions = data.optLong("total_reactions", 1L)
-        savedReaction to totalReactions
-    } finally {
-        conn.disconnect()
+        try {
+            conn.outputStream.use { os -> os.write(body.toByteArray(Charsets.UTF_8)) }
+            val statusCode = conn.responseCode
+            val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
+            val respText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (statusCode !in 200..299) {
+                val errJson = runCatching { JSONObject(respText) }.getOrNull()
+                val errorCode = errJson?.optString("error_code").orEmpty()
+                if (!didResyncClock && statusCode == 401 && errorCode == "ERR_TIMESTAMP_EXPIRED") {
+                    didResyncClock = true
+                    if (runCatching { engine.syncServerClock() }.isSuccess) {
+                        continue
+                    }
+                }
+                if (!didRefreshToken && (statusCode == 401 || errorCode == "ERR_TOKEN_EXPIRED")) {
+                    didRefreshToken = true
+                    if (runCatching { engine.refreshSessionToken() }.isSuccess) {
+                        continue
+                    }
+                    throw IllegalStateException("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.")
+                }
+                if (statusCode == 401 || errorCode == "ERR_TOKEN_EXPIRED" || errorCode == "ERR_SESSION_EXPIRED") {
+                    throw IllegalStateException("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.")
+                }
+                val msg = errJson?.optString("message")?.takeIf { it.isNotBlank() }
+                    ?: "HTTP $statusCode: $respText"
+                throw IllegalStateException(msg)
+            }
+            val data = JSONObject(respText).optJSONObject("data") ?: JSONObject()
+            val savedReaction = data.optString("user_reaction", reactionType).ifBlank { reactionType }
+            val totalReactions = data.optLong("total_reactions", 1L)
+            return@withContext savedReaction to totalReactions
+        } finally {
+            conn.disconnect()
+        }
     }
+    throw IllegalStateException("Không thể gửi cảm xúc Story, vui lòng thử lại.")
 }
 
 fun StoryRecord.toUiModel(): StoryItemUiModel = StoryItemUiModel(

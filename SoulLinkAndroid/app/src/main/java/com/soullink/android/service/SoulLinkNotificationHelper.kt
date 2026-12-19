@@ -18,6 +18,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.soullink.android.MainActivity
+import org.json.JSONObject
 import uniffi.soullink_core.CoreEvent
 import uniffi.soullink_core.SoulLinkEngine
 
@@ -40,6 +41,8 @@ object SoulLinkNotificationHelper {
     const val EXTRA_OPEN_TAB = "extra_open_tab"
     const val EXTRA_OPEN_DIRECT_PEER_ID = "extra_open_direct_peer_id"
     const val EXTRA_OPEN_GROUP_ID = "extra_open_group_id"
+    const val EXTRA_OPEN_COUPLE_SUBSCREEN = "extra_open_couple_subscreen"
+    const val EXTRA_OPEN_FRIENDS_SUBSCREEN = "extra_open_friends_subscreen"
 
     private const val MAX_DEDUP_KEYS = 64
     private val recentNotifiedKeys = LinkedHashSet<String>()
@@ -172,10 +175,21 @@ object SoulLinkNotificationHelper {
                 if (!markEventKeyIfNew("MSG:${msg.id}")) return
 
                 val title = msg.senderName.ifBlank { "Tin nhắn mới" }
-                val body = when (msg.messageType.uppercase()) {
+                val body = when (msg.messageType.trim().uppercase()) {
                     "VIDEO" -> if (msg.content.isNotBlank()) "🎬 ${msg.content}" else "🎬 Đã gửi một video"
                     "IMAGE_GROUP" -> if (msg.content.isNotBlank()) "📷 ${msg.content}" else "📷 Đã gửi hình ảnh"
                     "MEMORY_CARD" -> "💝 Đã chia sẻ một kỷ niệm"
+                    "VOICE_OPUS" -> "🎤 Tin nhắn thoại"
+                    "LOCATION" -> runCatching {
+                        JSONObject(msg.content).optString("address").trim()
+                            .takeIf { it.isNotEmpty() }
+                            ?.let { "📍 Vị trí: $it" }
+                    }.getOrNull() ?: "📍 Đã chia sẻ vị trí"
+                    "PRODUCT_INQUIRY" -> runCatching {
+                        JSONObject(msg.content).optString("title").trim()
+                            .takeIf { it.isNotEmpty() }
+                            ?.let { "🛍️ Hỏi mua: $it" }
+                    }.getOrNull() ?: "🛍️ Quan tâm sản phẩm"
                     else -> msg.content.ifBlank { "Đã gửi cho bạn một tin nhắn mới" }
                 }
                 val peerId = event.peerId.takeIf { it.isNotBlank() } ?: msg.senderId
@@ -229,26 +243,27 @@ object SoulLinkNotificationHelper {
                 if (!markEventKeyIfNew("NOTIF:${notif.id}")) return
 
                 val actorName = notif.actorDisplayName.ifBlank { notif.actorUsername }.ifBlank { "Meyin" }
-                val (title, body, targetTab) = when (notif.notificationType.trim().uppercase()) {
+                val notifType = notif.notificationType.trim().uppercase()
+                val (title, body, targetTab) = when (notifType) {
                     "POST_LIKE" -> Triple(
                         "$actorName đã thích bài viết của bạn ❤️",
                         notif.previewText.ifBlank { "Nhấn để xem tương tác mới trên bảng tin." },
-                        1,
+                        0,
                     )
                     "POST_COMMENT" -> Triple(
                         "$actorName đã bình luận bài viết 💬",
                         notif.previewText.ifBlank { "Đã để lại một bình luận mới." },
-                        1,
+                        0,
                     )
                     "FRIEND_REQUEST" -> Triple(
                         "Lời mời kết bạn mới",
                         "$actorName đã gửi cho bạn một lời mời kết bạn.",
-                        3,
+                        4,
                     )
                     "COUPLE_REQUEST" -> Triple(
                         "Lời mời ghép đôi ❤️",
                         "$actorName muốn ghép đôi cùng bạn trên Meyin!",
-                        3,
+                        4,
                     )
                     else -> return
                 }
@@ -262,6 +277,8 @@ object SoulLinkNotificationHelper {
                     openTab = targetTab,
                     openDirectPeerId = null,
                     openGroupId = null,
+                    openCoupleSubScreen = notifType == "COUPLE_REQUEST",
+                    openFriendsSubScreen = notifType == "FRIEND_REQUEST",
                 )
             }
 
@@ -278,9 +295,10 @@ object SoulLinkNotificationHelper {
                     notificationId = 40_001,
                     title = "Cập nhật Couple ❤️",
                     body = msg,
-                    openTab = 2,
+                    openTab = 4,
                     openDirectPeerId = null,
                     openGroupId = null,
+                    openCoupleSubScreen = true,
                 )
             }
 
@@ -297,6 +315,8 @@ object SoulLinkNotificationHelper {
         openTab: Int?,
         openDirectPeerId: String?,
         openGroupId: String?,
+        openCoupleSubScreen: Boolean = false,
+        openFriendsSubScreen: Boolean = false,
     ) {
         val appContext = context.applicationContext
         if (!hasPostNotificationsPermission(appContext)) return
@@ -316,6 +336,12 @@ object SoulLinkNotificationHelper {
             }
             if (!openGroupId.isNullOrBlank()) {
                 putExtra(EXTRA_OPEN_GROUP_ID, openGroupId)
+            }
+            if (openCoupleSubScreen) {
+                putExtra(EXTRA_OPEN_COUPLE_SUBSCREEN, true)
+            }
+            if (openFriendsSubScreen) {
+                putExtra(EXTRA_OPEN_FRIENDS_SUBSCREEN, true)
             }
         }
         val contentPendingIntent = PendingIntent.getActivity(

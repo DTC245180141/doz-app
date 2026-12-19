@@ -437,12 +437,6 @@ data class MoodPresetUiModel(
 )
 
 @Immutable
-data class ChatScreenUiState(
-    val messages: ImmutableList<MessageUiModel> = persistentListOf(),
-    val replyingTo: MessageUiModel? = null,
-)
-
-@Immutable
 data class CoupleMilestoneUiModel(
     val milestoneDays: Long,
     val iconKey: String,

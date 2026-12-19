@@ -444,9 +444,6 @@ fun ProfileTabContent(
     showStoryArchiveSubScreen: Boolean = false,
     onOpenStoryArchiveSubScreen: () -> Unit = {},
     onCloseStoryArchiveSubScreen: () -> Unit = {},
-    showSavedAndLikedSubScreen: Boolean = false,
-    onOpenSavedAndLikedSubScreen: () -> Unit = {},
-    onCloseSavedAndLikedSubScreen: () -> Unit = {},
     showCoupleSubScreen: Boolean = false,
     onOpenCoupleSubScreen: () -> Unit = {},
     onCloseCoupleSubScreen: () -> Unit = {},
@@ -616,19 +613,6 @@ fun ProfileTabContent(
                 )
             }
         }
-        return
-    }
-
-    if (showSavedAndLikedSubScreen) {
-        // Điều hướng lồng vào màn hình con "Kho nội dung Đã lưu & Đã thích" (ẩn thanh menu đáy)
-        SavedAndLikedScreen(
-            stateViewModel = stateViewModel,
-            engine = engine,
-            currentUserId = profile.id,
-            currentUserUsername = profile.username,
-            onBack = onCloseSavedAndLikedSubScreen,
-            onOpenUserProfile = onOpenUserProfile,
-        )
         return
     }
 

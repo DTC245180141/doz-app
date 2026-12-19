@@ -1428,6 +1428,8 @@ mod tests {
                     display_name: "Minh".to_string(),
                     avatar_url: None,
                     is_verified_real_user: false,
+                    is_live: false,
+                    active_live_room_id: None,
                 },
                 content: "Clip mới".to_string(),
                 image_urls: Vec::new(),

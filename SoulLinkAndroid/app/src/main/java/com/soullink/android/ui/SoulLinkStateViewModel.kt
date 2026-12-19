@@ -854,6 +854,7 @@ class SoulLinkStateViewModel(
         audioUrl: String,
         durationMs: Long,
     ) {
+        if (partnerId.isBlank() || partnerId.equals(profile.id, ignoreCase = true)) return
         val nowMs = System.currentTimeMillis()
         val previousMeta = snapshotConversationMeta("DIRECT", partnerId)
         updateConversationMeta(
@@ -1033,6 +1034,7 @@ class SoulLinkStateViewModel(
             "VIDEO" -> if (content.isNotBlank()) "🎬 ${content.take(70)}" else "🎬 Đã gửi một video"
             "IMAGE_GROUP" -> if (content.isNotBlank()) "📷 ${content.take(70)}" else "📷 Đã gửi hình ảnh"
             "MEMORY_CARD" -> "💝 Đã chia sẻ một kỷ niệm"
+            "VOICE_OPUS" -> "🎤 Tin nhắn thoại"
             "LOCATION" -> "📍 Đã chia sẻ vị trí"
             "PRODUCT_INQUIRY" -> "🛍️ Hỏi mua sản phẩm"
             "CALL_LOG" -> content.ifBlank { "📞 Cuộc gọi" }.take(80)
@@ -1430,9 +1432,12 @@ class SoulLinkStateViewModel(
     suspend fun loadMoreClipsFeed(limit: Int = 20): Result<Unit> = withContext(Dispatchers.IO) {
         if (isLoadingClips) return@withContext Result.success(Unit)
         val currentUserId = profile.id
+        val currentOffset = withContext(Dispatchers.Main.immediate) { clipPosts.size }.coerceAtLeast(0)
         runCatching {
             val safeLimit = limit.coerceIn(1, 50)
-            val rawBytes = engine.fetchProtectedMediaBytes("/api/feed/recommended?limit=$safeLimit")
+            val rawBytes = engine.fetchProtectedMediaBytes(
+                "/api/feed/recommended?limit=$safeLimit&offset=$currentOffset",
+            )
             val root = JSONObject(rawBytes.toString(Charsets.UTF_8))
             if (!root.optBoolean("success", false)) {
                 val msg = root.optString("message").ifBlank { "Không thể tải thêm video" }
@@ -1889,7 +1894,7 @@ class SoulLinkStateViewModel(
                                     ?: System.currentTimeMillis()
                                 val activeDirect = activeConversation as? ActiveConversationTarget.Direct
                                 val isViewingThisPeer = SoulLinkRealtimeHub.isAppInForegroundNow() &&
-                                    showMessagesScreen &&
+                                    (showMessagesScreen || selectedTab == 3) &&
                                     activeDirect?.partner?.userId.equals(peerId, ignoreCase = true)
                                 updateConversationMeta(
                                     conversationType = "DIRECT",
@@ -1923,7 +1928,7 @@ class SoulLinkStateViewModel(
                                 val isMineEntry = entry.authorId.equals(profile.id, ignoreCase = true)
                                 val activeGroup = activeConversation as? ActiveConversationTarget.Group
                                 val isViewingThisGroup = SoulLinkRealtimeHub.isAppInForegroundNow() &&
-                                    showMessagesScreen &&
+                                    (showMessagesScreen || selectedTab == 3) &&
                                     activeGroup?.group?.id.equals(entry.groupId, ignoreCase = true)
                                 val fullPreview = "${entry.authorDisplayName}: $preview"
                                 val entryAtMs = parseIsoTimestampMillisShared(entry.createdAt)
@@ -2147,7 +2152,9 @@ class SoulLinkStateViewModel(
                             }
                             is CoreEvent.AppVersionOutdated -> Unit
                             is CoreEvent.DeviceBanned -> {
-                                resetOnLogout()
+                                viewModelScope.launch(Dispatchers.Main.immediate) {
+                                    resetOnLogout()
+                                }
                             }
                             is CoreEvent.MessageRecalled,
                             is CoreEvent.CoupleLifecycleNotified,
@@ -2469,6 +2476,8 @@ class SoulLinkStateViewModel(
         return updatedPost
     }
 
+    // TODO(network-ssl-pinning): Hiện request ký Zero-Trust này đi qua HttpURLConnection ở Kotlin
+    // (không dùng CertificatePinner của Rust reqwest). Cần chuyển sang Rust Core HTTP client ở đợt refactor network sau.
     suspend fun sendSignedApiRequest(
         method: String,
         path: String,
@@ -3576,8 +3585,6 @@ class SoulLinkStateViewModel(
             try {
                 MediaTaskCoordinator.withTrackedWork(appContext) {
                     val uploadedImages = mutableListOf<String>()
-                    var uploadedVideoUrl: String? = null
-                    var uploadedThumbUrl: String? = null
 
                     val photosToUpload = buildList {
                         if (media is MediaFilterDraft.Photo) {
@@ -3614,44 +3621,7 @@ class SoulLinkStateViewModel(
                             }
                             uploadedImages.add(url)
                         }
-                    } else if (media is MediaFilterDraft.Video) {
-                            val preExportedPath = if (preExportedSnapshot) {
-                                cachedPathSnapshot?.takeIf { File(it).exists() }
-                            } else {
-                                null
-                            }
-                            val (uploaded, _) = VideoProcessor.compressAndUploadVideo(
-                                context = appContext,
-                                engine = engine,
-                                sourceUri = media.uri,
-                                videoFilter = filterSnapshot,
-                                preExportedFilePath = preExportedPath,
-                                preExportedThumbBytes = thumbSnapshot,
-                                preExportedWidth = widthSnapshot,
-                                preExportedHeight = heightSnapshot,
-                                preExportedDurationMs = durationSnapshot,
-                                durationHintMs = durationSnapshot,
-                                onStageChange = { stage ->
-                                    feedPublishStatusMessage = stage
-                                    feedPublishButtonLabel = stage
-                                },
-                                onProgress = { progress ->
-                                    feedPublishProgress = progress
-                                    val pct = (progress * 100f).toInt().coerceIn(0, 100)
-                                    val label = "Đang nén video ($pct%)..."
-                                    feedPublishButtonLabel = label
-                                    feedPublishStatusMessage = label
-                                },
-                                onUploadProgress = { pct ->
-                                    feedPublishProgress = pct / 100f
-                                    val label = "Đang tải lên ($pct%)..."
-                                    feedPublishButtonLabel = label
-                                    feedPublishStatusMessage = label
-                                },
-                            )
-                            uploadedVideoUrl = uploaded.videoUrl
-                            uploadedThumbUrl = uploaded.thumbnailUrl
-                        }
+                    }
 
                     feedPublishProgress = null
                     feedPublishButtonLabel = "Đang đăng bài..."
@@ -3666,8 +3636,8 @@ class SoulLinkStateViewModel(
                         engine.createFeedPost(
                             content = text,
                             imageUrls = uploadedImages,
-                            videoUrl = uploadedVideoUrl,
-                            videoThumbnailUrl = uploadedThumbUrl,
+                            videoUrl = null,
+                            videoThumbnailUrl = null,
                             postKind = normalizedPostKind,
                         ).toUiModel().copy(
                             isMine = true,
@@ -3857,9 +3827,11 @@ class SoulLinkStateViewModel(
         updateShowStoryArchive(false)
         updateShowSavedAndLiked(false)
         updateShowCoupleSubScreen(false)
+        coupleSubScreenOriginTab = null
         updateShowMessageArchive(false)
         updateShowMessagesScreen(false)
         updateShowFriendsScreen(false)
+        updateShowMusicScreen(false)
         pendingScrollToMessageId = null
         selectTab(0, recordHistory = false)
         feedDraftContent = ""
@@ -4055,6 +4027,5 @@ class SoulLinkStateViewModel(
         const val KEY_CHAT_DRAFTS_BUNDLE = "draft_chat_bundle"
         const val KEY_CHAT_SCROLL_BUNDLE = "scroll_chat_bundle"
         const val SETTING_KEY_MSG_REACTIONS = "chat_msg_reactions_v1"
-        const val MIN_SUPPORTED_VERSION_CODE = 56
     }
 }

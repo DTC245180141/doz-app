@@ -259,6 +259,8 @@ fun SoulLinkApp(
     onConsumeIncomingGroupInviteCode: () -> Unit = {},
     incomingOpenCoupleTab: Boolean = false,
     onConsumeIncomingOpenCoupleTab: () -> Unit = {},
+    incomingOpenFriendsTab: Boolean = false,
+    onConsumeIncomingOpenFriendsTab: () -> Unit = {},
     incomingOpenTab: Int? = null,
     onConsumeIncomingOpenTab: () -> Unit = {},
     incomingOpenDirectPeerId: String? = null,
@@ -431,6 +433,8 @@ fun SoulLinkApp(
                     onConsumeIncomingGroupInviteCode = onConsumeIncomingGroupInviteCode,
                     incomingOpenCoupleTab = incomingOpenCoupleTab,
                     onConsumeIncomingOpenCoupleTab = onConsumeIncomingOpenCoupleTab,
+                    incomingOpenFriendsTab = incomingOpenFriendsTab,
+                    onConsumeIncomingOpenFriendsTab = onConsumeIncomingOpenFriendsTab,
                     incomingOpenTab = incomingOpenTab,
                     onConsumeIncomingOpenTab = onConsumeIncomingOpenTab,
                     incomingOpenDirectPeerId = incomingOpenDirectPeerId,
@@ -1637,6 +1641,8 @@ private fun MainHomeScreen(
     onConsumeIncomingGroupInviteCode: () -> Unit = {},
     incomingOpenCoupleTab: Boolean = false,
     onConsumeIncomingOpenCoupleTab: () -> Unit = {},
+    incomingOpenFriendsTab: Boolean = false,
+    onConsumeIncomingOpenFriendsTab: () -> Unit = {},
     incomingOpenTab: Int? = null,
     onConsumeIncomingOpenTab: () -> Unit = {},
     incomingOpenDirectPeerId: String? = null,
@@ -2157,8 +2163,23 @@ private fun MainHomeScreen(
             stateViewModel.updateActiveConversation(null)
             stateViewModel.updateShowAlbumOverlay(false)
             stateViewModel.updateShowFriendsScreen(false)
+            stateViewModel.coupleSubScreenOriginTab = null
             stateViewModel.selectTab(4)
             stateViewModel.updateShowCoupleSubScreen(true)
+            refreshDashboardAndFriends()
+        }
+    }
+
+    LaunchedEffect(incomingOpenFriendsTab) {
+        if (incomingOpenFriendsTab) {
+            onConsumeIncomingOpenFriendsTab()
+            stateViewModel.updateActiveCommunityGroup(null)
+            stateViewModel.updateActiveConversation(null)
+            stateViewModel.updateShowAlbumOverlay(false)
+            stateViewModel.updateShowCoupleSubScreen(false)
+            stateViewModel.coupleSubScreenOriginTab = null
+            stateViewModel.selectTab(4)
+            stateViewModel.updateShowFriendsScreen(true)
             refreshDashboardAndFriends()
         }
     }
@@ -2172,7 +2193,7 @@ private fun MainHomeScreen(
             stateViewModel.updateShowAlbumOverlay(false)
             stateViewModel.updateShowFriendsScreen(false)
             stateViewModel.selectTab(targetTab)
-            if (targetTab == 3) {
+            if (targetTab == 0 || targetTab == 3) {
                 refreshDashboardAndFriends()
                 refreshNotificationsAndUnread()
             } else if (targetTab == 1 || targetTab == 2) {
@@ -3337,15 +3358,9 @@ private fun MainHomeScreen(
                             onCloseStoryArchiveSubScreen = {
                                 stateViewModel.updateShowStoryArchive(false)
                             },
-                            showSavedAndLikedSubScreen = showSavedAndLiked,
-                            onOpenSavedAndLikedSubScreen = {
-                                stateViewModel.updateShowSavedAndLiked(true)
-                            },
-                            onCloseSavedAndLikedSubScreen = {
-                                stateViewModel.updateShowSavedAndLiked(false)
-                            },
                             showCoupleSubScreen = showCoupleSubScreen,
                             onOpenCoupleSubScreen = {
+                                stateViewModel.coupleSubScreenOriginTab = null
                                 stateViewModel.updateShowCoupleSubScreen(true)
                                 scope.launch { refreshDashboardAndFriends() }
                             },
@@ -3441,6 +3456,7 @@ private fun MainHomeScreen(
                                             couplePairingDialogOpen = true
                                         },
                                         onFindInFriendsTab = {
+                                            stateViewModel.coupleSubScreenOriginTab = null
                                             stateViewModel.updateShowCoupleSubScreen(false)
                                             stateViewModel.updateShowFriendsScreen(true)
                                         },

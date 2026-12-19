@@ -1,6 +1,7 @@
 package com.soullink.android.ui.components
 
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
@@ -158,6 +159,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -195,6 +197,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -4246,6 +4250,13 @@ private fun ChatMessagesLazyList(
                 it.type != ChatMessageType.CALL_LOG
         }?.id
     }
+    val context = LocalContext.current
+    val sharedVoicePlayer = remember(context) { SharedVoiceOpusPlayerState(context) }
+    DisposableEffect(sharedVoicePlayer) {
+        onDispose {
+            sharedVoicePlayer.release()
+        }
+    }
 
     LazyColumn(
         state = listState,
@@ -4434,6 +4445,10 @@ private fun ChatMessagesLazyList(
                             ) {
                                 VoiceOpusMessageBubble(
                                     message = item,
+                                    isPlaying = sharedVoicePlayer.isMessagePlaying(item.id),
+                                    onTogglePlay = { audioUrl ->
+                                        sharedVoicePlayer.toggle(item.id, audioUrl)
+                                    },
                                     showSenderName = showSenderName,
                                     palette = palette,
                                     haptics = haptics,
@@ -6493,16 +6508,100 @@ private fun Modifier.dismissKeyboardOnEmptyTap(
     }
 }
 
+@Stable
+private class SharedVoiceOpusPlayerState(
+    context: Context,
+) {
+    private val appContext = context.applicationContext
+    private var player: ExoPlayer? = null
+    private var listener: Player.Listener? = null
+
+    var activeMessageId by mutableStateOf<String?>(null)
+        private set
+    var isPlaying by mutableStateOf(false)
+        private set
+
+    private fun ensurePlayer(): ExoPlayer {
+        player?.let { return it }
+        val speechAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+            .build()
+        val created = VideoProcessor.createAudioPreviewExoPlayer(appContext).apply {
+            setAudioAttributes(speechAttrs, /* handleAudioFocus = */ true)
+        }
+        val playerListener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    isPlaying = false
+                    created.seekTo(0L)
+                    created.pause()
+                }
+            }
+        }
+        created.addListener(playerListener)
+        player = created
+        listener = playerListener
+        return created
+    }
+
+    fun isMessagePlaying(messageId: String): Boolean =
+        activeMessageId == messageId && isPlaying
+
+    fun toggle(messageId: String, audioUrl: String) {
+        if (audioUrl.isBlank()) return
+        val activePlayer = ensurePlayer()
+        if (activeMessageId == messageId) {
+            if (activePlayer.isPlaying) {
+                activePlayer.pause()
+            } else {
+                if (activePlayer.playbackState == Player.STATE_ENDED) {
+                    activePlayer.seekTo(0L)
+                }
+                activePlayer.play()
+            }
+            return
+        }
+        activeMessageId = messageId
+        isPlaying = false
+        activePlayer.stop()
+        activePlayer.setMediaItem(MediaItem.fromUri(audioUrl))
+        activePlayer.prepare()
+        activePlayer.play()
+    }
+
+    fun release() {
+        val currentPlayer = player
+        val currentListener = listener
+        if (currentPlayer != null) {
+            if (currentListener != null) {
+                currentPlayer.removeListener(currentListener)
+            }
+            currentPlayer.stop()
+            currentPlayer.release()
+        }
+        player = null
+        listener = null
+        activeMessageId = null
+        isPlaying = false
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VoiceOpusMessageBubble(
     message: MessageUiModel,
+    isPlaying: Boolean,
+    onTogglePlay: (String) -> Unit,
     showSenderName: Boolean,
     palette: CouplePalette,
     haptics: SoulLinkHaptics,
     onLongPressReply: () -> Unit,
 ) {
-    val context = LocalContext.current
     val parsedMeta = remember(message.content) {
         runCatching { org.json.JSONObject(message.content) }.getOrNull()
     }
@@ -6511,42 +6610,6 @@ private fun VoiceOpusMessageBubble(
     }
     val durationMs = remember(parsedMeta) {
         parsedMeta?.optLong("duration_ms", 0L)?.coerceAtLeast(0L) ?: 0L
-    }
-    var isPlaying by remember(message.id) { mutableStateOf(false) }
-    val player = remember(message.id, audioUrl) {
-        if (audioUrl.isBlank()) {
-            null
-        } else {
-            ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(audioUrl))
-                prepare()
-            }
-        }
-    }
-
-    DisposableEffect(player) {
-        if (player == null) {
-            onDispose {}
-        } else {
-            val listener = object : Player.Listener {
-                override fun onIsPlayingChanged(playing: Boolean) {
-                    isPlaying = playing
-                }
-
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_ENDED) {
-                        isPlaying = false
-                        player.seekTo(0L)
-                        player.pause()
-                    }
-                }
-            }
-            player.addListener(listener)
-            onDispose {
-                player.removeListener(listener)
-                player.release()
-            }
-        }
     }
 
     val bubbleBg = if (message.isMine) {
@@ -6583,13 +6646,7 @@ private fun VoiceOpusMessageBubble(
                 .combinedClickable(
                     onClick = {
                         haptics.onSegmentTick()
-                        player?.let { p ->
-                            if (p.isPlaying) {
-                                p.pause()
-                            } else {
-                                p.play()
-                            }
-                        }
+                        onTogglePlay(audioUrl)
                     },
                     onLongClick = {
                         haptics.onLongPress()

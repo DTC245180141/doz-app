@@ -120,7 +120,6 @@ fun ReelsTabContent(
             val created = current.createdFeedPost
             if (created != null && created.postKind.equals("clip", ignoreCase = true)) {
                 stateViewModel.applyBackgroundFeedPostSuccess(created)
-                stateViewModel.refreshClipsFeed()
                 pendingScrollToClipId = created.id
                 haptics.onPinUnlockSuccess()
             }
@@ -165,6 +164,7 @@ fun ReelsTabContent(
     }
 
     var reactingPostIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var bookmarkingPostIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isDeletingPost by remember { mutableStateOf(false) }
     var commentingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
     var sharingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
@@ -278,22 +278,30 @@ fun ReelsTabContent(
     }
 
     fun toggleBookmark(post: FeedPostUiModel) {
+        if (post.id in bookmarkingPostIds) return
+        bookmarkingPostIds = bookmarkingPostIds + post.id
         val prevBookmarked = post.isBookmarked
         val nextBookmarked = !prevBookmarked
         haptics.onSegmentTick()
         stateViewModel.applyPostBookmarkState(post, nextBookmarked)
         scope.launch(Dispatchers.IO) {
-            runCatching { engine.togglePostBookmark(post.id) }
-                .onSuccess { authoritative ->
-                    withContext(Dispatchers.Main) {
-                        stateViewModel.applyPostBookmarkState(post, authoritative)
+            try {
+                runCatching { engine.togglePostBookmark(post.id) }
+                    .onSuccess { authoritative ->
+                        withContext(Dispatchers.Main) {
+                            stateViewModel.applyPostBookmarkState(post, authoritative)
+                        }
                     }
-                }
-                .onFailure {
-                    withContext(Dispatchers.Main) {
-                        stateViewModel.applyPostBookmarkState(post, prevBookmarked)
+                    .onFailure {
+                        withContext(Dispatchers.Main) {
+                            stateViewModel.applyPostBookmarkState(post, prevBookmarked)
+                        }
                     }
+            } finally {
+                withContext(Dispatchers.Main) {
+                    bookmarkingPostIds = bookmarkingPostIds - post.id
                 }
+            }
         }
     }
 

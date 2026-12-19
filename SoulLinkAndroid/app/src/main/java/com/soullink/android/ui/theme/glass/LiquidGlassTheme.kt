@@ -147,9 +147,3 @@ fun Modifier.safeAdvancedGraphicsEffect(
 } catch (_: Throwable) {
     this
 }
-
-/**
- * Vô hiệu hóa hoàn toàn làm mờ cửa sổ Dialog/Sheet; giữ chữ ký hàm để tương thích lời gọi cũ.
- */
-@Composable
-fun EnableLiquidDialogWindowBlur(blurRadiusPx: Int = 0) = Unit

@@ -113,6 +113,9 @@ pub fn build_message_preview(
     has_images: bool,
 ) -> String {
     let upper = msg_type.trim().to_uppercase();
+    if upper == "VOICE_OPUS" {
+        return "🎤 Tin nhắn thoại".to_string();
+    }
     if upper == "LOCATION" {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(content)
             && let Some(addr) = v
