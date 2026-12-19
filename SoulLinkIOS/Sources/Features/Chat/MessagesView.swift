@@ -1384,8 +1384,8 @@ private struct InboxNotificationsFolderSheetView: View {
                 Text(notif.actorDisplayName.isEmpty ? notif.actorUsername : notif.actorDisplayName)
                     .font(.subheadline.weight(.bold))
                     .foregroundColor(AppPalette.textPrimary)
-                if let preview = notif.previewText, !preview.isEmpty {
-                    Text(preview)
+                if !notif.previewText.isEmpty {
+                    Text(notif.previewText)
                         .font(.caption)
                         .foregroundColor(AppPalette.textSecondary)
                         .lineLimit(2)

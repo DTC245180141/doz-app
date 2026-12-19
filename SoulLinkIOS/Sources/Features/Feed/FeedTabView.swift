@@ -159,7 +159,7 @@ final class FeedViewModel: ObservableObject {
         }
     }
 
-    func prefetchNextBatchIfNeeded(
+    fileprivate func prefetchNextBatchIfNeeded(
         currentIndex: Int,
         totalCount: Int,
         mode: FeedTabMode,
