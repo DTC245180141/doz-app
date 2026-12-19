@@ -88,3 +88,6 @@ Before finishing any task, verify:
 2. Any modified Auth/DTO fields match across `backend-rust` ↔ `shared-types` ↔ `rust-core`.
 3. If Auth, token, WebSocket, or `MainHomeScreen` routing was touched: successful login lands cleanly on `MainHomeScreen` with no redirect loop back to `AuthScreen`.
 4. No unauthorized APK build, `adb install`, or destructive shell command was executed.
+5. Follow `.agent/skills/build-optimization-and-guidance/SKILL.md`: avoid unnecessary release/clean builds, check only the modified layer, and **always end code-edit replies** with either:
+   - `👉 Lệnh khuyên dùng: Chạy nhanh bản Debug (Chay-Nhanh-UI.bat hoặc nút Run Debug trong Android Studio) — KHÔNG cần build lại Rust hay Release.` (Kotlin/Compose-only edits), or
+   - `⚠️ BẮT BUỘC build Full: Chạy release-new-version.ps1 / DongGoi-APK.bat vì đã sửa [reason].` (changes in `rust-core`/UniFFI/`AndroidManifest.xml`/new Gradle dep/`SOULLINK_HMAC_SECRET`/keystore/explicit Release).
