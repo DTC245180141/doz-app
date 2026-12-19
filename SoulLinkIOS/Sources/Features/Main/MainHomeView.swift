@@ -2,9 +2,9 @@ import SwiftUI
 
 enum MainTab: Int, CaseIterable, Identifiable {
     case feed = 0
-    case chat = 1
-    case createPost = 2
-    case notifications = 3
+    case reels = 1
+    case market = 2
+    case chat = 3
     case profile = 4
 
     var id: Int { rawValue }
@@ -12,15 +12,15 @@ enum MainTab: Int, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .feed:
-            return "Feed"
+            return "Trang chủ"
+        case .reels:
+            return "Video"
+        case .market:
+            return "Cửa hàng"
         case .chat:
-            return "Chat"
-        case .createPost:
-            return "Đăng bài"
-        case .notifications:
-            return "Thông báo"
+            return "Tin nhắn"
         case .profile:
-            return "Cá nhân"
+            return "Hồ sơ"
         }
     }
 
@@ -28,32 +28,35 @@ enum MainTab: Int, CaseIterable, Identifiable {
         switch self {
         case .feed:
             return "house.fill"
+        case .reels:
+            return "play.rectangle.fill"
+        case .market:
+            return "storefront.fill"
         case .chat:
             return "bubble.left.and.bubble.right.fill"
-        case .createPost:
-            return "plus.circle.fill"
-        case .notifications:
-            return "bell.fill"
         case .profile:
             return "person.fill"
         }
     }
 }
 
-/// 5-Tab SwiftUI root shell (`Feed`, `Chat`, `Đăng bài`, `Thông báo`, `Cá nhân`)
-/// with a `.safeAreaInset(edge: .bottom)` Floating Tab Bar, Light/Dark mode support, and adaptive top headers.
+/// 5-Tab SwiftUI root shell (`Trang chủ`, `Video`, `Cửa hàng`, `Tin nhắn`, `Hồ sơ`)
+/// matching Android `MainNavTabs` with floating bottom bar, Dynamic Media Pill, LiveStream cover, and E2EE PIN backup prompts.
 struct MainHomeView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
+    @ObservedObject private var mediaPlayer = DozMediaPlayerManager.shared
 
     @State private var selectedTab: MainTab = .feed
     @State private var visitedTabs: Set<MainTab> = [.feed]
     @State private var showCoupleSubScreen: Bool = false
     @State private var showFriendsSubScreen: Bool = false
-    @State private var showMarketSubScreen: Bool = false
     @State private var showCommunityGroupsSubScreen: Bool = false
     @State private var showCloudStorageSettings: Bool = false
     @State private var showPinSettingsSheet: Bool = false
+    @State private var showMusicPlayer: Bool = false
+    @State private var showSavedAndLiked: Bool = false
+    @State private var showNotificationsSubScreen: Bool = false
     @State private var openCccdOnProfileAppear: Bool = false
     @State private var deepLinkProfileUserId: String?
     @State private var deepLinkGroupTarget: String?
@@ -62,7 +65,7 @@ struct MainHomeView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if selectedTab != .feed {
+                if selectedTab != .feed && selectedTab != .reels {
                     subTabTopHeader
                     Divider().opacity(0.45)
                 }
@@ -72,11 +75,34 @@ struct MainHomeView: View {
                         FeedTabView(
                             onOpenMessages: { selectTab(.chat) },
                             onOpenCouple: { showCoupleSubScreen = true },
-                            onOpenCommunityGroups: { showCommunityGroupsSubScreen = true }
+                            onOpenCommunityGroups: { showCommunityGroupsSubScreen = true },
+                            onOpenMusicPlayer: { showMusicPlayer = true },
+                            onOpenSavedPosts: { showSavedAndLiked = true },
+                            onOpenFriends: { showFriendsSubScreen = true }
                         )
                         .opacity(selectedTab == .feed ? 1 : 0)
                         .allowsHitTesting(selectedTab == .feed)
                         .accessibilityHidden(selectedTab != .feed)
+                    }
+
+                    if visitedTabs.contains(.reels) {
+                        ReelsClipsView(bottomOverlayPadding: layoutMetrics.bottomTabBarClearance)
+                            .environmentObject(engineManager)
+                            .opacity(selectedTab == .reels ? 1 : 0)
+                            .allowsHitTesting(selectedTab == .reels)
+                            .accessibilityHidden(selectedTab != .reels)
+                    }
+
+                    if visitedTabs.contains(.market) {
+                        MarketView(
+                            onNavigateToCccdVerification: {
+                                openCccdOnProfileAppear = true
+                                selectTab(.profile)
+                            }
+                        )
+                        .opacity(selectedTab == .market ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .market)
+                        .accessibilityHidden(selectedTab != .market)
                     }
 
                     if visitedTabs.contains(.chat) {
@@ -84,27 +110,6 @@ struct MainHomeView: View {
                             .opacity(selectedTab == .chat ? 1 : 0)
                             .allowsHitTesting(selectedTab == .chat)
                             .accessibilityHidden(selectedTab != .chat)
-                    }
-
-                    if visitedTabs.contains(.createPost) {
-                        CreatePostSheetView(isEmbeddedInTab: true) { createdPost in
-                            engineManager.latestCreatedPost = createdPost
-                            selectTab(.feed)
-                        }
-                        .opacity(selectedTab == .createPost ? 1 : 0)
-                        .allowsHitTesting(selectedTab == .createPost)
-                        .accessibilityHidden(selectedTab != .createPost)
-                    }
-
-                    if visitedTabs.contains(.notifications) {
-                        NotificationsTabView(
-                            onOpenFriendsTab: { showFriendsSubScreen = true },
-                            onOpenCouple: { showCoupleSubScreen = true },
-                            onOpenCommunityGroups: { showCommunityGroupsSubScreen = true }
-                        )
-                        .opacity(selectedTab == .notifications ? 1 : 0)
-                        .allowsHitTesting(selectedTab == .notifications)
-                        .accessibilityHidden(selectedTab != .notifications)
                     }
 
                     if visitedTabs.contains(.profile) {
@@ -124,7 +129,15 @@ struct MainHomeView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(AppPalette.background.ignoresSafeArea())
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                floatingBottomTabBar
+                VStack(spacing: 6) {
+                    if mediaPlayer.isActive && !showMusicPlayer {
+                        DynamicMediaPillHost {
+                            showMusicPlayer = true
+                        }
+                        .padding(.horizontal, layoutMetrics.horizontalPadding)
+                    }
+                    floatingBottomTabBar
+                }
             }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(isPresented: $showFriendsSubScreen) {
@@ -134,20 +147,6 @@ struct MainHomeView: View {
                     .navigationTitle("Bạn bè")
                     .toolbar(.visible, for: .navigationBar)
                     .toolbar(.hidden, for: .tabBar)
-            }
-            .navigationDestination(isPresented: $showMarketSubScreen) {
-                MarketView(
-                    onNavigateToCccdVerification: {
-                        showMarketSubScreen = false
-                        openCccdOnProfileAppear = true
-                        selectTab(.profile)
-                    }
-                )
-                .environmentObject(engineManager)
-                .environmentObject(layoutMetrics)
-                .navigationTitle("Cửa hàng")
-                .toolbar(.visible, for: .navigationBar)
-                .toolbar(.hidden, for: .tabBar)
             }
             .navigationDestination(isPresented: $showCoupleSubScreen) {
                 CoupleView(
@@ -186,11 +185,65 @@ struct MainHomeView: View {
                     .toolbar(.visible, for: .navigationBar)
                     .toolbar(.hidden, for: .tabBar)
             }
+            .navigationDestination(isPresented: $showMusicPlayer) {
+                MusicPlayerView()
+                    .environmentObject(engineManager)
+                    .toolbar(.visible, for: .navigationBar)
+                    .toolbar(.hidden, for: .tabBar)
+            }
+            .navigationDestination(isPresented: $showSavedAndLiked) {
+                SavedAndLikedView()
+                    .environmentObject(engineManager)
+                    .toolbar(.visible, for: .navigationBar)
+                    .toolbar(.hidden, for: .tabBar)
+            }
+            .navigationDestination(isPresented: $showNotificationsSubScreen) {
+                NotificationsTabView(
+                    onOpenFriendsTab: {
+                        showNotificationsSubScreen = false
+                        showFriendsSubScreen = true
+                    },
+                    onOpenCouple: {
+                        showNotificationsSubScreen = false
+                        showCoupleSubScreen = true
+                    },
+                    onOpenCommunityGroups: {
+                        showNotificationsSubScreen = false
+                        showCommunityGroupsSubScreen = true
+                    }
+                )
+                .environmentObject(engineManager)
+                .environmentObject(layoutMetrics)
+                .navigationTitle("Thông báo")
+                .toolbar(.visible, for: .navigationBar)
+                .toolbar(.hidden, for: .tabBar)
+            }
         }
         .sheet(isPresented: $showPinSettingsSheet) {
             PinSecuritySettingsSheet()
                 .environmentObject(engineManager)
                 .environmentObject(layoutMetrics)
+        }
+        .sheet(isPresented: $engineManager.showCreatePinKeyBackupSheet) {
+            CreateE2eePinBackupSheet()
+                .environmentObject(engineManager)
+        }
+        .sheet(isPresented: $engineManager.showRestorePinKeyBackupSheet) {
+            RestoreE2eePinBackupSheet()
+                .environmentObject(engineManager)
+        }
+        .fullScreenCover(item: Binding(
+            get: { engineManager.activeLiveRoom.map { IdentifiableLiveRoom(room: $0) } },
+            set: { if $0 == nil { engineManager.activeLiveRoom = nil; engineManager.activeLiveIsHost = false } }
+        )) { wrapper in
+            LiveStreamView(
+                room: wrapper.room,
+                isHost: engineManager.activeLiveIsHost
+            ) {
+                engineManager.activeLiveRoom = nil
+                engineManager.activeLiveIsHost = false
+            }
+            .environmentObject(engineManager)
         }
         .sheet(isPresented: Binding(
             get: { deepLinkProfileUserId != nil },
@@ -198,8 +251,9 @@ struct MainHomeView: View {
         )) {
             if let uid = deepLinkProfileUserId {
                 NavigationStack {
-                    PublicUserProfileView(userId: uid) { _ in
+                    PublicUserProfileView(userId: uid) { target in
                         deepLinkProfileUserId = nil
+                        engineManager.activeChatSwitchTarget = target
                         selectTab(.chat)
                     }
                     .environmentObject(engineManager)
@@ -218,6 +272,11 @@ struct MainHomeView: View {
         .onReceive(engineManager.$pendingDeepLink) { next in
             if next != nil {
                 processPendingDeepLink()
+            }
+        }
+        .onReceive(engineManager.$activeChatSwitchTarget) { target in
+            if target != nil {
+                selectTab(.chat)
             }
         }
     }
@@ -241,11 +300,12 @@ struct MainHomeView: View {
         selectedTab = tab
     }
 
-    // MARK: - Sub-Tab Adaptive Top Header (Notifications / Market / Friends / Profile)
+    // MARK: - Sub-Tab Adaptive Top Header
 
     private var subTabTopHeader: some View {
         let iconSize = layoutMetrics.headerIconSize
         let iconFont = layoutMetrics.headerIconFontSize
+        let totalUnreadNotif = engineManager.unreadNotificationsCount + engineManager.unreadSystemNotificationsCount
 
         return HStack(spacing: layoutMetrics.isCompact ? 8 : 10) {
             Text(selectedTab.title)
@@ -259,6 +319,38 @@ struct MainHomeView: View {
                 .layoutPriority(0)
 
             Spacer(minLength: 6)
+
+            Button {
+                HapticFeedback.light()
+                showNotificationsSubScreen = true
+            } label: {
+                Image(systemName: "bell.fill")
+                    .font(.system(size: iconFont, weight: .semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .frame(width: iconSize, height: iconSize)
+                    .aspectRatio(1, contentMode: .fit)
+                    .background(AppPalette.surface)
+                    .clipShape(Circle())
+                    .overlay(
+                        Circle()
+                            .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
+                    )
+                    .overlay(alignment: .topTrailing) {
+                        if totalUnreadNotif > 0 {
+                            Text(totalUnreadNotif > 99 ? "99+" : "\(totalUnreadNotif)")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(AppPalette.danger)
+                                .clipShape(Capsule())
+                                .offset(x: 4, y: -3)
+                        }
+                    }
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Mở Thông báo")
 
             Button {
                 HapticFeedback.light()
@@ -322,10 +414,14 @@ struct MainHomeView: View {
         .background(AppPalette.canvas)
     }
 
-    // MARK: - Bottom Floating Tab Bar (Separated via .safeAreaInset(edge: .bottom))
+    // MARK: - Bottom Floating Tab Bar
 
     private var floatingBottomTabBar: some View {
-        HStack(spacing: layoutMetrics.isCompact ? 2 : 4) {
+        let chatTabBadge = engineManager.unreadMessagesCount
+            + engineManager.unreadNotificationsCount
+            + engineManager.unreadSystemNotificationsCount
+
+        return HStack(spacing: layoutMetrics.isCompact ? 2 : 4) {
             ForEach(MainTab.allCases) { tab in
                 let isSelected = selectedTab == tab
                 Button {
@@ -338,16 +434,7 @@ struct MainHomeView: View {
                                 .font(.system(size: layoutMetrics.isCompact ? 17 : 19, weight: .semibold))
                                 .frame(width: 24, height: 22)
 
-                            let badgeCount: Int = {
-                                switch tab {
-                                case .notifications:
-                                    return engineManager.unreadNotificationsCount
-                                case .chat:
-                                    return engineManager.unreadMessagesCount
-                                default:
-                                    return 0
-                                }
-                            }()
+                            let badgeCount: Int = (tab == .chat) ? chatTabBadge : 0
                             if badgeCount > 0 {
                                 Text(badgeCount > 99 ? "99+" : "\(badgeCount)")
                                     .font(.system(size: 8, weight: .bold))
@@ -379,7 +466,7 @@ struct MainHomeView: View {
                 .accessibilityLabel(tab.title)
             }
         }
-        .padding(.horizontal, layoutMetrics.isCompact ? 6 : 8)
+        .padding(.horizontal, layoutMetrics.horizontalPadding)
         .padding(.vertical, 6)
         .background(AppPalette.canvas)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -394,7 +481,7 @@ struct MainHomeView: View {
         .frame(maxWidth: .infinity)
     }
 
-    // MARK: - Top Bar Status Pill (Real Rust Core WebSocket & Network Status)
+    // MARK: - Top Bar Status Pill
 
     private var wsConnectionPill: some View {
         let badge = engineManager.connectionBadgeStatus
@@ -434,4 +521,9 @@ struct MainHomeView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Trạng thái kết nối: \(badge.label)")
     }
+}
+
+private struct IdentifiableLiveRoom: Identifiable {
+    let room: LiveRoomRecord
+    var id: String { room.id }
 }

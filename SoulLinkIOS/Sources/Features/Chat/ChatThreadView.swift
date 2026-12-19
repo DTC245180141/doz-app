@@ -698,7 +698,72 @@ final class ChatThreadViewModel: ObservableObject {
         if let file = ChatFileAttachmentInfo.parse(from: raw) {
             return "📎 \(file.fileName)"
         }
+        if SharedPostCardPayload.parse(from: raw) != nil {
+            return "📝 Đã chia sẻ bài viết"
+        }
+        if ChatLocationCardInfo.parse(from: raw) != nil {
+            return "📍 Đã chia sẻ vị trí"
+        }
         return String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+    }
+
+    func sendCurrentLocation(replyTo: ChatMessageItem?, using engineManager: EngineManager) async -> Bool {
+        guard !isSending else { return false }
+        isSending = true
+        errorMessage = nil
+        defer { isSending = false }
+        do {
+            let loc = try await LocationTrackerService.shared.fetchCurrentLocationAndArea()
+            let content = ChatLocationCardInfo.encode(
+                lat: loc.latitude,
+                lng: loc.longitude,
+                label: loc.cityDistrict.isEmpty ? "Vị trí hiện tại" : loc.cityDistrict
+            )
+            switch target.kind {
+            case .direct:
+                _ = try await engineManager.sendDirectMessage(
+                    peerId: target.targetId,
+                    messageType: "TEXT",
+                    content: content,
+                    replyToId: replyTo?.id,
+                    replyPreview: replyTo.map { sanitizePreview($0.content) }
+                )
+            case .group:
+                _ = try await engineManager.sendGroupChatMessage(
+                    groupId: target.targetId,
+                    content: content,
+                    replyToId: replyTo?.id,
+                    replyPreview: replyTo.map { sanitizePreview($0.content) }
+                )
+            }
+            if let engine = engineManager.engine {
+                refreshFromLocalThreadState(using: engine)
+            }
+            HapticFeedback.success()
+            return true
+        } catch {
+            errorMessage = EngineManager.formatCoreError(error)
+            HapticFeedback.error()
+            return false
+        }
+    }
+
+    func clearConversation(scope: String, using engineManager: EngineManager) async -> Bool {
+        guard let engine = engineManager.engine else { return false }
+        do {
+            _ = try await engine.clearConversationMessages(
+                conversationType: target.kind.rawValue,
+                targetId: target.targetId,
+                scope: scope
+            )
+            messages.removeAll()
+            HapticFeedback.success()
+            return true
+        } catch {
+            errorMessage = EngineManager.formatCoreError(error)
+            HapticFeedback.error()
+            return false
+        }
     }
 
     // MARK: - Optimistic & Realtime Merge Helpers
@@ -1000,6 +1065,9 @@ struct ChatThreadView: View {
     @State private var viewingReplyStory: ChatStoryReplyQuote?
     @State private var sharedFileUrl: URL?
     @State private var downloadingMessageId: String?
+    @State private var showClearConversationDialog: Bool = false
+    @State private var showReportSheet: Bool = false
+    @State private var showPeerProfile: Bool = false
 
     init(target: ChatConversationTarget, initialScrollMessageId: String? = nil) {
         self.initialScrollMessageId = initialScrollMessageId
@@ -1128,6 +1196,32 @@ struct ChatThreadView: View {
                     }
                     .accessibilityLabel("Gọi video")
                 }
+
+                Menu {
+                    if vm.target.kind == .direct {
+                        Button {
+                            showPeerProfile = true
+                        } label: {
+                            Label("Xem trang cá nhân", systemImage: "person.crop.circle")
+                        }
+                    }
+                    Button {
+                        showClearConversationDialog = true
+                    } label: {
+                        Label("Xóa lịch sử trò chuyện", systemImage: "trash")
+                    }
+                    if vm.target.kind == .direct {
+                        Button(role: .destructive) {
+                            showReportSheet = true
+                        } label: {
+                            Label("Báo cáo người dùng", systemImage: "flag")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.textPrimary)
+                }
             }
         }
         .onAppear {
@@ -1230,6 +1324,44 @@ struct ChatThreadView: View {
         )) {
             if let url = sharedFileUrl {
                 ChatFileShareSheet(items: [url])
+            }
+        }
+        .confirmationDialog(
+            "Xóa lịch sử cuộc trò chuyện?",
+            isPresented: $showClearConversationDialog,
+            titleVisibility: .visible
+        ) {
+            Button("Chỉ xóa ở phía tôi", role: .destructive) {
+                Task { _ = await vm.clearConversation(scope: "ME", using: engineManager) }
+            }
+            if vm.target.kind == .direct {
+                Button("Xóa với cả hai người", role: .destructive) {
+                    Task { _ = await vm.clearConversation(scope: "EVERYONE", using: engineManager) }
+                }
+            }
+            Button("Hủy", role: .cancel) {}
+        } message: {
+            Text("Tin nhắn sẽ bị xóa khỏi đoạn chat này.")
+        }
+        .sheet(isPresented: $showReportSheet) {
+            ReportSheetView(
+                reportedUserId: vm.target.targetId,
+                reportedDisplayName: vm.target.title,
+                targetType: "USER"
+            )
+            .environmentObject(engineManager)
+        }
+        .sheet(isPresented: $showPeerProfile) {
+            NavigationStack {
+                PublicUserProfileView(userId: vm.target.targetId) { _ in
+                    showPeerProfile = false
+                }
+                .environmentObject(engineManager)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Đóng") { showPeerProfile = false }
+                    }
+                }
             }
         }
     }
@@ -1569,6 +1701,12 @@ struct ChatThreadView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
+                            } else if let sharedPost = SharedPostCardPayload.parse(from: msg.content) {
+                                sharedPostCardBubble(sharedPost, isMine: msg.isMine)
+                            } else if let locationInfo = ChatLocationCardInfo.parse(from: msg.content) {
+                                locationCardBubble(locationInfo, isMine: msg.isMine)
+                            } else if let productInfo = ChatProductInquiryInfo.parse(from: msg.content, messageType: msg.messageType) {
+                                productInquiryBubble(productInfo, isMine: msg.isMine)
                             } else if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 Text(msg.content)
                                     .font(.subheadline)
@@ -1803,6 +1941,27 @@ struct ChatThreadView: View {
             .fixedSize()
             .disabled(vm.isSending || vm.isSpamLocked)
 
+            Button {
+                HapticFeedback.light()
+                Task {
+                    let currentReply = replyingTo
+                    if await vm.sendCurrentLocation(replyTo: currentReply, using: engineManager) {
+                        replyingTo = nil
+                    }
+                }
+            } label: {
+                Image(systemName: "location.fill")
+                    .font(.body)
+                    .foregroundColor(AppPalette.success)
+                    .frame(width: 36, height: 36)
+                    .aspectRatio(1, contentMode: .fit)
+                    .background(AppPalette.surface)
+                    .clipShape(Circle())
+            }
+            .fixedSize()
+            .disabled(vm.isSending || vm.isSpamLocked)
+            .accessibilityLabel("Gửi vị trí hiện tại")
+
             TextField(
                 vm.isSpamLocked ? "Đang tạm khóa chống spam..." : "Nhắn tin E2EE...",
                 text: $draftText,
@@ -1863,6 +2022,149 @@ struct ChatThreadView: View {
         case "FAILED": return "Lỗi"
         default: return "Đã gửi"
         }
+    }
+
+    private func sharedPostCardBubble(_ post: SharedPostCardPayload, isMine: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "newspaper.fill")
+                    .font(.caption)
+                Text("Bài viết từ \(post.authorName)")
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+            }
+            .foregroundColor(isMine ? .white : AppPalette.primary)
+
+            if let thumb = post.thumbnailUrl {
+                ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
+                    .frame(width: 210, height: 120)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            if !post.content.isEmpty {
+                Text(post.content)
+                    .font(.caption)
+                    .foregroundColor(isMine ? Color.white.opacity(0.92) : AppPalette.textPrimary)
+                    .lineLimit(3)
+            }
+        }
+        .padding(8)
+        .background(isMine ? Color.black.opacity(0.18) : AppPalette.surfaceElevated)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func locationCardBubble(_ loc: ChatLocationCardInfo, isMine: Bool) -> some View {
+        Button {
+            if let url = URL(string: "http://maps.apple.com/?ll=\(loc.lat),\(loc.lng)&q=\(loc.label.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "Location")") {
+                UIApplication.shared.open(url)
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "mappin.and.ellipse")
+                    .font(.title3)
+                    .foregroundColor(isMine ? .white : AppPalette.danger)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(loc.label)
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(isMine ? .white : AppPalette.textPrimary)
+                    Text(String(format: "%.5f, %.5f · Mở bản đồ", loc.lat, loc.lng))
+                        .font(.caption2)
+                        .foregroundColor(isMine ? Color.white.opacity(0.8) : AppPalette.textSecondary)
+                }
+            }
+            .padding(8)
+            .background(isMine ? Color.black.opacity(0.18) : AppPalette.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func productInquiryBubble(_ prod: ChatProductInquiryInfo, isMine: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                if let thumb = prod.thumbnailUrl, !thumb.isEmpty {
+                    ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
+                        .frame(width: 44, height: 44)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(prod.title)
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(isMine ? .white : AppPalette.textPrimary)
+                        .lineLimit(1)
+                    Text(MarketCategoryOption.formatVndPrice(prod.price))
+                        .font(.caption2.weight(.heavy))
+                        .foregroundColor(isMine ? Color.white.opacity(0.9) : AppPalette.primary)
+                }
+            }
+            if !prod.note.isEmpty {
+                Text(prod.note)
+                    .font(.caption)
+                    .foregroundColor(isMine ? Color.white.opacity(0.92) : AppPalette.textPrimary)
+            }
+        }
+        .padding(8)
+        .background(isMine ? Color.black.opacity(0.18) : AppPalette.surfaceElevated)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+struct ChatLocationCardInfo {
+    let lat: Double
+    let lng: Double
+    let label: String
+
+    static let marker = "[[SOULLINK_LOCATION]]"
+
+    static func encode(lat: Double, lng: Double, label: String) -> String {
+        let dict: [String: Any] = [
+            "type": "location",
+            "lat": lat,
+            "lng": lng,
+            "label": label,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: dict, options: []),
+              let json = String(data: data, encoding: .utf8) else {
+            return "📍 \(label) (\(lat), \(lng))"
+        }
+        return "\(marker)\(json)"
+    }
+
+    static func parse(from raw: String) -> ChatLocationCardInfo? {
+        guard let range = raw.range(of: marker) else { return nil }
+        let jsonStr = String(raw[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = jsonStr.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let lat = (obj["lat"] as? NSNumber)?.doubleValue,
+              let lng = (obj["lng"] as? NSNumber)?.doubleValue else {
+            return nil
+        }
+        let label = (obj["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ChatLocationCardInfo(lat: lat, lng: lng, label: label?.isEmpty == false ? label! : "Vị trí được chia sẻ")
+    }
+}
+
+struct ChatProductInquiryInfo {
+    let itemId: String
+    let title: String
+    let price: Int64
+    let thumbnailUrl: String?
+    let note: String
+
+    static func parse(from raw: String, messageType: String) -> ChatProductInquiryInfo? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (messageType.uppercased() == "PRODUCT_INQUIRY" || trimmed.contains("\"item_id\"")),
+              trimmed.hasPrefix("{"),
+              let data = trimmed.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let title = obj["title"] as? String else {
+            return nil
+        }
+        let itemId = (obj["item_id"] as? String) ?? ""
+        let price = (obj["price"] as? NSNumber)?.int64Value ?? 0
+        let thumb = obj["thumbnail_url"] as? String
+        let note = (obj["note"] as? String) ?? ""
+        return ChatProductInquiryInfo(itemId: itemId, title: title, price: price, thumbnailUrl: thumb, note: note)
     }
 }
 

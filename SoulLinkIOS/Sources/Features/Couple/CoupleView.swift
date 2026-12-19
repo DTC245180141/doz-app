@@ -32,6 +32,9 @@ final class CoupleViewModel: ObservableObject {
     @Published var dashboard: CoupleDashboardRecord?
     @Published var widgetSnapshot: CoupleWidgetSnapshotRecord?
     @Published var pendingCelebration: MilestoneCelebrationRecord?
+    @Published var friendsMoods: [FriendMoodStatusRecord] = []
+    @Published var cachedAnniversaries: [AnniversaryRecord] = []
+    @Published var cachedMemories: [JournalMemoryRecord] = []
     @Published var isLoading: Bool = false
     @Published var isUpdatingMood: Bool = false
     @Published var isSavingNickname: Bool = false
@@ -80,6 +83,9 @@ final class CoupleViewModel: ObservableObject {
             let snap = engine.getCoupleWidgetSnapshot()
             widgetSnapshot = snap
             Self.persistSnapshotToAppGroup(snap)
+            friendsMoods = engine.getCachedFriendsMoods()
+            cachedAnniversaries = engine.getCachedAnniversaries()
+            cachedMemories = engine.getCachedJournalMemories()
         }
         guard !hasLoadedOnce else { return }
         hasLoadedOnce = true
@@ -98,6 +104,11 @@ final class CoupleViewModel: ObservableObject {
             self.widgetSnapshot = state.widgetSnapshot
             Self.persistSnapshotToAppGroup(state.widgetSnapshot)
             self.pendingCelebration = state.pendingCelebration
+            if let moods = try? await engine.fetchFriendsMoods() {
+                self.friendsMoods = moods
+            }
+            self.cachedAnniversaries = engine.getCachedAnniversaries()
+            self.cachedMemories = engine.getCachedJournalMemories()
         } catch {
             self.errorMessage = EngineManager.formatCoreError(error)
         }
@@ -345,8 +356,12 @@ struct CoupleView: View {
                     }
 
                     partnerNicknameCard
+                    widgetGuideCard
                     memoriesPreviewCard
                     moodSelectorCard
+                    if !vm.friendsMoods.isEmpty {
+                        friendsMoodsCard
+                    }
                     anniversariesCard
 
                     if let dash = vm.dashboard, dash.isPaired, dash.coupleStatus.uppercased() != "BREAKUP_PENDING" {
@@ -964,8 +979,70 @@ struct CoupleView: View {
         .solidCard()
     }
 
+    private var widgetGuideCard: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(AppPalette.primarySoft)
+                    .frame(width: 42, height: 42)
+                Image(systemName: "rectangle.3.group.fill")
+                    .foregroundColor(AppPalette.primary)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Widget Đếm ngày yêu trên Màn hình chính")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(AppPalette.textPrimary)
+                Text("Nhấn giữ màn hình chính iPhone → bấm '+' → tìm 'Meyin Couple' để ghim bộ đếm ngày yêu.")
+                    .font(.caption)
+                    .foregroundColor(AppPalette.textSecondary)
+            }
+        }
+        .solidCard()
+    }
+
+    private var friendsMoodsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Tâm trạng bạn bè", systemImage: "sparkles")
+                .font(.subheadline.weight(.bold))
+                .foregroundColor(AppPalette.textPrimary)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(vm.friendsMoods, id: \.userId) { item in
+                        VStack(spacing: 5) {
+                            ZStack(alignment: .bottomTrailing) {
+                                AvatarCircleView(
+                                    avatarUrl: item.avatarUrl,
+                                    displayName: item.displayName.isEmpty ? item.username : item.displayName,
+                                    size: 48
+                                )
+                                Text(item.emoji.isEmpty ? "😊" : item.emoji)
+                                    .font(.caption)
+                                    .padding(3)
+                                    .background(AppPalette.canvas)
+                                    .clipShape(Circle())
+                            }
+                            Text(item.displayName.isEmpty ? item.username : item.displayName)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(AppPalette.textPrimary)
+                                .lineLimit(1)
+                            Text(item.statusText)
+                                .font(.system(size: 10))
+                                .foregroundColor(AppPalette.textSecondary)
+                                .lineLimit(1)
+                        }
+                        .frame(width: 72)
+                    }
+                }
+            }
+        }
+        .solidCard()
+    }
+
     private var anniversariesCard: some View {
-        let anniversaries = vm.dashboard?.anniversaries ?? []
+        let anniversaries = (vm.dashboard?.anniversaries.isEmpty == false)
+            ? (vm.dashboard?.anniversaries ?? [])
+            : vm.cachedAnniversaries
         return VStack(alignment: .leading, spacing: 12) {
             Label("Ngày kỷ niệm sắp tới", systemImage: "calendar")
                 .font(.subheadline.weight(.bold))

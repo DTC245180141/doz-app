@@ -116,6 +116,7 @@ targets:
       - sdk: WidgetKit.framework
       - sdk: CoreImage.framework
       - sdk: CoreLocation.framework
+      - sdk: MediaPlayer.framework
       - sdk: libresolv.tbd
 
   DoffZuckWidget:

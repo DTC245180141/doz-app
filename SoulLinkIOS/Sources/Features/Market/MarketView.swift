@@ -325,7 +325,7 @@ final class MarketViewModel: ObservableObject {
 
     // MARK: - JSON Parsing
 
-    private static func parseMarketItem(_ obj: [String: Any], myUserId: String) -> MarketItemModel? {
+    static func parseMarketItem(_ obj: [String: Any], myUserId: String) -> MarketItemModel? {
         guard let id = nonEmptyString(obj["id"]) else { return nil }
         let sellerObj = obj["seller"] as? [String: Any] ?? [:]
         let sellerId = nonEmptyString(obj["seller_id"]) ?? nonEmptyString(sellerObj["id"]) ?? ""

@@ -145,11 +145,17 @@ final class FeedEventTracker {
         }
 
         do {
-            _ = try await manager.sendSignedJsonRequest(
-                method: "POST",
-                path: "/api/v1/feed/events",
-                jsonObject: ["events": payloadEvents]
-            )
+            if let engine = manager.engine,
+               let jsonData = try? JSONSerialization.data(withJSONObject: payloadEvents, options: []),
+               let jsonString = String(data: jsonData, encoding: .utf8) {
+                _ = try await engine.trackFeedEvents(eventsJson: jsonString)
+            } else {
+                _ = try await manager.sendSignedJsonRequest(
+                    method: "POST",
+                    path: "/api/v1/feed/events",
+                    jsonObject: ["events": payloadEvents]
+                )
+            }
         } catch {
             // Re-queue failed batch up to maxBatchSize so transient offline drops don't lose telemetry
             let combined = batch + queue

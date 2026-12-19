@@ -466,9 +466,10 @@ final class FeedViewModel: ObservableObject {
 }
 
 private enum FeedTabMode: String, CaseIterable, Identifiable {
-    case forYou = "Dành cho bạn"
-    case friendsOnly = "Chỉ của bạn bè"
-    case clips = "Clips"
+    case recommended = "Đề xuất"
+    case nearby = "Khu vực"
+    case friendsOnly = "Bạn bè"
+    case live = "Live"
 
     var id: String { rawValue }
 }
@@ -483,14 +484,23 @@ struct FeedTabView: View {
     let onOpenMessages: () -> Void
     let onOpenCouple: () -> Void
     let onOpenCommunityGroups: () -> Void
+    var onOpenMusicPlayer: () -> Void = {}
+    var onOpenSavedPosts: () -> Void = {}
+    var onOpenFriends: () -> Void = {}
 
-    @State private var activeTabMode: FeedTabMode = .forYou
+    @State private var activeTabMode: FeedTabMode = .recommended
     @State private var showCreatePostSheet: Bool = false
     @State private var showCreateStorySheet: Bool = false
     @State private var showStoryArchiveSheet: Bool = false
+    @State private var showSearchSheet: Bool = false
+    @State private var showMenuSheet: Bool = false
+    @State private var showStartLiveSheet: Bool = false
+    @State private var isStartingLive: Bool = false
     @State private var activeStoryBucketIndex: Int?
     @State private var commentingPost: FeedPostRecord?
-    @State private var sharingPostText: String?
+    @State private var sharingPostTarget: FeedPostRecord?
+    @State private var reportingPostTarget: FeedPostRecord?
+    @State private var inspectingProfileUserId: String?
     @State private var expandedReactionPostId: String?
 
     private var displayedPosts: [FeedPostRecord] {
@@ -498,13 +508,15 @@ struct FeedTabView: View {
         return vm.posts.filter { post in
             let isHomePost = post.postKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "clip"
             guard isHomePost else { return false }
-            guard activeTabMode == .friendsOnly else { return true }
-            let authorLower = post.authorId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let visUpper = post.visibility.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            return (!myId.isEmpty && authorLower == myId) ||
-                vm.friendIds.contains(authorLower) ||
-                visUpper == "FRIENDS" ||
-                visUpper == "COUPLE"
+            if activeTabMode == .friendsOnly {
+                let authorLower = post.authorId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let visUpper = post.visibility.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                return (!myId.isEmpty && authorLower == myId) ||
+                    vm.friendIds.contains(authorLower) ||
+                    visUpper == "FRIENDS" ||
+                    visUpper == "COUPLE"
+            }
+            return true
         }
     }
 
@@ -513,9 +525,28 @@ struct FeedTabView: View {
             feedTopHeader
             feedModeSwitcherBar
 
-            if activeTabMode == .clips {
-                ReelsClipsView(bottomOverlayPadding: layoutMetrics.bottomTabBarClearance)
-                    .environmentObject(engineManager)
+            if activeTabMode == .live {
+                ScrollView {
+                    FeedLiveRoomsSection(
+                        rooms: engineManager.activeLiveRooms.filter { $0.isActive },
+                        onRefresh: {
+                            Task { await engineManager.refreshActiveLiveRooms() }
+                        },
+                        onStartLive: {
+                            showStartLiveSheet = true
+                        },
+                        onJoinRoom: { room in
+                            engineManager.openLiveRoom(room, isHost: false)
+                        }
+                    )
+                    .padding(.horizontal, layoutMetrics.horizontalPadding)
+                    .padding(.vertical, 14)
+                    .padding(.bottom, layoutMetrics.bottomTabBarClearance)
+                }
+                .background(AppPalette.canvas)
+                .refreshable {
+                    await engineManager.refreshActiveLiveRooms()
+                }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
@@ -538,6 +569,13 @@ struct FeedTabView: View {
                         feedQuickBar
 
                         xHairlineDivider
+
+                        if let leadLive = engineManager.activeLiveRooms.first(where: { $0.isActive }) {
+                            FeedLivePromoBanner(room: leadLive) {
+                                engineManager.openLiveRoom(leadLive, isHost: false)
+                            }
+                            xHairlineDivider
+                        }
 
                         if let errorMsg = vm.errorMessage, !errorMsg.isEmpty {
                             HStack(spacing: 8) {
@@ -625,17 +663,22 @@ struct FeedTabView: View {
                                     onSharePost: {
                                         HapticFeedback.light()
                                         FeedEventTracker.shared.trackShare(post: post)
-                                        let shareHeader = post.authorDisplayName.isEmpty ? post.authorUsername : post.authorDisplayName
-                                        let snippet = post.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                                        sharingPostText = snippet.isEmpty
-                                            ? "Xem bài viết của \(shareHeader) trên Meyin"
-                                            : "\(shareHeader): \(snippet)"
+                                        sharingPostTarget = post
                                     },
                                     onToggleBookmark: {
                                         Task { await vm.toggleBookmark(post: post, using: engineManager) }
                                     },
                                     onDeletePost: {
                                         Task { await vm.deletePost(post, using: engineManager) }
+                                    },
+                                    onReportPost: {
+                                        reportingPostTarget = post
+                                    },
+                                    onOpenAuthorProfile: {
+                                        inspectingProfileUserId = post.authorId
+                                    },
+                                    onInquireAttachedProduct: { prod in
+                                        Task { await inquireProductFromPost(post: post, product: prod) }
                                     }
                                 )
                                 .onAppear {
@@ -682,16 +725,29 @@ struct FeedTabView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppPalette.canvas.ignoresSafeArea())
         .onChange(of: activeTabMode) { nextMode in
-            if nextMode == .clips {
-                FeedEventTracker.shared.endAllImpressions()
-                Task { await FeedEventTracker.shared.flushNow() }
-            } else if nextMode == .friendsOnly {
+            if nextMode == .friendsOnly {
                 Task { await vm.ensureFriendsBatchLoaded(using: engineManager) }
+            } else if nextMode == .nearby {
+                Task {
+                    if let loc = try? await LocationTrackerService.shared.fetchCurrentLocationAndArea(),
+                       let engine = engineManager.engine {
+                        _ = try? await engine.updateMyLocation(
+                            lat: loc.latitude,
+                            lng: loc.longitude,
+                            cityDistrict: loc.cityDistrict,
+                            isSharingEnabled: true
+                        )
+                    }
+                    await vm.refreshAll(using: engineManager)
+                }
+            } else if nextMode == .live {
+                Task { await engineManager.refreshActiveLiveRooms() }
             }
         }
         .task {
             FeedEventTracker.shared.startIfNeeded()
             await vm.loadInitialIfNeeded(using: engineManager)
+            await engineManager.refreshActiveLiveRooms()
         }
         .onDisappear {
             FeedEventTracker.shared.endAllImpressions()
@@ -708,6 +764,34 @@ struct FeedTabView: View {
             }
             .environmentObject(engineManager)
             .environmentObject(layoutMetrics)
+        }
+        .sheet(isPresented: $showSearchSheet) {
+            PostSearchSheetView(
+                initialTab: .post,
+                localPosts: vm.posts,
+                onOpenPeopleSearch: onOpenFriends
+            )
+            .environmentObject(engineManager)
+        }
+        .sheet(isPresented: $showMenuSheet) {
+            FeedHomeMenuSheet(
+                activeMode: activeTabMode,
+                onOpenMusicPlayer: onOpenMusicPlayer,
+                onSelectMode: { mode in
+                    activeTabMode = mode
+                },
+                onOpenSavedPosts: onOpenSavedPosts,
+                onOpenNearbyFriends: onOpenFriends,
+                onClearCache: {
+                    ImageMemoryCache.shared.clearAll()
+                    URLCache.shared.removeAllCachedResponses()
+                }
+            )
+        }
+        .sheet(isPresented: $showStartLiveSheet) {
+            StartLiveTitleSheet(isStarting: isStartingLive) { title in
+                Task { await startNewLiveStream(title: title) }
+            }
         }
         .sheet(isPresented: $showCreateStorySheet) {
             CreateStorySheetView { _ in
@@ -731,12 +815,39 @@ struct FeedTabView: View {
             .environmentObject(engineManager)
             .environmentObject(layoutMetrics)
         }
+        .sheet(item: $sharingPostTarget) { target in
+            SharePostToFriendsSheet(post: target) {
+                reportingPostTarget = target
+            }
+            .environmentObject(engineManager)
+        }
+        .sheet(item: $reportingPostTarget) { target in
+            ReportSheetView(
+                reportedUserId: target.authorId,
+                reportedDisplayName: target.authorDisplayName.isEmpty ? target.authorUsername : target.authorDisplayName,
+                targetType: "POST"
+            )
+            .environmentObject(engineManager)
+        }
         .sheet(isPresented: Binding(
-            get: { sharingPostText != nil },
-            set: { if !$0 { sharingPostText = nil } }
+            get: { inspectingProfileUserId != nil },
+            set: { if !$0 { inspectingProfileUserId = nil } }
         )) {
-            if let text = sharingPostText {
-                FeedActivityShareSheet(items: [text])
+            if let uid = inspectingProfileUserId {
+                NavigationStack {
+                    PublicUserProfileView(userId: uid) { target in
+                        inspectingProfileUserId = nil
+                        engineManager.activeChatSwitchTarget = target
+                        onOpenMessages()
+                    }
+                    .environmentObject(engineManager)
+                    .environmentObject(layoutMetrics)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Đóng") { inspectingProfileUserId = nil }
+                        }
+                    }
+                }
             }
         }
         .fullScreenCover(
@@ -763,6 +874,22 @@ struct FeedTabView: View {
         let iconFont = layoutMetrics.headerIconFontSize
 
         return HStack(spacing: layoutMetrics.isCompact ? 8 : 10) {
+            Button {
+                HapticFeedback.light()
+                showMenuSheet = true
+            } label: {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: iconFont, weight: .semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .frame(width: iconSize, height: iconSize)
+                    .aspectRatio(1, contentMode: .fit)
+                    .background(AppPalette.surface)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Menu Trang chủ")
+
             Text("Meyin")
                 .font(.system(size: layoutMetrics.brandTitleFontSize, weight: .heavy, design: .rounded))
                 .foregroundColor(AppPalette.primary)
@@ -781,6 +908,46 @@ struct FeedTabView: View {
 
             Button {
                 HapticFeedback.light()
+                showCreatePostSheet = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: iconFont, weight: .bold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .frame(width: iconSize, height: iconSize)
+                    .aspectRatio(1, contentMode: .fit)
+                    .background(AppPalette.surface)
+                    .clipShape(Circle())
+                    .overlay(
+                        Circle()
+                            .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
+                    )
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Tạo bài viết mới")
+
+            Button {
+                HapticFeedback.light()
+                showSearchSheet = true
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: iconFont, weight: .semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .frame(width: iconSize, height: iconSize)
+                    .aspectRatio(1, contentMode: .fit)
+                    .background(AppPalette.surface)
+                    .clipShape(Circle())
+                    .overlay(
+                        Circle()
+                            .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
+                    )
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Tìm kiếm")
+
+            Button {
+                HapticFeedback.light()
                 onOpenCouple()
             } label: {
                 Image(systemName: "heart.fill")
@@ -794,38 +961,6 @@ struct FeedTabView: View {
             .buttonStyle(.plain)
             .fixedSize()
             .accessibilityLabel("Mở Couple")
-
-            Button {
-                HapticFeedback.light()
-                onOpenMessages()
-            } label: {
-                Image(systemName: "bubble.left.and.bubble.right.fill")
-                    .font(.system(size: iconFont, weight: .semibold))
-                    .foregroundColor(AppPalette.textPrimary)
-                    .frame(width: iconSize, height: iconSize)
-                    .aspectRatio(1, contentMode: .fit)
-                    .background(AppPalette.surface)
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
-                    )
-                    .overlay(alignment: .topTrailing) {
-                        if engineManager.unreadMessagesCount > 0 {
-                            Text(engineManager.unreadMessagesCount > 99 ? "99+" : "\(engineManager.unreadMessagesCount)")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(AppPalette.danger)
-                                .clipShape(Capsule())
-                                .offset(x: 4, y: -3)
-                        }
-                    }
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .accessibilityLabel("Mở Tin nhắn")
         }
         .padding(.horizontal, layoutMetrics.horizontalPadding)
         .padding(.vertical, layoutMetrics.isCompact ? 8 : 10)
@@ -840,7 +975,8 @@ struct FeedTabView: View {
     }
 
     private var feedModeSwitcherBar: some View {
-        VStack(spacing: 0) {
+        let hasActiveLive = engineManager.activeLiveRooms.contains { $0.isActive }
+        return VStack(spacing: 0) {
             HStack(spacing: layoutMetrics.isCompact ? 14 : 20) {
                 ForEach(FeedTabMode.allCases) { mode in
                     let isSelected = activeTabMode == mode
@@ -851,11 +987,18 @@ struct FeedTabView: View {
                         }
                     } label: {
                         VStack(spacing: 6) {
-                            Text(mode.rawValue)
-                                .font(.system(size: layoutMetrics.isCompact ? 13.5 : 14.5, weight: isSelected ? .bold : .medium))
-                                .foregroundColor(isSelected ? AppPalette.textPrimary : AppPalette.textSecondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
+                            HStack(spacing: 4) {
+                                Text(mode.rawValue)
+                                    .font(.system(size: layoutMetrics.isCompact ? 13.5 : 14.5, weight: isSelected ? .bold : .medium))
+                                    .foregroundColor(isSelected ? AppPalette.textPrimary : AppPalette.textSecondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                if mode == .live && hasActiveLive {
+                                    Circle()
+                                        .fill(Color.red)
+                                        .frame(width: 6, height: 6)
+                                }
+                            }
                             Capsule()
                                 .fill(isSelected ? AppPalette.primary : Color.clear)
                                 .frame(width: 28, height: 2.5)
@@ -997,6 +1140,290 @@ struct FeedTabView: View {
         guard let myId = engineManager.currentProfile?.id, !myId.isEmpty else { return false }
         return post.authorId.caseInsensitiveCompare(myId) == .orderedSame
     }
+
+    private func startNewLiveStream(title: String) async {
+        guard let engine = engineManager.engine, !isStartingLive else { return }
+        isStartingLive = true
+        defer { isStartingLive = false }
+        do {
+            let room = try await engine.startLiveRoom(title: title)
+            showStartLiveSheet = false
+            await engineManager.refreshActiveLiveRooms()
+            engineManager.openLiveRoom(room, isHost: true)
+        } catch {
+            HapticFeedback.error()
+        }
+    }
+
+    private func inquireProductFromPost(post: FeedPostRecord, product: AttachedProductSummaryRecord) async {
+        let myId = engineManager.currentProfile?.id ?? ""
+        guard post.authorId.caseInsensitiveCompare(myId) != .orderedSame else { return }
+        let target = ChatConversationTarget(
+            kind: .direct,
+            targetId: post.authorId,
+            title: post.authorDisplayName.isEmpty ? post.authorUsername : post.authorDisplayName,
+            subtitle: "@\(post.authorUsername)",
+            avatarUrl: post.authorAvatarUrl,
+            isOnline: false,
+            isVerified: post.authorIsVerifiedRealUser
+        )
+        let payloadDict: [String: Any] = [
+            "item_id": product.id,
+            "title": product.title,
+            "price": product.price,
+            "thumbnail_url": product.thumbnailUrl ?? "",
+            "note": "Chào bạn, mình quan tâm sản phẩm \"\(product.title)\" từ bài viết của bạn trên Meyin.",
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payloadDict, options: []),
+           let json = String(data: data, encoding: .utf8) {
+            _ = try? await engineManager.sendDirectMessage(
+                peerId: post.authorId,
+                messageType: "PRODUCT_INQUIRY",
+                content: json
+            )
+        }
+        engineManager.activeChatSwitchTarget = target
+        onOpenMessages()
+    }
+}
+
+// MARK: - Feed Home Menu Sheet
+
+private struct FeedHomeMenuSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var mediaPlayer = DozMediaPlayerManager.shared
+
+    let activeMode: FeedTabMode
+    let onOpenMusicPlayer: () -> Void
+    let onSelectMode: (FeedTabMode) -> Void
+    let onOpenSavedPosts: () -> Void
+    let onOpenNearbyFriends: () -> Void
+    let onClearCache: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Giải trí & Âm nhạc") {
+                    Button {
+                        dismiss()
+                        onOpenMusicPlayer()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "music.note.list")
+                                .foregroundColor(AppPalette.primary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Nghe nhạc")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(AppPalette.textPrimary)
+                                Text(mediaPlayer.currentTrack.map { "Đang phát: \($0.title)" } ?? "Tối đa 320kbps · Phát nền")
+                                    .font(.caption)
+                                    .foregroundColor(AppPalette.textSecondary)
+                            }
+                        }
+                    }
+                }
+
+                Section("Lọc bảng tin") {
+                    ForEach([FeedTabMode.recommended, .nearby, .friendsOnly], id: \.self) { mode in
+                        Button {
+                            onSelectMode(mode)
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Text(mode.rawValue)
+                                    .foregroundColor(AppPalette.textPrimary)
+                                Spacer()
+                                if activeMode == mode {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundColor(AppPalette.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("Tiện ích") {
+                    Button {
+                        dismiss()
+                        onOpenSavedPosts()
+                    } label: {
+                        Label("Bài viết đã lưu & đã thích", systemImage: "bookmark.fill")
+                    }
+                    Button {
+                        dismiss()
+                        onOpenNearbyFriends()
+                    } label: {
+                        Label("Tìm bạn quanh đây", systemImage: "location.magnifyingglass")
+                    }
+                    Button(role: .destructive) {
+                        onClearCache()
+                        HapticFeedback.success()
+                        dismiss()
+                    } label: {
+                        Label("Dọn bộ nhớ đệm ảnh", systemImage: "trash")
+                    }
+                }
+            }
+            .navigationTitle("Menu Meyin")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+// MARK: - Live Promo Banner & Live Rooms Tab Section
+
+private struct FeedLivePromoBanner: View {
+    let room: LiveRoomRecord
+    let onWatch: () -> Void
+
+    var body: some View {
+        Button {
+            HapticFeedback.light()
+            onWatch()
+        } label: {
+            HStack(spacing: 10) {
+                AvatarCircleView(
+                    avatarUrl: room.hostAvatarUrl,
+                    displayName: room.hostDisplayName.isEmpty ? room.hostUsername : room.hostDisplayName,
+                    size: 40
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("LIVE")
+                            .font(.system(size: 10, weight: .heavy))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.red)
+                            .clipShape(Capsule())
+                        Text(room.hostDisplayName.isEmpty ? room.hostUsername : room.hostDisplayName)
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(AppPalette.textPrimary)
+                            .lineLimit(1)
+                    }
+                    Text(room.title)
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Label("\(room.viewerCount)", systemImage: "eye.fill")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.red)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.red.opacity(0.12))
+                    .clipShape(Capsule())
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(AppPalette.canvas)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct FeedLiveRoomsSection: View {
+    let rooms: [LiveRoomRecord]
+    let onRefresh: () -> Void
+    let onStartLive: () -> Void
+    let onJoinRoom: (LiveRoomRecord) -> Void
+
+    var body: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Phát video trực tiếp")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(AppPalette.textPrimary)
+                    Text("Chia sẻ khoảnh khắc real-time với bạn bè")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                Spacer()
+                Button {
+                    HapticFeedback.light()
+                    onStartLive()
+                } label: {
+                    Label("Phát Live", systemImage: "video.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.red)
+                        .clipShape(Capsule())
+                }
+            }
+            .solidCard()
+
+            if rooms.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "video.badge.waveform.fill")
+                        .font(.system(size: 36))
+                        .foregroundColor(.red)
+                    Text("Hiện chưa có ai đang phát trực tiếp")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(AppPalette.textPrimary)
+                    Text("Hãy là người đầu tiên mở phòng Live ngay bây giờ!")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                        .multilineTextAlignment(.center)
+                    HStack(spacing: 10) {
+                        Button("Làm mới") { onRefresh() }
+                            .buttonStyle(SolidSecondaryButtonStyle())
+                        Button("Phát Live ngay") { onStartLive() }
+                            .buttonStyle(SolidPrimaryButtonStyle())
+                    }
+                }
+                .solidCard()
+            } else {
+                ForEach(rooms, id: \.id) { room in
+                    Button {
+                        onJoinRoom(room)
+                    } label: {
+                        HStack(spacing: 12) {
+                            AvatarCircleView(
+                                avatarUrl: room.hostAvatarUrl,
+                                displayName: room.hostDisplayName.isEmpty ? room.hostUsername : room.hostDisplayName,
+                                size: 46
+                            )
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text("LIVE")
+                                        .font(.system(size: 10, weight: .heavy))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.red)
+                                        .clipShape(Capsule())
+                                    Text(room.hostDisplayName.isEmpty ? room.hostUsername : room.hostDisplayName)
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundColor(AppPalette.textPrimary)
+                                        .lineLimit(1)
+                                }
+                                Text(room.title)
+                                    .font(.caption)
+                                    .foregroundColor(AppPalette.textSecondary)
+                                    .lineLimit(2)
+                            }
+                            Spacer()
+                            Label("\(room.viewerCount)", systemImage: "eye.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(AppPalette.textSecondary)
+                        }
+                        .solidCard()
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
 }
 
 // MARK: - FeedPostRecord Identifiable Conformance
@@ -1021,6 +1448,9 @@ private struct FeedPostCardView: View {
     let onSharePost: () -> Void
     let onToggleBookmark: () -> Void
     let onDeletePost: () -> Void
+    var onReportPost: () -> Void = {}
+    var onOpenAuthorProfile: () -> Void = {}
+    var onInquireAttachedProduct: (AttachedProductSummaryRecord) -> Void = { _ in }
 
     @State private var currentPhotoPage: Int = 0
     @State private var showDeleteConfirm: Bool = false
@@ -1042,11 +1472,17 @@ private struct FeedPostCardView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            AvatarCircleView(
-                avatarUrl: post.authorAvatarUrl,
-                displayName: authorName,
-                size: layoutMetrics.isCompact ? 36 : 40
-            )
+            Button {
+                HapticFeedback.light()
+                onOpenAuthorProfile()
+            } label: {
+                AvatarCircleView(
+                    avatarUrl: post.authorAvatarUrl,
+                    displayName: authorName,
+                    size: layoutMetrics.isCompact ? 36 : 40
+                )
+            }
+            .buttonStyle(.plain)
 
             VStack(alignment: .leading, spacing: 7) {
                 postHeader
@@ -1077,6 +1513,10 @@ private struct FeedPostCardView: View {
                 }
 
                 mediaSection
+
+                if let product = post.attachedProduct {
+                    attachedProductCard(product)
+                }
 
                 if isReactionTrayOpen {
                     reactionTray
@@ -1133,22 +1573,65 @@ private struct FeedPostCardView: View {
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-            if isOwnPost {
-                Menu {
+            Menu {
+                if isOwnPost {
                     Button(role: .destructive) {
                         showDeleteConfirm = true
                     } label: {
                         Label("Xóa bài viết", systemImage: "trash")
                     }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.caption.bold())
-                        .foregroundColor(AppPalette.textSecondary)
-                        .frame(width: 26, height: 26)
+                } else {
+                    Button(role: .destructive) {
+                        onReportPost()
+                    } label: {
+                        Label("Báo cáo bài viết", systemImage: "flag")
+                    }
                 }
-                .fixedSize()
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.caption.bold())
+                    .foregroundColor(AppPalette.textSecondary)
+                    .frame(width: 26, height: 26)
+            }
+            .fixedSize()
+        }
+    }
+
+    private func attachedProductCard(_ product: AttachedProductSummaryRecord) -> some View {
+        HStack(spacing: 10) {
+            if let thumb = product.thumbnailUrl, !thumb.isEmpty {
+                ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
+                    .frame(width: 48, height: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(product.title)
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .lineLimit(1)
+                Text(MarketCategoryOption.formatVndPrice(product.price))
+                    .font(.caption.weight(.heavy))
+                    .foregroundColor(AppPalette.primary)
+            }
+            Spacer()
+            if !isOwnPost {
+                Button {
+                    HapticFeedback.light()
+                    onInquireAttachedProduct(product)
+                } label: {
+                    Text("Hỏi mua")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(AppPalette.primary)
+                        .clipShape(Capsule())
+                }
             }
         }
+        .padding(10)
+        .background(AppPalette.surfaceElevated)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     @ViewBuilder

@@ -386,10 +386,28 @@ final class MessagesViewModel: ObservableObject {
         if let file = ChatFileAttachmentInfo.parse(from: raw) {
             return "📎 \(file.fileName)"
         }
-        if raw.contains("[[SOULLINK_POST_SHARE]]") || (raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") && raw.contains("\"post_share\"")) {
+        if raw.contains("[[SOULLINK_POST]]") || raw.contains("[[SOULLINK_POST_SHARE]]") || (raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") && raw.contains("\"post_share\"")) {
             return "📝 Đã chia sẻ bài viết"
         }
+        if raw.contains("[[SOULLINK_LOCATION]]") {
+            return "📍 Đã chia sẻ vị trí"
+        }
+        if raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{"), raw.contains("\"item_id\"") {
+            return "🛍️ Hỏi mua sản phẩm"
+        }
         return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+enum InboxNotificationFolderKind: Identifiable {
+    case interaction
+    case system
+
+    var id: String {
+        switch self {
+        case .interaction: return "interaction"
+        case .system: return "system"
+        }
     }
 }
 
@@ -408,6 +426,8 @@ struct MessagesView: View {
     @State private var showArchiveSheet: Bool = false
     @State private var showCreateGroupSheet: Bool = false
     @State private var showCloudBackupScreen: Bool = false
+    @State private var showPinSettingsSheet: Bool = false
+    @State private var activeNotificationFolder: InboxNotificationFolderKind?
 
     private static let onlineGreen = Color(red: 0.13, green: 0.77, blue: 0.37)
 
@@ -492,6 +512,28 @@ struct MessagesView: View {
                             .background(AppPalette.border.opacity(0.45))
                     }
 
+                    inboxNotificationFolderRow(
+                        icon: "bell.badge.fill",
+                        tint: AppPalette.primary,
+                        title: "Thông báo",
+                        subtitle: "Thích, bình luận, lời mời kết bạn & Couple",
+                        unreadCount: engineManager.unreadNotificationsCount
+                    ) {
+                        activeNotificationFolder = .interaction
+                    }
+                    Divider().background(AppPalette.border.opacity(0.42)).padding(.leading, 76)
+
+                    inboxNotificationFolderRow(
+                        icon: "shield.lefthalf.filled",
+                        tint: AppPalette.secondary,
+                        title: "Thông báo hệ thống",
+                        subtitle: "Cảnh báo bảo mật, cập nhật & thông tin từ Meyin",
+                        unreadCount: engineManager.unreadSystemNotificationsCount
+                    ) {
+                        activeNotificationFolder = .system
+                    }
+                    Divider().background(AppPalette.border.opacity(0.45))
+
                     if vm.isLoading && visibleConversations.isEmpty {
                         ProgressView("Đang đồng bộ hội thoại...")
                             .padding(.vertical, 40)
@@ -544,6 +586,18 @@ struct MessagesView: View {
                     Image(systemName: "icloud.and.arrow.up")
                 }
                 .accessibilityLabel("Sao lưu E2EE & Cloud")
+
+                Button {
+                    HapticFeedback.light()
+                    if engineManager.pinSecurityState?.pinEnabled == true {
+                        engineManager.lockAppNow()
+                    } else {
+                        showPinSettingsSheet = true
+                    }
+                } label: {
+                    Image(systemName: "lock.fill")
+                }
+                .accessibilityLabel("Khóa ứng dụng bằng PIN")
 
                 Button {
                     HapticFeedback.light()
@@ -614,9 +668,84 @@ struct MessagesView: View {
                 )
             }
         }
+        .sheet(isPresented: $showPinSettingsSheet) {
+            PinSecuritySettingsSheet()
+                .environmentObject(engineManager)
+        }
+        .sheet(item: $activeNotificationFolder) { folder in
+            InboxNotificationsFolderSheetView(folder: folder)
+                .environmentObject(engineManager)
+        }
+        .onReceive(engineManager.$activeChatSwitchTarget) { nextTarget in
+            if let nextTarget {
+                engineManager.activeChatSwitchTarget = nil
+                pendingScrollMessageId = nil
+                activeTarget = nextTarget
+            }
+        }
         .task {
             await vm.loadInitialIfNeeded(using: engineManager)
+            if let queued = engineManager.activeChatSwitchTarget {
+                engineManager.activeChatSwitchTarget = nil
+                pendingScrollMessageId = nil
+                activeTarget = queued
+            }
         }
+    }
+
+    private func inboxNotificationFolderRow(
+        icon: String,
+        tint: Color,
+        title: String,
+        subtitle: String,
+        unreadCount: Int,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            HapticFeedback.light()
+            action()
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(tint.opacity(0.14))
+                        .frame(width: 50, height: 50)
+                    Image(systemName: icon)
+                        .font(.title3)
+                        .foregroundColor(tint)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(AppPalette.textPrimary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if unreadCount > 0 {
+                    Text(unreadCount > 99 ? "99+" : "\(unreadCount)")
+                        .font(.caption2.bold())
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(AppPalette.danger)
+                        .clipShape(Capsule())
+                }
+
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundColor(AppPalette.textSecondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(AppPalette.canvas)
+        }
+        .buttonStyle(.plain)
     }
 
     private var wsStatusHeader: some View {
@@ -1127,6 +1256,151 @@ private struct CreateChatGroupSheet: View {
         } catch {
             errorMessage = EngineManager.formatCoreError(error)
             HapticFeedback.error()
+        }
+    }
+}
+
+// MARK: - Inbox Notifications Folder Sheet (Interaction & System Alerts)
+
+private struct InboxNotificationsFolderSheetView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    let folder: InboxNotificationFolderKind
+
+    @State private var notifications: [NotificationRecord] = []
+    @State private var isLoading: Bool = false
+
+    private var filteredNotifications: [NotificationRecord] {
+        notifications.filter { item in
+            let t = item.notificationType.uppercased()
+            let isSys = NotificationsViewModel.moderationAndSystemTypes.contains(t)
+                || NotificationsViewModel.reminderTypes.contains(t)
+            switch folder {
+            case .interaction:
+                return NotificationsViewModel.interactionTypes.contains(t)
+            case .system:
+                return isSys
+            }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    if isLoading && filteredNotifications.isEmpty && engineManager.systemNotifications.isEmpty {
+                        MeyinLoadingView()
+                            .padding(.vertical, 40)
+                    } else if folder == .system {
+                        if engineManager.systemNotifications.isEmpty && filteredNotifications.isEmpty {
+                            Text("Chưa có thông báo hệ thống nào từ Meyin.")
+                                .font(.subheadline)
+                                .foregroundColor(AppPalette.textSecondary)
+                                .padding(.vertical, 48)
+                        } else {
+                            ForEach(engineManager.systemNotifications, id: \.id) { sys in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Label(sys.title, systemImage: "shield.checkmark.fill")
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundColor(AppPalette.primary)
+                                        Spacer()
+                                        Text(VietnameseTimeFormatter.relative(from: sys.createdAt))
+                                            .font(.caption2)
+                                            .foregroundColor(AppPalette.textSecondary)
+                                    }
+                                    Text(sys.body)
+                                        .font(.caption)
+                                        .foregroundColor(AppPalette.textPrimary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .solidCard(cornerRadius: 14, padding: 14)
+                            }
+                            ForEach(filteredNotifications, id: \.id) { notif in
+                                notificationCard(notif)
+                            }
+                        }
+                    } else {
+                        if filteredNotifications.isEmpty {
+                            Text("Chưa có thông báo tương tác nào.")
+                                .font(.subheadline)
+                                .foregroundColor(AppPalette.textSecondary)
+                                .padding(.vertical, 48)
+                        } else {
+                            ForEach(filteredNotifications, id: \.id) { notif in
+                                notificationCard(notif)
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle(folder == .interaction ? "Thông báo" : "Thông báo hệ thống")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+            .task {
+                await loadAndMarkRead()
+            }
+        }
+    }
+
+    private func notificationCard(_ notif: NotificationRecord) -> some View {
+        HStack(spacing: 12) {
+            AvatarCircleView(
+                avatarUrl: notif.actorAvatarUrl,
+                displayName: notif.actorDisplayName.isEmpty ? notif.actorUsername : notif.actorDisplayName,
+                size: 40
+            )
+            VStack(alignment: .leading, spacing: 3) {
+                Text(notif.actorDisplayName.isEmpty ? notif.actorUsername : notif.actorDisplayName)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(AppPalette.textPrimary)
+                if let preview = notif.previewText, !preview.isEmpty {
+                    Text(preview)
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                        .lineLimit(2)
+                }
+                Text(VietnameseTimeFormatter.relative(from: notif.createdAt))
+                    .font(.caption2)
+                    .foregroundColor(AppPalette.textSecondary)
+            }
+            Spacer()
+        }
+        .solidCard(cornerRadius: 14, padding: 12)
+    }
+
+    private func loadAndMarkRead() async {
+        guard let engine = engineManager.engine else { return }
+        isLoading = true
+        defer { isLoading = false }
+
+        if folder == .system {
+            await engineManager.refreshSystemNotifications(markRead: true)
+        }
+        if let snap = try? await engine.fetchNotifications() {
+            self.notifications = snap.notifications
+            let unreadIds = snap.notifications
+                .filter { !$0.isRead }
+                .filter { item in
+                    let t = item.notificationType.uppercased()
+                    let isSys = NotificationsViewModel.moderationAndSystemTypes.contains(t)
+                        || NotificationsViewModel.reminderTypes.contains(t)
+                    return folder == .system ? isSys : NotificationsViewModel.interactionTypes.contains(t)
+                }
+                .map(\.id)
+            for id in unreadIds {
+                _ = try? await engine.markNotificationsRead(notificationId: id)
+            }
+            if !unreadIds.isEmpty {
+                engineManager.unreadNotificationsCount = max(0, engineManager.unreadNotificationsCount - unreadIds.count)
+            }
         }
     }
 }

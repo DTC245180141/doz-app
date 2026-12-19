@@ -11,6 +11,7 @@ struct PinLockOverlay: View {
     @State private var isAuthenticatingBiometric: Bool = false
     @State private var lastPromptedEpoch: Int = -1
     @State private var nowMs: Int64 = EngineManager.currentEpochMs()
+    @State private var showForgotPinSheet: Bool = false
 
     private let maxPinLength = 8
     private let minPinLength = 4
@@ -87,11 +88,28 @@ struct PinLockOverlay: View {
                 .disabled(isAuthenticatingBiometric)
             }
 
+            Button {
+                HapticFeedback.light()
+                showForgotPinSheet = true
+            } label: {
+                Text("Quên mã PIN?")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(AppPalette.textSecondary)
+            }
+
             Spacer()
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppPalette.canvas.ignoresSafeArea())
+        .sheet(isPresented: $showForgotPinSheet) {
+            VerifyOwnerResetPinSheet {
+                enteredPin = ""
+                errorMessage = nil
+                engineManager.unlockAppAfterBiometric()
+            }
+            .environmentObject(engineManager)
+        }
         .onAppear {
             nowMs = EngineManager.currentEpochMs()
             triggerBiometricIfNeeded()
@@ -276,6 +294,7 @@ struct PinSecuritySettingsSheet: View {
     @State private var confirmPinInput: String = ""
     @State private var feedbackText: String?
     @State private var isError: Bool = false
+    @State private var showForgotPinSheet: Bool = false
 
     private var pinState: PinSecurityStateRecord? {
         engineManager.pinSecurityState
@@ -290,6 +309,14 @@ struct PinSecuritySettingsSheet: View {
 
                     if pinState?.pinEnabled == true {
                         optionsCard
+                        Button {
+                            HapticFeedback.light()
+                            showForgotPinSheet = true
+                        } label: {
+                            Text("Quên mã PIN cũ? Xác minh chủ tài khoản")
+                        }
+                        .buttonStyle(SolidSecondaryButtonStyle())
+
                         Button(role: .destructive) {
                             clearPinAction()
                         } label: {
@@ -322,6 +349,13 @@ struct PinSecuritySettingsSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Đóng") { dismiss() }
                 }
+            }
+            .sheet(isPresented: $showForgotPinSheet) {
+                VerifyOwnerResetPinSheet {
+                    isError = false
+                    feedbackText = "Đã xác minh chủ tài khoản và xóa mã PIN cũ. Bạn có thể tạo mã PIN mới ngay."
+                }
+                .environmentObject(engineManager)
             }
         }
     }
@@ -473,6 +507,118 @@ struct PinSecuritySettingsSheet: View {
             isError = true
             feedbackText = EngineManager.formatCoreError(error)
             HapticFeedback.error()
+        }
+    }
+}
+
+/// Sheet xác minh chính chủ (username + mật khẩu đăng nhập) để xóa mã PIN cũ khi người dùng quên PIN.
+struct VerifyOwnerResetPinSheet: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    var onResetSuccess: (() -> Void)? = nil
+
+    @State private var usernameInput: String = ""
+    @State private var passwordInput: String = ""
+    @State private var isVerifying: Bool = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Nhập tên đăng nhập và mật khẩu tài khoản hiện tại để xác minh chính chủ và xóa mã PIN cũ.")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Tên đăng nhập")
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(AppPalette.textSecondary)
+                        TextField("username", text: $usernameInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .padding(12)
+                            .background(AppPalette.surfaceElevated)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Mật khẩu tài khoản")
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(AppPalette.textSecondary)
+                        SecureField("Nhập mật khẩu", text: $passwordInput)
+                            .padding(12)
+                            .background(AppPalette.surfaceElevated)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
+                    if let errorMessage, !errorMessage.isEmpty {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundColor(AppPalette.danger)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(AppPalette.dangerSoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+
+                    Button {
+                        Task { await verifyAndReset() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isVerifying { MeyinLoadingView() }
+                            Text(isVerifying ? "Đang xác minh..." : "Xác minh & Xóa mã PIN cũ")
+                        }
+                    }
+                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isVerifying || usernameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || passwordInput.isEmpty))
+                    .disabled(isVerifying || usernameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || passwordInput.isEmpty)
+                }
+                .padding(20)
+            }
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle("Quên mã PIN cũ")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { dismiss() }
+                        .disabled(isVerifying)
+                }
+            }
+            .onAppear {
+                if usernameInput.isEmpty {
+                    let savedLogin = engineManager.savedQuickAccounts.first {
+                        $0.userId.caseInsensitiveCompare(engineManager.currentProfile?.id ?? "") == .orderedSame
+                    }?.loginUsername
+                    usernameInput = savedLogin ?? engineManager.currentProfile?.username ?? ""
+                }
+            }
+        }
+    }
+
+    private func verifyAndReset() async {
+        guard !isVerifying else { return }
+        isVerifying = true
+        errorMessage = nil
+        defer { isVerifying = false }
+
+        do {
+            let ok = try await engineManager.verifyOwner(
+                username: usernameInput.trimmingCharacters(in: .whitespacesAndNewlines),
+                password: passwordInput
+            )
+            guard ok else {
+                errorMessage = "Thông tin đăng nhập không chính xác."
+                HapticFeedback.error()
+                return
+            }
+            try engineManager.clearPin()
+            HapticFeedback.success()
+            onResetSuccess?()
+            dismiss()
+        } catch {
+            HapticFeedback.error()
+            errorMessage = EngineManager.formatCoreError(error)
         }
     }
 }

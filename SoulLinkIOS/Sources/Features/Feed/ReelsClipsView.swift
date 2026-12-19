@@ -223,7 +223,10 @@ struct ReelsClipsView: View {
     @State private var previousActivePostId: String?
     @State private var isMuted: Bool = false
     @State private var commentingClip: FeedPostRecord?
-    @State private var sharingClipText: String?
+    @State private var sharingClipTarget: FeedPostRecord?
+    @State private var reportingClipTarget: FeedPostRecord?
+    @State private var showSearchSheet: Bool = false
+    @State private var inspectingProfileUserId: String?
 
     var body: some View {
         ZStack {
@@ -284,7 +287,10 @@ struct ReelsClipsView: View {
                             ForEach(vm.clips, id: \.id) { clip in
                                 let isPageActive = (activePostId == clip.id)
                                     && commentingClip == nil
-                                    && sharingClipText == nil
+                                    && sharingClipTarget == nil
+                                    && reportingClipTarget == nil
+                                    && !showSearchSheet
+                                    && inspectingProfileUserId == nil
                                 ReelClipPageView(
                                     clip: clip,
                                     isActive: isPageActive,
@@ -309,11 +315,13 @@ struct ReelsClipsView: View {
                                     onShare: {
                                         HapticFeedback.light()
                                         FeedEventTracker.shared.trackShare(post: clip)
-                                        let author = clip.authorDisplayName.isEmpty ? clip.authorUsername : clip.authorDisplayName
-                                        let snippet = clip.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                                        sharingClipText = snippet.isEmpty
-                                            ? "Xem Video Clip của \(author) trên Meyin"
-                                            : "\(author): \(snippet)"
+                                        sharingClipTarget = clip
+                                    },
+                                    onOpenAuthorProfile: {
+                                        inspectingProfileUserId = clip.authorId
+                                    },
+                                    onInquireAttachedProduct: { product in
+                                        Task { await inquireProductFromClip(clip: clip, product: product) }
                                     }
                                 )
                                 .frame(width: width, height: height)
@@ -328,6 +336,31 @@ struct ReelsClipsView: View {
                         .tabViewStyle(.page(indexDisplayMode: .never))
                     }
                 }
+            }
+
+            VStack {
+                HStack {
+                    Text("Video")
+                        .font(.title3.bold())
+                        .foregroundColor(.white)
+                        .shadow(color: .black.opacity(0.6), radius: 4)
+                    Spacer()
+                    Button {
+                        HapticFeedback.light()
+                        showSearchSheet = true
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(.white)
+                            .frame(width: 38, height: 38)
+                            .background(Color.black.opacity(0.5))
+                            .clipShape(Circle())
+                    }
+                    .accessibilityLabel("Tìm kiếm Video")
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                Spacer()
             }
 
             if let notice = vm.downloadNotice, !notice.isEmpty {
@@ -387,14 +420,74 @@ struct ReelsClipsView: View {
             .environmentObject(engineManager)
             .environmentObject(layoutMetrics)
         }
+        .sheet(item: $sharingClipTarget) { target in
+            SharePostToFriendsSheet(post: target) {
+                reportingClipTarget = target
+            }
+            .environmentObject(engineManager)
+        }
+        .sheet(item: $reportingClipTarget) { target in
+            ReportSheetView(
+                reportedUserId: target.authorId,
+                reportedDisplayName: target.authorDisplayName.isEmpty ? target.authorUsername : target.authorDisplayName,
+                targetType: "POST"
+            )
+            .environmentObject(engineManager)
+        }
+        .sheet(isPresented: $showSearchSheet) {
+            PostSearchSheetView(initialTab: .video, localPosts: vm.clips)
+                .environmentObject(engineManager)
+        }
         .sheet(isPresented: Binding(
-            get: { sharingClipText != nil },
-            set: { if !$0 { sharingClipText = nil } }
+            get: { inspectingProfileUserId != nil },
+            set: { if !$0 { inspectingProfileUserId = nil } }
         )) {
-            if let text = sharingClipText {
-                ReelActivityShareSheet(items: [text])
+            if let uid = inspectingProfileUserId {
+                NavigationStack {
+                    PublicUserProfileView(userId: uid) { target in
+                        inspectingProfileUserId = nil
+                        engineManager.activeChatSwitchTarget = target
+                    }
+                    .environmentObject(engineManager)
+                    .environmentObject(layoutMetrics)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Đóng") { inspectingProfileUserId = nil }
+                        }
+                    }
+                }
             }
         }
+    }
+
+    private func inquireProductFromClip(clip: FeedPostRecord, product: AttachedProductSummaryRecord) async {
+        let myId = engineManager.currentProfile?.id ?? ""
+        guard clip.authorId.caseInsensitiveCompare(myId) != .orderedSame else { return }
+        let target = ChatConversationTarget(
+            kind: .direct,
+            targetId: clip.authorId,
+            title: clip.authorDisplayName.isEmpty ? clip.authorUsername : clip.authorDisplayName,
+            subtitle: "@\(clip.authorUsername)",
+            avatarUrl: clip.authorAvatarUrl,
+            isOnline: false,
+            isVerified: clip.authorIsVerifiedRealUser
+        )
+        let payloadDict: [String: Any] = [
+            "item_id": product.id,
+            "title": product.title,
+            "price": product.price,
+            "thumbnail_url": product.thumbnailUrl ?? "",
+            "note": "Chào bạn, mình quan tâm sản phẩm \"\(product.title)\" từ Video của bạn trên Meyin.",
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payloadDict, options: []),
+           let json = String(data: data, encoding: .utf8) {
+            _ = try? await engineManager.sendDirectMessage(
+                peerId: clip.authorId,
+                messageType: "PRODUCT_INQUIRY",
+                content: json
+            )
+        }
+        engineManager.activeChatSwitchTarget = target
     }
 }
 
@@ -414,6 +507,8 @@ private struct ReelClipPageView: View {
     let onToggleBookmark: () -> Void
     let onDownload: () -> Void
     let onShare: () -> Void
+    var onOpenAuthorProfile: () -> Void = {}
+    var onInquireAttachedProduct: (AttachedProductSummaryRecord) -> Void = { _ in }
 
     @State private var player: AVPlayer?
     @State private var preparePlayerTask: Task<Void, Never>?
@@ -614,30 +709,63 @@ private struct ReelClipPageView: View {
 
     private var bottomCaptionInfo: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                AvatarCircleView(
-                    avatarUrl: clip.authorAvatarUrl,
-                    displayName: authorName,
-                    size: 36
-                )
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(authorName)
-                            .font(.subheadline.weight(.bold))
-                            .foregroundColor(.white)
-                            .shadow(color: .black.opacity(0.7), radius: 3, x: 0, y: 1)
-                            .lineLimit(1)
-                        if isAuthorVerified {
-                            VerifiedRealUserStarBadge(compact: true)
+            Button {
+                HapticFeedback.light()
+                onOpenAuthorProfile()
+            } label: {
+                HStack(spacing: 8) {
+                    AvatarCircleView(
+                        avatarUrl: clip.authorAvatarUrl,
+                        displayName: authorName,
+                        size: 36
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Text(authorName)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundColor(.white)
+                                .shadow(color: .black.opacity(0.7), radius: 3, x: 0, y: 1)
+                                .lineLimit(1)
+                            if isAuthorVerified {
+                                VerifiedRealUserStarBadge(compact: true)
+                            }
+                        }
+                        if !clip.authorUsername.isEmpty {
+                            Text("@\(clip.authorUsername)")
+                                .font(.caption2)
+                                .foregroundColor(.white.opacity(0.84))
+                                .shadow(color: .black.opacity(0.7), radius: 3, x: 0, y: 1)
                         }
                     }
-                    if !clip.authorUsername.isEmpty {
-                        Text("@\(clip.authorUsername)")
-                            .font(.caption2)
-                            .foregroundColor(.white.opacity(0.84))
-                            .shadow(color: .black.opacity(0.7), radius: 3, x: 0, y: 1)
-                    }
                 }
+            }
+            .buttonStyle(.plain)
+
+            if let product = clip.attachedProduct, !isOwnClip {
+                Button {
+                    HapticFeedback.light()
+                    onInquireAttachedProduct(product)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "bag.fill")
+                            .font(.caption2)
+                        Text("\(product.title) · \(MarketCategoryOption.formatVndPrice(product.price))")
+                            .font(.caption2.weight(.bold))
+                            .lineLimit(1)
+                        Text("Hỏi mua")
+                            .font(.caption2.weight(.heavy))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(AppPalette.primary)
+                            .clipShape(Capsule())
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.65))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
 
             if !clip.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

@@ -141,6 +141,25 @@ struct ProfileView: View {
     @State private var showSavedAndLiked: Bool = false
     @State private var showAppInfoSheet: Bool = false
     @State private var showLogoutConfirm: Bool = false
+    @State private var showStoryArchiveSheet: Bool = false
+    @State private var showE2eeKeysSheet: Bool = false
+    @State private var showActiveDevicesSheet: Bool = false
+    @State private var showProSellerSheet: Bool = false
+    @State private var showBugReportSheet: Bool = false
+    @State private var showDataQualitySheet: Bool = false
+
+    @State private var selectedContentTab: Int = 0
+    @State private var myPosts: [FeedPostRecord] = []
+    @State private var myMarketItems: [MarketItemModel] = []
+    @State private var savedPosts: [FeedPostRecord] = []
+    @State private var likedPosts: [FeedPostRecord] = []
+    @State private var friendsCount: Int = 0
+    @State private var proSellerTier: String = "personal"
+
+    @State private var phoneInput: String = ""
+    @State private var emailInput: String = ""
+    @State private var contactFeedback: String?
+    @State private var contactFeedbackIsError: Bool = false
 
     @State private var pickedAvatarItem: PhotosPickerItem?
     @State private var pickedCoverItem: PhotosPickerItem?
@@ -177,6 +196,22 @@ struct ProfileView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
+                if let lockBanner = sensitiveChangeLockMessage {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "shield.slash.fill")
+                            .foregroundColor(AppPalette.danger)
+                        Text(lockBanner)
+                            .font(.caption)
+                            .foregroundColor(AppPalette.danger)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(AppPalette.dangerSoft)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                profileStatsAndTabsCard
+                contactMetadataCard
                 cccdVerificationCard
                 securitySettingsCard
                 cryptoAndDeviceInfoCard
@@ -190,6 +225,7 @@ struct ProfileView: View {
         .background(AppPalette.background.ignoresSafeArea())
         .refreshable {
             await vm.refreshMyProfile(using: engineManager)
+            await loadExtendedProfileData()
         }
         .task {
             if engineManager.currentProfile == nil {
@@ -197,6 +233,7 @@ struct ProfileView: View {
             } else {
                 await engineManager.fetchHandleMetadata()
             }
+            await loadExtendedProfileData()
             if openCccdOnAppear {
                 openCccdOnAppear = false
                 showCccdSheet = true
@@ -378,14 +415,62 @@ struct ProfileView: View {
             }
         }
         .alert("Đăng xuất khỏi Meyin?", isPresented: $showLogoutConfirm) {
-            Button("Hủy", role: .cancel) {}
-            Button("Đăng xuất", role: .destructive) {
+            Button("Lưu tài khoản & Đăng xuất") {
                 HapticFeedback.medium()
                 ImageMemoryCache.shared.clearAll()
                 engineManager.logout(notice: nil)
             }
+            Button("Đăng xuất hẳn (Không lưu)", role: .destructive) {
+                HapticFeedback.medium()
+                if let current = profile {
+                    let slot = SavedAccountSlot(
+                        userId: current.id,
+                        username: resolvedPublicHandle,
+                        displayName: resolvedDisplayName,
+                        avatarUrl: current.avatarUrl,
+                        accessToken: "",
+                        refreshToken: "",
+                        updatedAtMs: 0
+                    )
+                    engineManager.removeSavedQuickAccount(slot)
+                }
+                ImageMemoryCache.shared.clearAll()
+                engineManager.logout(notice: nil)
+            }
+            Button("Hủy", role: .cancel) {}
         } message: {
-            Text("Phiên hiện tại sẽ kết thúc sạch sẽ, ngắt kết nối WebSocket và xóa bộ nhớ đệm tạm. Bạn có thể đăng nhập lại bất kỳ lúc nào.")
+            Text("Chọn lưu tài khoản để đăng nhập nhanh 1 chạm lần sau, hoặc đăng xuất hẳn khỏi thiết bị này.")
+        }
+        .sheet(isPresented: $showStoryArchiveSheet) {
+            StoryArchiveSheetView {
+                Task { await loadExtendedProfileData() }
+            }
+            .environmentObject(engineManager)
+            .environmentObject(layoutMetrics)
+        }
+        .sheet(isPresented: $showE2eeKeysSheet) {
+            E2eeKeyManagementSheet()
+                .environmentObject(engineManager)
+        }
+        .sheet(isPresented: $showActiveDevicesSheet) {
+            ActiveSessionsSheetView()
+                .environmentObject(engineManager)
+        }
+        .sheet(isPresented: $showProSellerSheet) {
+            ProSellerApplySheetView(currentTier: proSellerTier) { nextTier in
+                proSellerTier = nextTier
+                vm.bannerIsError = false
+                vm.bannerText = "Đã gửi hồ sơ đăng ký Bán chuyên Meyin!"
+            }
+            .environmentObject(engineManager)
+        }
+        .sheet(isPresented: $showBugReportSheet) {
+            BugReportSheetView()
+                .environmentObject(engineManager)
+        }
+        .sheet(isPresented: $showDataQualitySheet) {
+            DataQualitySettingsSheetView()
+                .environmentObject(engineManager)
         }
     }
 
@@ -481,6 +566,7 @@ struct ProfileView: View {
                                 .background(AppPalette.primarySoft)
                                 .clipShape(Capsule())
                         }
+                        .disabled(isSensitiveChangeLocked)
                     }
                 }
 
@@ -618,6 +704,7 @@ struct ProfileView: View {
                     Text("Gỡ / Đổi liên kết CCCD")
                 }
                 .buttonStyle(SolidSecondaryButtonStyle())
+                .disabled(isSensitiveChangeLocked)
             } else {
                 Button {
                     HapticFeedback.light()
@@ -686,6 +773,7 @@ struct ProfileView: View {
                 }
                 .padding(.vertical, 3)
             }
+            .disabled(isSensitiveChangeLocked)
 
             Divider()
 
@@ -800,6 +888,25 @@ struct ProfileView: View {
                 }
                 .padding(.vertical, 3)
             }
+            .disabled(isSensitiveChangeLocked)
+
+            Divider()
+
+            Button {
+                HapticFeedback.light()
+                showStoryArchiveSheet = true
+            } label: {
+                HStack {
+                    Label("Kho lưu trữ Story", systemImage: "clock.arrow.circlepath")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.textPrimary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                .padding(.vertical, 3)
+            }
 
             Divider()
 
@@ -823,10 +930,91 @@ struct ProfileView: View {
 
             Button {
                 HapticFeedback.light()
+                showE2eeKeysSheet = true
+            } label: {
+                HStack {
+                    Label("Sao lưu & khôi phục khóa E2EE", systemImage: "lock.shield.fill")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.textPrimary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                .padding(.vertical, 3)
+            }
+
+            Divider()
+
+            Button {
+                HapticFeedback.light()
                 onOpenCloudStorage()
             } label: {
                 HStack {
-                    Label("Khóa E2EE & Sao lưu Cloud", systemImage: "icloud.and.arrow.up.fill")
+                    Label("Sao lưu tin nhắn lên Cloud", systemImage: "icloud.and.arrow.up.fill")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.textPrimary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                .padding(.vertical, 3)
+            }
+
+            Divider()
+
+            Button {
+                HapticFeedback.light()
+                showActiveDevicesSheet = true
+            } label: {
+                HStack {
+                    Label("Thiết bị đang đăng nhập", systemImage: "iphone.and.arrow.forward")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.textPrimary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                .padding(.vertical, 3)
+            }
+
+            Divider()
+
+            Button {
+                HapticFeedback.light()
+                if profile?.isVerifiedRealUser == true {
+                    showProSellerSheet = true
+                } else {
+                    showCccdSheet = true
+                }
+            } label: {
+                HStack {
+                    Label(
+                        proSellerTier == "pro"
+                            ? "Tài khoản Bán chuyên (Pro)"
+                            : (proSellerTier == "pending_pro" ? "Đang duyệt Bán chuyên" : "Đăng ký Bán chuyên"),
+                        systemImage: "storefront.fill"
+                    )
+                    .font(.subheadline)
+                    .foregroundColor(AppPalette.textPrimary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                .padding(.vertical, 3)
+            }
+
+            Divider()
+
+            Button {
+                HapticFeedback.light()
+                showDataQualitySheet = true
+            } label: {
+                HStack {
+                    Label("Chất lượng hiển thị & Dữ liệu", systemImage: "slider.horizontal.3")
                         .font(.subheadline)
                         .foregroundColor(AppPalette.textPrimary)
                     Spacer()
@@ -847,6 +1035,46 @@ struct ProfileView: View {
                     Label("Không gian Couple & Kỷ niệm", systemImage: "heart.fill")
                         .font(.subheadline)
                         .foregroundColor(AppPalette.primary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                .padding(.vertical, 3)
+            }
+
+            Divider()
+
+            Button {
+                HapticFeedback.light()
+                showBugReportSheet = true
+            } label: {
+                HStack {
+                    Label("Liên hệ & Báo cáo sự cố", systemImage: "ladybug.fill")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.textPrimary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                .padding(.vertical, 3)
+            }
+
+            Divider()
+
+            Button {
+                HapticFeedback.light()
+                ImageMemoryCache.shared.clearAll()
+                URLCache.shared.removeAllCachedResponses()
+                HapticFeedback.success()
+                vm.bannerIsError = false
+                vm.bannerText = "Đã dọn sạch bộ nhớ đệm ảnh & dữ liệu tạm."
+            } label: {
+                HStack {
+                    Label("Dọn bộ nhớ đệm (Cache)", systemImage: "trash.circle.fill")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.textPrimary)
                     Spacer()
                     Image(systemName: "chevron.right")
                         .font(.caption)
@@ -958,6 +1186,249 @@ struct ProfileView: View {
                 .frame(height: 48)
                 .background(AppPalette.dangerSoft)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+    }
+
+    // MARK: - Sensitive Lock, Stats Tabs & Contact Metadata Helpers
+
+    private var sensitiveLockDate: Date? {
+        EngineManager.parseIso8601Date(engineManager.sensitiveChangeLockedUntil)
+    }
+
+    private var isSensitiveChangeLocked: Bool {
+        guard let lockDate = sensitiveLockDate else { return false }
+        return lockDate > Date()
+    }
+
+    private var sensitiveChangeLockMessage: String? {
+        guard isSensitiveChangeLocked, let lockDate = sensitiveLockDate else { return nil }
+        let rem = max(0, Int(lockDate.timeIntervalSinceNow))
+        let hours = rem / 3600
+        let mins = (rem % 3600) / 60
+        return "Bảo vệ thiết bị mới: Đang khóa thao tác nhạy cảm (còn \(hours)h \(mins)m · mở lúc \(EngineManager.formatLocalDateTime(lockDate))). Không thể đổi mật khẩu, @handle hoặc gỡ CCCD."
+    }
+
+    private var profileStatsAndTabsCard: some View {
+        let publicPosts = myPosts.filter {
+            $0.visibility.caseInsensitiveCompare("PRIVATE") != .orderedSame &&
+                $0.visibility.caseInsensitiveCompare("ONLY_ME") != .orderedSame
+        }
+        let privatePosts = myPosts.filter {
+            $0.visibility.caseInsensitiveCompare("PRIVATE") == .orderedSame ||
+                $0.visibility.caseInsensitiveCompare("ONLY_ME") == .orderedSame
+        }
+
+        return VStack(spacing: 12) {
+            HStack {
+                statPill(value: "\(myPosts.count)", label: "Bài đăng")
+                Divider().frame(height: 26)
+                statPill(value: "\(friendsCount)", label: "Bạn bè")
+                Divider().frame(height: 26)
+                statPill(value: "\(likedPosts.count)", label: "Đã thích")
+            }
+            .padding(.vertical, 4)
+
+            Picker("Nội dung cá nhân", selection: $selectedContentTab) {
+                Image(systemName: "square.grid.2x2.fill").tag(0)
+                Image(systemName: "bag.fill").tag(1)
+                Image(systemName: "lock.fill").tag(2)
+                Image(systemName: "bookmark.fill").tag(3)
+                Image(systemName: "heart.fill").tag(4)
+            }
+            .pickerStyle(.segmented)
+
+            switch selectedContentTab {
+            case 0:
+                compactPostList(publicPosts, emptyText: "Chưa có bài đăng công khai nào.")
+            case 1:
+                if myMarketItems.isEmpty {
+                    Text("Chưa có sản phẩm nào trong cửa hàng.")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                        .padding(.vertical, 12)
+                } else {
+                    ForEach(myMarketItems.prefix(6)) { item in
+                        HStack(spacing: 10) {
+                            if let thumb = item.mediaUrls.first {
+                                ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
+                                    .frame(width: 44, height: 44)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title)
+                                    .font(.caption.weight(.bold))
+                                    .lineLimit(1)
+                                Text(MarketCategoryOption.formatVndPrice(item.price))
+                                    .font(.caption2.weight(.heavy))
+                                    .foregroundColor(AppPalette.primary)
+                            }
+                            Spacer()
+                        }
+                        .padding(8)
+                        .background(AppPalette.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+            case 2:
+                compactPostList(privatePosts, emptyText: "Chưa có nội dung riêng tư nào.")
+            case 3:
+                compactPostList(savedPosts, emptyText: "Chưa có nội dung đã lưu.")
+            default:
+                compactPostList(likedPosts, emptyText: "Chưa có nội dung đã thích.")
+            }
+        }
+        .solidCard()
+    }
+
+    private func statPill(value: String, label: String) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.headline.bold())
+                .foregroundColor(AppPalette.textPrimary)
+            Text(label)
+                .font(.caption2)
+                .foregroundColor(AppPalette.textSecondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private func compactPostList(_ list: [FeedPostRecord], emptyText: String) -> some View {
+        if list.isEmpty {
+            Text(emptyText)
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+                .padding(.vertical, 12)
+        } else {
+            VStack(spacing: 8) {
+                ForEach(list.prefix(6), id: \.id) { post in
+                    HStack(spacing: 10) {
+                        if let thumb = post.videoThumbnailUrl ?? post.imageUrls.first {
+                            ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
+                                .frame(width: 44, height: 44)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        } else {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(AppPalette.primarySoft)
+                                    .frame(width: 44, height: 44)
+                                Image(systemName: "text.quote")
+                                    .foregroundColor(AppPalette.primary)
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(post.content.isEmpty ? "Bài đăng đa phương tiện" : post.content)
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(AppPalette.textPrimary)
+                                .lineLimit(2)
+                            Text("\(post.likesCount) thích · \(post.commentsCount) bình luận")
+                                .font(.caption2)
+                                .foregroundColor(AppPalette.textSecondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(8)
+                    .background(AppPalette.surfaceElevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
+        }
+    }
+
+    private var contactMetadataCard: some View {
+        let phoneValid = isValidPhoneNumberShared(raw: phoneInput)
+        let emailValid = isValidEmailShared(raw: emailInput)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Label("Thông tin liên hệ cục bộ", systemImage: "person.text.rectangle.fill")
+                .font(.subheadline.weight(.bold))
+                .foregroundColor(AppPalette.textPrimary)
+
+            TextField("Số điện thoại (0... hoặc +84...)", text: $phoneInput)
+                .keyboardType(.phonePad)
+                .padding(10)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            if !phoneInput.isEmpty && !phoneValid {
+                Text("Số điện thoại phải bắt đầu bằng 0 hoặc +84 và gồm 10–11 chữ số.")
+                    .font(.caption2)
+                    .foregroundColor(AppPalette.danger)
+            }
+
+            TextField("Email liên hệ", text: $emailInput)
+                .keyboardType(.emailAddress)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding(10)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            if !emailInput.isEmpty && !emailValid {
+                Text("Định dạng Email không hợp lệ.")
+                    .font(.caption2)
+                    .foregroundColor(AppPalette.danger)
+            }
+
+            if let contactFeedback, !contactFeedback.isEmpty {
+                Text(contactFeedback)
+                    .font(.caption)
+                    .foregroundColor(contactFeedbackIsError ? AppPalette.danger : AppPalette.success)
+            }
+
+            Button {
+                guard phoneValid && emailValid else {
+                    contactFeedbackIsError = true
+                    contactFeedback = "Vui lòng kiểm tra lại định dạng Số điện thoại hoặc Email."
+                    HapticFeedback.error()
+                    return
+                }
+                guard let uid = profile?.id, !uid.isEmpty else { return }
+                do {
+                    let saved = try engineManager.setUserContactMetadata(userId: uid, phone: phoneInput, email: emailInput)
+                    phoneInput = saved.phoneNumber
+                    emailInput = saved.email
+                    contactFeedbackIsError = false
+                    contactFeedback = "Đã lưu thông tin liên hệ an toàn trên thiết bị!"
+                    HapticFeedback.success()
+                } catch {
+                    contactFeedbackIsError = true
+                    contactFeedback = EngineManager.formatCoreError(error)
+                    HapticFeedback.error()
+                }
+            } label: {
+                Text("Lưu thông tin liên hệ")
+            }
+            .buttonStyle(SolidSecondaryButtonStyle())
+        }
+        .solidCard()
+    }
+
+    private func loadExtendedProfileData() async {
+        guard let engine = engineManager.engine else { return }
+        if let uid = engineManager.currentProfile?.id, !uid.isEmpty {
+            if let meta = engineManager.getUserContactMetadata(userId: uid),
+               phoneInput.isEmpty && emailInput.isEmpty {
+                phoneInput = meta.phoneNumber
+                emailInput = meta.email
+            }
+            if let pub = try? await engine.getPublicUserProfile(userId: uid) {
+                myPosts = pub.posts
+            }
+        }
+        friendsCount = (await engine.getFriendsByArea(areaFilter: nil)).count
+        savedPosts = (try? await engineManager.fetchMyBookmarkedPosts()) ?? []
+        likedPosts = (try? await engineManager.fetchMyLikedPosts()) ?? []
+
+        if let resp = try? await engineManager.sendSignedJsonRequest(method: "GET", path: "/api/v1/market/items?mine=true&limit=20&offset=0"),
+           let arr = resp["data"] as? [[String: Any]] {
+            let myId = engineManager.currentProfile?.id ?? ""
+            myMarketItems = arr.compactMap { MarketViewModel.parseMarketItem($0, myUserId: myId) }
+        }
+        if let proResp = try? await engineManager.sendSignedJsonRequest(method: "GET", path: "/api/v1/market/pro-seller/status"),
+           let data = proResp["data"] as? [String: Any],
+           let tier = data["seller_tier"] as? String {
+            proSellerTier = tier.lowercased()
         }
     }
 }
@@ -2065,11 +2536,12 @@ struct PublicUserProfileView: View {
         }
         .sheet(isPresented: $showReportSheet) {
             if let loaded = profile {
-                ReportUserSheet(
+                ReportSheetView(
                     reportedUserId: loaded.id,
-                    reportedDisplayName: loaded.displayName.isEmpty ? loaded.username : loaded.displayName
-                ) { notice in
-                    statusFeedback = notice
+                    reportedDisplayName: loaded.displayName.isEmpty ? loaded.username : loaded.displayName,
+                    targetType: "user_profile"
+                ) { reportId in
+                    statusFeedback = "Đã tiếp nhận báo cáo (#\(reportId.prefix(8)))."
                 }
                 .environmentObject(engineManager)
             }
@@ -2431,95 +2903,337 @@ private struct IdentifiablePostBox: Identifiable {
     var id: String { record.id }
 }
 
-private struct ReportUserSheet: View {
+// MARK: - Active Sessions / Devices Sheet
+
+private struct ActiveSessionsSheetView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @Environment(\.dismiss) private var dismiss
 
-    let reportedUserId: String
-    let reportedDisplayName: String
+    @State private var sessions: [ActiveSessionItemDto] = []
+    @State private var isLoading: Bool = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let errorMessage, !errorMessage.isEmpty {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundColor(AppPalette.danger)
+                }
+
+                if isLoading && sessions.isEmpty {
+                    ProgressView("Đang tải phiên đăng nhập...")
+                } else if sessions.isEmpty {
+                    Text("Không có thiết bị nào khác đang đăng nhập.")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                } else {
+                    ForEach(sessions, id: \.id) { session in
+                        HStack(spacing: 12) {
+                            Image(systemName: session.isCurrent ? "iphone.radiowaves.left.and.right" : "desktopcomputer")
+                                .font(.title3)
+                                .foregroundColor(session.isCurrent ? AppPalette.primary : AppPalette.textSecondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(session.deviceModel.isEmpty ? "Thiết bị Meyin" : session.deviceModel)
+                                        .font(.subheadline.weight(.bold))
+                                    if session.isCurrent {
+                                        Text("Hiện tại")
+                                            .font(.caption2.bold())
+                                            .foregroundColor(AppPalette.success)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(AppPalette.successSoft)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                                Text("IP: \(session.ipAddress) · \(VietnameseTimeFormatter.relative(from: session.lastActiveAt))")
+                                    .font(.caption2)
+                                    .foregroundColor(AppPalette.textSecondary)
+                            }
+                            Spacer()
+                            if !session.isCurrent {
+                                Button("Đăng xuất") {
+                                    Task { await revoke(session.id) }
+                                }
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(AppPalette.danger)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Thiết bị đang đăng nhập")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+            .task {
+                await loadSessions()
+            }
+        }
+    }
+
+    private func loadSessions() async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            sessions = try await engineManager.fetchActiveSessions()
+        } catch {
+            errorMessage = EngineManager.formatCoreError(error)
+        }
+    }
+
+    private func revoke(_ id: String) async {
+        do {
+            _ = try await engineManager.revokeActiveSession(sessionId: id)
+            sessions.removeAll { $0.id == id }
+            HapticFeedback.success()
+        } catch {
+            errorMessage = EngineManager.formatCoreError(error)
+            HapticFeedback.error()
+        }
+    }
+}
+
+// MARK: - Pro Seller Apply Sheet
+
+private struct ProSellerApplySheetView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    let currentTier: String
     let onSubmitted: (String) -> Void
 
-    @State private var severity: String = "medium"
-    @State private var reason: String = ""
+    @State private var shopName: String = ""
+    @State private var note: String = ""
     @State private var isSubmitting: Bool = false
     @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Báo cáo tài khoản \(reportedDisplayName)")
-                            .font(.headline)
-                            .foregroundColor(AppPalette.textPrimary)
+            VStack(alignment: .leading, spacing: 16) {
+                if currentTier == "pro" {
+                    Text("Tài khoản của bạn đã đạt cấp Bán chuyên (Pro Seller) trên Meyin Marketplace.")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.success)
+                        .solidCard()
+                } else if currentTier == "pending_pro" {
+                    Text("Hồ sơ đăng ký Bán chuyên của bạn đang chờ quản trị viên phê duyệt.")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.warning)
+                        .solidCard()
+                } else {
+                    Text("Tài khoản đã xác thực CCCD có thể đăng ký huy hiệu Bán chuyên để tăng độ tin cậy khi đăng bán sản phẩm.")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
 
-                        Picker("Mức độ", selection: $severity) {
-                            Text("Thấp").tag("low")
-                            Text("Trung bình").tag("medium")
-                            Text("Cao").tag("high")
-                        }
-                        .pickerStyle(.segmented)
+                    TextField("Tên cửa hàng / Shop (VD: Meyin Studio)", text: $shopName)
+                        .padding(12)
+                        .background(AppPalette.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                        TextField("Mô tả lý do báo cáo vi phạm...", text: $reason, axis: .vertical)
-                            .lineLimit(3...6)
-                            .padding(12)
-                            .background(AppPalette.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                    .solidCard()
+                    TextField("Mô tả mặt hàng kinh doanh (tùy chọn)", text: $note, axis: .vertical)
+                        .lineLimit(3...5)
+                        .padding(12)
+                        .background(AppPalette.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                     if let errorMessage, !errorMessage.isEmpty {
                         Text(errorMessage)
                             .font(.caption)
                             .foregroundColor(AppPalette.danger)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(AppPalette.dangerSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
 
                     Button {
-                        Task { await submitReport() }
+                        Task { await applyPro() }
                     } label: {
-                        Text(isSubmitting ? "Đang gửi báo cáo..." : "Gửi báo cáo")
+                        Text(isSubmitting ? "Đang gửi..." : "Gửi đăng ký Bán chuyên")
                     }
-                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSubmitting || reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                    .disabled(isSubmitting || reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSubmitting || shopName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                    .disabled(isSubmitting || shopName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                .padding(16)
+
+                Spacer()
             }
+            .padding(20)
             .background(AppPalette.background.ignoresSafeArea())
-            .navigationTitle("Báo cáo người dùng")
+            .navigationTitle("Đăng ký Bán chuyên")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Hủy") { dismiss() }
-                        .disabled(isSubmitting)
+                    Button("Đóng") { dismiss() }
                 }
             }
         }
     }
 
-    private func submitReport() async {
-        guard let engine = engineManager.engine, !isSubmitting else { return }
+    private func applyPro() async {
+        guard !isSubmitting else { return }
         isSubmitting = true
         errorMessage = nil
         defer { isSubmitting = false }
-
         do {
-            let reportId = try await engine.submitUserReport(
-                reportedUserId: reportedUserId,
-                targetType: "user_profile",
-                severityLevel: severity,
-                reason: reason.trimmingCharacters(in: .whitespacesAndNewlines),
-                evidenceUrls: []
+            _ = try await engineManager.sendSignedJsonRequest(
+                method: "POST",
+                path: "/api/v1/market/pro-seller/apply",
+                jsonObject: [
+                    "shop_name": shopName.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "description": note.trimmingCharacters(in: .whitespacesAndNewlines),
+                ]
             )
             HapticFeedback.success()
-            onSubmitted("Đã tiếp nhận báo cáo (#\(reportId.prefix(8))).")
+            onSubmitted("pending_pro")
             dismiss()
         } catch {
             HapticFeedback.error()
             errorMessage = EngineManager.formatCoreError(error)
+        }
+    }
+}
+
+// MARK: - Bug Report / Support Sheet
+
+private struct BugReportSheetView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var titleInput: String = ""
+    @State private var detailInput: String = ""
+    @State private var isSubmitting: Bool = false
+    @State private var feedbackMessage: String?
+    @State private var isError: Bool = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Gửi góp ý hoặc báo cáo lỗi trực tiếp tới đội ngũ phát triển Meyin.")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+
+                    TextField("Tiêu đề sự cố...", text: $titleInput)
+                        .padding(12)
+                        .background(AppPalette.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    TextField("Mô tả chi tiết các bước gặp lỗi...", text: $detailInput, axis: .vertical)
+                        .lineLimit(4...8)
+                        .padding(12)
+                        .background(AppPalette.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    if let feedbackMessage, !feedbackMessage.isEmpty {
+                        Text(feedbackMessage)
+                            .font(.caption)
+                            .foregroundColor(isError ? AppPalette.danger : AppPalette.success)
+                    }
+
+                    Button {
+                        Task { await sendFeedback() }
+                    } label: {
+                        Text(isSubmitting ? "Đang gửi..." : "Gửi báo cáo sự cố")
+                    }
+                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSubmitting || detailInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                    .disabled(isSubmitting || detailInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(20)
+            }
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle("Liên hệ & Báo cáo sự cố")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func sendFeedback() async {
+        guard !isSubmitting else { return }
+        isSubmitting = true
+        feedbackMessage = nil
+        defer { isSubmitting = false }
+        let version = EngineManager.resolvedAppVersionName()
+        let bodyText = "[\(titleInput.trimmingCharacters(in: .whitespacesAndNewlines))] (iOS \(UIDevice.current.systemVersion), v\(version)): \(detailInput.trimmingCharacters(in: .whitespacesAndNewlines))"
+        do {
+            _ = try await engineManager.sendSignedJsonRequest(
+                method: "POST",
+                path: "/api/v1/feedback/bug-report",
+                jsonObject: [
+                    "title": titleInput.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "description": bodyText,
+                    "platform": "ios",
+                ]
+            )
+            HapticFeedback.success()
+            isError = false
+            feedbackMessage = "Đã gửi phản hồi thành công. Cảm ơn bạn!"
+            titleInput = ""
+            detailInput = ""
+        } catch {
+            HapticFeedback.error()
+            isError = true
+            feedbackMessage = EngineManager.formatCoreError(error)
+        }
+    }
+}
+
+// MARK: - Data & Display Quality Settings Sheet
+
+private struct DataQualitySettingsSheetView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var selectedQuality: String = "auto"
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Chất lượng ảnh & Video khi tải") {
+                    qualityOption(id: "auto", title: "Tự động theo mạng (Khuyên dùng)", subtitle: "Wi-Fi nét cao, 4G/5G tiết kiệm dung lượng")
+                    qualityOption(id: "high", title: "Luôn sắc nét (1080p)", subtitle: "Ưu tiên chất lượng tối đa")
+                    qualityOption(id: "data_saver", title: "Tiết kiệm dữ liệu", subtitle: "Giảm dung lượng tải ảnh & video")
+                }
+            }
+            .navigationTitle("Chất lượng hiển thị")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+            .onAppear {
+                selectedQuality = engineManager.getAppSetting(key: "ios_media_quality") ?? "auto"
+            }
+        }
+    }
+
+    private func qualityOption(id: String, title: String, subtitle: String) -> some View {
+        Button {
+            selectedQuality = id
+            engineManager.setAppSetting(key: "ios_media_quality", value: id)
+            HapticFeedback.light()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(AppPalette.textPrimary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                Spacer()
+                if selectedQuality == id {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(AppPalette.primary)
+                }
+            }
         }
     }
 }

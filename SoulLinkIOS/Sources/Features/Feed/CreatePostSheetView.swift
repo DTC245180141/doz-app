@@ -26,6 +26,10 @@ struct CreatePostSheetView: View {
     @State private var selectedMusic: MusicTrackItem?
     @State private var publishAsClip: Bool = false
     @State private var allowDownload: Bool = true
+    @State private var visibility: String = "PUBLIC"
+    @State private var myMarketItems: [MarketItemModel] = []
+    @State private var attachedProduct: MarketItemModel?
+    @State private var showProductPicker: Bool = false
     @State private var editingImageIndex: Int?
     @State private var showFullScreenVideoPreview: Bool = false
 
@@ -135,6 +139,27 @@ struct CreatePostSheetView: View {
                     selectedMusic = track
                 }
             }
+            .sheet(isPresented: $showProductPicker) {
+                AttachedMarketProductPickerSheet(
+                    items: myMarketItems,
+                    selectedId: attachedProduct?.id,
+                    onSelect: { item in
+                        attachedProduct = item
+                        showProductPicker = false
+                    }
+                )
+            }
+            .task {
+                if let resp = try? await engineManager.sendSignedJsonRequest(
+                    method: "GET",
+                    path: "/api/v1/market/items?mine=true&limit=30&offset=0"
+                ),
+                   let arr = resp["data"] as? [[String: Any]] {
+                    let myId = engineManager.currentProfile?.id ?? ""
+                    myMarketItems = arr.compactMap { MarketViewModel.parseMarketItem($0, myUserId: myId) }
+                        .filter { $0.status.lowercased() == "active" }
+                }
+            }
             .sheet(isPresented: Binding(
                 get: { editingImageIndex != nil },
                 set: { if !$0 { editingImageIndex = nil } }
@@ -175,13 +200,69 @@ struct CreatePostSheetView: View {
                         VerifiedRealUserStarBadge(compact: true)
                     }
                 }
-                Label("Công khai", systemImage: "globe.asia.australia.fill")
-                    .font(.caption2)
-                    .foregroundColor(AppPalette.textSecondary)
+                Menu {
+                    Button { visibility = "PUBLIC" } label: {
+                        Label("Công khai", systemImage: "globe.asia.australia.fill")
+                    }
+                    Button { visibility = "FRIENDS" } label: {
+                        Label("Bạn bè", systemImage: "person.2.fill")
+                    }
+                    Button { visibility = "COUPLE" } label: {
+                        Label("Couple", systemImage: "heart.fill")
+                    }
+                    Button { visibility = "PRIVATE" } label: {
+                        Label("Chỉ mình tôi", systemImage: "lock.fill")
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: visibilityIcon)
+                        Text(visibilityLabel)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9))
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(AppPalette.primary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(AppPalette.primarySoft)
+                    .clipShape(Capsule())
+                }
             }
             Spacer()
+            if !myMarketItems.isEmpty {
+                Button {
+                    HapticFeedback.light()
+                    showProductPicker = true
+                } label: {
+                    Label(attachedProduct == nil ? "Gắn SP" : "Đã gắn SP", systemImage: "bag.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(attachedProduct != nil ? .white : AppPalette.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(attachedProduct != nil ? AppPalette.primary : AppPalette.primarySoft)
+                        .clipShape(Capsule())
+                }
+            }
         }
         .solidCard(cornerRadius: 14, padding: 12)
+    }
+
+    private var visibilityIcon: String {
+        switch visibility {
+        case "FRIENDS": return "person.2.fill"
+        case "COUPLE": return "heart.fill"
+        case "PRIVATE": return "lock.fill"
+        default: return "globe.asia.australia.fill"
+        }
+    }
+
+    private var visibilityLabel: String {
+        switch visibility {
+        case "FRIENDS": return "Bạn bè"
+        case "COUPLE": return "Couple"
+        case "PRIVATE": return "Chỉ mình tôi"
+        default: return "Công khai"
+        }
     }
 
     private var textEditorCard: some View {
@@ -578,9 +659,12 @@ struct CreatePostSheetView: View {
                 "image_urls": uploadedImageUrls,
                 "media_type": uploadedVideoUrl != nil ? "video" : (!uploadedImageUrls.isEmpty ? "image" : "text"),
                 "post_kind": resolvedKind,
-                "visibility": "PUBLIC",
+                "visibility": visibility,
                 "allow_download": finalAllowDownload,
             ]
+            if let attachedProduct {
+                body["attached_product_id"] = attachedProduct.id
+            }
             if let uploadedVideoUrl {
                 body["video_url"] = uploadedVideoUrl
             }
@@ -646,6 +730,8 @@ struct CreatePostSheetView: View {
                 selectedMusic = nil
                 publishAsClip = false
                 allowDownload = true
+                visibility = "PUBLIC"
+                attachedProduct = nil
                 statusLabel = nil
                 uploadProgress = 0
                 cleanupTempVideo(at: completedVideoUrl)
@@ -668,6 +754,61 @@ struct CreatePostSheetView: View {
         let targetPath = url.standardizedFileURL.path
         if targetPath.hasPrefix(tempRoot) {
             try? FileManager.default.removeItem(at: url)
+        }
+    }
+}
+
+private struct AttachedMarketProductPickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let items: [MarketItemModel]
+    let selectedId: String?
+    let onSelect: (MarketItemModel?) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if selectedId != nil {
+                    Button(role: .destructive) {
+                        onSelect(nil)
+                    } label: {
+                        Label("Gỡ sản phẩm đang đính kèm", systemImage: "xmark.circle")
+                    }
+                }
+                ForEach(items) { item in
+                    Button {
+                        onSelect(item)
+                    } label: {
+                        HStack(spacing: 12) {
+                            if let thumb = item.mediaUrls.first {
+                                ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
+                                    .frame(width: 48, height: 48)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(AppPalette.textPrimary)
+                                Text(MarketCategoryOption.formatVndPrice(item.price))
+                                    .font(.caption.bold())
+                                    .foregroundColor(AppPalette.primary)
+                            }
+                            Spacer()
+                            if selectedId == item.id {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundColor(AppPalette.primary)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Gắn sản phẩm Cửa hàng")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
         }
     }
 }

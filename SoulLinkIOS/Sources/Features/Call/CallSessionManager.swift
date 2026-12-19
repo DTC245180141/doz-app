@@ -120,6 +120,7 @@ final class CallSessionManager: NSObject, ObservableObject {
             statusNotice = "Rust Core chưa sẵn sàng cho cuộc gọi."
             return
         }
+        DozMediaPlayerManager.shared.pauseIfPlaying()
 
         let cleanName = peerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "Người dùng Meyin"
@@ -266,6 +267,7 @@ final class CallSessionManager: NSObject, ObservableObject {
         isVideo: Bool,
         sdpOffer: String?
     ) {
+        DozMediaPlayerManager.shared.pauseIfPlaying()
         let signal = CallSignalRecord(
             signalType: "call_invite",
             callId: callId,

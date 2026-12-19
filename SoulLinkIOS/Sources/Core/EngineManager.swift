@@ -162,6 +162,15 @@ final class EngineManager: ObservableObject {
     @Published var latestCreatedPost: FeedPostRecord?
     @Published var pendingDeepLink: DeepLinkDestination?
 
+    @Published var activeLiveRooms: [LiveRoomRecord] = []
+    @Published var activeLiveRoom: LiveRoomRecord?
+    @Published var activeLiveIsHost: Bool = false
+    @Published var systemNotifications: [SystemNotificationRecord] = []
+    @Published var unreadSystemNotificationsCount: Int = 0
+    @Published var showCreatePinKeyBackupSheet: Bool = false
+    @Published var showRestorePinKeyBackupSheet: Bool = false
+    @Published var activeChatSwitchTarget: ChatConversationTarget?
+
     var hasAcceptedCurrentTerms: Bool {
         UserDefaults.standard.string(forKey: Self.acceptedTermsDefaultsKey) == Self.currentTermsVersion
     }
@@ -409,9 +418,18 @@ final class EngineManager: ObservableObject {
             }
             guard !Task.isCancelled, self.stage == .main else { return }
 
-            // 5. Archived conversations & Feed warm-up
+            // 5. Archived conversations, System Notifications, Live Rooms & Feed warm-up
             _ = try? await engine.syncArchivedConversations()
+            if let sysFeed = try? await engine.fetchSystemNotifications() {
+                self.systemNotifications = sysFeed.notifications
+                self.unreadSystemNotificationsCount = max(0, Int(sysFeed.unreadCount))
+            }
+            if let rooms = try? await engine.fetchActiveLiveRooms() {
+                self.activeLiveRooms = rooms.filter { $0.isActive }
+            }
             _ = try? await engine.fetchFeedPosts()
+
+            evaluatePostAuthE2eeBackupPrompts()
 
             if !engine.isRealtimeWsConnected() && !self.isNetworkOffline {
                 engine.connectRealtimeWs()
@@ -665,6 +683,60 @@ final class EngineManager: ObservableObject {
 
         case .notificationReceived(_, let unreadCount):
             self.unreadNotificationsCount = max(0, Int(unreadCount))
+
+        case .systemNotificationReceived(let sysNotif):
+            self.systemNotifications.removeAll { $0.id == sysNotif.id }
+            self.systemNotifications.insert(sysNotif, at: 0)
+            if !sysNotif.isRead {
+                self.unreadSystemNotificationsCount += 1
+            }
+
+        case .liveRoomStarted(let room):
+            if room.isActive {
+                self.activeLiveRooms.removeAll { $0.id == room.id }
+                self.activeLiveRooms.insert(room, at: 0)
+            }
+
+        case .liveRoomUpdated(let roomId, let viewerCount, let likeCount, let isActive):
+            self.activeLiveRooms = self.activeLiveRooms.compactMap { existing in
+                guard existing.id == roomId else { return existing }
+                guard isActive else { return nil }
+                return LiveRoomRecord(
+                    id: existing.id,
+                    hostUserId: existing.hostUserId,
+                    hostUsername: existing.hostUsername,
+                    hostDisplayName: existing.hostDisplayName,
+                    hostAvatarUrl: existing.hostAvatarUrl,
+                    hostIsVerifiedRealUser: existing.hostIsVerifiedRealUser,
+                    title: existing.title,
+                    viewerCount: viewerCount,
+                    likeCount: likeCount,
+                    startedAt: existing.startedAt,
+                    isActive: isActive
+                )
+            }
+            if let current = self.activeLiveRoom, current.id == roomId {
+                self.activeLiveRoom = LiveRoomRecord(
+                    id: current.id,
+                    hostUserId: current.hostUserId,
+                    hostUsername: current.hostUsername,
+                    hostDisplayName: current.hostDisplayName,
+                    hostAvatarUrl: current.hostAvatarUrl,
+                    hostIsVerifiedRealUser: current.hostIsVerifiedRealUser,
+                    title: current.title,
+                    viewerCount: viewerCount,
+                    likeCount: likeCount,
+                    startedAt: current.startedAt,
+                    isActive: isActive
+                )
+            }
+
+        case .liveRoomEnded(let roomId, _):
+            self.activeLiveRooms.removeAll { $0.id == roomId }
+            if self.activeLiveRoom?.id == roomId {
+                self.activeLiveRoom = nil
+                self.activeLiveIsHost = false
+            }
 
         case .diagnosticErrorRaised(let error):
             activeDiagnostics.removeAll { $0.scope == error.scope }
@@ -1224,6 +1296,14 @@ final class EngineManager: ObservableObject {
         self.latestCreatedPost = nil
         self.unreadMessagesCount = 0
         self.unreadNotificationsCount = 0
+        self.unreadSystemNotificationsCount = 0
+        self.systemNotifications = []
+        self.activeLiveRooms = []
+        self.activeLiveRoom = nil
+        self.activeLiveIsHost = false
+        self.showCreatePinKeyBackupSheet = false
+        self.showRestorePinKeyBackupSheet = false
+        self.activeChatSwitchTarget = nil
         self.lastSyncErrorMessage = nil
         self.sessionExpiredNotice = notice
         self.wsState = .disconnected(endpoint: "/api/v1/ws/chat", reason: notice ?? "Đã đăng xuất")
@@ -1723,6 +1803,106 @@ final class EngineManager: ObservableObject {
         try? engine?.setAppSetting(key: key, value: value)
     }
 
+    func clearDiagnosticError(_ scope: DiagnosticScope) {
+        engine?.clearDiagnosticError(scope: scope)
+        activeDiagnostics.removeAll { $0.scope == scope }
+    }
+
+    // MARK: - E2EE Key Backup & Verification Wrappers
+
+    func evaluatePostAuthE2eeBackupPrompts() {
+        guard let engine, stage == .main else { return }
+        if engine.needsE2eeKeyBackup() {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let hasCloud = (try? await engine.fetchCloudKeyBackup()) != nil
+                if hasCloud {
+                    self.showRestorePinKeyBackupSheet = true
+                }
+            }
+        } else if !engine.hasPinKeyBackupLocal() && !engine.hasPinKeyBackupPrompted() {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let hasCloud = (try? await engine.fetchCloudKeyBackup()) != nil
+                if !hasCloud {
+                    self.showCreatePinKeyBackupSheet = true
+                }
+            }
+        }
+    }
+
+    func verifyOwner(username: String, password: String) async throws -> Bool {
+        guard let engine else {
+            throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
+        }
+        return try await engine.verifyOwner(username: username, password: password)
+    }
+
+    func submitAccountAppeal(username: String, password: String, reason: String) async throws -> String {
+        guard let engine else {
+            throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
+        }
+        return try await engine.submitAccountAppeal(username: username, password: password, reason: reason)
+    }
+
+    // MARK: - System Notifications & Live Rooms Wrappers
+
+    func refreshSystemNotifications(markRead: Bool = false) async {
+        guard let engine else { return }
+        do {
+            let feed = try await engine.fetchSystemNotifications()
+            self.systemNotifications = feed.notifications
+            self.unreadSystemNotificationsCount = max(0, Int(feed.unreadCount))
+            if markRead && (feed.unreadCount > 0 || feed.notifications.contains { !$0.isRead }) {
+                let remaining = try await engine.markSystemNotificationsRead(notificationIds: [])
+                self.unreadSystemNotificationsCount = max(0, Int(remaining))
+                self.systemNotifications = self.systemNotifications.map { item in
+                    SystemNotificationRecord(
+                        id: item.id,
+                        userId: item.userId,
+                        category: item.category,
+                        title: item.title,
+                        body: item.body,
+                        metadataJson: item.metadataJson,
+                        isRead: true,
+                        createdAt: item.createdAt
+                    )
+                }
+            }
+        } catch {
+            // Keep existing system notifications on transient failure
+        }
+    }
+
+    func refreshActiveLiveRooms() async {
+        guard let engine else { return }
+        if let rooms = try? await engine.fetchActiveLiveRooms() {
+            self.activeLiveRooms = rooms.filter { $0.isActive }
+        }
+    }
+
+    func openLiveRoom(_ room: LiveRoomRecord, isHost: Bool = false) {
+        self.activeLiveIsHost = isHost
+        self.activeLiveRoom = room
+    }
+
+    func findActiveLiveRoomForUser(_ userId: String) -> LiveRoomRecord? {
+        activeLiveRooms.first { $0.isActive && $0.hostUserId.caseInsensitiveCompare(userId) == .orderedSame }
+    }
+
+    // MARK: - Contact Metadata & Quality Preferences
+
+    func getUserContactMetadata(userId: String) -> UserContactMetadataRecord? {
+        try? engine?.getUserContactMetadata(userKey: userId)
+    }
+
+    func setUserContactMetadata(userId: String, phone: String, email: String) throws -> UserContactMetadataRecord {
+        guard let engine else {
+            throw SoulLinkError.Storage(reason: "Rust Core chưa khởi tạo.")
+        }
+        return try engine.setUserContactMetadata(userKey: userId, phoneNumber: phone, email: email)
+    }
+
     // MARK: - Helpers
 
     private func completeAuthentication(
@@ -1769,6 +1949,10 @@ final class EngineManager: ObservableObject {
         CoupleViewModel.persistSnapshotToAppGroup(engine?.getCoupleWidgetSnapshot())
         PushNotificationManager.shared.syncPushTokensToServerIfNeeded(force: true)
         LocationTrackerService.shared.restoreTrackingIfAuthorized()
+        if let engine {
+            DeviceTelemetryService.collectAndSendInBackground(engine: engine)
+        }
+        evaluatePostAuthE2eeBackupPrompts()
     }
 
     static func normalizeServerUrlOrDefault(_ raw: String?) -> String {

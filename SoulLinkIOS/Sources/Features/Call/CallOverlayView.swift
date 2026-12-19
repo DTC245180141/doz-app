@@ -4,7 +4,7 @@ import WebRTC
 
 // MARK: - Metal-Backed WebRTC Video Renderer (RTCMTLVideoView)
 
-private struct RTCVideoTrackView: UIViewRepresentable {
+struct RTCVideoTrackView: UIViewRepresentable {
     let track: RTCVideoTrack?
     var isMirrored: Bool = false
     var contentMode: UIView.ContentMode = .scaleAspectFill

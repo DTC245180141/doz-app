@@ -455,6 +455,8 @@ struct FullScreenVideoPlayerSheet: View {
     @StateObject private var itemMonitor = PlayerItemMonitor()
     @State private var player: AVPlayer?
     @State private var isMuted: Bool = false
+    @State private var playbackRate: Float = 1.0
+    @State private var seekIndicatorText: String?
     @State private var isPreparing: Bool = true
     @State private var loadError: String?
     @State private var loadTask: Task<Void, Never>?
@@ -472,6 +474,21 @@ struct FullScreenVideoPlayerSheet: View {
             if let player, activeError == nil {
                 VideoPlayer(player: player)
                     .ignoresSafeArea()
+                    .overlay(
+                        HStack(spacing: 0) {
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .onTapGesture(count: 2) {
+                                    seekBy(seconds: -10)
+                                }
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .onTapGesture(count: 2) {
+                                    seekBy(seconds: 10)
+                                }
+                        }
+                        .padding(.vertical, 72)
+                    )
             } else if let errMessage = activeError {
                 VStack(spacing: 14) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -536,6 +553,24 @@ struct FullScreenVideoPlayerSheet: View {
 
                     Button {
                         HapticFeedback.light()
+                        if playbackRate == 1.0 { playbackRate = 1.5 }
+                        else if playbackRate == 1.5 { playbackRate = 2.0 }
+                        else { playbackRate = 1.0 }
+                        if player?.timeControlStatus == .playing {
+                            player?.rate = playbackRate
+                        }
+                    } label: {
+                        Text(playbackRate == 1.0 ? "1x" : (playbackRate == 1.5 ? "1.5x" : "2x"))
+                            .font(.caption.bold())
+                            .foregroundColor(.white)
+                            .frame(width: 38, height: 38)
+                            .background(Color.black.opacity(0.72))
+                            .clipShape(Circle())
+                    }
+                    .fixedSize()
+
+                    Button {
+                        HapticFeedback.light()
                         isMuted.toggle()
                         player?.isMuted = isMuted
                     } label: {
@@ -554,6 +589,17 @@ struct FullScreenVideoPlayerSheet: View {
                 .padding(.top, 12)
 
                 Spacer()
+
+                if let seekIndicatorText {
+                    Text(seekIndicatorText)
+                        .font(.subheadline.bold())
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.black.opacity(0.75))
+                        .clipShape(Capsule())
+                    Spacer()
+                }
             }
         }
         .onAppear {
@@ -601,5 +647,22 @@ struct FullScreenVideoPlayerSheet: View {
         player?.replaceCurrentItem(with: nil)
         player = nil
         isPreparing = false
+    }
+
+    private func seekBy(seconds delta: Double) {
+        guard let player else { return }
+        let current = CMTimeGetSeconds(player.currentTime())
+        let target = max(0, (current.isFinite ? current : 0) + delta)
+        let cm = CMTime(seconds: target, preferredTimescale: 600)
+        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+        HapticFeedback.light()
+        let label = delta < 0 ? "« -10 giây" : "+10 giây »"
+        seekIndicatorText = label
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if seekIndicatorText == label {
+                seekIndicatorText = nil
+            }
+        }
     }
 }

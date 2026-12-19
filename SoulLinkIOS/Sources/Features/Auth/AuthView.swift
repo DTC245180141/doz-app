@@ -19,6 +19,7 @@ struct AuthView: View {
     @State private var quickLoginNotice: String?
     @State private var biometricNotice: String?
     @State private var geoLockAlertMessage: String?
+    @State private var violationLockInfo: ViolationLockInfo?
 
     var body: some View {
         NavigationStack {
@@ -80,6 +81,10 @@ struct AuthView: View {
                 }
             } message: {
                 Text(geoLockAlertMessage ?? "")
+            }
+            .sheet(item: $violationLockInfo) { info in
+                ViolationLockAppealSheet(info: info)
+                    .environmentObject(engineManager)
             }
         }
     }
@@ -488,10 +493,17 @@ struct AuthView: View {
             HapticFeedback.success()
         } catch {
             HapticFeedback.error()
-            if EngineManager.isGeoTempLockedError(error) {
-                geoLockAlertMessage = "Phát hiện đăng nhập bất thường từ thiết bị lạ ở quốc gia khác. Để bảo vệ tài khoản, hệ thống tạm khóa đăng nhập trong 24 giờ."
+            let formatted = EngineManager.formatCoreError(error)
+            if formatted.localizedCaseInsensitiveContains("ERR_ACCOUNT_LOCKED_VIOLATION") {
+                violationLockInfo = ViolationLockInfo.parse(
+                    username: EngineManager.normalizeLoginUsername(usernameInput),
+                    password: passwordInput,
+                    rawError: formatted
+                )
+            } else if EngineManager.isGeoTempLockedError(error) {
+                geoLockAlertMessage = Self.buildGeoLockMessage(from: formatted)
             } else {
-                errorMessage = EngineManager.formatCoreError(error)
+                errorMessage = formatted
             }
         }
     }
@@ -550,11 +562,194 @@ struct AuthView: View {
             // User dismissed Face ID / Touch ID sheet silently
         } catch {
             HapticFeedback.error()
+            let formatted = EngineManager.formatCoreError(error)
             if EngineManager.isGeoTempLockedError(error) {
-                geoLockAlertMessage = "Phát hiện đăng nhập bất thường từ thiết bị lạ ở quốc gia khác. Hệ thống tạm khóa đăng nhập trong 24 giờ."
+                geoLockAlertMessage = Self.buildGeoLockMessage(from: formatted)
             } else {
-                biometricNotice = EngineManager.formatCoreError(error)
+                biometricNotice = formatted
             }
+        }
+    }
+
+    private static func buildGeoLockMessage(from rawError: String) -> String {
+        let base = "Phát hiện đăng nhập bất thường từ thiết bị lạ ở quốc gia khác. Để bảo vệ tài khoản, hệ thống tạm khóa đăng nhập trong 24 giờ."
+        if let jsonStart = rawError.firstIndex(of: "{"),
+           let data = String(rawError[jsonStart...]).data(using: .utf8),
+           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let payload = (root["data"] as? [String: Any]) ?? root
+            if let unlockIso = payload["unlock_at"] as? String,
+               let unlockDate = EngineManager.parseIso8601Date(unlockIso) {
+                let remaining = max(0, Int(unlockDate.timeIntervalSinceNow))
+                let hours = remaining / 3600
+                let mins = (remaining % 3600) / 60
+                return "\(base)\n\nCòn \(hours) giờ \(mins) phút (mở khóa lúc \(EngineManager.formatLocalDateTime(unlockDate)))."
+            }
+        }
+        return base
+    }
+}
+
+// MARK: - Violation Lock Appeal Sheet
+
+private struct ViolationLockInfo: Identifiable {
+    let id = UUID()
+    let username: String
+    let password: String
+    let reason: String
+    let appealDeadlineIso: String?
+
+    static func parse(username: String, password: String, rawError: String) -> ViolationLockInfo {
+        var reason = "Vi phạm quy định cộng đồng"
+        var deadlineIso: String?
+        if let jsonStart = rawError.firstIndex(of: "{"),
+           let data = String(rawError[jsonStart...]).data(using: .utf8),
+           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let payload = (root["data"] as? [String: Any]) ?? root
+            if let r = (payload["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty {
+                reason = r
+            }
+            if let d = (payload["appeal_deadline"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty {
+                deadlineIso = d
+            }
+        }
+        return ViolationLockInfo(
+            username: username,
+            password: password,
+            reason: reason,
+            appealDeadlineIso: deadlineIso
+        )
+    }
+}
+
+private struct ViolationLockAppealSheet: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    let info: ViolationLockInfo
+
+    @State private var appealText: String = ""
+    @State private var isSubmitting: Bool = false
+    @State private var errorMessage: String?
+    @State private var submittedSuccess: Bool = false
+
+    private var countdownText: String {
+        guard let iso = info.appealDeadlineIso,
+              let deadline = EngineManager.parseIso8601Date(iso) else {
+            return "Còn trong thời hạn 7 ngày để gửi khiếu nại trước khi dữ liệu bị xóa vĩnh viễn."
+        }
+        let remaining = Int(deadline.timeIntervalSinceNow)
+        if remaining <= 0 {
+            return "Đã hết thời hạn 7 ngày khiếu nại; tài khoản đang chờ hệ thống xóa dữ liệu."
+        }
+        let days = remaining / 86400
+        let hours = (remaining % 86400) / 3600
+        let mins = (remaining % 3600) / 60
+        return "Còn \(days) ngày \(hours) giờ \(mins) phút trước khi toàn bộ dữ liệu và bài viết bị xóa vĩnh viễn."
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(AppPalette.dangerSoft)
+                                .frame(width: 44, height: 44)
+                            Image(systemName: "lock.fill")
+                                .foregroundColor(AppPalette.danger)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Tài khoản bị khóa do vi phạm")
+                                .font(.headline.bold())
+                                .foregroundColor(AppPalette.textPrimary)
+                            Text("Lý do: \(info.reason)")
+                                .font(.caption)
+                                .foregroundColor(AppPalette.textSecondary)
+                        }
+                    }
+
+                    Text(countdownText)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(AppPalette.danger)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(AppPalette.dangerSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    if submittedSuccess {
+                        Text("Đã gửi đơn khiếu nại thành công. Quản trị viên sẽ xem xét và phản hồi sớm nhất.")
+                            .font(.subheadline)
+                            .foregroundColor(AppPalette.success)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(AppPalette.successSoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                        Button("Đóng") { dismiss() }
+                            .buttonStyle(SolidPrimaryButtonStyle())
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Nội dung khiếu nại (tối thiểu 10 ký tự)")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(AppPalette.textSecondary)
+                            TextField("Trình bày lý do khiếu nại...", text: $appealText, axis: .vertical)
+                                .lineLimit(4...8)
+                                .padding(12)
+                                .background(AppPalette.surfaceElevated)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .disabled(isSubmitting)
+                        }
+
+                        if let errorMessage, !errorMessage.isEmpty {
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundColor(AppPalette.danger)
+                        }
+
+                        Button {
+                            Task { await sendAppeal() }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if isSubmitting { MeyinLoadingView() }
+                                Text(isSubmitting ? "Đang gửi..." : "Gửi khiếu nại")
+                            }
+                        }
+                        .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSubmitting || appealText.trimmingCharacters(in: .whitespacesAndNewlines).count < 10))
+                        .disabled(isSubmitting || appealText.trimmingCharacters(in: .whitespacesAndNewlines).count < 10)
+                    }
+                }
+                .padding(20)
+            }
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle("Khiếu nại tài khoản")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                        .disabled(isSubmitting)
+                }
+            }
+        }
+    }
+
+    private func sendAppeal() async {
+        guard !isSubmitting else { return }
+        isSubmitting = true
+        errorMessage = nil
+        defer { isSubmitting = false }
+
+        do {
+            _ = try await engineManager.submitAccountAppeal(
+                username: info.username,
+                password: info.password,
+                reason: appealText.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            submittedSuccess = true
+            HapticFeedback.success()
+        } catch {
+            HapticFeedback.error()
+            errorMessage = EngineManager.formatCoreError(error)
         }
     }
 }

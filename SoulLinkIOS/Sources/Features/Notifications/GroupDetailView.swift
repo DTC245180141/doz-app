@@ -77,6 +77,7 @@ struct CommunityGroupsBrowserView: View {
     @State private var searchQuery: String = ""
     @State private var selectedSegment: Int = 0
     @State private var showCreateGroupSheet: Bool = false
+    @State private var showJoinByInviteSheet: Bool = false
     @State private var selectedGroup: GroupSummaryRecord?
 
     var body: some View {
@@ -168,7 +169,16 @@ struct CommunityGroupsBrowserView: View {
         .navigationTitle("Nhóm cộng đồng")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button {
+                    HapticFeedback.light()
+                    showJoinByInviteSheet = true
+                } label: {
+                    Image(systemName: "link.badge.plus")
+                        .foregroundColor(AppPalette.secondary)
+                }
+                .accessibilityLabel("Tham gia bằng mã mời")
+
                 Button {
                     HapticFeedback.light()
                     showCreateGroupSheet = true
@@ -178,6 +188,14 @@ struct CommunityGroupsBrowserView: View {
                 }
                 .accessibilityLabel("Tạo nhóm mới")
             }
+        }
+        .sheet(isPresented: $showJoinByInviteSheet) {
+            JoinGroupByInviteSheet { joined in
+                vm.myGroups.removeAll { $0.id == joined.id }
+                vm.myGroups.insert(joined, at: 0)
+                selectedGroup = joined
+            }
+            .environmentObject(engineManager)
         }
         .navigationDestination(isPresented: Binding(
             get: { selectedGroup != nil },
@@ -356,6 +374,7 @@ struct GroupDetailView: View {
     @State private var pickedPhotoItem: PhotosPickerItem?
     @State private var pickedImageData: Data?
     @State private var activeEntryForComments: GroupFeedEntryRecord?
+    @State private var showMembersSheet: Bool = false
 
     var body: some View {
         ScrollView {
@@ -405,6 +424,22 @@ struct GroupDetailView: View {
         .background(AppPalette.background.ignoresSafeArea())
         .navigationTitle(group.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    HapticFeedback.light()
+                    showMembersSheet = true
+                } label: {
+                    Image(systemName: "person.3.fill")
+                        .foregroundColor(AppPalette.primary)
+                }
+                .accessibilityLabel("Thành viên & Mời bạn")
+            }
+        }
+        .sheet(isPresented: $showMembersSheet) {
+            GroupMembersSheet(group: group)
+                .environmentObject(engineManager)
+        }
         .refreshable {
             await vm.loadFeed(groupId: group.id, using: engineManager)
         }
@@ -801,6 +836,181 @@ private struct CreateCommunityGroupSheet: View {
         } catch {
             errorMessage = EngineManager.formatCoreError(error)
             HapticFeedback.error()
+        }
+    }
+}
+
+// MARK: - Join Group by Invite Code Sheet
+
+private struct JoinGroupByInviteSheet: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    let onJoined: (GroupSummaryRecord) -> Void
+
+    @State private var inviteInput: String = ""
+    @State private var isJoining: Bool = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Nhập mã mời hoặc link nhóm để tham gia ngay.")
+                    .font(.caption)
+                    .foregroundColor(AppPalette.textSecondary)
+
+                TextField("Mã mời nhóm...", text: $inviteInput)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(12)
+                    .background(AppPalette.surfaceElevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                if let errorMessage, !errorMessage.isEmpty {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundColor(AppPalette.danger)
+                }
+
+                Button {
+                    Task { await join() }
+                } label: {
+                    Text(isJoining ? "Đang tham gia..." : "Tham gia nhóm")
+                }
+                .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isJoining || inviteInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                .disabled(isJoining || inviteInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Spacer()
+            }
+            .padding(20)
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle("Tham gia bằng mã mời")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.height(260)])
+    }
+
+    private func join() async {
+        guard let engine = engineManager.engine, !isJoining else { return }
+        isJoining = true
+        errorMessage = nil
+        defer { isJoining = false }
+        let clean = inviteInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: "/").last ?? inviteInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let joined = try await engine.joinGroupByInvite(rawCodeOrLink: clean)
+            HapticFeedback.success()
+            onJoined(joined)
+            dismiss()
+        } catch {
+            HapticFeedback.error()
+            errorMessage = EngineManager.formatCoreError(error)
+        }
+    }
+}
+
+// MARK: - Group Members & Invite Friends Sheet
+
+private struct GroupMembersSheet: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.dismiss) private var dismiss
+
+    let group: GroupSummaryRecord
+
+    @State private var members: [GroupMemberRecord] = []
+    @State private var friends: [FriendLocationInfo] = []
+    @State private var invitedUserIds: Set<String> = []
+    @State private var isLoading: Bool = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Mã mời nhóm") {
+                    HStack {
+                        Text(group.inviteCode)
+                            .font(.subheadline.monospaced().bold())
+                            .foregroundColor(AppPalette.primary)
+                        Spacer()
+                        Button("Sao chép") {
+                            UIPasteboard.general.string = "soullink://group/\(group.inviteCode)"
+                            HapticFeedback.success()
+                        }
+                        .font(.caption.weight(.bold))
+                    }
+                }
+
+                Section("Thành viên (\(members.count))") {
+                    if isLoading && members.isEmpty {
+                        ProgressView("Đang tải...")
+                    } else {
+                        ForEach(members, id: \.userId) { member in
+                            HStack(spacing: 10) {
+                                AvatarCircleView(avatarUrl: member.avatarUrl, displayName: member.displayName, size: 36)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(member.displayName.isEmpty ? member.username : member.displayName)
+                                        .font(.subheadline.weight(.semibold))
+                                    Text("@\(member.username) · \(member.role)")
+                                        .font(.caption2)
+                                        .foregroundColor(AppPalette.textSecondary)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let existingIds = Set(members.map { $0.userId.lowercased() })
+                let inviteCandidates = friends.filter { !existingIds.contains($0.userId.lowercased()) }
+                if !inviteCandidates.isEmpty {
+                    Section("Mời bạn bè vào nhóm") {
+                        ForEach(inviteCandidates, id: \.userId) { friend in
+                            let already = invitedUserIds.contains(friend.userId)
+                            HStack(spacing: 10) {
+                                AvatarCircleView(avatarUrl: friend.avatarUrl, displayName: friend.displayName, size: 36)
+                                Text(friend.displayName.isEmpty ? friend.username : friend.displayName)
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Button(already ? "Đã mời" : "Mời") {
+                                    Task { await invite(friend.userId) }
+                                }
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(already ? AppPalette.textSecondary : AppPalette.primary)
+                                .disabled(already)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Thành viên nhóm")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+            .task {
+                await loadData()
+            }
+        }
+    }
+
+    private func loadData() async {
+        guard let engine = engineManager.engine else { return }
+        isLoading = true
+        defer { isLoading = false }
+        members = (try? await engine.fetchGroupMembers(groupId: group.id)) ?? []
+        friends = await engine.getFriendsByArea(areaFilter: nil)
+    }
+
+    private func invite(_ userId: String) async {
+        guard let engine = engineManager.engine else { return }
+        if (try? await engine.inviteGroupMember(groupId: group.id, usernameOrId: userId)) != nil {
+            invitedUserIds.insert(userId)
+            HapticFeedback.success()
         }
     }
 }
