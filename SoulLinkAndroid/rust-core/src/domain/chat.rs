@@ -993,8 +993,8 @@ impl ChatDomainService {
         if from_cache
             && records.iter().any(|r| r.decrypt_error.is_some())
             && let Ok(fresh_contact) = self.fetch_and_cache_peer_contact(&peer_str).await
-            && fresh_contact.public_key_x25519 != peer_contact.public_key_x25519
             && is_valid_x25519_public_key_b64(&fresh_contact.public_key_x25519)
+            && fresh_contact.public_key_x25519 != peer_contact.public_key_x25519
         {
             for (idx, dto) in resp.messages.iter().enumerate() {
                 if records[idx].decrypt_error.is_none() {

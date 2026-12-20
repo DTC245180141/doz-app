@@ -526,11 +526,23 @@ fun LiveStreamScreen(
                             SurfaceViewRenderer(ctx).apply {
                                 init(eglBase.eglBaseContext, null)
                                 setMirror(false)
+                                setEnableHardwareScaler(true)
                                 remoteVideoTrack?.addSink(this)
+                                tag = remoteVideoTrack?.id()
                             }
                         },
                         update = { view ->
-                            remoteVideoTrack?.addSink(view)
+                            val currentTrack = remoteVideoTrack
+                            val attachedId = view.tag as? String
+                            val nextId = currentTrack?.id()
+                            if (attachedId != nextId) {
+                                currentTrack?.addSink(view)
+                                view.tag = nextId
+                            }
+                        },
+                        onRelease = { view ->
+                            runCatching { remoteVideoTrack?.removeSink(view) }
+                            runCatching { view.release() }
                         },
                     )
                 } else {

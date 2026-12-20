@@ -283,8 +283,15 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
         if let aTrack = localAudioTrack {
             pc.add(aTrack, streamIds: ["live-stream"])
         }
-        if let vTrack = localVideoTrack {
-            pc.add(vTrack, streamIds: ["live-stream"])
+        if let vTrack = localVideoTrack,
+           let videoSender = pc.add(vTrack, streamIds: ["live-stream"]) {
+            let params = videoSender.parameters
+            if let encoding = params.encodings.first {
+                encoding.minBitrateBps = NSNumber(value: 300_000)
+                encoding.maxBitrateBps = NSNumber(value: 1_500_000)
+                encoding.maxFramerate = NSNumber(value: 30)
+                videoSender.parameters = params
+            }
         }
         cleanupHostConnection(for: viewerId)
         hostConnections[viewerId] = pc
@@ -401,14 +408,32 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
         let pos: AVCaptureDevice.Position = front ? .front : .back
         let devices = RTCCameraVideoCapturer.captureDevices()
         guard let device = devices.first(where: { $0.position == pos }) ?? devices.first else { return }
-        let formats = RTCCameraVideoCapturer.supportedFormats(for: device)
-        guard let format = formats.sorted(by: { lhs, rhs in
-            let l = CMVideoFormatDescriptionGetDimensions(lhs.formatDescription)
-            let r = CMVideoFormatDescriptionGetDimensions(rhs.formatDescription)
-            return abs(Int(l.width) - 720) < abs(Int(r.width) - 720)
-        }).first else { return }
+        let allFormats = RTCCameraVideoCapturer.supportedFormats(for: device)
+        // Strictly prefer 8-bit 4:2:0 BiPlanar (NV12 VideoRange/FullRange) so Android/WebRTC hardware
+        // decoders always receive valid Y + UV chroma planes (avoids 10-bit/gray/washed-out video).
+        let compatibleFormats = allFormats.filter { format in
+            let subType = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+            return subType == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                || subType == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        }
+        let candidateFormats = compatibleFormats.isEmpty ? allFormats : compatibleFormats
+        let preferredFormat = candidateFormats.sorted { lhs, rhs in
+            let lSub = CMFormatDescriptionGetMediaSubType(lhs.formatDescription)
+            let rSub = CMFormatDescriptionGetMediaSubType(rhs.formatDescription)
+            let lIsVideoRange = lSub == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            let rIsVideoRange = rSub == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            let lDim = CMVideoFormatDescriptionGetDimensions(lhs.formatDescription)
+            let rDim = CMVideoFormatDescriptionGetDimensions(rhs.formatDescription)
+            // Target 720p (1280x720) for smooth real-time cross-platform playback
+            let lDiff = abs(Int(lDim.height) - 720) + abs(Int(lDim.width) - 1280)
+            let rDiff = abs(Int(rDim.height) - 720) + abs(Int(rDim.width) - 1280)
+            if lDiff != rDiff { return lDiff < rDiff }
+            return lIsVideoRange && !rIsVideoRange
+        }.first
+        guard let format = preferredFormat else { return }
         let maxFps = format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 30
-        capturer.startCapture(with: device, format: format, fps: max(15, min(30, Int(maxFps))), completionHandler: nil)
+        let targetFps = max(24, min(30, Int(maxFps)))
+        capturer.startCapture(with: device, format: format, fps: targetFps, completionHandler: nil)
     }
 
     private func resolveIceServers() async -> [RTCIceServer] {

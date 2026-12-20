@@ -121,6 +121,7 @@ final class CallSessionManager: NSObject, ObservableObject {
             return
         }
         DozMediaPlayerManager.shared.pauseIfPlaying()
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 
         let cleanName = peerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "Người dùng Meyin"
@@ -246,11 +247,30 @@ final class CallSessionManager: NSObject, ObservableObject {
                         self.provider.reportOutgoingCall(with: uuid, startedConnectingAt: Date())
                         HapticFeedback.medium()
                     } catch {
-                        self.terminateLocalCall(
-                            reasonText: EngineManager.formatCoreError(error),
-                            callKitReason: .failed,
-                            sendRemoteSignal: false
-                        )
+                        // Retry once after triggering realtime reconnect to avoid killing outgoing call on transient WS drops
+                        self.statusNotice = "Đang kết nối lại máy chủ cuộc gọi..."
+                        EngineManager.shared.reconnectRealtimeNow(triggerFullSync: false)
+                        Task { @MainActor [weak self] in
+                            try? await Task.sleep(nanoseconds: 1_200_000_000)
+                            guard let self,
+                                  self.activeCall?.callId.caseInsensitiveCompare(callId) == .orderedSame,
+                                  let retryEngine = EngineManager.shared.engine else {
+                                return
+                            }
+                            do {
+                                try retryEngine.sendWsCallInvite(
+                                    targetUserId: peerId,
+                                    callId: callId,
+                                    isVideo: isVideo,
+                                    sdpOffer: sdp.sdp
+                                )
+                                self.statusNotice = nil
+                                self.provider.reportOutgoingCall(with: uuid, startedConnectingAt: Date())
+                                HapticFeedback.medium()
+                            } catch let retryError {
+                                self.statusNotice = "Không gửi được tín hiệu: \(EngineManager.formatCoreError(retryError))"
+                            }
+                        }
                     }
                 }
             }
@@ -268,6 +288,7 @@ final class CallSessionManager: NSObject, ObservableObject {
         sdpOffer: String?
     ) {
         DozMediaPlayerManager.shared.pauseIfPlaying()
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         let signal = CallSignalRecord(
             signalType: "call_invite",
             callId: callId,

@@ -1161,9 +1161,9 @@ pub async fn login(
         (None, None)
     };
 
-    // Chỉ thiết lập public_key_x25519 khi tài khoản chưa có khóa trên server;
-    // tuyệt đối không ghi đè khóa hiện có khi đăng nhập trên thiết bị mới / đổi tài khoản.
-    let updated_row = if current_public_key.trim().is_empty() {
+    // Cập nhật public_key_x25519 mới nhất khi đăng nhập với khóa X25519 hợp lệ
+    // để đảm bảo các thiết bị đối phương (iOS / Android) luôn mã hóa & giải mã đúng khóa hiện hành.
+    let updated_row = if !public_key_x25519.is_empty() && public_key_x25519 != current_public_key.trim() {
         sqlx::query(
             "UPDATE users \
              SET public_key_x25519 = $1, last_seen_at = NOW(), \

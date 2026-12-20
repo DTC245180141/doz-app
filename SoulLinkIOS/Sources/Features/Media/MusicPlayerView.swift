@@ -13,6 +13,7 @@ struct MusicPlayerView: View {
     @State private var searchQuery: String = ""
 
     @State private var showAudioImporter: Bool = false
+    @State private var showEqualizerSheet: Bool = false
     @State private var pickedVideoItem: PhotosPickerItem?
     @State private var pendingTrimSource: TrimSourceTarget?
 
@@ -108,6 +109,12 @@ struct MusicPlayerView: View {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
                     Button {
+                        showEqualizerSheet = true
+                    } label: {
+                        Label("Chỉnh âm thanh (EQ)", systemImage: "slider.vertical.3")
+                    }
+                    Divider()
+                    Button {
                         showAudioImporter = true
                     } label: {
                         Label("Cắt tệp âm thanh (MP3/M4A)", systemImage: "scissors")
@@ -143,6 +150,9 @@ struct MusicPlayerView: View {
                 }
                 pickedVideoItem = nil
             }
+        }
+        .sheet(isPresented: $showEqualizerSheet) {
+            AudioEqualizerSheetView()
         }
         .sheet(item: $pendingTrimSource, onDismiss: {
             cleanupStudioTempFiles()
@@ -594,6 +604,121 @@ struct MusicPlayerView: View {
             let name = fileUrl.lastPathComponent
             if name.hasPrefix("studio_vid_") || name.hasPrefix("studio_aud_") {
                 try? FileManager.default.removeItem(at: fileUrl)
+            }
+        }
+    }
+}
+
+// MARK: - Liquid Glass Audio Equalizer Sheet
+
+private struct AudioEqualizerSheetView: View {
+    @ObservedObject private var eq = DozAudioEqualizerManager.shared
+    @Environment(\.dismiss) private var dismiss
+
+    private let presetColumns = [
+        GridItem(.adaptive(minimum: 96), spacing: 8)
+    ]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Bộ chỉnh âm (EQ)")
+                                .font(.headline.bold())
+                                .foregroundColor(AppPalette.textPrimary)
+                            Text("Lưu tự động cấu hình cá nhân")
+                                .font(.caption)
+                                .foregroundColor(AppPalette.textSecondary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $eq.isEnabled)
+                            .labelsHidden()
+                            .tint(AppPalette.primary)
+                    }
+                    .padding(14)
+                    .liquidGlass(cornerRadius: 16, variant: .thin, shadowRadius: 6, shadowY: 2)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Chế độ có sẵn (Preset)")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(AppPalette.textPrimary)
+
+                        LazyVGrid(columns: presetColumns, spacing: 8) {
+                            ForEach(DozEqPreset.allCases) { preset in
+                                let isSelected = eq.selectedPreset == preset
+                                Button {
+                                    HapticFeedback.light()
+                                    eq.applyPreset(preset)
+                                } label: {
+                                    Text(preset.displayName)
+                                        .font(.caption.weight(isSelected ? .bold : .medium))
+                                        .foregroundColor(isSelected ? .white : AppPalette.textPrimary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 9)
+                                        .background(isSelected ? AppPalette.primary : AppPalette.surfaceElevated)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .liquidGlass(cornerRadius: 16, variant: .ultraThin, shadowRadius: 6, shadowY: 2)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Tùy chỉnh dải tần (-12dB đến +12dB)")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundColor(AppPalette.textPrimary)
+                            Spacer()
+                            Button("Đặt lại") {
+                                HapticFeedback.light()
+                                eq.reset()
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(AppPalette.primary)
+                        }
+
+                        ForEach(0..<DozAudioEqualizerManager.bandLabels.count, id: \.self) { idx in
+                            let label = DozAudioEqualizerManager.bandLabels[idx]
+                            let val = eq.gains[idx]
+                            VStack(spacing: 4) {
+                                HStack {
+                                    Text(label)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(AppPalette.textPrimary)
+                                    Spacer()
+                                    Text(String(format: "%+.1f dB", val))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundColor(eq.isEnabled ? AppPalette.primary : AppPalette.textSecondary)
+                                }
+                                Slider(
+                                    value: Binding(
+                                        get: { Double(eq.gains[idx]) },
+                                        set: { eq.setGain(bandIndex: idx, value: Float($0)) }
+                                    ),
+                                    in: Double(DozAudioEqualizerManager.minGainDb)...Double(DozAudioEqualizerManager.maxGainDb),
+                                    step: 0.5
+                                )
+                                .tint(eq.isEnabled ? AppPalette.primary : AppPalette.textSecondary)
+                                .disabled(!eq.isEnabled)
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .liquidGlass(cornerRadius: 16, variant: .ultraThin, shadowRadius: 6, shadowY: 2)
+                }
+                .padding(16)
+            }
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle("Chỉnh âm thanh (EQ)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Xong") { dismiss() }
+                }
             }
         }
     }

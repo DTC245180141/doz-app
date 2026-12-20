@@ -561,3 +561,146 @@ final class DozMediaPlayerManager: ObservableObject {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 }
+
+// MARK: - Equalizer (EQ) Presets & Persistent Manager (AVAudioEngine + AVAudioUnitEQ)
+
+enum DozEqPreset: String, CaseIterable, Identifiable, Codable {
+    case flat
+    case bassBoost
+    case pop
+    case rock
+    case jazz
+    case vocal
+    case edm
+    case acoustic
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .flat: return "Bình thường"
+        case .bassBoost: return "Bass Boost"
+        case .pop: return "Pop"
+        case .rock: return "Rock"
+        case .jazz: return "Jazz"
+        case .vocal: return "Vocal"
+        case .edm: return "EDM"
+        case .acoustic: return "Acoustic"
+        }
+    }
+
+    /// 5-band gains (60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz) in dB (-12...12)
+    var gains: [Float] {
+        switch self {
+        case .flat:      return [0, 0, 0, 0, 0]
+        case .bassBoost: return [7, 4, 0, -1, 1]
+        case .pop:       return [-1, 2, 4, 2, -1]
+        case .rock:      return [5, 2, -1, 3, 5]
+        case .jazz:      return [4, 2, -2, 2, 4]
+        case .vocal:     return [-2, 0, 4, 4, 1]
+        case .edm:       return [6, 3, 0, 2, 6]
+        case .acoustic:  return [3, 2, 1, 3, 2]
+        }
+    }
+}
+
+@MainActor
+final class DozAudioEqualizerManager: ObservableObject {
+    static let shared = DozAudioEqualizerManager()
+
+    static let bandFrequencies: [Float] = [60, 230, 910, 3600, 14000]
+    static let bandLabels: [String] = ["60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz"]
+    static let minGainDb: Float = -12.0
+    static let maxGainDb: Float = 12.0
+
+    private let enabledKey = "meyin_eq_enabled_v1"
+    private let presetKey = "meyin_eq_preset_v1"
+    private let gainsKey = "meyin_eq_gains_v1"
+
+    let audioEngine = AVAudioEngine()
+    let eqNode = AVAudioUnitEQ(numberOfBands: 5)
+
+    @Published var isEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(isEnabled, forKey: enabledKey)
+            syncNodeParameters()
+        }
+    }
+
+    @Published var selectedPreset: DozEqPreset? {
+        didSet {
+            UserDefaults.standard.set(selectedPreset?.rawValue ?? "custom", forKey: presetKey)
+        }
+    }
+
+    @Published var gains: [Float] {
+        didSet {
+            UserDefaults.standard.set(gains, forKey: gainsKey)
+            syncNodeParameters()
+        }
+    }
+
+    private init() {
+        let defaults = UserDefaults.standard
+        self.isEnabled = defaults.object(forKey: enabledKey) as? Bool ?? false
+        if let rawPreset = defaults.string(forKey: presetKey),
+           let parsed = DozEqPreset(rawValue: rawPreset) {
+            self.selectedPreset = parsed
+        } else {
+            self.selectedPreset = .flat
+        }
+        if let savedGains = defaults.array(forKey: gainsKey) as? [Float], savedGains.count == 5 {
+            self.gains = savedGains.map { max(Self.minGainDb, min(Self.maxGainDb, $0)) }
+        } else if let savedDoubles = defaults.array(forKey: gainsKey) as? [Double], savedDoubles.count == 5 {
+            self.gains = savedDoubles.map { Float(max(Double(Self.minGainDb), min(Double(Self.maxGainDb), $0))) }
+        } else {
+            self.gains = DozEqPreset.flat.gains
+        }
+
+        configureEqNode()
+        syncNodeParameters()
+    }
+
+    private func configureEqNode() {
+        for idx in 0..<Self.bandFrequencies.count {
+            guard idx < eqNode.bands.count else { break }
+            let band = eqNode.bands[idx]
+            band.filterType = .parametric
+            band.frequency = Self.bandFrequencies[idx]
+            band.bandwidth = 1.0
+            band.bypass = false
+        }
+        if !audioEngine.attachedNodes.contains(eqNode) {
+            audioEngine.attach(eqNode)
+        }
+    }
+
+    func applyPreset(_ preset: DozEqPreset) {
+        selectedPreset = preset
+        gains = preset.gains
+        if !isEnabled {
+            isEnabled = true
+        }
+    }
+
+    func setGain(bandIndex: Int, value: Float) {
+        guard bandIndex >= 0 && bandIndex < gains.count else { return }
+        let clamped = max(Self.minGainDb, min(Self.maxGainDb, value))
+        selectedPreset = nil
+        var next = gains
+        next[bandIndex] = clamped
+        gains = next
+    }
+
+    func reset() {
+        selectedPreset = .flat
+        gains = DozEqPreset.flat.gains
+    }
+
+    private func syncNodeParameters() {
+        eqNode.bypass = !isEnabled
+        for idx in 0..<min(gains.count, eqNode.bands.count) {
+            eqNode.bands[idx].gain = isEnabled ? gains[idx] : 0
+        }
+    }
+}

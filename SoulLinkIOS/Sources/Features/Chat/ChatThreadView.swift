@@ -1168,6 +1168,7 @@ struct ChatThreadView: View {
                 if vm.target.kind == .direct {
                     Button {
                         HapticFeedback.light()
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                         CallSessionManager.shared.startOutgoingCall(
                             peerId: vm.target.targetId,
                             peerName: vm.target.title,
@@ -1183,6 +1184,7 @@ struct ChatThreadView: View {
 
                     Button {
                         HapticFeedback.light()
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                         CallSessionManager.shared.startOutgoingCall(
                             peerId: vm.target.targetId,
                             peerName: vm.target.title,

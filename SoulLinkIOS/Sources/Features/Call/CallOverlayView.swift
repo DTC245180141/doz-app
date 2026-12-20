@@ -64,8 +64,20 @@ struct CallOverlayView: View {
     var body: some View {
         if let call = callManager.activeCall {
             ZStack {
-                Color(red: 0.06, green: 0.07, blue: 0.11)
-                    .ignoresSafeArea()
+                ZStack {
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.08, green: 0.09, blue: 0.15),
+                            Color(red: 0.04, green: 0.05, blue: 0.09)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                        .opacity(0.28)
+                }
+                .ignoresSafeArea()
 
                 if call.isVideo {
                     if let remoteTrack = callManager.remoteVideoTrack {
@@ -151,14 +163,16 @@ struct CallOverlayView: View {
                         }
                     }
 
-                    Spacer()
+                    Spacer(minLength: 24)
 
                     callControlsBar(for: call)
-                        .padding(.bottom, 26)
+                        .padding(.bottom, 18)
                 }
-                .padding(.horizontal, 22)
+                .padding(.horizontal, 24)
                 .padding(.top, 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
         }
     }
 
