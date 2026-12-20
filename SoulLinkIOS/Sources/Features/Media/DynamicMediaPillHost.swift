@@ -78,13 +78,12 @@ struct DynamicMediaPillHost: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(AppPalette.canvas)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(AppPalette.border.opacity(0.55), lineWidth: 0.75)
+            .liquidGlass(
+                cornerRadius: 18,
+                variant: .thin,
+                shadowRadius: 10,
+                shadowY: 3
             )
-            .shadow(color: Color.black.opacity(0.1), radius: 8, y: 3)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }

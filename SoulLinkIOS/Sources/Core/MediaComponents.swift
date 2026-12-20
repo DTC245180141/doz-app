@@ -752,13 +752,15 @@ struct FeedVideoPlayerView: View {
                 )
                 guard !Task.isCancelled else { return }
 
+                preparedItem.preferredForwardBufferDuration = 4.0
                 let newPlayer = AVPlayer(playerItem: preparedItem)
+                newPlayer.automaticallyWaitsToMinimizeStalling = false
                 newPlayer.isMuted = isMuted
                 itemMonitor.observe(item: preparedItem)
                 self.player = newPlayer
                 self.isPreparing = false
                 self.isStarted = true
-                newPlayer.play()
+                newPlayer.playImmediately(atRate: 1.0)
             } catch is CancellationError {
                 self.isPreparing = false
             } catch {

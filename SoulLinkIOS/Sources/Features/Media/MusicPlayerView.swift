@@ -346,7 +346,8 @@ struct MusicPlayerView: View {
                 }
             }
         }
-        .solidCard()
+        .padding(16)
+        .liquidGlass(cornerRadius: 20, variant: .thin, shadowRadius: 12, shadowY: 4)
     }
 
     private func trackRow(_ track: DozMusicTrack, index: Int) -> some View {

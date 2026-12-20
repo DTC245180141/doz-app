@@ -138,6 +138,12 @@ struct MainHomeView: View {
                     }
                     floatingBottomTabBar
                 }
+                .padding(.top, 4)
+                .background(
+                    (selectedTab == .reels ? Color(white: 0.06).opacity(0.65) : Color.clear)
+                        .background(.ultraThinMaterial)
+                        .ignoresSafeArea(edges: .bottom)
+                )
             }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(isPresented: $showFriendsSubScreen) {
@@ -440,8 +446,6 @@ struct MainHomeView: View {
 
     private var floatingBottomTabBar: some View {
         let isDarkReelsBar = (selectedTab == .reels)
-        let barBackground: Color = isDarkReelsBar ? Color(white: 0.08).opacity(0.96) : AppPalette.canvas
-        let barBorder: Color = isDarkReelsBar ? Color.white.opacity(0.16) : AppPalette.border.opacity(0.45)
         let inactiveTint: Color = isDarkReelsBar ? Color.white.opacity(0.72) : AppPalette.textSecondary
         let activePillBg: Color = isDarkReelsBar ? AppPalette.primary.opacity(0.22) : AppPalette.primarySoft
         let chatTabBadge = engineManager.unreadMessagesCount
@@ -498,16 +502,16 @@ struct MainHomeView: View {
         }
         .padding(.horizontal, layoutMetrics.horizontalPadding)
         .padding(.vertical, 6)
-        .background(barBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(barBorder, lineWidth: 0.75)
+        .liquidGlass(
+            cornerRadius: 22,
+            variant: .ultraThin,
+            isDarkSurface: isDarkReelsBar,
+            shadowRadius: 12,
+            shadowY: 4
         )
-        .shadow(color: Color.black.opacity(isDarkReelsBar ? 0.35 : 0.08), radius: 10, x: 0, y: 4)
         .padding(.horizontal, layoutMetrics.horizontalPadding)
-        .padding(.top, 6)
-        .padding(.bottom, 6)
+        .padding(.top, 2)
+        .padding(.bottom, 2)
         .frame(maxWidth: .infinity)
     }
 

@@ -139,4 +139,130 @@ extension View {
     func solidCard(cornerRadius: CGFloat = 16, padding: CGFloat = 16) -> some View {
         modifier(SolidCardStyle(cornerRadius: cornerRadius, padding: padding))
     }
+
+    /// Hiệu ứng kính lỏng (Liquid Glass / Glassmorphism chuẩn iOS) dùng chung toàn app.
+    func liquidGlass(
+        cornerRadius: CGFloat = 20,
+        variant: LiquidGlassVariant = .ultraThin,
+        isDarkSurface: Bool = false,
+        shadowRadius: CGFloat = 10,
+        shadowY: CGFloat = 4
+    ) -> some View {
+        modifier(
+            LiquidGlassModifier(
+                cornerRadius: cornerRadius,
+                variant: variant,
+                isDarkSurface: isDarkSurface,
+                shadowRadius: shadowRadius,
+                shadowY: shadowY
+            )
+        )
+    }
+
+    /// Hiệu ứng kính lỏng hình tròn (dùng cho các nút tròn ở Header / Floating button).
+    func liquidGlassCircle(
+        variant: LiquidGlassVariant = .ultraThin,
+        isDarkSurface: Bool = false
+    ) -> some View {
+        modifier(
+            LiquidGlassCircleModifier(
+                variant: variant,
+                isDarkSurface: isDarkSurface
+            )
+        )
+    }
+}
+
+enum LiquidGlassVariant {
+    case ultraThin
+    case thin
+    case regular
+
+    var material: Material {
+        switch self {
+        case .ultraThin: return .ultraThinMaterial
+        case .thin: return .thinMaterial
+        case .regular: return .regularMaterial
+        }
+    }
+}
+
+/// Reusable Liquid Glass container for bars, mini-players, sheets, dialogs, and quick pills.
+struct LiquidGlassModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    var cornerRadius: CGFloat = 20
+    var variant: LiquidGlassVariant = .ultraThin
+    var isDarkSurface: Bool = false
+    var shadowRadius: CGFloat = 10
+    var shadowY: CGFloat = 4
+
+    func body(content: Content) -> some View {
+        let dark = isDarkSurface || colorScheme == .dark
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let borderGradient = LinearGradient(
+            colors: dark
+                ? [Color.white.opacity(0.28), Color.white.opacity(0.08)]
+                : [Color.white.opacity(0.75), AppPalette.border.opacity(0.32)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+
+        content
+            .background {
+                shape
+                    .fill(variant.material)
+                    .overlay(
+                        shape.fill(
+                            dark
+                                ? Color.black.opacity(isDarkSurface ? 0.35 : 0.18)
+                                : Color.white.opacity(0.22)
+                        )
+                    )
+            }
+            .clipShape(shape)
+            .overlay(
+                shape.stroke(borderGradient, lineWidth: 0.75)
+            )
+            .shadow(
+                color: Color.black.opacity(dark ? 0.35 : 0.10),
+                radius: shadowRadius,
+                x: 0,
+                y: shadowY
+            )
+    }
+}
+
+/// Reusable circular Liquid Glass surface for header action icons and floating buttons.
+struct LiquidGlassCircleModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    var variant: LiquidGlassVariant = .ultraThin
+    var isDarkSurface: Bool = false
+
+    func body(content: Content) -> some View {
+        let dark = isDarkSurface || colorScheme == .dark
+        let borderGradient = LinearGradient(
+            colors: dark
+                ? [Color.white.opacity(0.28), Color.white.opacity(0.08)]
+                : [Color.white.opacity(0.75), AppPalette.border.opacity(0.30)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+
+        content
+            .background {
+                Circle()
+                    .fill(variant.material)
+                    .overlay(
+                        Circle().fill(
+                            dark
+                                ? Color.black.opacity(isDarkSurface ? 0.32 : 0.16)
+                                : Color.white.opacity(0.20)
+                        )
+                    )
+            }
+            .clipShape(Circle())
+            .overlay(
+                Circle().stroke(borderGradient, lineWidth: 0.75)
+            )
+    }
 }

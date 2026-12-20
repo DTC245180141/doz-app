@@ -1157,7 +1157,7 @@ struct FeedTabView: View {
                     onOpenCommunityGroups()
                 }
                 quickPillButton(title: "Lưu trữ", icon: "archivebox.fill", tint: AppPalette.primary) {
-                    showStoryArchiveSheet = true
+                    onOpenSavedPosts()
                 }
             }
         }
@@ -1189,8 +1189,13 @@ struct FeedTabView: View {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 4)
             .padding(.vertical, 8)
-            .background(AppPalette.surfaceElevated)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .liquidGlass(
+                cornerRadius: 10,
+                variant: .ultraThin,
+                shadowRadius: 4,
+                shadowY: 2
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
     }

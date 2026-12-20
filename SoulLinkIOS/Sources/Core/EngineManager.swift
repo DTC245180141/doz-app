@@ -1491,18 +1491,27 @@ final class EngineManager: ObservableObject {
     func makeProtectedPlayerItem(for pathOrUrl: String) -> AVPlayerItem? {
         let trimmed = pathOrUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        let item: AVPlayerItem
         if trimmed.hasPrefix("file://"), let localUrl = URL(string: trimmed) {
-            return AVPlayerItem(asset: AVURLAsset(url: localUrl))
-        }
-        if let req = buildMediaRequestHeaders(for: trimmed) {
-            if req.headers.isEmpty {
-                return AVPlayerItem(asset: AVURLAsset(url: req.url))
+            item = AVPlayerItem(asset: AVURLAsset(url: localUrl))
+        } else if let req = buildMediaRequestHeaders(for: trimmed) {
+            var options: [String: Any] = [
+                AVURLAssetPreferPreciseDurationAndTimingKey: false
+            ]
+            if !req.headers.isEmpty {
+                options["AVURLAssetHTTPHeaderFieldsKey"] = req.headers
             }
-            let asset = AVURLAsset(url: req.url, options: ["AVURLAssetHTTPHeaderFieldsKey": req.headers])
-            return AVPlayerItem(asset: asset)
+            let asset = AVURLAsset(url: req.url, options: options)
+            item = AVPlayerItem(asset: asset)
+        } else if let url = URL(string: resolveServerUrl(trimmed)) {
+            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+            item = AVPlayerItem(asset: asset)
+        } else {
+            return nil
         }
-        guard let url = URL(string: resolveServerUrl(trimmed)) else { return nil }
-        return AVPlayerItem(url: url)
+        item.preferredForwardBufferDuration = 4.0
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+        return item
     }
 
     static func canonicalSignPath(from url: URL) -> String {
