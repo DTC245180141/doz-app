@@ -376,9 +376,10 @@ struct ProfileView: View {
         .sheet(isPresented: $showChangeHandleSheet) {
             ChangeHandleSheet(
                 currentHandle: resolvedPublicHandle,
-                onUpdated: { newHandle in
+                onUpdated: { (newHandle: String) in
                     vm.bannerIsError = false
-                    vm.bannerText = "Đã cập nhật @handle công khai thành @\(newHandle)."
+                    let handleDisplay: String = newHandle
+                    vm.bannerText = "Đã cập nhật @handle công khai thành @" + handleDisplay + "."
                 }
             )
             .environmentObject(engineManager)
@@ -529,9 +530,10 @@ struct ProfileView: View {
 
     private func updateProfilePostCommentCount(postId: String, newCount: Int) {
         let clamped = max(0, newCount)
-        myPosts = myPosts.map { $0.id == postId ? $0.updating(commentsCount: clamped) : $0 }
-        savedPosts = savedPosts.map { $0.id == postId ? $0.updating(commentsCount: clamped) : $0 }
-        likedPosts = likedPosts.map { $0.id == postId ? $0.updating(commentsCount: clamped) : $0 }
+        let clampedCount = Int64(clamped)
+        myPosts = myPosts.map { $0.id == postId ? $0.updating(commentsCount: clampedCount) : $0 }
+        savedPosts = savedPosts.map { $0.id == postId ? $0.updating(commentsCount: clampedCount) : $0 }
+        likedPosts = likedPosts.map { $0.id == postId ? $0.updating(commentsCount: clampedCount) : $0 }
     }
 
     // MARK: - Profile Header Card
