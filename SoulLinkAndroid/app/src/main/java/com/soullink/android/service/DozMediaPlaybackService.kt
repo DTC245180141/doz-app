@@ -15,6 +15,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.soullink.android.MainActivity
 import com.soullink.android.ui.media.MediaCachePartition
+import com.soullink.android.ui.media.MusicEqualizerManager
 import com.soullink.android.ui.media.SoulLinkCacheManager
 
 /**
@@ -69,7 +70,13 @@ class DozMediaPlaybackService : MediaSessionService() {
 
         val exoPlayer = builder.build().apply {
             repeatMode = Player.REPEAT_MODE_ALL
+            addListener(object : Player.Listener {
+                override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                    MusicEqualizerManager.attachToAudioSession(appContext, audioSessionId)
+                }
+            })
         }
+        MusicEqualizerManager.attachToAudioSession(appContext, exoPlayer.audioSessionId)
         player = exoPlayer
 
         val launchIntent = Intent(appContext, MainActivity::class.java).apply {
@@ -99,6 +106,7 @@ class DozMediaPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        MusicEqualizerManager.release()
         mediaSession?.run {
             player.release()
             release()

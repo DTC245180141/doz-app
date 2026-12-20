@@ -267,6 +267,7 @@ data class RoyaltyFreeTrack(
     val artist: String? = null,
     val sizeBytes: Long = 0L,
     val artworkUrl: String? = null,
+    val ownerId: String? = null,
 )
 
 internal fun formatMusicDurationLabel(durationMs: Long): String {

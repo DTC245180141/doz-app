@@ -296,6 +296,7 @@ pub async fn scan_music_directories(dirs: &[&Path]) -> HashMap<String, IndexedMu
                     path,
                     content_type,
                     artwork_url: None,
+                    owner_id: None,
                 },
             );
         }
@@ -501,7 +502,7 @@ pub async fn get_music_cover(
 /// Tải lên hoặc cập nhật ảnh bìa cho một bài nhạc trong kho hệ thống (tối đa 2MB, WebP/JPEG/PNG).
 pub async fn upload_music_cover(
     State(state): State<AppState>,
-    Extension(_auth): Extension<AuthenticatedUser>,
+    Extension(auth): Extension<AuthenticatedUser>,
     AxumPath(id): AxumPath<String>,
     body: Bytes,
 ) -> AppResult<Json<ApiResponse<UploadMusicCoverResponse>>> {
@@ -518,16 +519,26 @@ pub async fn upload_music_cover(
         ));
     };
 
-    let exists = {
+    let track_owner = {
         let guard = state.music_library.read().await;
-        guard.contains_key(&id)
+        guard.get(&id).map(|t| t.owner_id.clone())
     };
-    if !exists {
-        let _ = refresh_music_library(&state).await;
-        let guard = state.music_library.read().await;
-        if !guard.contains_key(&id) {
-            return Err(AppError::NotFound("Không tìm thấy bài nhạc".to_string()));
+    let track_owner = match track_owner {
+        Some(owner) => owner,
+        None => {
+            let _ = refresh_music_library(&state).await;
+            let guard = state.music_library.read().await;
+            match guard.get(&id) {
+                Some(t) => t.owner_id.clone(),
+                None => return Err(AppError::NotFound("Không tìm thấy bài nhạc".to_string())),
+            }
         }
+    };
+    let caller_id = auth.user_id.to_string();
+    if track_owner.as_deref() != Some(caller_id.as_str()) {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền đổi ảnh bìa bài nhạc này".to_string(),
+        ));
     }
 
     let covers_dir = music_covers_dir(&state);

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -110,6 +111,7 @@ private val OledSubtleChip = Color(0xFF161616)
 fun MusicScreen(
     engine: SoulLinkEngine,
     imageLoader: ImageLoader,
+    currentUserId: String = "",
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -126,6 +128,7 @@ fun MusicScreen(
     var coverPickTargetTrack by remember { mutableStateOf<RoyaltyFreeTrack?>(null) }
     var pendingCoverCropPair by remember { mutableStateOf<Pair<RoyaltyFreeTrack, Uri>?>(null) }
     var isSavingTrackCover by remember { mutableStateOf(false) }
+    var showEqSheet by remember { mutableStateOf(false) }
 
     val pickVideoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -154,7 +157,13 @@ fun MusicScreen(
         }
     }
 
+    fun canEditTrackCover(track: RoyaltyFreeTrack?): Boolean {
+        if (track == null || currentUserId.isBlank()) return false
+        return track.ownerId == currentUserId
+    }
+
     fun launchCoverPickerForTrack(track: RoyaltyFreeTrack) {
+        if (!canEditTrackCover(track)) return
         haptics.onSegmentTick()
         coverPickTargetTrack = track
         pickMusicCoverLauncher.launch(
@@ -448,9 +457,15 @@ fun MusicScreen(
             imageLoader = imageLoader,
             isLowEndDevice = perfProfile.isLowEndDevice,
             animateWaveform = perfProfile.allowFullWaveformAnimation && mediaState.isPlaying,
-            canEditCover = activeTrackInCatalog != null,
+            canEditCover = canEditTrackCover(activeTrackInCatalog),
             onChangeCover = {
-                activeTrackInCatalog?.let { launchCoverPickerForTrack(it) }
+                activeTrackInCatalog?.let {
+                    if (canEditTrackCover(it)) launchCoverPickerForTrack(it)
+                }
+            },
+            onOpenEq = {
+                haptics.onSegmentTick()
+                showEqSheet = true
             },
             onPlayDefaultFirst = {
                 val queue = buildQueueItems(filteredTracks.ifEmpty { allTracks })
@@ -632,6 +647,7 @@ fun MusicScreen(
                                 imageLoader = imageLoader,
                                 isCurrent = isCurrent,
                                 isPlaying = isCurrent && mediaState.isPlaying,
+                                canEditCover = canEditTrackCover(track),
                                 onChangeCover = { launchCoverPickerForTrack(track) },
                                 onClick = {
                                     val now = System.currentTimeMillis()
@@ -658,6 +674,10 @@ fun MusicScreen(
                 }
             }
         }
+    }
+
+    if (showEqSheet) {
+        MusicEqualizerBottomSheet(onDismiss = { showEqSheet = false })
     }
 
     pendingCoverCropPair?.let { (targetTrack, pickedUri) ->
@@ -766,6 +786,7 @@ private fun NowPlayingOledCard(
     animateWaveform: Boolean,
     canEditCover: Boolean,
     onChangeCover: () -> Unit,
+    onOpenEq: () -> Unit,
     onPlayDefaultFirst: () -> Unit,
 ) {
     val haptics = LocalSoulLinkHaptics.current
@@ -953,6 +974,31 @@ private fun NowPlayingOledCard(
                             animate = animateWaveform,
                         )
                     }
+                    Surface(
+                        onClick = onOpenEq,
+                        color = Color(0xFF1A1A22),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(0.6.dp, Color(0xFF343442)),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = "Bộ chỉnh âm EQ",
+                                tint = Color.White,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "EQ",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1109,6 +1155,7 @@ private fun MusicTrackRow(
     imageLoader: ImageLoader,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    canEditCover: Boolean,
     onChangeCover: () -> Unit,
     onClick: () -> Unit,
 ) {
@@ -1213,16 +1260,18 @@ private fun MusicTrackRow(
                 )
             }
 
-            IconButton(
-                onClick = onChangeCover,
-                modifier = Modifier.size(34.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AddPhotoAlternate,
-                    contentDescription = "Đổi ảnh bìa bài nhạc",
-                    tint = OledMutedText,
-                    modifier = Modifier.size(18.dp),
-                )
+            if (canEditCover) {
+                IconButton(
+                    onClick = onChangeCover,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AddPhotoAlternate,
+                        contentDescription = "Đổi ảnh bìa bài nhạc",
+                        tint = OledMutedText,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }

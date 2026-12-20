@@ -2438,6 +2438,7 @@ private fun MainHomeScreen(
                             MusicScreen(
                                 engine = engine,
                                 imageLoader = imageLoader,
+                                currentUserId = profile.id,
                                 onBack = { stateViewModel.updateShowMusicScreen(false) },
                             )
                         } else if (showSavedAndLiked) {

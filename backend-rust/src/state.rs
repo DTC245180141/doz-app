@@ -27,6 +27,7 @@ pub struct IndexedMusicTrack {
     pub path: PathBuf,
     pub content_type: &'static str,
     pub artwork_url: Option<String>,
+    pub owner_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
