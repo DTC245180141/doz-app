@@ -1,5 +1,9 @@
 package com.soullink.android.ui.theme.glass
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -16,6 +20,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -28,7 +33,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -47,20 +51,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.soullink.android.ui.components.iosGlassSurface
 import com.soullink.android.ui.theme.CompactScaledFontScope
+import com.soullink.android.ui.theme.IosLabelSecondary
 import com.soullink.android.ui.theme.IosPressScale
+import com.soullink.android.ui.theme.IosRed
 import com.soullink.android.ui.theme.LocalAppDimens
 import com.soullink.android.ui.theme.iosPressEffect
 import kotlinx.collections.immutable.ImmutableList
@@ -220,11 +228,12 @@ data class LiquidNavTabItem(
 )
 
 /**
- * Thanh điều hướng dưới cùng (Bottom Navigation Bar) phẳng, tối giản chuẩn TikTok:
- * - Bỏ hoàn toàn khung viền bao quanh, chỉ giữ 1 đường kẻ ngang mảnh `0.5.dp` ở mép trên.
- * - Đồng bộ Dark/Light Mode:
- *   - Dark: nền `#000000`, chọn `#FFFFFF` (in đậm), chưa chọn `#8E8E93`, divider `#262629`.
- *   - Light: nền `#FFFFFF`, chọn `#000000` (in đậm), chưa chọn `#8E8E93`, divider `#E5E5EA`.
+ * Floating Pill Bottom Navigation Bar (iOS Frosted Glass + Spring Physics):
+ * - Giữ nguyên đúng 5 tab khóa cứng của `MainNavTabs`.
+ * - Tách khỏi 2 mép `16.dp`, cách đáy `12.dp` + `navigationBarsPadding()`, bo góc `32.dp`.
+ * - Dùng [iosGlassSurface] bán trong suốt kèm viền `0.5.dp`.
+ * - Chuyển icon mượt bằng `spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow)`
+ *   kèm rung nhẹ `HapticFeedbackType.TextHandleMove`.
  */
 @Composable
 fun LiquidFloatingNavBar(
@@ -236,38 +245,77 @@ fun LiquidFloatingNavBar(
     tabBadgeCount: (Int) -> Int = { 0 },
 ) {
     val isDark = LocalLiquidGlassDarkTheme.current
-    val navSurfaceColor = if (isDark) Color(0xFF000000) else Color(0xFFFFFFFF)
-    val selectedColor = if (isDark) Color(0xFFFFFFFF) else Color(0xFF111827)
-    val unselectedColor = if (isDark) Color(0xFF8E8E93) else Color(0xFF6B7280)
-    val dividerColor = if (isDark) Color(0xFF262629) else Color(0xFFE5E7EB)
-
+    val haptic = LocalHapticFeedback.current
+    val pillShape = RoundedCornerShape(32.dp)
+    val activePillBg = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val selectedColor = if (isDark) Color.White else Color(0xFF111827)
+    val unselectedColor = if (isDark) IosLabelSecondary else Color(0xFF6B7280)
+    val badgeBorderColor = if (isDark) Color(0xFF1C1C1E) else Color.White
     val dimens = LocalAppDimens.current
+
     CompactScaledFontScope {
-        Column(
+        Box(
             modifier = modifier
                 .fillMaxWidth()
-                .background(navSurfaceColor)
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 12.dp),
         ) {
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = dividerColor,
-            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp),
+                    .height(62.dp)
+                    .iosGlassSurface(
+                        shape = pillShape,
+                        isDark = isDark,
+                        fillAlpha = if (isDark) 0.78f else 0.84f,
+                        elevation = if (isDark) 10.dp else 10.dp,
+                    )
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 tabs.forEachIndexed { index, item ->
                     val selected = index == selectedIndex
-                    val itemTint = if (selected) selectedColor else unselectedColor
+                    val itemTint by animateColorAsState(
+                        targetValue = if (selected) selectedColor else unselectedColor,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "navItemTint",
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (selected) 1.1f else 1.0f,
+                        animationSpec = spring(
+                            dampingRatio = 0.75f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                        label = "navIconScale",
+                    )
+                    val iconOffsetY by animateFloatAsState(
+                        targetValue = if (selected) -1.5f else 0f,
+                        animationSpec = spring(
+                            dampingRatio = 0.75f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                        label = "navIconOffsetY",
+                    )
+                    val chipBg by animateColorAsState(
+                        targetValue = if (selected) activePillBg else Color.Transparent,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                        label = "navActiveChipBg",
+                    )
                     val tabInteractionSource = remember { MutableInteractionSource() }
 
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .height(56.dp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(chipBg)
                             .iosPressEffect(
                                 interactionSource = tabInteractionSource,
                                 scaleDown = IosPressScale.ICON_OR_SMALL,
@@ -278,14 +326,24 @@ fun LiquidFloatingNavBar(
                                 interactionSource = tabInteractionSource,
                                 indication = null,
                                 role = Role.Tab,
-                                onClick = { onSelectTab(index) },
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectTab(index)
+                                },
                             ),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
                         val badgeCount = tabBadgeCount(index).coerceAtLeast(0)
                         val activeIcon = if (selected) item.selectedIcon else item.icon
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = iconScale
+                                scaleY = iconScale
+                                translationY = iconOffsetY
+                            },
+                        ) {
                             Icon(
                                 imageVector = activeIcon,
                                 contentDescription = item.label,
@@ -300,10 +358,10 @@ fun LiquidFloatingNavBar(
                                         .offset(x = 8.dp, y = (-4).dp)
                                         .defaultMinSize(minWidth = 15.dp, minHeight = 15.dp)
                                         .clip(CircleShape)
-                                        .background(Color(0xFFE53935))
+                                        .background(IosRed)
                                         .border(
                                             width = 1.dp,
-                                            color = navSurfaceColor,
+                                            color = badgeBorderColor,
                                             shape = CircleShape,
                                         )
                                         .padding(horizontal = if (badgeCount >= 10) 4.dp else 2.dp),
@@ -330,7 +388,6 @@ fun LiquidFloatingNavBar(
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(bottom = 4.dp),
                         )
                     }
                 }

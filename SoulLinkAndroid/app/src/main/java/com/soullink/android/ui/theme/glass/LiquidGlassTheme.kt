@@ -18,6 +18,7 @@ import com.soullink.android.ui.theme.IosLightDivider
 import com.soullink.android.ui.theme.IosLightSurface
 import com.soullink.android.ui.theme.IosLightTextPrimary
 import com.soullink.android.ui.theme.IosLightTextSecondary
+import com.soullink.android.ui.theme.IosSheetBg
 import com.soullink.android.ui.theme.IosTextSecondary
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -93,7 +94,7 @@ fun liquidGlassTokens(isDark: Boolean = true): LiquidGlassTokens {
         LiquidGlassTokens(
             isDark = true,
             fillTint = IosDarkSurface,
-            fillTintElevated = IosDarkSurface,
+            fillTintElevated = IosSheetBg,
             standardBlurDp = 0.dp,
             elevatedBlurDp = 0.dp,
             borderWidth = 0.5.dp,

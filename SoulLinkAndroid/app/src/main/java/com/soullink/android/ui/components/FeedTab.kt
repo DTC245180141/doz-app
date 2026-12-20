@@ -14,6 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
@@ -251,12 +252,21 @@ import com.soullink.android.ui.model.UserSearchUiModel
 import com.soullink.android.ui.model.isAllowedNotificationType
 import com.soullink.android.ui.model.toUiModel
 import com.soullink.android.ui.theme.ConfigureEdgeToEdgeDialogWindow
+import com.soullink.android.ui.theme.IosCardBg
 import com.soullink.android.ui.theme.IosDivider
+import com.soullink.android.ui.theme.IosDividerColor
+import com.soullink.android.ui.theme.IosGlassDarkBorder
+import com.soullink.android.ui.theme.IosGlassDarkFill
+import com.soullink.android.ui.theme.IosGlassLightBorder
+import com.soullink.android.ui.theme.IosGlassLightFill
+import com.soullink.android.ui.theme.IosLabelSecondary
 import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.LocalAppDimens
 import com.soullink.android.ui.theme.LocalCouplePalette
+import com.soullink.android.ui.theme.OledBg
 import com.soullink.android.ui.theme.iosPress
 import com.soullink.android.ui.theme.iosPressEffect
+import com.soullink.android.ui.theme.oledBorder
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
 import com.soullink.android.ui.theme.glass.LocalLiquidGlassDarkTheme
@@ -1408,10 +1418,39 @@ fun FeedTabContent(
     val feedMotionState = rememberLiquidGlassMotionState()
     val feedScrollConnection = rememberLiquidGlassScrollConnection(feedMotionState, scope)
     val isDarkFeedTheme = LocalLiquidGlassDarkTheme.current
-    val feedBgColor = if (isDarkFeedTheme) Color(0xFF000000) else Color(0xFFF8F9FA)
+    val feedBgColor = if (isDarkFeedTheme) OledBg else Color(0xFFF2F2F7)
     val feedTextColor = if (isDarkFeedTheme) Color(0xFFFFFFFF) else Color(0xFF111827)
-    val feedUnselectedTabColor = if (isDarkFeedTheme) Color(0xFF8E8E93) else Color(0xFF6B7280)
-    val feedDividerColor = if (isDarkFeedTheme) Color(0xFF262629) else Color(0xFFE5E7EB)
+    val feedUnselectedTabColor = if (isDarkFeedTheme) IosLabelSecondary else Color(0xFF6B7280)
+    val feedDividerColor = if (isDarkFeedTheme) IosDividerColor else Color(0xFFE5E5EA)
+    val isFeedScrolled by remember {
+        derivedStateOf {
+            feedListState.firstVisibleItemIndex > 0 || feedListState.firstVisibleItemScrollOffset > 12
+        }
+    }
+    val feedHeaderBgColor by animateColorAsState(
+        targetValue = when {
+            isFeedScrolled && isDarkFeedTheme -> IosGlassDarkFill
+            isFeedScrolled && !isDarkFeedTheme -> IosGlassLightFill
+            else -> feedBgColor
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "feedHeaderGlassBg",
+    )
+    val feedHeaderBorderColor by animateColorAsState(
+        targetValue = when {
+            isFeedScrolled && isDarkFeedTheme -> IosGlassDarkBorder
+            isFeedScrolled && !isDarkFeedTheme -> IosGlassLightBorder
+            else -> feedDividerColor
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "feedHeaderGlassBorder",
+    )
 
     val feedDrawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     BackHandler(enabled = feedDrawerState.isOpen) {
@@ -1492,13 +1531,13 @@ fun FeedTabContent(
             .fillMaxSize()
             .background(feedBgColor),
     ) {
-        // Pinned OLED header (stays fixed while feed scrolls underneath)
+        // Compact iOS OLED header that smoothly transitions to frosted glass when scrolled
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(feedBgColor)
+                .background(feedHeaderBgColor)
                 .statusBarsPadding()
-                .padding(top = 12.dp),
+                .padding(top = 8.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -1698,7 +1737,7 @@ fun FeedTabContent(
 
             HorizontalDivider(
                 thickness = 0.5.dp,
-                color = feedDividerColor,
+                color = feedHeaderBorderColor,
             )
         }
 
@@ -2851,8 +2890,8 @@ internal fun FeedPostCard(
     val shouldRenderVideo = !resolvedVideoPath.isNullOrBlank()
 
     val isDarkTheme = LocalLiquidGlassDarkTheme.current
-    val cardBackgroundColor = if (isDarkTheme) Color(0xFF000000) else Color(0xFFFFFFFF)
-    val xDividerColor = if (isDarkTheme) Color(0xFF262629) else Color(0xFFE5E7EB)
+    val cardBackgroundColor = if (isDarkTheme) OledBg else Color(0xFFFFFFFF)
+    val xDividerColor = if (isDarkTheme) IosDividerColor else Color(0xFFE5E5EA)
     val cleanUsername = remember(post.authorUsername) { post.authorUsername.trim().removePrefix("@") }
     val timeLabel = remember(post.createdAt) { formatPostTimestamp(post.createdAt) }
 
@@ -6417,9 +6456,9 @@ private fun FeedHomeNavigationDrawerSheet(
     val haptics = LocalSoulLinkHaptics.current
     val mediaState by DozMediaPlaybackController.state.collectAsState()
     val isDarkDrawer = LocalLiquidGlassDarkTheme.current
-    val drawerBg = if (isDarkDrawer) Color(0xFF000000) else MaterialTheme.colorScheme.background
-    val drawerCard = if (isDarkDrawer) Color(0xFF0E0E0E) else MaterialTheme.colorScheme.surface
-    val drawerBorder = if (isDarkDrawer) Color(0xFF1F1F1F) else MaterialTheme.colorScheme.outlineVariant
+    val drawerBg = if (isDarkDrawer) OledBg else MaterialTheme.colorScheme.background
+    val drawerCard = if (isDarkDrawer) IosCardBg else MaterialTheme.colorScheme.surface
+    val drawerBorder = if (isDarkDrawer) oledBorder else MaterialTheme.colorScheme.outlineVariant
     val drawerFg = MaterialTheme.colorScheme.onSurface
     val drawerSecondaryFg = MaterialTheme.colorScheme.onSurfaceVariant
     val currentFilter = when {
@@ -6511,40 +6550,17 @@ private fun FeedHomeNavigationDrawerSheet(
                             color = drawerFg,
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FeedDrawerFilter.entries.forEach { option ->
-                            val selected = option == currentFilter
-                            Surface(
-                                onClick = {
-                                    haptics.onSegmentTick()
-                                    onSelectFeedFilter(option)
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (selected) drawerFg else MaterialTheme.colorScheme.surfaceVariant,
-                                border = BorderStroke(
-                                    width = 0.5.dp,
-                                    color = if (selected) drawerFg else drawerBorder,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = option.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) drawerBg else drawerSecondaryFg,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    IosSegmentedControl(
+                        options = FeedDrawerFilter.entries.map { it.label },
+                        selectedIndex = FeedDrawerFilter.entries.indexOf(currentFilter).coerceAtLeast(0),
+                        onSelect = { idx ->
+                            val option = FeedDrawerFilter.entries.getOrNull(idx) ?: return@IosSegmentedControl
+                            haptics.onSegmentTick()
+                            onSelectFeedFilter(option)
+                        },
+                        height = 36.dp,
+                        cornerRadius = 10.dp,
+                    )
                 }
             }
 
@@ -6589,8 +6605,8 @@ private fun FeedDrawerMenuRow(
     onClick: () -> Unit,
 ) {
     val isDarkDrawer = LocalLiquidGlassDarkTheme.current
-    val rowBg = if (isDarkDrawer) Color(0xFF0E0E0E) else MaterialTheme.colorScheme.surface
-    val rowBorder = if (isDarkDrawer) Color(0xFF1F1F1F) else MaterialTheme.colorScheme.outlineVariant
+    val rowBg = if (isDarkDrawer) IosCardBg else MaterialTheme.colorScheme.surface
+    val rowBorder = if (isDarkDrawer) oledBorder else MaterialTheme.colorScheme.outlineVariant
     val rowFg = MaterialTheme.colorScheme.onSurface
     val rowSubFg = MaterialTheme.colorScheme.onSurfaceVariant
     Surface(

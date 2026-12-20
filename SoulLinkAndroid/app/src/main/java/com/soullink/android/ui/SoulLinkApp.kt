@@ -3859,7 +3859,7 @@ private fun MainHomeScreen(
         DynamicMediaPillHost(
             imageLoader = imageLoader,
             isInPictureInPictureMode = isInPictureInPictureMode,
-            miniPlayerBottomPadding = navBottomPadding + if (shouldShowBottomNav) 82.dp else 14.dp,
+            miniPlayerBottomPadding = navBottomPadding + if (shouldShowBottomNav) 90.dp else 14.dp,
             hideOverlay = showMusicScreen,
             onOpenMusicPlayer = { stateViewModel.updateShowMusicScreen(true) },
         )
@@ -3891,7 +3891,7 @@ private fun MainHomeScreen(
         }
         if (!isAppLocked) {
             GlobalVideoDownloadBarHost(
-                bottomPadding = navBottomPadding + if (isBottomNavCurrentlyVisible) 66.dp else 14.dp,
+                bottomPadding = navBottomPadding + if (isBottomNavCurrentlyVisible) 84.dp else 14.dp,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
             InAppNotificationBannerHost(

@@ -249,8 +249,13 @@ import com.soullink.android.ui.model.isAllowedNotificationType
 import com.soullink.android.ui.model.isSystemNotificationType
 import com.soullink.android.ui.model.toUiModel
 import com.soullink.android.ui.theme.CouplePalette
+import com.soullink.android.ui.theme.IosBlue
+import com.soullink.android.ui.theme.IosCardBg
 import com.soullink.android.ui.theme.IosDivider
+import com.soullink.android.ui.theme.IosGlassDarkBorder
+import com.soullink.android.ui.theme.IosGlassLightBorder
 import com.soullink.android.ui.theme.IosPressScale
+import com.soullink.android.ui.theme.IosSheetBg
 import com.soullink.android.ui.theme.LocalCouplePalette
 import com.soullink.android.ui.theme.iosPressEffect
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
@@ -6029,10 +6034,17 @@ private fun ChatMessageComposer(
             }
         }
     }
+    val isDarkChat = LocalLiquidGlassDarkTheme.current
+    val composerShape = RoundedCornerShape(28.dp)
+    val composerBg = if (isDarkChat) IosCardBg else Color.White
+    val composerBorder = if (isDarkChat) IosGlassDarkBorder else IosGlassLightBorder
+    val actionChipBg = if (isDarkChat) IosSheetBg else Color(0xFFF2F2F7)
+    val actionChipTint = if (isDarkChat) Color.White else Color(0xFF111827)
+
     Surface(
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = composerShape,
+        color = composerBg,
+        border = BorderStroke(0.5.dp, composerBorder),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -6040,17 +6052,23 @@ private fun ChatMessageComposer(
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box {
+                val attachInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = { showAttachMenu = true },
                     enabled = !isUploadingVideo,
+                    interactionSource = attachInteraction,
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.size(36.dp),
+                    color = actionChipBg,
+                    contentColor = actionChipTint,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .iosPressEffect(
+                            interactionSource = attachInteraction,
+                            scaleDown = IosPressScale.ICON_OR_SMALL,
+                        ),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -6070,7 +6088,7 @@ private fun ChatMessageComposer(
                             Icon(
                                 imageVector = Icons.Default.AttachFile,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = IosBlue,
                             )
                         },
                         onClick = {
@@ -6084,7 +6102,7 @@ private fun ChatMessageComposer(
                             Icon(
                                 imageVector = Icons.Default.VideoLibrary,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = IosBlue,
                             )
                         },
                         onClick = {
@@ -6099,7 +6117,7 @@ private fun ChatMessageComposer(
                                 Icon(
                                     imageVector = Icons.Default.LocationOn,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = IosBlue,
                                 )
                             },
                             enabled = !isSendingLocation,
@@ -6111,37 +6129,49 @@ private fun ChatMessageComposer(
                     }
                 }
             }
+            val cameraInteraction = remember { MutableInteractionSource() }
             Surface(
                 onClick = onOpenCamera,
                 enabled = !isUploadingVideo,
+                interactionSource = cameraInteraction,
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.size(36.dp),
+                color = actionChipBg,
+                contentColor = actionChipTint,
+                modifier = Modifier
+                    .size(34.dp)
+                    .iosPressEffect(
+                        interactionSource = cameraInteraction,
+                        scaleDown = IosPressScale.ICON_OR_SMALL,
+                    ),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.PhotoCamera,
                         contentDescription = "Chụp ảnh hoặc quay video trực tiếp",
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
             }
+            val galleryInteraction = remember { MutableInteractionSource() }
             Surface(
                 onClick = onPickPhoto,
                 enabled = !isUploadingVideo,
+                interactionSource = galleryInteraction,
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.size(36.dp),
+                color = actionChipBg,
+                contentColor = actionChipTint,
+                modifier = Modifier
+                    .size(34.dp)
+                    .iosPressEffect(
+                        interactionSource = galleryInteraction,
+                        scaleDown = IosPressScale.ICON_OR_SMALL,
+                    ),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.PhotoLibrary,
                         contentDescription = "Chọn nhiều ảnh/video (tối đa 10)",
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
             }
@@ -6160,8 +6190,8 @@ private fun ChatMessageComposer(
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = Color.Transparent,
                     unfocusedContainerColor = Color.Transparent,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                    unfocusedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
+                    focusedBorderColor = Color.Transparent,
+                    unfocusedBorderColor = Color.Transparent,
                 ),
                 modifier = Modifier
                     .weight(1f)
@@ -6173,29 +6203,37 @@ private fun ChatMessageComposer(
                         },
                     ),
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(2.dp))
+            val sendInteraction = remember { MutableInteractionSource() }
             IconButton(
                 onClick = onSend,
                 enabled = canSend,
+                interactionSource = sendInteraction,
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(38.dp)
+                    .iosPressEffect(
+                        interactionSource = sendInteraction,
+                        scaleDown = IosPressScale.ICON_OR_SMALL,
+                        enabled = canSend,
+                    )
                     .clip(CircleShape)
                     .background(
                         if (canSend) {
-                            MaterialTheme.colorScheme.primary
+                            IosBlue
                         } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                        }
+                            actionChipBg
+                        },
                     ),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.Send,
                     contentDescription = "Gửi tin nhắn",
                     tint = if (canSend) {
-                        MaterialTheme.colorScheme.onPrimary
+                        Color.White
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }

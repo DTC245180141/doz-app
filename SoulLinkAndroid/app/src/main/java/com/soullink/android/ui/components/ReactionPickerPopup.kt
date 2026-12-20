@@ -250,6 +250,7 @@ fun ReactionButton(
 
                         if (releasedQuickly) {
                             pressScope.launch { pressInteractionSource.emit(PressInteraction.Release(pressInteraction)) }
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             latestOnQuickTap()
                             return@awaitEachGesture
                         }

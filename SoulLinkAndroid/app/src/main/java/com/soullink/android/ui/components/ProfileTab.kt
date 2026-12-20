@@ -4496,11 +4496,9 @@ private fun ProfileSettingsSubScreen(
             // =====================================================================
             // NHÓM 1: THÔNG TIN LIÊN HỆ & XÁC THỰC (SĐT, Email, QR CCCD)
             // =====================================================================
-            LiquidGlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                motionState = settingsMotionState,
-                pressScaleEnabled = false,
+            IosInsetGroupedSection(
+                header = "Thông tin liên hệ & Xác thực",
+                horizontalMargin = 0.dp,
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -4740,11 +4738,9 @@ private fun ProfileSettingsSubScreen(
             // =====================================================================
             // NHÓM 2: QUYỀN RIÊNG TƯ & KHÓA ỨNG DỤNG
             // =====================================================================
-            LiquidGlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                motionState = settingsMotionState,
-                pressScaleEnabled = false,
+            IosInsetGroupedSection(
+                header = "Quyền riêng tư & Khóa ứng dụng",
+                horizontalMargin = 0.dp,
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -4807,11 +4803,11 @@ private fun ProfileSettingsSubScreen(
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                 }
-                                Switch(
+                                IosToggleSwitch(
                                     checked = profile.isPrivate,
                                     enabled = !isUpdatingPrivacy,
                                     onCheckedChange = { nextPrivate ->
-                                        if (isUpdatingPrivacy) return@Switch
+                                        if (isUpdatingPrivacy) return@IosToggleSwitch
                                         haptics.onSegmentTick()
                                         val previous = profile.isPrivate
                                         onProfileUpdated(profile.copy(isPrivate = nextPrivate))
@@ -4910,7 +4906,7 @@ private fun ProfileSettingsSubScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Switch(
+                                IosToggleSwitch(
                                     checked = isAutoLockEnabled,
                                     onCheckedChange = { enabled ->
                                         haptics.onSegmentTick()
@@ -5044,7 +5040,7 @@ private fun ProfileSettingsSubScreen(
                                                 ),
                                             )
                                         }
-                                        Switch(
+                                        IosToggleSwitch(
                                             checked = canUseBiometric && hasCustomPin && isBiometricUnlockEnabled,
                                             enabled = canUseBiometric,
                                             onCheckedChange = { wantEnable ->
@@ -5053,7 +5049,7 @@ private fun ProfileSettingsSubScreen(
                                                     biometricHintMessage =
                                                         "Vui lòng thêm dấu vân tay hoặc khuôn mặt trong Cài đặt máy trước."
                                                     biometricHintIsError = true
-                                                    return@Switch
+                                                    return@IosToggleSwitch
                                                 }
                                                 if (wantEnable && !hasCustomPin) {
                                                     haptics.onPinUnlockError()
@@ -5062,7 +5058,7 @@ private fun ProfileSettingsSubScreen(
                                                     biometricHintIsError = true
                                                     pendingEnableBiometricAfterPin = true
                                                     pinDialogMode = PinManagementMode.CREATE
-                                                    return@Switch
+                                                    return@IosToggleSwitch
                                                 }
                                                 haptics.onSegmentTick()
                                                 scope.launch {
@@ -5130,11 +5126,11 @@ private fun ProfileSettingsSubScreen(
                                             ),
                                         )
                                     }
-                                    Switch(
+                                    IosToggleSwitch(
                                         checked = isBiometricLoginEnabled,
                                         enabled = !isUpdatingBiometricLogin,
                                         onCheckedChange = { wantEnable ->
-                                            if (isUpdatingBiometricLogin) return@Switch
+                                            if (isUpdatingBiometricLogin) return@IosToggleSwitch
                                             biometricLoginMessage = null
                                             if (wantEnable) {
                                                 val strongStatus = BiometricKeyManager.checkStrongAvailability(context)
@@ -5142,7 +5138,7 @@ private fun ProfileSettingsSubScreen(
                                                     haptics.onPinUnlockError()
                                                     biometricLoginMessage = BiometricKeyManager.availabilityErrorMessage(strongStatus)
                                                     biometricLoginIsError = true
-                                                    return@Switch
+                                                    return@IosToggleSwitch
                                                 }
                                                 haptics.onSegmentTick()
                                                 isUpdatingBiometricLogin = true
@@ -5153,7 +5149,7 @@ private fun ProfileSettingsSubScreen(
                                                     haptics.onPinUnlockError()
                                                     biometricLoginMessage = err.message ?: "Không thể tạo khóa đăng nhập nhanh."
                                                     biometricLoginIsError = true
-                                                    return@Switch
+                                                    return@IosToggleSwitch
                                                 }
                                                 val localChallenge = BiometricKeyManager.createLocalVerificationChallengeB64()
                                                 BiometricKeyManager.authenticateAndSign(
@@ -5277,11 +5273,9 @@ private fun ProfileSettingsSubScreen(
             // =====================================================================
             // NHÓM 3: TÙY CHỈNH & PHIÊN ĐĂNG NHẬP
             // =====================================================================
-            LiquidGlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                motionState = settingsMotionState,
-                pressScaleEnabled = false,
+            IosInsetGroupedSection(
+                header = "Tùy chỉnh & Phiên đăng nhập",
+                horizontalMargin = 0.dp,
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -5303,68 +5297,24 @@ private fun ProfileSettingsSubScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .border(
-                                    width = 0.5.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant,
-                                    shape = RoundedCornerShape(12.dp),
-                                )
-                                .padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            listOf(
-                                ThemeMode.DARK to "Tối (OLED)",
-                                ThemeMode.LIGHT to "Sáng",
-                                ThemeMode.SYSTEM to "Hệ thống",
-                            ).forEach { (mode, shortLabel) ->
-                                val selected = themeMode == mode
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(
-                                            if (selected) {
-                                                MaterialTheme.colorScheme.surface
-                                            } else {
-                                                Color.Transparent
-                                            },
-                                        )
-                                        .border(
-                                            width = if (selected) 0.5.dp else 0.dp,
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.outline
-                                            } else {
-                                                Color.Transparent
-                                            },
-                                            shape = RoundedCornerShape(9.dp),
-                                        )
-                                        .clickable {
-                                            if (!selected) {
-                                                haptics.onSegmentTick()
-                                                onThemeModeChange(mode)
-                                            }
-                                        }
-                                        .padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = shortLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        maxLines = 1,
-                                    )
+                        val themeOptions = listOf(
+                            ThemeMode.DARK to "Tối (OLED)",
+                            ThemeMode.LIGHT to "Sáng",
+                            ThemeMode.SYSTEM to "Hệ thống",
+                        )
+                        IosSegmentedControl(
+                            options = themeOptions.map { it.second },
+                            selectedIndex = themeOptions.indexOfFirst { it.first == themeMode }.coerceAtLeast(0),
+                            onSelect = { idx ->
+                                val mode = themeOptions.getOrNull(idx)?.first ?: return@IosSegmentedControl
+                                if (mode != themeMode) {
+                                    haptics.onSegmentTick()
+                                    onThemeModeChange(mode)
                                 }
-                            }
-                        }
+                            },
+                            height = 36.dp,
+                            cornerRadius = 11.dp,
+                        )
                     }
 
                     IosDivider()
@@ -5394,7 +5344,7 @@ private fun ProfileSettingsSubScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Switch(
+                        IosToggleSwitch(
                             checked = isAutoPipEnabled,
                             onCheckedChange = { enabled ->
                                 haptics.onSegmentTick()

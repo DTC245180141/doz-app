@@ -260,27 +260,27 @@ private fun MiniAudioPlayerBar(
     animateWaveform: Boolean,
     onOpenMusicPlayer: (() -> Unit)? = null,
 ) {
-    val containerColor = if (isLowEndDevice) Color(0xFF000000) else Color(0xFF0E0E0E)
-    Surface(
-        color = containerColor,
-        contentColor = Color.White,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(0.5.dp, Color(0xFF1F1F1F)),
-        shadowElevation = if (isLowEndDevice) 0.dp else 8.dp,
+    val pillShape = RoundedCornerShape(18.dp)
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (onOpenMusicPlayer != null) {
-                    Modifier.clickable { onOpenMusicPlayer() }
-                } else {
-                    Modifier
-                }
+            .iosGlassSurface(
+                shape = pillShape,
+                isDark = true,
+                fillAlpha = if (isLowEndDevice) 0.92f else 0.78f,
+                elevation = if (isLowEndDevice) 0.dp else 10.dp,
+            )
+            .iosPressEffect(
+                scaleDown = 0.97f,
+                enabled = onOpenMusicPlayer != null,
+                hapticOnTap = true,
+                onClick = onOpenMusicPlayer,
             ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {

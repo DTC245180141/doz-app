@@ -81,10 +81,9 @@ data class InAppBannerNotification(
 )
 
 /**
- * Banner thông báo trong ứng dụng (In-App Notification Banner) phong cách Material 3 phẳng:
- * - Nền đặc OLED `#1A1A1E`, viền mảnh `#2C2C32`, tuyệt đối KHÔNG dùng blur/kính lỏng.
- * - Animation trượt nhẹ từ cạnh trên tối ưu 120Hz.
- * - Tự động ẩn sau 3.5 giây, vuốt lên để đóng ngay, nhấn để mở đúng màn hình.
+ * Dynamic Island-style frosted glass notification pill dropping smoothly from top edge:
+ * - Semi-transparent dark glass (`#1C1C1E` @ 86% alpha + `0.5.dp` white rim).
+ * - Spring drop-in & auto-retract after 3.5s; swipe up to dismiss immediately.
  */
 @Composable
 fun InAppNotificationBannerHost(
@@ -116,29 +115,29 @@ fun InAppNotificationBannerHost(
         modifier = modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.TopCenter,
     ) {
         AnimatedVisibility(
             visible = banner != null,
             enter = slideInVertically(
-                initialOffsetY = { fullHeight -> -fullHeight - 24 },
+                initialOffsetY = { fullHeight -> -fullHeight - 32 },
                 animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    dampingRatio = 0.76f,
                     stiffness = Spring.StiffnessMediumLow,
                 ),
-            ) + fadeIn(animationSpec = tween(durationMillis = 150)),
+            ) + fadeIn(animationSpec = tween(durationMillis = 140)),
             exit = slideOutVertically(
-                targetOffsetY = { fullHeight -> -fullHeight - 24 },
+                targetOffsetY = { fullHeight -> -fullHeight - 32 },
                 animationSpec = tween(durationMillis = 180),
             ) + fadeOut(animationSpec = tween(durationMillis = 140)),
         ) {
             val active = banner ?: return@AnimatedVisibility
             val accentColor = when (active.category) {
-                InAppBannerCategory.MESSAGE -> Color(0xFFFF2D55)
-                InAppBannerCategory.COUPLE -> Color(0xFFFB7185)
-                InAppBannerCategory.SECURITY -> Color(0xFFFBBF24)
-                InAppBannerCategory.INTERACTION -> Color(0xFF38BDF8)
+                InAppBannerCategory.MESSAGE -> Color(0xFF0A84FF)
+                InAppBannerCategory.COUPLE -> Color(0xFFFF453A)
+                InAppBannerCategory.SECURITY -> Color(0xFFFFD60A)
+                InAppBannerCategory.INTERACTION -> Color(0xFF34C759)
             }
             val categoryIcon = when (active.category) {
                 InAppBannerCategory.MESSAGE -> Icons.Rounded.ChatBubble
@@ -146,20 +145,22 @@ fun InAppNotificationBannerHost(
                 InAppBannerCategory.SECURITY -> Icons.Rounded.Shield
                 InAppBannerCategory.INTERACTION -> Icons.Rounded.Notifications
             }
+            val pillShape = RoundedCornerShape(28.dp)
 
-            Surface(
-                color = Color(0xFF1A1A1E),
-                contentColor = Color.White,
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, Color(0xFF2C2C32)),
-                shadowElevation = 6.dp,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .offset { IntOffset(0, animatedOffsetY.roundToInt()) }
+                    .iosGlassSurface(
+                        shape = pillShape,
+                        isDark = true,
+                        fillAlpha = 0.86f,
+                        elevation = 12.dp,
+                    )
                     .pointerInput(active.id) {
                         detectVerticalDragGestures(
                             onDragEnd = {
-                                if (dragOffsetY < -40f) {
+                                if (dragOffsetY < -36f) {
                                     onDismiss()
                                 } else {
                                     dragOffsetY = 0f
@@ -171,7 +172,6 @@ fun InAppNotificationBannerHost(
                             },
                         )
                     }
-                    .clip(RoundedCornerShape(18.dp))
                     .clickable {
                         onBannerClick(active)
                         onDismiss()
@@ -180,20 +180,20 @@ fun InAppNotificationBannerHost(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(11.dp),
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
-                                .background(accentColor.copy(alpha = 0.16f)),
+                                .background(accentColor.copy(alpha = 0.20f)),
                         ) {
                             val avatar = active.avatarUrl?.takeIf { it.isNotBlank() }
                             if (avatar != null) {
@@ -203,7 +203,7 @@ fun InAppNotificationBannerHost(
                                     contentDescription = active.title,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
-                                        .size(40.dp)
+                                        .size(38.dp)
                                         .clip(CircleShape),
                                 )
                             } else {
@@ -211,14 +211,14 @@ fun InAppNotificationBannerHost(
                                     imageVector = categoryIcon,
                                     contentDescription = null,
                                     tint = accentColor,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(19.dp),
                                 )
                             }
                         }
 
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
                             Text(
                                 text = active.title,
@@ -231,7 +231,7 @@ fun InAppNotificationBannerHost(
                             Text(
                                 text = active.body,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFB4B4BC),
+                                color = Color(0xFFD1D1D6),
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -245,14 +245,14 @@ fun InAppNotificationBannerHost(
                         )
                     }
 
-                    // Thanh kéo nhỏ gợi ý vuốt lên để đóng
+                    // Drag indicator bar
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterHorizontally)
                             .width(34.dp)
-                            .height(3.dp)
+                            .height(3.5.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0xFF3A3A42)),
+                            .background(Color.White.copy(alpha = 0.24f)),
                     )
                 }
             }
