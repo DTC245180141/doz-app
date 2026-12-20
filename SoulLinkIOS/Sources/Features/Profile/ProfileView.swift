@@ -147,6 +147,8 @@ struct ProfileView: View {
     @State private var showProSellerSheet: Bool = false
     @State private var showBugReportSheet: Bool = false
     @State private var showDataQualitySheet: Bool = false
+    @State private var showSensitiveLockAlert: Bool = false
+    @State private var selectedProfilePost: FeedPostRecord?
 
     @State private var selectedContentTab: Int = 0
     @State private var myPosts: [FeedPostRecord] = []
@@ -483,6 +485,7 @@ struct ProfileView: View {
         .sheet(isPresented: $showActiveDevicesSheet) {
             ActiveSessionsSheetView()
                 .environmentObject(engineManager)
+                .environmentObject(layoutMetrics)
         }
         .sheet(isPresented: $showProSellerSheet) {
             ProSellerApplySheetView(currentTier: proSellerTier) { nextTier in
@@ -499,6 +502,22 @@ struct ProfileView: View {
         .sheet(isPresented: $showDataQualitySheet) {
             DataQualitySettingsSheetView()
                 .environmentObject(engineManager)
+        }
+        .alert("Bảo vệ thiết bị mới", isPresented: $showSensitiveLockAlert) {
+            Button("Đã hiểu", role: .cancel) {}
+        } message: {
+            Text(sensitiveChangeLockMessage ?? "Tài khoản đang tạm khóa thao tác nhạy cảm trên thiết bị mới.")
+        }
+        .sheet(item: Binding(
+            get: { selectedProfilePost.map { IdentifiablePostBox(record: $0) } },
+            set: { selectedProfilePost = $0?.record }
+        )) { box in
+            CommentsSheetView(post: box.record) { newCount in
+                myPosts = myPosts.map { $0.id == box.record.id ? $0.updating(commentsCount: max(0, newCount)) : $0 }
+                savedPosts = savedPosts.map { $0.id == box.record.id ? $0.updating(commentsCount: max(0, newCount)) : $0 }
+                likedPosts = likedPosts.map { $0.id == box.record.id ? $0.updating(commentsCount: max(0, newCount)) : $0 }
+            }
+            .environmentObject(engineManager)
         }
     }
 
@@ -579,22 +598,30 @@ struct ProfileView: View {
                             Image(systemName: "doc.on.doc")
                                 .font(.caption)
                                 .foregroundColor(AppPalette.textSecondary)
+                                .padding(6)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .accessibilityLabel("Sao chép @handle")
 
                         Button {
                             HapticFeedback.light()
-                            showChangeHandleSheet = true
+                            if isSensitiveChangeLocked {
+                                showSensitiveLockAlert = true
+                            } else {
+                                showChangeHandleSheet = true
+                            }
                         } label: {
-                            Label("Đổi @handle", systemImage: "pencil")
+                            Label("Đổi @handle", systemImage: isSensitiveChangeLocked ? "lock.fill" : "pencil")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundColor(AppPalette.primary)
+                                .foregroundColor(isSensitiveChangeLocked ? AppPalette.warning : AppPalette.primary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .background(AppPalette.primarySoft)
+                                .background(isSensitiveChangeLocked ? AppPalette.warningSoft : AppPalette.primarySoft)
                                 .clipShape(Capsule())
+                                .contentShape(Capsule())
                         }
-                        .disabled(isSensitiveChangeLocked)
+                        .buttonStyle(.plain)
                     }
                 }
 
@@ -637,7 +664,9 @@ struct ProfileView: View {
                         .padding(.vertical, 9)
                         .background(AppPalette.primarySoft)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
+                    .buttonStyle(.plain)
 
                     Button {
                         HapticFeedback.light()
@@ -657,7 +686,9 @@ struct ProfileView: View {
                         .padding(.vertical, 9)
                         .background(AppPalette.surfaceElevated)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
+                    .buttonStyle(.plain)
 
                     Button {
                         HapticFeedback.light()
@@ -677,7 +708,9 @@ struct ProfileView: View {
                         .padding(.vertical, 9)
                         .background(AppPalette.surfaceElevated)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
+                    .buttonStyle(.plain)
                 }
                 .padding(.top, 4)
             }
@@ -1329,70 +1362,97 @@ struct ProfileView: View {
         } else {
             VStack(spacing: 8) {
                 ForEach(list.prefix(6), id: \.id) { post in
-                    HStack(spacing: 10) {
-                        if let thumb = post.videoThumbnailUrl ?? post.imageUrls.first {
-                            ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
-                                .frame(width: 44, height: 44)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        } else {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(AppPalette.primarySoft)
+                    Button {
+                        HapticFeedback.light()
+                        selectedProfilePost = post
+                    } label: {
+                        HStack(spacing: 10) {
+                            if let thumb = post.videoThumbnailUrl ?? post.imageUrls.first {
+                                ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
                                     .frame(width: 44, height: 44)
-                                Image(systemName: "text.quote")
-                                    .foregroundColor(AppPalette.primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            } else {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(AppPalette.primarySoft)
+                                        .frame(width: 44, height: 44)
+                                    Image(systemName: "text.quote")
+                                        .foregroundColor(AppPalette.primary)
+                                }
                             }
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(post.content.isEmpty ? "Bài đăng đa phương tiện" : post.content)
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(AppPalette.textPrimary)
-                                .lineLimit(2)
-                            Text("\(post.likesCount) thích · \(post.commentsCount) bình luận")
-                                .font(.caption2)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(post.content.isEmpty ? "Bài đăng đa phương tiện" : post.content)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(AppPalette.textPrimary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                Text("\(post.likesCount) thích · \(post.commentsCount) bình luận")
+                                    .font(.caption2)
+                                    .foregroundColor(AppPalette.textSecondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
                                 .foregroundColor(AppPalette.textSecondary)
                         }
-                        Spacer()
+                        .padding(8)
+                        .background(AppPalette.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
-                    .padding(8)
-                    .background(AppPalette.surfaceElevated)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .buttonStyle(.plain)
                 }
             }
         }
     }
 
     private var contactMetadataCard: some View {
-        let phoneValid = isValidPhoneNumberShared(raw: phoneInput)
-        let emailValid = isValidEmailShared(raw: emailInput)
+        let trimmedPhone = phoneInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedEmail = emailInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let phoneResult = Self.validateInternationalPhone(trimmedPhone)
+        let emailResult = Self.validateStrictEmail(trimmedEmail)
+        let hasAnyInput = !trimmedPhone.isEmpty || !trimmedEmail.isEmpty
+        let canSave = hasAnyInput && phoneResult.isValid && emailResult.isValid
 
         return VStack(alignment: .leading, spacing: 10) {
             Label("Thông tin liên hệ cục bộ", systemImage: "person.text.rectangle.fill")
                 .font(.subheadline.weight(.bold))
                 .foregroundColor(AppPalette.textPrimary)
 
-            TextField("Số điện thoại (0... hoặc +84...)", text: $phoneInput)
+            TextField("Số điện thoại (+84..., 0084..., 0...)", text: $phoneInput)
                 .keyboardType(.phonePad)
+                .onChange(of: phoneInput) { _ in
+                    contactFeedback = nil
+                }
                 .padding(10)
                 .background(AppPalette.surfaceElevated)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-            if !phoneInput.isEmpty && !phoneValid {
-                Text("Số điện thoại phải bắt đầu bằng 0 hoặc +84 và gồm 10–11 chữ số.")
-                    .font(.caption2)
-                    .foregroundColor(AppPalette.danger)
+            if !trimmedPhone.isEmpty {
+                if let err = phoneResult.error {
+                    Text(err)
+                        .font(.caption2)
+                        .foregroundColor(AppPalette.danger)
+                } else if let hint = phoneResult.countryHint {
+                    Text("Nhận diện: \(hint) · Chuẩn hóa: \(phoneResult.normalized)")
+                        .font(.caption2)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
             }
 
             TextField("Email liên hệ", text: $emailInput)
                 .keyboardType(.emailAddress)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .onChange(of: emailInput) { _ in
+                    contactFeedback = nil
+                }
                 .padding(10)
                 .background(AppPalette.surfaceElevated)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-            if !emailInput.isEmpty && !emailValid {
-                Text("Định dạng Email không hợp lệ.")
+            if !trimmedEmail.isEmpty, let err = emailResult.error {
+                Text(err)
                     .font(.caption2)
                     .foregroundColor(AppPalette.danger)
             }
@@ -1404,15 +1464,22 @@ struct ProfileView: View {
             }
 
             Button {
-                guard phoneValid && emailValid else {
+                guard hasAnyInput else {
                     contactFeedbackIsError = true
-                    contactFeedback = "Vui lòng kiểm tra lại định dạng Số điện thoại hoặc Email."
+                    contactFeedback = "Vui lòng nhập Số điện thoại hoặc Email liên hệ."
+                    HapticFeedback.error()
+                    return
+                }
+                guard phoneResult.isValid && emailResult.isValid else {
+                    contactFeedbackIsError = true
+                    contactFeedback = phoneResult.error ?? emailResult.error ?? "Vui lòng kiểm tra lại định dạng Số điện thoại hoặc Email."
                     HapticFeedback.error()
                     return
                 }
                 guard let uid = profile?.id, !uid.isEmpty else { return }
                 do {
-                    let saved = try engineManager.setUserContactMetadata(userId: uid, phone: phoneInput, email: emailInput)
+                    let finalPhone = trimmedPhone.isEmpty ? "" : phoneResult.normalized
+                    let saved = try engineManager.setUserContactMetadata(userId: uid, phone: finalPhone, email: trimmedEmail)
                     phoneInput = saved.phoneNumber
                     emailInput = saved.email
                     contactFeedbackIsError = false
@@ -1427,8 +1494,81 @@ struct ProfileView: View {
                 Text("Lưu thông tin liên hệ")
             }
             .buttonStyle(SolidSecondaryButtonStyle())
+            .opacity(canSave ? 1.0 : 0.6)
         }
         .solidCard()
+    }
+
+    private static func validateStrictEmail(_ raw: String) -> (isValid: Bool, error: String?) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return (true, nil) }
+        if trimmed.contains(where: { $0.isWhitespace }) {
+            return (false, "Email không được chứa khoảng trắng.")
+        }
+        let pattern = #"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}$"#
+        let regex = try? NSRegularExpression(pattern: pattern)
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        let matched = regex?.firstMatch(in: trimmed, options: [], range: range) != nil
+        if !matched || trimmed.contains("..") {
+            return (false, "Email không hợp lệ (ví dụ: ten@domain.com, .vn, .tech).")
+        }
+        return (true, nil)
+    }
+
+    private static func validateInternationalPhone(_ raw: String) -> (isValid: Bool, normalized: String, countryHint: String?, error: String?) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return (true, "", nil, nil) }
+
+        let allowedChars = CharacterSet(charactersIn: "+0123456789 -().")
+        if trimmed.unicodeScalars.contains(where: { !allowedChars.contains($0) }) {
+            return (false, "", nil, "Số điện thoại chỉ được chứa chữ số, dấu +, -, (), khoảng trắng.")
+        }
+
+        var cleaned = trimmed.filter { $0.isNumber || $0 == "+" }
+        if cleaned.hasPrefix("00") {
+            cleaned = "+" + cleaned.dropFirst(2)
+        } else if cleaned.hasPrefix("0") {
+            cleaned = "+84" + cleaned.dropFirst()
+        } else if !cleaned.hasPrefix("+") {
+            return (false, "", nil, "Vui lòng nhập tiền tố quốc tế (+84, 0084) hoặc bắt đầu bằng 0.")
+        }
+
+        let digitsOnly = cleaned.dropFirst()
+        if digitsOnly.isEmpty || digitsOnly.contains("+") {
+            return (false, "", nil, "Định dạng mã quốc gia không hợp lệ.")
+        }
+
+        let rules: [(code: String, name: String, minLen: Int, maxLen: Int)] = [
+            ("84", "Việt Nam (+84)", 9, 10),
+            ("1", "Hoa Kỳ / Canada (+1)", 10, 10),
+            ("44", "Anh (+44)", 9, 10),
+            ("81", "Nhật Bản (+81)", 9, 10),
+            ("82", "Hàn Quốc (+82)", 9, 10),
+            ("86", "Trung Quốc (+86)", 10, 11),
+            ("65", "Singapore (+65)", 8, 8),
+            ("66", "Thái Lan (+66)", 8, 9),
+            ("61", "Úc (+61)", 9, 9),
+            ("33", "Pháp (+33)", 9, 9),
+            ("49", "Đức (+49)", 7, 12),
+            ("60", "Malaysia (+60)", 9, 10),
+            ("62", "Indonesia (+62)", 9, 12),
+            ("63", "Philippines (+63)", 10, 10),
+            ("886", "Đài Loan (+886)", 9, 9)
+        ]
+
+        if let rule = rules.first(where: { digitsOnly.hasPrefix($0.code) }) {
+            let subscriberCount = digitsOnly.count - rule.code.count
+            if subscriberCount < rule.minLen || subscriberCount > rule.maxLen {
+                let lenText = rule.minLen == rule.maxLen ? "\(rule.minLen)" : "\(rule.minLen)–\(rule.maxLen)"
+                return (false, cleaned, rule.name, "\(rule.name) cần \(lenText) chữ số sau mã vùng (hiện có \(subscriberCount)).")
+            }
+            return (true, cleaned, rule.name, nil)
+        }
+
+        if digitsOnly.count < 7 || digitsOnly.count > 15 {
+            return (false, cleaned, nil, "Số điện thoại quốc tế (E.164) phải có từ 7 đến 15 chữ số.")
+        }
+        return (true, cleaned, "Quốc tế (E.164)", nil)
     }
 
     private func loadExtendedProfileData() async {
@@ -3060,11 +3200,19 @@ private struct IdentifiablePostBox: Identifiable {
 
 private struct ActiveSessionsSheetView: View {
     @EnvironmentObject private var engineManager: EngineManager
+    @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
     @Environment(\.dismiss) private var dismiss
 
     @State private var sessions: [ActiveSessionItemDto] = []
+    @State private var ipLocations: [String: String] = [:]
     @State private var isLoading: Bool = false
     @State private var errorMessage: String?
+
+    private var appVersionSummary: String {
+        let shortVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let buildNum = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        return "Meyin iOS v\(shortVer) (\(buildNum))"
+    }
 
     var body: some View {
         NavigationStack {
@@ -3083,13 +3231,14 @@ private struct ActiveSessionsSheetView: View {
                         .foregroundColor(AppPalette.textSecondary)
                 } else {
                     ForEach(sessions, id: \.id) { session in
-                        HStack(spacing: 12) {
+                        HStack(alignment: .top, spacing: 12) {
                             Image(systemName: session.isCurrent ? "iphone.radiowaves.left.and.right" : "desktopcomputer")
                                 .font(.title3)
                                 .foregroundColor(session.isCurrent ? AppPalette.primary : AppPalette.textSecondary)
-                            VStack(alignment: .leading, spacing: 2) {
+                                .padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
-                                    Text(session.deviceModel.isEmpty ? "Thiết bị Meyin" : session.deviceModel)
+                                    Text(resolvedDeviceTitle(for: session))
                                         .font(.subheadline.weight(.bold))
                                     if session.isCurrent {
                                         Text("Hiện tại")
@@ -3101,9 +3250,22 @@ private struct ActiveSessionsSheetView: View {
                                             .clipShape(Capsule())
                                     }
                                 }
-                                Text("IP: \(session.ipAddress) · \(VietnameseTimeFormatter.relative(from: session.lastActiveAt))")
+
+                                if session.isCurrent {
+                                    Text("\(UIDevice.current.systemName) \(UIDevice.current.systemVersion) · \(appVersionSummary)")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundColor(AppPalette.textSecondary)
+                                }
+
+                                Text("\(locationLabel(for: session.ipAddress)) · IP: \(session.ipAddress.isEmpty ? "—" : session.ipAddress)")
                                     .font(.caption2)
                                     .foregroundColor(AppPalette.textSecondary)
+
+                                Text(session.isCurrent
+                                     ? "Đang hoạt động · \(VietnameseTimeFormatter.relative(from: session.lastActiveAt))"
+                                     : "Hoạt động gần nhất · \(VietnameseTimeFormatter.relative(from: session.lastActiveAt))")
+                                    .font(.caption2)
+                                    .foregroundColor(session.isCurrent ? AppPalette.success : AppPalette.textSecondary)
                             }
                             Spacer()
                             if !session.isCurrent {
@@ -3114,6 +3276,7 @@ private struct ActiveSessionsSheetView: View {
                                 .foregroundColor(AppPalette.danger)
                             }
                         }
+                        .padding(.vertical, 4)
                     }
                 }
             }
@@ -3130,11 +3293,68 @@ private struct ActiveSessionsSheetView: View {
         }
     }
 
+    private func resolvedDeviceTitle(for session: ActiveSessionItemDto) -> String {
+        if session.isCurrent {
+            let modelName = layoutMetrics.deviceModelName
+            let machine = layoutMetrics.machineIdentifier
+            if !machine.isEmpty && !modelName.contains(machine) {
+                return "\(modelName) (\(machine))"
+            }
+            return modelName
+        }
+        let raw = session.deviceModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty { return "Thiết bị Meyin" }
+        if raw.hasPrefix("iPhone") {
+            let mapped = DeviceLayoutMetrics.resolveModelName(
+                machine: raw,
+                screenWidth: layoutMetrics.screenWidth,
+                screenHeight: layoutMetrics.screenHeight
+            )
+            return mapped.contains(raw) ? mapped : "\(mapped) (\(raw))"
+        }
+        return raw
+    }
+
+    private func locationLabel(for ip: String) -> String {
+        let trimmed = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cached = ipLocations[trimmed], !cached.isEmpty {
+            return cached
+        }
+        return "Không xác định vị trí"
+    }
+
+    private func resolveIpLocations(for items: [ActiveSessionItemDto]) async {
+        let uniqueIps = Set(items.map { $0.ipAddress.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        for ip in uniqueIps {
+            if ipLocations[ip] != nil { continue }
+            if ip == "127.0.0.1" || ip == "::1" || ip.hasPrefix("10.") || ip.hasPrefix("192.168.") || ip.hasPrefix("172.16.") {
+                ipLocations[ip] = "Mạng nội bộ"
+                continue
+            }
+            guard let url = URL(string: "https://ipwho.is/\(ip)") else { continue }
+            if let (data, response) = try? await URLSession.shared.data(from: url),
+               let http = response as? HTTPURLResponse,
+               (200...299).contains(http.statusCode),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               (json["success"] as? Bool) == true {
+                let city = (json["city"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let region = (json["region"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let country = (json["country"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let parts = [city.isEmpty ? region : city, country].filter { !$0.isEmpty }
+                if !parts.isEmpty {
+                    ipLocations[ip] = parts.joined(separator: ", ")
+                }
+            }
+        }
+    }
+
     private func loadSessions() async {
         isLoading = true
         defer { isLoading = false }
         do {
-            sessions = try await engineManager.fetchActiveSessions()
+            let loaded = try await engineManager.fetchActiveSessions()
+            sessions = loaded
+            await resolveIpLocations(for: loaded)
         } catch {
             errorMessage = EngineManager.formatCoreError(error)
         }
