@@ -275,6 +275,9 @@ fun MusicScreen(
 
     val colorScheme = MaterialTheme.colorScheme
     val isSearching = isSearchFocused || searchQuery.isNotEmpty()
+    val activeTrackInCatalog = remember(mediaState.mediaId, allTracks) {
+        allTracks.firstOrNull { it.id == mediaState.mediaId } ?: allTracks.firstOrNull()
+    }
     Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
@@ -509,10 +512,6 @@ fun MusicScreen(
                     )
                 }
             }
-        }
-
-        val activeTrackInCatalog = remember(mediaState.mediaId, allTracks) {
-            allTracks.firstOrNull { it.id == mediaState.mediaId } ?: allTracks.firstOrNull()
         }
 
         // Track List States
