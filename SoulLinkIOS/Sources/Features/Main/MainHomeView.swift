@@ -308,6 +308,28 @@ struct MainHomeView: View {
         let totalUnreadNotif = engineManager.unreadNotificationsCount + engineManager.unreadSystemNotificationsCount
 
         return HStack(spacing: layoutMetrics.isCompact ? 8 : 10) {
+            if selectedTab == .profile {
+                Button {
+                    HapticFeedback.light()
+                    showNotificationsSubScreen = true
+                } label: {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: iconFont, weight: .semibold))
+                        .foregroundColor(AppPalette.textPrimary)
+                        .frame(width: iconSize, height: iconSize)
+                        .aspectRatio(1, contentMode: .fit)
+                        .background(AppPalette.surface)
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle()
+                                .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
+                        )
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .accessibilityLabel("Menu Hồ sơ")
+            }
+
             Text(selectedTab.title)
                 .font(.system(size: layoutMetrics.isCompact ? 19 : 21, weight: .bold, design: .rounded))
                 .foregroundColor(AppPalette.textPrimary)
@@ -417,6 +439,11 @@ struct MainHomeView: View {
     // MARK: - Bottom Floating Tab Bar
 
     private var floatingBottomTabBar: some View {
+        let isDarkReelsBar = (selectedTab == .reels)
+        let barBackground: Color = isDarkReelsBar ? Color(white: 0.08).opacity(0.96) : AppPalette.canvas
+        let barBorder: Color = isDarkReelsBar ? Color.white.opacity(0.16) : AppPalette.border.opacity(0.45)
+        let inactiveTint: Color = isDarkReelsBar ? Color.white.opacity(0.72) : AppPalette.textSecondary
+        let activePillBg: Color = isDarkReelsBar ? AppPalette.primary.opacity(0.22) : AppPalette.primarySoft
         let chatTabBadge = engineManager.unreadMessagesCount
             + engineManager.unreadNotificationsCount
             + engineManager.unreadSystemNotificationsCount
@@ -428,11 +455,11 @@ struct MainHomeView: View {
                     HapticFeedback.light()
                     selectTab(tab)
                 } label: {
-                    VStack(spacing: layoutMetrics.isCompact ? 2 : 3) {
+                    VStack(alignment: .center, spacing: layoutMetrics.isCompact ? 2 : 3) {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: tab.systemImage)
                                 .font(.system(size: layoutMetrics.isCompact ? 17 : 19, weight: .semibold))
-                                .frame(width: 24, height: 22)
+                                .frame(width: 24, height: 22, alignment: .center)
 
                             let badgeCount: Int = (tab == .chat) ? chatTabBadge : 0
                             if badgeCount > 0 {
@@ -446,18 +473,21 @@ struct MainHomeView: View {
                                     .offset(x: 8, y: -4)
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .center)
 
                         Text(tab.title)
                             .font(.system(size: layoutMetrics.isCompact ? 9.5 : 10.5, weight: isSelected ? .bold : .medium))
+                            .multilineTextAlignment(.center)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
+                            .frame(maxWidth: .infinity, alignment: .center)
                     }
-                    .foregroundColor(isSelected ? AppPalette.primary : AppPalette.textSecondary)
-                    .frame(maxWidth: .infinity)
+                    .foregroundColor(isSelected ? AppPalette.primary : inactiveTint)
+                    .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, layoutMetrics.isCompact ? 7 : 9)
                     .background(
                         isSelected
-                            ? AppPalette.primarySoft
+                            ? activePillBg
                             : Color.clear
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -468,13 +498,13 @@ struct MainHomeView: View {
         }
         .padding(.horizontal, layoutMetrics.horizontalPadding)
         .padding(.vertical, 6)
-        .background(AppPalette.canvas)
+        .background(barBackground)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
+                .stroke(barBorder, lineWidth: 0.75)
         )
-        .shadow(color: Color.black.opacity(0.08), radius: 10, x: 0, y: 4)
+        .shadow(color: Color.black.opacity(isDarkReelsBar ? 0.35 : 0.08), radius: 10, x: 0, y: 4)
         .padding(.horizontal, layoutMetrics.horizontalPadding)
         .padding(.top, 6)
         .padding(.bottom, 6)

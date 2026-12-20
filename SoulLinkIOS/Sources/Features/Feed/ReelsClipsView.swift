@@ -367,7 +367,7 @@ struct ReelsClipsView: View {
             }
 
             VStack {
-                HStack {
+                HStack(alignment: .center) {
                     Text("Video")
                         .font(.title3.bold())
                         .foregroundColor(.white)
@@ -381,13 +381,17 @@ struct ReelsClipsView: View {
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(.white)
                             .frame(width: 38, height: 38)
-                            .background(Color.black.opacity(0.5))
+                            .background(Color.black.opacity(0.64))
                             .clipShape(Circle())
+                            .overlay(
+                                Circle()
+                                    .stroke(Color.white.opacity(0.22), lineWidth: 0.75)
+                            )
                     }
                     .accessibilityLabel("Tìm kiếm Video")
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 10)
+                .padding(.top, 8)
                 Spacer()
             }
 
@@ -584,13 +588,15 @@ private struct ReelClipPageView: View {
             ZStack {
                 Color.black
 
-                if let player {
-                    ReelAVPlayerLayerView(player: player)
-                        .ignoresSafeArea()
-                } else if let thumb = clip.videoThumbnailUrl ?? clip.thumbnailUrl, !thumb.isEmpty {
+                if let thumb = clip.videoThumbnailUrl ?? clip.thumbnailUrl, !thumb.isEmpty {
                     ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fit)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Color.black)
+                        .ignoresSafeArea()
+                }
+
+                if let player {
+                    ReelAVPlayerLayerView(player: player)
                         .ignoresSafeArea()
                 }
 
@@ -888,17 +894,22 @@ private struct ReelClipPageView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
+            VStack(alignment: .center, spacing: 3) {
                 Image(systemName: icon)
                     .font(.system(size: 24, weight: .semibold))
                     .foregroundColor(tint)
+                    .frame(width: 30, height: 28, alignment: .center)
                     .shadow(color: .black.opacity(0.68), radius: 4, x: 0, y: 1)
                 Text(label)
                     .font(.caption2.weight(.semibold))
                     .foregroundColor(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(maxWidth: .infinity, alignment: .center)
                     .shadow(color: .black.opacity(0.68), radius: 3, x: 0, y: 1)
             }
-            .padding(.horizontal, 4)
+            .frame(width: 56, alignment: .center)
             .padding(.vertical, 2)
         }
         .buttonStyle(.plain)

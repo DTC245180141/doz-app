@@ -192,12 +192,12 @@ final class DeviceLayoutMetrics: ObservableObject {
         }
     }
 
-    /// Minimum bottom clearance (>= 90pt) for ScrollView/List content inside the 5 main tabs
+    /// Minimum bottom clearance (>= 104pt) for ScrollView/List content inside the 5 main tabs
     var bottomTabBarClearance: CGFloat {
         switch sizeClass {
-        case .compact: return 92
-        case .standard: return 96
-        case .large: return 100
+        case .compact: return 104
+        case .standard: return 110
+        case .large: return 116
         }
     }
 

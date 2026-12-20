@@ -697,8 +697,9 @@ struct ProfileView: View {
     private var cccdVerificationCard: some View {
         let verified = profile?.isVerifiedRealUser == true
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
                 VerifiedRealUserStarBadge(compact: false)
+                    .frame(width: 22, height: 22, alignment: .center)
                 Text("Định danh CCCD — Người dùng thực")
                     .font(.subheadline.weight(.bold))
                     .foregroundColor(AppPalette.textPrimary)

@@ -1036,7 +1036,7 @@ struct FeedTabView: View {
     private var feedModeSwitcherBar: some View {
         let hasActiveLive = engineManager.activeLiveRooms.contains { $0.isActive }
         return VStack(spacing: 0) {
-            HStack(spacing: layoutMetrics.isCompact ? 14 : 20) {
+            HStack(spacing: 0) {
                 ForEach(FeedTabMode.allCases) { mode in
                     let isSelected = activeTabMode == mode
                     Button {
@@ -1062,11 +1062,11 @@ struct FeedTabView: View {
                                 .fill(isSelected ? AppPalette.primary : Color.clear)
                                 .frame(width: 28, height: 2.5)
                         }
+                        .frame(maxWidth: .infinity)
                         .padding(.top, 4)
                     }
                     .buttonStyle(.plain)
                 }
-                Spacer(minLength: 0)
             }
             .padding(.horizontal, layoutMetrics.horizontalPadding)
             .padding(.top, 2)
