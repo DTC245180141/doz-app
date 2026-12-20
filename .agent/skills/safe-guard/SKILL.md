@@ -21,3 +21,13 @@ Không bao giờ tự ý thực thi các lệnh sau nếu chưa được ngườ
 
 ## 3. Xử lý khi gặp lỗi
 - Nếu gặp lỗi xung đột file hoặc khóa tiến trình (file lock), tìm tiến trình đang chiếm dụng để dừng an toàn thay vì dùng lệnh xóa ép buộc (`force delete`).
+
+## 4. QUY TẮC ĐỌC & CHỈNH SỬA FILE BẢO MẬT (`.env`, KEY, SECRET)
+
+1. **Quyền ĐỌC (Để soát lỗi & đối chiếu):**
+   - Agent **ĐƯỢC PHÉP đọc** các file bảo mật/cấu hình như `.env`, `backend-rust\.env`, `local.properties`, config HMAC/JWT, keystore config khi cần kiểm tra lỗi, đối chiếu đồng bộ giữa backend/Android/iOS (ví dụ lỗi `401`, `ERR_INVALID_SIGNATURE`, sai port/URL).
+   - **Không in toàn bộ giá trị secret thật ra khung chat** nếu không cần thiết (chỉ nên báo khớp/lệch hoặc in vài ký tự đầu/fingerprint dạng `sha256:xxxx`).
+
+2. **Quyền SỬA (Hạn chế tối đa):**
+   - **KHÔNG tự ý sửa, ghi đè, xóa hoặc rotate** giá trị trong `.env`, `SOULLINK_HMAC_SECRET`, `JWT_SECRET`, `ADMIN_SECRET`, `ADMIN_MASTER_KEY`, keystore hay file credentials chỉ để "thử" lỗi.
+   - **Chỉ được phép động vào/chỉnh sửa** khi thực sự cần thiết để fix lỗi đã xác định rõ nguyên nhân **VÀ** phải báo rõ cho người dùng biết đang sửa dòng nào, ảnh hưởng tới những nền tảng nào (backend / Android / GitHub Actions iOS) để đồng bộ cùng lúc.

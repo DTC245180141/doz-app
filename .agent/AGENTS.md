@@ -120,7 +120,7 @@ Agents are **STRICTLY FORBIDDEN** from adding unapproved crates, npm packages, G
 4. **Secret Isolation:**
    - NEVER hardcode real secrets, salts, `ADMIN_MASTER_KEY`, or SSL pins in client code.
    - Abstract cryptographic secrets behind a Rust `trait VaultProvider` in `src/core_vault/` with mock implementations for offline injection.
-   - Respect `.aiignore` strictly. NEVER read, log, or output `.env`, `*.pem`, or `*.key` files.
+   - Follow `.agent/skills/safe-guard/SKILL.md` Section 4: agents MAY **read** `.env`, `backend-rust\.env`, `local.properties`, HMAC/JWT/keystore configs for debugging and cross-platform parity checks (e.g., `401`, `ERR_INVALID_SIGNATURE`, port/URL mismatches), without printing full secret values in chat (report match/mismatch or `sha256:xxxx` fingerprint only). NEVER modify, overwrite, delete, or rotate secret values without explicit root-cause necessity and reporting affected platforms (backend / Android / GitHub Actions iOS) to the user.
 
 ### B. Auth, Session & Anti-Login-Loop Rules
 
