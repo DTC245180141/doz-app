@@ -79,11 +79,36 @@
     <header class="flex flex-wrap items-center justify-between gap-4 bg-panel border border-borderdark rounded-2xl px-5 py-4 mb-4">
       <div>
         <div class="flex items-center gap-2.5">
-          <span class="w-2.5 h-2.5 rounded-full bg-indigo-500 shadow-[0_0_12px_#6366f1]"></span>
-          <h1 class="text-lg font-bold text-white">DoffZuck Security &amp; Moderation Console</h1>
+          <span class="w-2.5 h-2.5 rounded-full shadow-[0_0_12px_#6366f1]"
+                :class="currentPage === 'security' ? 'bg-indigo-500' : 'bg-emerald-500 shadow-[0_0_12px_#10b981]'"></span>
+          <h1 class="text-lg font-bold text-white"
+              x-text="currentPage === 'security' ? 'Meyin Admin · Bảo mật & Kiểm duyệt' : 'Meyin Admin · Quản lý Người dùng & Nội dung'"></h1>
         </div>
         <p class="text-xs text-slate-400 mt-0.5" x-text="lastUpdatedLabel"></p>
       </div>
+
+      <!-- Page Switcher -->
+      <div class="flex items-center gap-1.5 rounded-2xl bg-panel2 border border-borderdark p-1">
+        <button @click="switchPage('security')"
+                :class="currentPage === 'security' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-500/20' : 'text-slate-300 hover:bg-white/5 hover:text-white'"
+                class="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition">
+          <i data-lucide="shield-alert" class="w-4 h-4"></i>
+          <span>Bảo mật &amp; Kiểm duyệt</span>
+          <span :class="securityPendingBadge() > 0 ? 'bg-red-500 text-white' : 'bg-white/15 text-slate-200'"
+                class="rounded-full px-2 py-0.5 text-[11px] font-bold"
+                x-text="securityPendingBadge()"></span>
+        </button>
+        <button @click="switchPage('users')"
+                :class="currentPage === 'users' ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-500/20' : 'text-slate-300 hover:bg-white/5 hover:text-white'"
+                class="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition">
+          <i data-lucide="users" class="w-4 h-4"></i>
+          <span>Quản lý Người dùng</span>
+          <span :class="usersPendingBadge() > 0 ? 'bg-amber-500 text-slate-950' : 'bg-white/15 text-slate-200'"
+                class="rounded-full px-2 py-0.5 text-[11px] font-bold"
+                x-text="usersPendingBadge()"></span>
+        </button>
+      </div>
+
       <div class="flex flex-wrap items-center gap-2.5">
         <label class="inline-flex items-center gap-2 rounded-xl bg-panel2 border border-borderdark px-3 py-2 text-xs font-medium text-slate-300 cursor-pointer select-none">
           <input type="checkbox" x-model="autoRefresh" @change="toggleAutoRefresh()" class="accent-indigo-500 rounded" />
@@ -115,9 +140,9 @@
 
     <!-- Navigation Tabs -->
     <nav class="flex flex-wrap gap-2 bg-panel border border-borderdark rounded-2xl p-2 mb-5">
-      <template x-for="tab in tabs" :key="tab.id">
+      <template x-for="tab in currentTabs()" :key="tab.id">
         <button @click="activeTab = tab.id"
-                :class="activeTab === tab.id ? 'bg-indigo-500/20 text-indigo-200 border-indigo-500/50' : 'text-slate-400 border-transparent hover:bg-panel2 hover:text-slate-200'"
+                :class="activeTab === tab.id ? (currentPage === 'security' ? 'bg-indigo-500/20 text-indigo-200 border-indigo-500/50' : 'bg-emerald-500/20 text-emerald-200 border-emerald-500/50') : 'text-slate-400 border-transparent hover:bg-panel2 hover:text-slate-200'"
                 class="inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition">
           <span x-text="tab.label"></span>
           <span class="rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-bold" x-text="tabBadge(tab.id)"></span>
@@ -779,17 +804,49 @@
         lastUpdatedLabel: "Đang tải dữ liệu...",
         autoRefresh: true,
         refreshTimer: null,
+        currentPage: "security",
         activeTab: "reports",
-        tabs: [
+        securityTabs: [
           { id: "reports", label: "1. Duyệt Báo Cáo & Xử Phạt" },
           { id: "banned_devices", label: "2. Thiết Bị Khóa Cứng" },
           { id: "cccd_blacklist", label: "3. CCCD Bị Hạn Chế" },
           { id: "devices", label: "4. Tổng Quan & Thiết Bị" },
-          { id: "users", label: "5. Người Dùng & CCCD" },
-          { id: "moderation", label: "6. Media & Story" },
-          { id: "system", label: "7. Lỗi API & Hệ Thống" },
-          { id: "pro_sellers", label: "8. Pro Shop" },
+          { id: "system", label: "5. Lỗi API & Hệ Thống" },
         ],
+        usersTabs: [
+          { id: "users", label: "1. Người Dùng & CCCD" },
+          { id: "moderation", label: "2. Media & Story" },
+          { id: "pro_sellers", label: "3. Pro Shop" },
+        ],
+        currentTabs() {
+          return this.currentPage === "users" ? this.usersTabs : this.securityTabs;
+        },
+        syncPageFromPath() {
+          const path = (window.location.pathname || "/admin").replace(/\/+$/, "");
+          if (path === "/admin/users") {
+            this.currentPage = "users";
+            this.activeTab = "users";
+          } else {
+            this.currentPage = "security";
+            this.activeTab = "reports";
+          }
+        },
+        switchPage(page) {
+          const target = page === "users" ? "users" : "security";
+          if (this.currentPage === target) return;
+          this.currentPage = target;
+          this.activeTab = target === "users" ? "users" : "reports";
+          const targetUrl = target === "users" ? "/admin/users" : "/admin/security";
+          if (window.location.pathname !== targetUrl) {
+            window.history.pushState({ page: target }, "", targetUrl);
+          }
+        },
+        securityPendingBadge() {
+          return this.pendingReportsCount();
+        },
+        usersPendingBadge() {
+          return this.proSellers.filter(x => x.status === "pending").length;
+        },
         reportFilter: "ALL",
         reportFilters: [
           { id: "ALL", label: "Tất cả" },
@@ -830,6 +887,8 @@
         zoomImageUrl: null,
 
         init() {
+          this.syncPageFromPath();
+          window.addEventListener("popstate", () => this.syncPageFromPath());
           if (window.lucide) window.lucide.createIcons();
           const saved = sessionStorage.getItem(STORAGE_KEY) || "";
           if (saved) {

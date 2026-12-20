@@ -6566,7 +6566,7 @@ private fun FeedHomeNavigationDrawerSheet(
                 },
             )
 
-            HorizontalDivider(thickness = 0.5.dp, color = oledBorder)
+            HorizontalDivider(thickness = 0.5.dp, color = drawerBorder)
 
             FeedDrawerMenuRow(
                 icon = Icons.Rounded.DeleteSweep,

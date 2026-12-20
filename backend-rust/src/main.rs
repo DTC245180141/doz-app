@@ -1034,6 +1034,8 @@ async fn run() -> AppResult<()> {
     let media_music_dir = state.config.media_music_dir.clone();
     let app = Router::new()
         .route("/admin", get(admin::serve_admin_dashboard))
+        .route("/admin/security", get(admin::serve_admin_dashboard))
+        .route("/admin/users", get(admin::serve_admin_dashboard))
         .route("/health", get(health_check))
         .route("/api/v1/health", get(health_check))
         .route("/api/v1/device/check", post(reports::check_device))
