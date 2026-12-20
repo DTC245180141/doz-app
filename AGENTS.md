@@ -102,3 +102,13 @@ Before finishing any task, verify:
   1. **UI, text hiển thị, thông báo, log, comment, tên biến/hàm/class/file mới:** BẮT BUỘC dùng `Meyin` (hoặc `meyin` theo đúng convention ngôn ngữ). TUYỆT ĐỐI KHÔNG tự viết thêm tên cũ (`SoulLink`, `Soul-Link`, `DoffZuck`, `DoZ`).
   2. **Di sản cũ không đổi tên được (Legacy Identifiers):** Các package, crate, module, folder, key/secret, env, hoặc file đã tồn tại sẵn mà việc đổi tên có thể làm gãy build/API (ví dụ: `com.soullink.android`, `soullink_core`, `SoulLinkIOS`, `SOULLINK_HMAC_SECRET`, ...) thì **GIỮ NGUYÊN, KHÔNG tự ý đổi tên**. Chỉ được *import/gọi lại* để tương thích, **cấm** dùng tên cũ làm mẫu để đẻ thêm file, class, endpoint, hay text UI mới.
   3. **Trước khi hoàn tất task:** Tự rà lại toàn bộ phần diff vừa viết xem có vô tình lọt `soullink`, `soul-link`, `doffzuck`, `doz` nào ở UI text, log, hoặc tên mới tạo không; nếu có phải sửa ngay sang `Meyin` rồi mới báo xong.
+
+---
+
+## 7. iOS SwiftUI Type-Check Protection (CI Release Build)
+
+Vì project phát triển trên Windows và build iOS Release (`-O -whole-module-optimization`) qua GitHub Actions (không có Xcode báo lỗi real-time), khi được yêu cầu sửa code trong `SoulLinkIOS/`:
+
+- **DO** tách mọi section UI, `.alert`, `.sheet`, `.confirmationDialog` mới hoặc phức tạp (đặc biệt trong các file lớn như `ProfileView.swift`) thành `@ViewBuilder private var ...: some View` hoặc struct con riêng, và tách logic dài thành `private func`.
+- **DO** dùng `Text(verbatim:)` khi hiển thị biến `String` động trong `.alert` / `Text` để giảm tải suy luận kiểu cho Swift compiler.
+- **DON'T** nhét trực tiếp nhiều `Button`, `if/else`, `.alert`, `.sheet`, `.confirmationDialog` hoặc logic khởi tạo model dài vào trong `var body: some View`, tránh gây lỗi `the compiler is unable to type-check this expression in reasonable time`.
