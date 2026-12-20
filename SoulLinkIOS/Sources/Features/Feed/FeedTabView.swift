@@ -544,6 +544,7 @@ struct FeedTabView: View {
     var onOpenMusicPlayer: () -> Void = {}
     var onOpenSavedPosts: () -> Void = {}
     var onOpenFriends: () -> Void = {}
+    var refreshTrigger: Int = 0
 
     @State private var activeTabMode: FeedTabMode = .recommended
     @State private var lastNonLiveMode: FeedTabMode = .recommended
@@ -606,21 +607,23 @@ struct FeedTabView: View {
                     await engineManager.refreshActiveLiveRooms()
                 }
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        StoryBarView(
-                            buckets: vm.storyBuckets,
-                            isLoading: vm.isLoadingStories,
-                            onSelectBucket: { idx in
-                                activeStoryBucketIndex = idx
-                            },
-                            onCreateStoryTap: {
-                                showCreateStorySheet = true
-                            },
-                            onOpenArchiveTap: {
-                                showStoryArchiveSheet = true
-                            }
-                        )
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            StoryBarView(
+                                buckets: vm.storyBuckets,
+                                isLoading: vm.isLoadingStories,
+                                onSelectBucket: { idx in
+                                    activeStoryBucketIndex = idx
+                                },
+                                onCreateStoryTap: {
+                                    showCreateStorySheet = true
+                                },
+                                onOpenArchiveTap: {
+                                    showStoryArchiveSheet = true
+                                }
+                            )
+                            .id("feed-top-anchor")
 
                         xHairlineDivider
 
@@ -777,6 +780,15 @@ struct FeedTabView: View {
                 .background(AppPalette.canvas)
                 .refreshable {
                     await reloadActiveFeed()
+                }
+                .onChange(of: refreshTrigger) { _ in
+                    withAnimation(.easeOut(duration: 0.35)) {
+                        scrollProxy.scrollTo("feed-top-anchor", anchor: .top)
+                    }
+                    Task {
+                        await reloadActiveFeed()
+                    }
+                }
                 }
             }
         }
@@ -953,6 +965,7 @@ struct FeedTabView: View {
                 .font(.system(size: layoutMetrics.brandTitleFontSize, weight: .heavy, design: .rounded))
                 .foregroundColor(AppPalette.primary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .fixedSize(horizontal: true, vertical: false)
                 .layoutPriority(2)
 
@@ -1104,6 +1117,7 @@ struct FeedTabView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundColor(badge.isConnected ? AppPalette.textSecondary : dotColor)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)

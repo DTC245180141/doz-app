@@ -8,6 +8,12 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.net.Uri
@@ -18,6 +24,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.soullink.android.MainActivity
+import com.soullink.android.R
 import org.json.JSONObject
 import uniffi.soullink_core.CoreEvent
 import uniffi.soullink_core.SoulLinkEngine
@@ -32,7 +39,18 @@ object SoulLinkNotificationHelper {
     const val CHANNEL_ID_SYNC = "soullink_background_sync"
     const val CHANNEL_ID_MESSAGES = "soullink_messages"
     const val CHANNEL_ID_INTERACTIONS = "soullink_interactions_headsup_v1"
+    const val CHANNEL_ID_SECURITY = "soullink_security_alerts_v1"
     private const val LEGACY_CHANNEL_ID_MESSAGES = "soullink_messages_headsup_v1"
+
+    /**
+     * Theo dõi cuộc trò chuyện người dùng đang mở trực tiếp ở foreground
+     * để không rung/bắn Heads-Up làm phiền khi đang đọc chính đoạn chat đó.
+     */
+    @Volatile
+    var activeDirectPeerId: String? = null
+
+    @Volatile
+    var activeGroupId: String? = null
 
     const val KEY_TEXT_REPLY = "key_soullink_direct_reply"
 
@@ -108,6 +126,23 @@ object SoulLinkNotificationHelper {
                 setSound(messageSoundUri, soundAttrs)
             }
             nm.createNotificationChannel(interactionChannel)
+        }
+
+        if (nm.getNotificationChannel(CHANNEL_ID_SECURITY) == null) {
+            val securityChannel = NotificationChannel(
+                CHANNEL_ID_SECURITY,
+                "Hệ thống & Bảo mật",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "Cảnh báo bảo mật tài khoản, đăng nhập thiết bị mới và thông báo hệ thống quan trọng"
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0L, 120L, 60L, 120L, 60L, 240L)
+                enableLights(true)
+                setShowBadge(true)
+                setSound(messageSoundUri, soundAttrs)
+            }
+            nm.createNotificationChannel(securityChannel)
         }
     }
 
@@ -193,6 +228,8 @@ object SoulLinkNotificationHelper {
                     else -> msg.content.ifBlank { "Đã gửi cho bạn một tin nhắn mới" }
                 }
                 val peerId = event.peerId.takeIf { it.isNotBlank() } ?: msg.senderId
+                // Không làm phiền khi người dùng đang mở đúng cuộc trò chuyện này
+                if (activeDirectPeerId?.equals(peerId, ignoreCase = true) == true) return
                 val notifId = 10_000 + (peerId.hashCode() and 0x7FFF)
                 showHeadsUpNotification(
                     context = appContext,
@@ -223,6 +260,8 @@ object SoulLinkNotificationHelper {
                     entry.imageUrls.isNotEmpty() -> "📷 Đã gửi một ảnh"
                     else -> "Đã gửi một tin nhắn mới trong nhóm"
                 }
+                // Không làm phiền khi người dùng đang mở đúng nhóm này
+                if (activeGroupId?.equals(entry.groupId, ignoreCase = true) == true) return
                 val notifId = 20_000 + (entry.groupId.hashCode() and 0x7FFF)
                 showHeadsUpNotification(
                     context = appContext,
@@ -302,6 +341,23 @@ object SoulLinkNotificationHelper {
                 )
             }
 
+            is CoreEvent.SystemNotificationReceived -> {
+                val sys = event.notification
+                if (sys.isRead) return
+                if (!markEventKeyIfNew("SYS:${sys.id}")) return
+                val notifId = 50_000 + (sys.id.hashCode() and 0x7FFF)
+                showHeadsUpNotification(
+                    context = appContext,
+                    channelId = CHANNEL_ID_SECURITY,
+                    notificationId = notifId,
+                    title = sys.title.ifBlank { "Cảnh báo hệ thống Meyin" },
+                    body = sys.body.ifBlank { "Có cập nhật bảo mật hoặc thông báo hệ thống mới." },
+                    openTab = 4,
+                    openDirectPeerId = null,
+                    openGroupId = null,
+                )
+            }
+
             else -> Unit
         }
     }
@@ -317,6 +373,7 @@ object SoulLinkNotificationHelper {
         openGroupId: String?,
         openCoupleSubScreen: Boolean = false,
         openFriendsSubScreen: Boolean = false,
+        largeIconBitmap: Bitmap? = null,
     ) {
         val appContext = context.applicationContext
         if (!hasPostNotificationsPermission(appContext)) return
@@ -351,20 +408,39 @@ object SoulLinkNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val resolvedLargeIcon = largeIconBitmap?.let { toCircularBitmap(it) }
+            ?: runCatching {
+                BitmapFactory.decodeResource(appContext.resources, R.mipmap.ic_launcher)
+            }.getOrNull()
+
+        val category = when (channelId) {
+            CHANNEL_ID_MESSAGES -> NotificationCompat.CATEGORY_MESSAGE
+            CHANNEL_ID_SECURITY -> NotificationCompat.CATEGORY_STATUS
+            else -> NotificationCompat.CATEGORY_SOCIAL
+        }
+
         val builder = NotificationCompat.Builder(appContext, channelId)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setColor(0xFFFF2D55.toInt())
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(category)
+            .setVisibility(
+                if (channelId == CHANNEL_ID_SECURITY) NotificationCompat.VISIBILITY_PRIVATE
+                else NotificationCompat.VISIBILITY_PUBLIC
+            )
             .setDefaults(NotificationCompat.DEFAULT_LIGHTS or NotificationCompat.DEFAULT_VIBRATE)
             .setAutoCancel(true)
             .setOnlyAlertOnce(false)
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
             .setContentIntent(contentPendingIntent)
+
+        if (resolvedLargeIcon != null) {
+            builder.setLargeIcon(resolvedLargeIcon)
+        }
 
         val replyTarget = when {
             channelId == CHANNEL_ID_MESSAGES && !openDirectPeerId.isNullOrBlank() ->
@@ -403,6 +479,28 @@ object SoulLinkNotificationHelper {
                 .setAllowGeneratedReplies(true)
                 .build()
             builder.addAction(replyAction)
+
+            // Nút "Đánh dấu đã đọc" nhanh cho tin nhắn trực tiếp
+            if (replyTarget.first == "DIRECT") {
+                val markReadIntent = Intent(appContext, DirectReplyReceiver::class.java).apply {
+                    action = DirectReplyReceiver.ACTION_MARK_READ
+                    putExtra(DirectReplyReceiver.EXTRA_CONVERSATION_TYPE, replyTarget.first)
+                    putExtra(DirectReplyReceiver.EXTRA_TARGET_ID, replyTarget.second)
+                    putExtra(DirectReplyReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+                }
+                val markReadPendingIntent = PendingIntent.getBroadcast(
+                    appContext,
+                    notificationId + 100_000,
+                    markReadIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                val markReadAction = NotificationCompat.Action.Builder(
+                    android.R.drawable.ic_menu_view,
+                    "Đã đọc",
+                    markReadPendingIntent,
+                ).build()
+                builder.addAction(markReadAction)
+            }
         }
 
         val notification = builder.build()
@@ -425,6 +523,25 @@ object SoulLinkNotificationHelper {
                 }
             }
         }
+    }
+
+    private fun toCircularBitmap(source: Bitmap): Bitmap {
+        val size = minOf(source.width, source.height).coerceAtLeast(1)
+        val output = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val radius = size / 2f
+        canvas.drawCircle(radius, radius, radius, paint)
+        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        val left = ((source.width - size) / 2).coerceAtLeast(0)
+        val top = ((source.height - size) / 2).coerceAtLeast(0)
+        canvas.drawBitmap(
+            source,
+            android.graphics.Rect(left, top, left + size, top + size),
+            android.graphics.Rect(0, 0, size, size),
+            paint,
+        )
+        return output
     }
 
     private fun markEventKeyIfNew(key: String): Boolean {

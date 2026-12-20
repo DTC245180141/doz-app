@@ -1716,20 +1716,26 @@ impl ReactionType {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PostVisibility {
     Public,
+    Friends,
     Couple,
+    Private,
 }
 
 impl PostVisibility {
     pub fn as_db_str(self) -> &'static str {
         match self {
             Self::Public => "PUBLIC",
+            Self::Friends => "FRIENDS",
             Self::Couple => "COUPLE",
+            Self::Private => "PRIVATE",
         }
     }
 
     pub fn from_db_str(raw: &str) -> Self {
-        match raw {
+        match raw.trim().to_ascii_uppercase().as_str() {
             "COUPLE" => Self::Couple,
+            "FRIENDS" => Self::Friends,
+            "PRIVATE" | "ONLY_ME" => Self::Private,
             _ => Self::Public,
         }
     }

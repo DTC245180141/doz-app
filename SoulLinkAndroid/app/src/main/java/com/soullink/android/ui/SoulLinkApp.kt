@@ -151,6 +151,7 @@ import com.soullink.android.ui.components.DeviceBannedScreen
 import com.soullink.android.ui.components.DoffZuckSplashOverlay
 import com.soullink.android.ui.components.FeedTabContent
 import com.soullink.android.ui.components.ForceUpdateBlockingScreen
+import com.soullink.android.ui.components.InAppNotificationBannerHost
 import com.soullink.android.ui.components.FriendsAreaScreen
 import com.soullink.android.ui.legal.TermsContent
 import com.soullink.android.ui.legal.TermsDetailBottomSheet
@@ -1820,6 +1821,21 @@ private fun MainHomeScreen(
     ) {
         if (!stateViewModel.popTabBackOrReturnFalseIfHome()) {
             context.findActivity()?.moveTaskToBack(true)
+        }
+    }
+
+    // Đồng bộ cuộc trò chuyện đang mở để không rung/bắn Heads-Up khi đang đọc trực tiếp
+    LaunchedEffect(activeConversation, showMessagesScreen, selectedTab) {
+        val inChatArea = showMessagesScreen || selectedTab == 3
+        val activeDirect = activeConversation as? ActiveConversationTarget.Direct
+        val activeGroup = activeConversation as? ActiveConversationTarget.Group
+        SoulLinkNotificationHelper.activeDirectPeerId = if (inChatArea) activeDirect?.partner?.userId else null
+        SoulLinkNotificationHelper.activeGroupId = if (inChatArea) activeGroup?.group?.id else null
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            SoulLinkNotificationHelper.activeDirectPeerId = null
+            SoulLinkNotificationHelper.activeGroupId = null
         }
     }
 
@@ -3857,6 +3873,62 @@ private fun MainHomeScreen(
                 )
             }
         }
+        if (!isAppLocked) {
+            InAppNotificationBannerHost(
+                banner = stateViewModel.activeInAppBanner,
+                imageLoader = imageLoader,
+                onDismiss = { stateViewModel.dismissInAppBanner() },
+                onBannerClick = { banner ->
+                    when {
+                        !banner.directPeerId.isNullOrBlank() -> {
+                            val peer = banner.directPeerId
+                            val friend = stateViewModel.cachedFriends.firstOrNull {
+                                it.userId.equals(peer, ignoreCase = true)
+                            }
+                            stateViewModel.updateActiveConversation(
+                                ActiveConversationTarget.Direct(
+                                    ChatPartnerUiModel(
+                                        userId = peer,
+                                        username = friend?.username.orEmpty(),
+                                        displayName = friend?.displayName?.ifBlank { banner.title } ?: banner.title,
+                                        avatarUrl = friend?.avatarUrl ?: banner.avatarUrl,
+                                        isOnline = friend?.isOnline ?: false,
+                                        isVerifiedRealUser = friend?.isVerifiedRealUser ?: false,
+                                        relationType = friend?.relationType ?: "friend",
+                                    )
+                                )
+                            )
+                            stateViewModel.updateShowMessageArchive(false)
+                            stateViewModel.updateShowMessagesScreen(true)
+                        }
+                        !banner.groupId.isNullOrBlank() -> {
+                            val targetGroup = stateViewModel.chatGroups.firstOrNull {
+                                it.id.equals(banner.groupId, ignoreCase = true)
+                            }
+                            if (targetGroup != null) {
+                                stateViewModel.updateActiveConversation(
+                                    ActiveConversationTarget.Group(targetGroup)
+                                )
+                            }
+                            stateViewModel.updateShowMessageArchive(false)
+                            stateViewModel.updateShowMessagesScreen(true)
+                        }
+                        banner.openCoupleSubScreen -> {
+                            stateViewModel.navigateToTab(4)
+                            stateViewModel.updateShowCoupleSubScreen(true)
+                        }
+                        banner.openFriendsSubScreen -> {
+                            stateViewModel.updateShowFriendsScreen(true)
+                        }
+                        banner.targetTab != null -> {
+                            stateViewModel.navigateToTab(banner.targetTab)
+                        }
+                    }
+                },
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+        }
+
         if (isAppLocked) {
             AppPinLockOverlay(
                 backdropState = backdropState,

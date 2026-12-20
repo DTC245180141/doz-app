@@ -32,6 +32,8 @@ import com.soullink.android.ui.media.BackgroundMediaJobKind
 import com.soullink.android.ui.media.BackgroundMediaUploadRequest
 import com.soullink.android.ui.media.GlobalVideoUploadState
 import com.soullink.android.ui.media.ImageFilterProcessor
+import com.soullink.android.ui.components.InAppBannerCategory
+import com.soullink.android.ui.components.InAppBannerNotification
 import com.soullink.android.ui.media.MediaTaskCoordinator
 import com.soullink.android.ui.media.NetworkStateMonitor
 import com.soullink.android.ui.media.PhotoEditSpec
@@ -229,6 +231,11 @@ class SoulLinkStateViewModel(
     var feedDraftPostKind by mutableStateOf("post")
         private set
 
+    var feedDraftVisibility by mutableStateOf(
+        savedStateHandle.get<String>(KEY_FEED_DRAFT_VISIBILITY)?.takeIf { it.isNotBlank() } ?: "public"
+    )
+        private set
+
     var feedEditingMedia by mutableStateOf<MediaFilterDraft?>(
         restoreMediaDraft(KEY_FEED_EDITING_MEDIA_URI, KEY_FEED_EDITING_MEDIA_IS_VIDEO)
     )
@@ -424,6 +431,17 @@ class SoulLinkStateViewModel(
     var unreadNotificationsCount by mutableIntStateOf(0)
     var systemNotifications by mutableStateOf<ImmutableList<SystemNotificationUiModel>>(persistentListOf())
     var unreadSystemNotificationsCount by mutableIntStateOf(0)
+
+    var activeInAppBanner by mutableStateOf<InAppBannerNotification?>(null)
+        private set
+
+    fun showInAppBanner(banner: InAppBannerNotification) {
+        activeInAppBanner = banner
+    }
+
+    fun dismissInAppBanner() {
+        activeInAppBanner = null
+    }
     var activeLiveRooms by mutableStateOf<ImmutableList<LiveRoomUiModel>>(persistentListOf())
     var activeLiveRoom by mutableStateOf<LiveRoomUiModel?>(null)
     var liveChatMessages by mutableStateOf<ImmutableList<LiveChatMessageUiModel>>(persistentListOf())
@@ -1926,6 +1944,19 @@ class SoulLinkStateViewModel(
                                     } else {
                                         viewModelScope.launch(Dispatchers.Main.immediate) {
                                             unreadMessagesCount = event.unreadMessagesCount.toInt().coerceAtLeast(0)
+                                            if (SoulLinkRealtimeHub.isAppInForegroundNow() &&
+                                                !msg.messageType.equals("CALL_LOG", ignoreCase = true)
+                                            ) {
+                                                showInAppBanner(
+                                                    InAppBannerNotification(
+                                                        id = "msg_${msg.id}",
+                                                        title = msg.senderName.ifBlank { "Tin nhắn mới" },
+                                                        body = preview,
+                                                        category = InAppBannerCategory.MESSAGE,
+                                                        directPeerId = peerId,
+                                                    )
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1968,6 +1999,18 @@ class SoulLinkStateViewModel(
                                         )
                                         chatGroups = (listOf(updatedGroup) + chatGroups.filterNot { it.id == entry.groupId })
                                             .toImmutableList()
+                                    }
+                                    if (!isMineEntry && !isViewingThisGroup && SoulLinkRealtimeHub.isAppInForegroundNow()) {
+                                        showInAppBanner(
+                                            InAppBannerNotification(
+                                                id = "grp_${entry.id}",
+                                                title = entry.authorDisplayName.ifBlank { "Nhóm" },
+                                                body = preview,
+                                                category = InAppBannerCategory.MESSAGE,
+                                                avatarUrl = entry.authorAvatarUrl,
+                                                groupId = entry.groupId,
+                                            )
+                                        )
                                     } else {
                                         viewModelScope.launch(Dispatchers.IO) {
                                             val refreshed = runCatching {
@@ -2048,6 +2091,33 @@ class SoulLinkStateViewModel(
                                         val deduped = notifications.filterNot { it.id == incoming.id }
                                         notifications = (listOf(incoming) + deduped).toImmutableList()
                                         unreadNotificationsCount = event.unreadNotificationsCount.toInt().coerceAtLeast(0)
+                                        if (!incoming.isRead && SoulLinkRealtimeHub.isAppInForegroundNow()) {
+                                            val upperType = incoming.notificationType.trim().uppercase()
+                                            val bannerCat = if (upperType == "COUPLE_REQUEST") {
+                                                InAppBannerCategory.COUPLE
+                                            } else {
+                                                InAppBannerCategory.INTERACTION
+                                            }
+                                            val bannerTitle = when (upperType) {
+                                                "POST_LIKE" -> "${incoming.actorDisplayName.ifBlank { "Ai đó" }} đã thích bài viết"
+                                                "POST_COMMENT" -> "${incoming.actorDisplayName.ifBlank { "Ai đó" }} đã bình luận"
+                                                "FRIEND_REQUEST" -> "Lời mời kết bạn mới"
+                                                "COUPLE_REQUEST" -> "Lời mời ghép đôi"
+                                                else -> "Thông báo mới"
+                                            }
+                                            showInAppBanner(
+                                                InAppBannerNotification(
+                                                    id = "notif_${incoming.id}",
+                                                    title = bannerTitle,
+                                                    body = incoming.previewText.ifBlank { "Nhấn để xem chi tiết" },
+                                                    category = bannerCat,
+                                                    avatarUrl = incoming.actorAvatarUrl,
+                                                    targetTab = if (upperType == "FRIEND_REQUEST" || upperType == "COUPLE_REQUEST") 4 else 0,
+                                                    openCoupleSubScreen = upperType == "COUPLE_REQUEST",
+                                                    openFriendsSubScreen = upperType == "FRIEND_REQUEST",
+                                                )
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2058,6 +2128,17 @@ class SoulLinkStateViewModel(
                                     systemNotifications = (listOf(incoming) + deduped).toImmutableList()
                                     if (!incoming.isRead) {
                                         unreadSystemNotificationsCount += 1
+                                        if (SoulLinkRealtimeHub.isAppInForegroundNow()) {
+                                            showInAppBanner(
+                                                InAppBannerNotification(
+                                                    id = "sys_${incoming.id}",
+                                                    title = incoming.title.ifBlank { "Cảnh báo hệ thống" },
+                                                    body = incoming.body.ifBlank { "Có cập nhật bảo mật hoặc thông báo mới" },
+                                                    category = InAppBannerCategory.SECURITY,
+                                                    targetTab = 4,
+                                                )
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -3468,6 +3549,37 @@ class SoulLinkStateViewModel(
         feedDraftPostKind = if (kind.equals("clip", ignoreCase = true)) "clip" else "post"
     }
 
+    fun updateFeedDraftVisibility(visibility: String) {
+        val normalized = when (visibility.trim().lowercase()) {
+            "friends" -> "friends"
+            "couple" -> "couple"
+            "private", "only_me" -> "private"
+            else -> "public"
+        }
+        feedDraftVisibility = normalized
+        savedStateHandle[KEY_FEED_DRAFT_VISIBILITY] = normalized
+    }
+
+    fun updateFeedMusicTrackId(trackId: String?) {
+        setFeedMusicTrackId(trackId)
+    }
+
+    fun applyPostVisibilityState(postId: String, visibility: String) {
+        val normalized = visibility.trim().uppercase()
+        feedPosts = feedPosts.map { item ->
+            if (item.id == postId) item.copy(visibility = normalized) else item
+        }.toImmutableList()
+        clipPosts = clipPosts.map { item ->
+            if (item.id == postId) item.copy(visibility = normalized) else item
+        }.toImmutableList()
+        savedPosts = savedPosts.map { item ->
+            if (item.id == postId) item.copy(visibility = normalized) else item
+        }.toImmutableList()
+        likedPosts = likedPosts.map { item ->
+            if (item.id == postId) item.copy(visibility = normalized) else item
+        }.toImmutableList()
+    }
+
     fun clearFeedMediaDraft(deleteCachedTempFile: Boolean = true) {
         if (deleteCachedTempFile) {
             feedCachedMediaFilePath?.let { path ->
@@ -3569,6 +3681,7 @@ class SoulLinkStateViewModel(
      */
     fun publishFeedPost(
         postKind: String = feedDraftPostKind,
+        visibility: String = feedDraftVisibility,
         onSyncLocationForNearby: suspend () -> Unit = {},
         onCompletedHaptic: () -> Unit = {},
         onFailedHaptic: () -> Unit = {},
@@ -3579,6 +3692,12 @@ class SoulLinkStateViewModel(
         if (text.isEmpty() && media == null && extraPhotos.isEmpty()) return
 
         val normalizedPostKind = if (postKind.equals("clip", ignoreCase = true)) "clip" else "post"
+        val normalizedVisibility = when (visibility.trim().lowercase()) {
+            "friends" -> "friends"
+            "couple" -> "couple"
+            "private", "only_me" -> "private"
+            else -> "public"
+        }
         val filterSnapshot = feedSelectedFilter
         val preExportedSnapshot = feedIsMediaPreExported
         val cachedPathSnapshot = feedCachedMediaFilePath
@@ -3630,12 +3749,14 @@ class SoulLinkStateViewModel(
                     onSyncLocation = onSyncLocationForNearby,
                     extraImageUris = if (normalizedPostKind == "clip") emptyList() else extraPhotos.map { it.uri },
                     postKind = normalizedPostKind,
+                    visibility = normalizedVisibility,
                 ),
             )
             if (enqueued) {
                 updateFeedDraft("")
                 clearFeedMediaDraft(deleteCachedTempFile = false)
                 clearFeedImages()
+                updateFeedDraftVisibility("public")
                 feedPublishStatusMessage = null
                 feedDiagnosticError = null
                 onCompletedHaptic()
@@ -3723,6 +3844,7 @@ class SoulLinkStateViewModel(
                             postKind = normalizedPostKind,
                         ).toUiModel().copy(
                             isMine = true,
+                            visibility = normalizedVisibility.uppercase(),
                             province = homeLocationAreaLabel
                                 ?: myLocationState.cityDistrict.takeIf { it.isNotBlank() },
                             distanceKm = if (homeFeedMode == HomeFeedMode.NEARBY && homeLocationCoords != null) 0.0 else null,
@@ -3738,6 +3860,7 @@ class SoulLinkStateViewModel(
                     updateFeedDraft("")
                     clearFeedMediaDraft(deleteCachedTempFile = true)
                     clearFeedImages()
+                    updateFeedDraftVisibility("public")
                     feedPublishStatusMessage = null
                     feedDiagnosticError = null
                     onCompletedHaptic()
@@ -4089,6 +4212,7 @@ class SoulLinkStateViewModel(
         const val KEY_FEED_IS_PRE_EXPORTED = "feed_is_pre_exported"
         const val KEY_FEED_FILTER_ID = "feed_filter_id"
         const val KEY_FEED_MUSIC_TRACK_ID = "feed_music_track_id"
+        const val KEY_FEED_DRAFT_VISIBILITY = "feed_draft_visibility"
         const val KEY_FEED_VIDEO_SIZE_BYTES = "feed_video_size_bytes"
         const val KEY_FEED_VIDEO_DURATION_MS = "feed_video_duration_ms"
         const val KEY_FEED_VIDEO_WIDTH = "feed_video_width"

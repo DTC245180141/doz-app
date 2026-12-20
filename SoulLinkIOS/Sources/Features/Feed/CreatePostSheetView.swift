@@ -204,8 +204,14 @@ struct CreatePostSheetView: View {
                     Button { visibility = "PUBLIC" } label: {
                         Label("Công khai", systemImage: "globe.asia.australia.fill")
                     }
+                    Button { visibility = "FRIENDS" } label: {
+                        Label("Bạn bè", systemImage: "person.2.fill")
+                    }
                     Button { visibility = "COUPLE" } label: {
                         Label("Couple", systemImage: "heart.fill")
+                    }
+                    Button { visibility = "PRIVATE" } label: {
+                        Label("Chỉ mình tôi", systemImage: "lock.fill")
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -216,10 +222,9 @@ struct CreatePostSheetView: View {
                     }
                     .font(.caption2.weight(.semibold))
                     .foregroundColor(AppPalette.primary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(AppPalette.primarySoft)
-                    .clipShape(Capsule())
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .liquidGlass(cornerRadius: 12, variant: .ultraThin, shadowRadius: 4, shadowY: 1)
                 }
             }
             Spacer()
@@ -243,14 +248,18 @@ struct CreatePostSheetView: View {
 
     private var visibilityIcon: String {
         switch visibility {
+        case "FRIENDS": return "person.2.fill"
         case "COUPLE": return "heart.fill"
+        case "PRIVATE", "ONLY_ME": return "lock.fill"
         default: return "globe.asia.australia.fill"
         }
     }
 
     private var visibilityLabel: String {
         switch visibility {
+        case "FRIENDS": return "Bạn bè"
         case "COUPLE": return "Couple"
+        case "PRIVATE", "ONLY_ME": return "Chỉ mình tôi"
         default: return "Công khai"
         }
     }

@@ -7,15 +7,137 @@ import UserNotifications
 final class PushNotificationManager: ObservableObject {
     static let shared = PushNotificationManager()
 
+    enum CategoryID {
+        static let message = "MEYIN_MESSAGE"
+        static let call = "MEYIN_CALL"
+        static let interaction = "MEYIN_INTERACTION"
+        static let security = "MEYIN_SECURITY"
+    }
+
+    enum ActionID {
+        static let replyMessage = "ACTION_REPLY_MESSAGE"
+        static let markRead = "ACTION_MARK_READ"
+        static let answerCall = "ACTION_ANSWER_CALL"
+        static let declineCall = "ACTION_DECLINE_CALL"
+        static let viewDetail = "ACTION_VIEW_DETAIL"
+    }
+
     @Published private(set) var apnsDeviceToken: String?
     @Published private(set) var voipPushToken: String?
     @Published private(set) var notificationPermissionGranted: Bool = false
+
+    /// Cuộc trò chuyện đang mở để không bắn banner trùng khi người dùng đang đọc trực tiếp.
+    var activeDirectPeerId: String?
+    var activeGroupId: String?
 
     private var lastUploadedSignature: String?
 
     private init() {
         self.apnsDeviceToken = KeychainStore.shared.loadApnsToken()
         self.voipPushToken = KeychainStore.shared.loadVoipPushToken()
+    }
+
+    func registerNotificationCategories() {
+        let replyAction = UNTextInputNotificationAction(
+            identifier: ActionID.replyMessage,
+            title: "Trả lời",
+            options: [],
+            textInputButtonTitle: "Gửi",
+            textInputPlaceholder: "Nhập tin nhắn..."
+        )
+        let markReadAction = UNNotificationAction(
+            identifier: ActionID.markRead,
+            title: "Đánh dấu đã đọc",
+            options: []
+        )
+        let messageCategory = UNNotificationCategory(
+            identifier: CategoryID.message,
+            actions: [replyAction, markReadAction],
+            intentIdentifiers: [],
+            options: [.customDismissAction]
+        )
+
+        let answerCallAction = UNNotificationAction(
+            identifier: ActionID.answerCall,
+            title: "Nghe máy",
+            options: [.foreground]
+        )
+        let declineCallAction = UNNotificationAction(
+            identifier: ActionID.declineCall,
+            title: "Từ chối",
+            options: [.destructive]
+        )
+        let callCategory = UNNotificationCategory(
+            identifier: CategoryID.call,
+            actions: [answerCallAction, declineCallAction],
+            intentIdentifiers: [],
+            options: [.customDismissAction]
+        )
+
+        let viewInteractionAction = UNNotificationAction(
+            identifier: ActionID.viewDetail,
+            title: "Xem ngay",
+            options: [.foreground]
+        )
+        let interactionCategory = UNNotificationCategory(
+            identifier: CategoryID.interaction,
+            actions: [viewInteractionAction],
+            intentIdentifiers: [],
+            options: []
+        )
+
+        let checkSecurityAction = UNNotificationAction(
+            identifier: ActionID.viewDetail,
+            title: "Kiểm tra",
+            options: [.foreground]
+        )
+        let securityCategory = UNNotificationCategory(
+            identifier: CategoryID.security,
+            actions: [checkSecurityAction],
+            intentIdentifiers: [],
+            options: []
+        )
+
+        UNUserNotificationCenter.current().setNotificationCategories([
+            messageCategory,
+            callCategory,
+            interactionCategory,
+            securityCategory,
+        ])
+    }
+
+    func updateBadgeCount(_ count: Int) {
+        let clamped = max(0, count)
+        if #available(iOS 16.0, *) {
+            UNUserNotificationCenter.current().setBadgeCount(clamped) { _ in }
+        } else {
+            UIApplication.shared.applicationIconBadgeNumber = clamped
+        }
+    }
+
+    func scheduleLocalNotification(
+        identifier: String,
+        title: String,
+        body: String,
+        categoryIdentifier: String,
+        userInfo: [AnyHashable: Any] = [:],
+        badgeCount: Int? = nil
+    ) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        content.categoryIdentifier = categoryIdentifier
+        content.userInfo = userInfo
+        if let badgeCount {
+            content.badge = NSNumber(value: max(0, badgeCount))
+        }
+        let request = UNNotificationRequest(
+            identifier: identifier,
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request) { _ in }
     }
 
     func updateApnsToken(_ hexToken: String) {
@@ -83,7 +205,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let center = UNUserNotificationCenter.current()
         center.delegate = self
 
-        center.requestAuthorization(options: [.alert, .badge, .sound]) { granted, _ in
+        Task { @MainActor in
+            PushNotificationManager.shared.registerNotificationCategories()
+        }
+
+        center.requestAuthorization(options: [.alert, .badge, .sound, .provisional]) { granted, _ in
             Task { @MainActor in
                 PushNotificationManager.shared.updatePermissionStatus(granted)
             }
@@ -133,8 +259,52 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let userInfo = response.notification.request.content.userInfo
+        let actionId = response.actionIdentifier
+        let replyText = (response as? UNTextInputNotificationResponse)?.userText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
         Task { @MainActor in
-            EngineManager.shared.handlePushNotificationTap(userInfo: userInfo)
+            let peerId = (userInfo["peer_id"] as? String) ?? (userInfo["sender_id"] as? String) ?? ""
+            let groupId = (userInfo["group_id"] as? String) ?? ""
+
+            switch actionId {
+            case PushNotificationManager.ActionID.replyMessage:
+                if let text = replyText, !text.isEmpty, let engine = EngineManager.shared.engine {
+                    if !groupId.isEmpty {
+                        _ = try? await engine.sendGroupChatMessage(
+                            groupId: groupId,
+                            content: text,
+                            imageUrls: [],
+                            videoUrl: nil,
+                            videoThumbnailUrl: nil,
+                            replyToId: nil,
+                            replyPreview: nil
+                        )
+                    } else if !peerId.isEmpty {
+                        _ = try? await engine.sendDirectMessage(
+                            peerId: peerId,
+                            messageType: "TEXT",
+                            content: text,
+                            imageUrls: [],
+                            videoUrl: nil,
+                            videoThumbnailMediaId: nil,
+                            replyToId: nil,
+                            replyPreview: nil
+                        )
+                        _ = try? await engine.markDirectMessagesRead(peerId: peerId)
+                    }
+                    EngineManager.shared.syncAppBadgeCount()
+                }
+            case PushNotificationManager.ActionID.markRead:
+                if !peerId.isEmpty, let engine = EngineManager.shared.engine {
+                    _ = try? await engine.markDirectMessagesRead(peerId: peerId)
+                    EngineManager.shared.syncAppBadgeCount()
+                }
+            case PushNotificationManager.ActionID.declineCall:
+                break
+            default:
+                EngineManager.shared.handlePushNotificationTap(userInfo: userInfo)
+            }
         }
         completionHandler()
     }

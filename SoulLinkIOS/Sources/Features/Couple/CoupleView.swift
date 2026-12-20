@@ -588,7 +588,7 @@ struct CoupleView: View {
                                 .foregroundColor(AppPalette.primary)
                         }
                         Text("\(effectiveDays)")
-                            .font(.system(size: layoutMetrics.isCompact ? 26 : 32, weight: .heavy, design: .rounded))
+                            .font(layoutMetrics.isCompact ? .title2.weight(.heavy) : .largeTitle.weight(.heavy))
                             .foregroundColor(AppPalette.primary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)

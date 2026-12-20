@@ -48,7 +48,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -107,6 +110,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
@@ -146,6 +150,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -178,6 +183,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
@@ -1122,6 +1128,7 @@ fun FeedTabContent(
         }
         stateViewModel.publishFeedPost(
             postKind = effectivePostKind,
+            visibility = stateViewModel.feedDraftVisibility,
             onSyncLocationForNearby = { syncCoordinatesForNearby() },
             onCompletedHaptic = { haptics.onPinUnlockSuccess() },
             onFailedHaptic = { haptics.onPinUnlockError() },
@@ -1472,19 +1479,31 @@ fun FeedTabContent(
             )
         },
     ) {
-    LazyColumn(
-        state = feedListState,
+    val layoutDirection = LocalLayoutDirection.current
+    val feedListContentPadding = PaddingValues(
+        start = contentPadding.calculateStartPadding(layoutDirection),
+        end = contentPadding.calculateEndPadding(layoutDirection),
+        top = 0.dp,
+        bottom = contentPadding.calculateBottomPadding(),
+    )
+
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(feedBgColor)
-            .liquidGlassScrollMotion(feedScrollConnection),
-        contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(0.dp),
+            .background(feedBgColor),
     ) {
-        item(key = "feed_header", contentType = "header") {
+        // Pinned OLED header (stays fixed while feed scrolls underneath)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(feedBgColor)
+                .statusBarsPadding()
+                .padding(top = 12.dp),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
                     .padding(bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1508,6 +1527,8 @@ fun FeedTabContent(
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             color = feedTextColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         if (isLoadingFeed) {
                             DoffZuckRefreshIndicator(
@@ -1575,111 +1596,127 @@ fun FeedTabContent(
                     )
                 }
             }
-        }
 
-        item(key = "feed_mode_selector", contentType = "mode_selector") {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(22.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(22.dp),
-                ) {
-                    val tabs = listOf(
-                        Triple("Đề xuất", !showLiveTab && activeFeedMode == HomeFeedMode.RECOMMENDED && !filterFriendsOnly) {
-                            showLiveTab = false
-                            filterFriendsOnly = false
-                            switchHomeFeedMode(HomeFeedMode.RECOMMENDED)
-                        },
-                        Triple("Khu vực", !showLiveTab && activeFeedMode == HomeFeedMode.NEARBY && !filterFriendsOnly) {
-                            showLiveTab = false
-                            filterFriendsOnly = false
-                            switchHomeFeedMode(HomeFeedMode.NEARBY)
-                        },
-                        Triple("Bạn bè", !showLiveTab && filterFriendsOnly) {
-                            haptics.onSegmentTick()
-                            showLiveTab = false
-                            filterFriendsOnly = true
-                        },
-                        Triple("Live", showLiveTab) {
-                            haptics.onSegmentTick()
-                            showLiveTab = true
-                            scope.launch {
-                                isLoadingLiveRooms = true
-                                val rooms = withContext(Dispatchers.IO) {
-                                    runCatching { engine.fetchActiveLiveRooms().map { it.toUiModel() } }.getOrNull()
-                                }
-                                if (rooms != null) {
-                                    stateViewModel.activeLiveRooms = rooms.filter { it.isActive }.toImmutableList()
-                                }
-                                isLoadingLiveRooms = false
+                val tabs = listOf(
+                    Triple("Đề xuất", !showLiveTab && activeFeedMode == HomeFeedMode.RECOMMENDED && !filterFriendsOnly) {
+                        showLiveTab = false
+                        filterFriendsOnly = false
+                        switchHomeFeedMode(HomeFeedMode.RECOMMENDED)
+                    },
+                    Triple("Khu vực", !showLiveTab && activeFeedMode == HomeFeedMode.NEARBY && !filterFriendsOnly) {
+                        showLiveTab = false
+                        filterFriendsOnly = false
+                        switchHomeFeedMode(HomeFeedMode.NEARBY)
+                    },
+                    Triple("Bạn bè", !showLiveTab && filterFriendsOnly) {
+                        haptics.onSegmentTick()
+                        showLiveTab = false
+                        filterFriendsOnly = true
+                    },
+                    Triple("Live", showLiveTab) {
+                        haptics.onSegmentTick()
+                        showLiveTab = true
+                        scope.launch {
+                            isLoadingLiveRooms = true
+                            val rooms = withContext(Dispatchers.IO) {
+                                runCatching { engine.fetchActiveLiveRooms().map { it.toUiModel() } }.getOrNull()
                             }
-                        },
-                    )
-                    val hasActiveLive = stateViewModel.activeLiveRooms.any { it.isActive }
-                    tabs.forEach { (label, selected, onClick) ->
-                        Column(
-                            modifier = Modifier
-                                .iosPress(scaleDown = IosPressScale.BUTTON) { onClick() }
-                                .padding(top = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Text(
-                                    text = label,
-                                    fontSize = 15.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) feedTextColor else feedUnselectedTabColor,
-                                    maxLines = 1,
-                                )
-                                if (label == "Live" && hasActiveLive) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFFFF3B30)),
-                                    )
-                                }
+                            if (rooms != null) {
+                                stateViewModel.activeLiveRooms = rooms.filter { it.isActive }.toImmutableList()
                             }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(24.dp)
-                                    .height(2.5.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(if (selected) feedTextColor else Color.Transparent),
-                            )
+                            isLoadingLiveRooms = false
                         }
-                    }
-
-                    Spacer(modifier = Modifier.weight(1f))
-
-                    if (activeFeedMode == HomeFeedMode.NEARBY && !filterFriendsOnly) {
-                        val areaText = stateViewModel.homeLocationAreaLabel
-                            ?: stateViewModel.myLocationState.cityDistrict.takeIf { it.isNotBlank() }
-                        if (isSyncingLocationForNearby) {
-                            DoffZuckRefreshIndicator(
-                                size = 18.dp,
-                            )
-                        } else if (!areaText.isNullOrBlank()) {
+                    },
+                )
+                val hasActiveLive = stateViewModel.activeLiveRooms.any { it.isActive }
+                tabs.forEach { (label, selected, onClick) ->
+                    Column(
+                        modifier = Modifier
+                            .iosPress(scaleDown = IosPressScale.BUTTON) { onClick() }
+                            .padding(top = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
                             Text(
-                                text = areaText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                text = label,
+                                fontSize = 15.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) feedTextColor else feedUnselectedTabColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (label == "Live" && hasActiveLive) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFFF3B30)),
+                                )
+                            }
                         }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(24.dp)
+                                .height(2.5.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (selected) feedTextColor else Color.Transparent),
+                        )
                     }
                 }
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = feedDividerColor,
-                )
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                if (activeFeedMode == HomeFeedMode.NEARBY && !filterFriendsOnly) {
+                    val areaText = stateViewModel.homeLocationAreaLabel
+                        ?: stateViewModel.myLocationState.cityDistrict.takeIf { it.isNotBlank() }
+                    if (isSyncingLocationForNearby) {
+                        DoffZuckRefreshIndicator(
+                            size = 18.dp,
+                        )
+                    } else if (!areaText.isNullOrBlank()) {
+                        Text(
+                            text = areaText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = feedDividerColor,
+            )
+        }
+
+        LazyColumn(
+            state = feedListState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(feedBgColor)
+                .liquidGlassScrollMotion(feedScrollConnection),
+            contentPadding = feedListContentPadding,
+            verticalArrangement = Arrangement.spacedBy(0.dp),
+        ) {
+            if (filterFriendsOnly || (activeFeedMode == HomeFeedMode.NEARBY && showLocationPermissionBanner && !hasLocationPermission)) {
+            item(key = "feed_sub_header_banners", contentType = "sub_header_banners") {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
 
                 if (filterFriendsOnly) {
                     val incomingRequestsCount = stateViewModel.incomingFriendRequests.size
@@ -1839,6 +1876,7 @@ fun FeedTabContent(
                     }
                 }
             }
+        }
         }
 
         if (showLiveTab) {
@@ -2075,6 +2113,10 @@ fun FeedTabContent(
                         haptics.onSegmentTick()
                         postPendingDelete = post
                     },
+                    onChangeVisibility = { option ->
+                        haptics.onSegmentTick()
+                        stateViewModel.applyPostVisibilityState(post.id, option.apiValue)
+                    },
                     onReportDiagnosticError = { err ->
                         stateViewModel.feedDiagnosticError = err
                     },
@@ -2134,6 +2176,7 @@ fun FeedTabContent(
         }
     }
     }
+    }
 
     if (showInAppCamera) {
         InAppCameraScreen(
@@ -2171,516 +2214,99 @@ fun FeedTabContent(
     }
 
     if (isComposerDialogOpen) {
-        Dialog(
-            onDismissRequest = { if (!isPublishing) isComposerDialogOpen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(24.dp),
-                tonalElevation = 6.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .imePadding(),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .padding(16.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "Tạo bài viết",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        IconButton(
-                            onClick = { if (!isPublishing) isComposerDialogOpen = false },
-                            enabled = !isPublishing,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Đóng",
-                            )
-                        }
-                    }
+        val rustDiagnostics by stateViewModel.diagnosticErrors.collectAsState()
+        val activeFeedRustDiag = rustDiagnostics[DiagnosticScope.FEED]
+            ?: rustDiagnostics[DiagnosticScope.BOOKMARKS]
+            ?: rustDiagnostics[DiagnosticScope.LIKES]
+        val activeFeedError = stateViewModel.networkError
+            ?: activeFeedRustDiag?.toAppDiagnosticError()
+            ?: stateViewModel.feedDiagnosticError
 
-                    OutlinedTextField(
-                        value = draftContent,
-                        onValueChange = {
-                            stateViewModel.updateFeedDraft(it)
-                            if (stateViewModel.feedDiagnosticError != null) {
-                                stateViewModel.feedDiagnosticError = null
-                            }
-                            if (stateViewModel.networkError != null) {
-                                stateViewModel.networkError = null
-                            }
-                        },
-                        placeholder = {
-                            Text(
-                                text = "Viết nội dung hoặc mô tả...",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
-                        minLines = 3,
-                        maxLines = 6,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                            focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    AnimatedVisibility(visible = selectedMedia != null) {
-                        val activeMedia = selectedMedia
-                        val isVideoDraft = selectedMediaType == "video" || activeMedia?.isVideo == true
-                        val liveNetworkStatus by NetworkStateMonitor.networkStatus.collectAsState()
-                        val liveEffectiveQuality by NetworkStateMonitor.effectiveQuality.collectAsState()
-                        val selectedVideoQuality = stateViewModel.feedSelectedVideoQuality
-
-                        LaunchedEffect(liveEffectiveQuality, isVideoDraft, activeMedia?.uri) {
-                            if (isVideoDraft && !stateViewModel.feedHasManualVideoQualityOverride) {
-                                val autoTarget = if (liveEffectiveQuality == EffectiveQuality.HIGH) {
-                                    VideoExportQuality.FHD_1080P
-                                } else {
-                                    VideoExportQuality.HD_720P
-                                }
-                                if (stateViewModel.feedSelectedVideoQuality != autoTarget) {
-                                    stateViewModel.updateFeedVideoExportQuality(
-                                        quality = autoTarget,
-                                        isManualOverride = false,
-                                    )
-                                }
-                            }
-                        }
-
-                        val previewThumbBitmap by produceState<Bitmap?>(
-                            initialValue = null,
-                            key1 = activeMedia?.uri,
-                            key2 = isVideoDraft,
-                        ) {
-                            val targetUri = activeMedia?.uri ?: return@produceState
-                            value = if (isVideoDraft) {
-                                VideoProcessor.extractThumbnailBitmap(context, targetUri)
-                            } else {
-                                ImageFilterProcessor.loadPreviewBitmap(context, targetUri)
-                            }
-                        }
-
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(58.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(Color.Black),
-                                    ) {
-                                        val thumb = previewThumbBitmap
-                                        if (thumb != null) {
-                                            Image(
-                                                bitmap = thumb.asImageBitmap(),
-                                                contentDescription = "Xem trước media",
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize(),
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = if (isVideoDraft) {
-                                                    Icons.Default.VideoLibrary
-                                                } else {
-                                                    Icons.Default.PhotoLibrary
-                                                },
-                                                contentDescription = null,
-                                                tint = Color.White.copy(alpha = 0.75f),
-                                                modifier = Modifier.size(22.dp),
-                                            )
-                                        }
-                                        if (isVideoDraft) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .size(26.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color.Black.copy(alpha = 0.72f)),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.PlayArrow,
-                                                    contentDescription = "Video đã sẵn sàng",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = if (isVideoDraft) {
-                                                val parts = buildList {
-                                                    if (cachedVideoSizeBytes > 0L) {
-                                                        add(VideoProcessor.formatFileSizeLabel(cachedVideoSizeBytes))
-                                                    }
-                                                    if (cachedVideoDurationMs > 0L) {
-                                                        add(VideoProcessor.formatDurationLabel(cachedVideoDurationMs))
-                                                    }
-                                                }
-                                                if (parts.isEmpty()) {
-                                                    "Video đã chọn"
-                                                } else {
-                                                    "Video đã chọn (${parts.joinToString(" · ")})"
-                                                }
-                                            } else {
-                                                "Ảnh đã chọn"
-                                            },
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "Bộ lọc: ${selectedFilter.label}${if (isVideoDraft) " · Xuất ${selectedVideoQuality.badgeLabel} MP4" else ""}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        OutlinedButton(
-                                            onClick = { stateViewModel.openFeedMediaEditor(rawPickedDraft ?: activeMedia) },
-                                            enabled = !isPublishing,
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier.height(30.dp),
-                                        ) {
-                                            Text("Chỉnh sửa", style = MaterialTheme.typography.labelSmall)
-                                        }
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        IconButton(
-                                            onClick = {
-                                                stateViewModel.clearFeedMediaDraft(deleteCachedTempFile = true)
-                                            },
-                                            enabled = !isPublishing,
-                                            modifier = Modifier.size(24.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Close,
-                                                contentDescription = "Gỡ media",
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
-                                    }
-                                }
-
-                                if (isVideoDraft) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = "Độ phân giải xuất:",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.surface,
-                                            shape = RoundedCornerShape(999.dp),
-                                            border = BorderStroke(
-                                                1.dp,
-                                                MaterialTheme.colorScheme.outlineVariant,
-                                            ),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(3.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            ) {
-                                                listOf(
-                                                    VideoExportQuality.FHD_1080P,
-                                                    VideoExportQuality.HD_720P,
-                                                ).forEach { option ->
-                                                    val isSelected = selectedVideoQuality == option
-                                                    Surface(
-                                                        color = if (isSelected) {
-                                                            MaterialTheme.colorScheme.primary
-                                                        } else {
-                                                            Color.Transparent
-                                                        },
-                                                        shape = RoundedCornerShape(999.dp),
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(999.dp))
-                                                            .clickable(enabled = !isPublishing) {
-                                                                haptics.onSegmentTick()
-                                                                stateViewModel.updateFeedVideoExportQuality(
-                                                                    quality = option,
-                                                                    isManualOverride = true,
-                                                                )
-                                                            },
-                                                    ) {
-                                                        Text(
-                                                            text = option.chipLabel,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                            color = if (isSelected) {
-                                                                MaterialTheme.colorScheme.onPrimary
-                                                            } else {
-                                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                                            },
-                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    val showCellularOrWeakWarning = selectedVideoQuality == VideoExportQuality.FHD_1080P && (
-                                        liveNetworkStatus.connectionType == ConnectionType.CELLULAR ||
-                                            liveNetworkStatus.speedTier == SpeedTier.WEAK ||
-                                            liveNetworkStatus.connectionType == ConnectionType.OFFLINE
-                                        )
-                                    AnimatedVisibility(visible = showCellularOrWeakWarning) {
-                                        Text(
-                                            text = "Đang dùng mạng di động/mạng yếu, chọn 720p sẽ đăng nhanh và tiết kiệm data hơn",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = Color(0xFFE67E22),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (isPublishing) {
-                        val progressValue = publishProgress
-                        if (progressValue != null) {
-                            LinearProgressIndicator(
-                                progress = { progressValue.coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        } else {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        }
-                    }
-
-                    val rustDiagnostics by stateViewModel.diagnosticErrors.collectAsState()
-                    val activeFeedRustDiag = rustDiagnostics[DiagnosticScope.FEED]
-                        ?: rustDiagnostics[DiagnosticScope.BOOKMARKS]
-                        ?: rustDiagnostics[DiagnosticScope.LIKES]
-                    val activeFeedError = stateViewModel.networkError
-                        ?: activeFeedRustDiag?.toAppDiagnosticError()
-                        ?: stateViewModel.feedDiagnosticError
-
-                    if (activeFeedError != null) {
-                        InlineErrorDiagnosticText(
-                            error = activeFeedError,
-                            modifier = Modifier.fillMaxWidth(),
-                            onDismiss = {
-                                stateViewModel.networkError = null
-                                stateViewModel.feedDiagnosticError = null
-                                stateViewModel.clearDiagnosticError(DiagnosticScope.FEED)
-                                stateViewModel.clearDiagnosticError(DiagnosticScope.BOOKMARKS)
-                                stateViewModel.clearDiagnosticError(DiagnosticScope.LIKES)
-                            },
-                            onRetry = {
-                                scope.launch {
-                                    refreshFeed()
-                                }
-                            },
-                        )
-                    }
-
-                    if (!statusMessage.isNullOrBlank()) {
-                        Text(
-                            text = statusMessage,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-
-                    val hasVideoDraft = selectedMedia is MediaFilterDraft.Video || selectedMediaType == "video"
-                    val totalPhotoCount = (selectedImages.size + if (selectedMedia is MediaFilterDraft.Photo && selectedImages.none { it.uri == selectedMedia.uri }) 1 else 0).coerceAtMost(10)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "${if (hasVideoDraft) 1 else 0}/1 Video · $totalPhotoCount/10 Ảnh",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-
-                    if (selectedImages.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            selectedImages.forEach { photoDraft ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                                ) {
-                                    AsyncImage(
-                                        model = photoDraft.uri,
-                                        imageLoader = imageLoader,
-                                        contentDescription = "Ảnh đã chọn",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(3.dp)
-                                            .size(18.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.Black.copy(alpha = 0.65f))
-                                            .clickable(enabled = !isPublishing) {
-                                                stateViewModel.removeFeedImage(photoDraft.uri)
-                                            },
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Xóa ảnh",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(12.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                haptics.onSegmentTick()
-                                imagePickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            enabled = !isPublishing && totalPhotoCount < 10,
-                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PhotoLibrary,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Ảnh ($totalPhotoCount/10)", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                haptics.onSegmentTick()
-                                videoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                                )
-                            },
-                            enabled = !isPublishing && !hasVideoDraft,
-                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.VideoLibrary,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Video", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                haptics.onSegmentTick()
-                                stateViewModel.updateFeedShowInAppCamera(true)
-                            },
-                            enabled = !isPublishing,
-                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PhotoCamera,
-                                contentDescription = "Mở Camera chụp ảnh hoặc quay video",
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Camera", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                        }
-
-                        Button(
-                            onClick = {
-                                publishPost()
-                                if (!stateViewModel.isPublishingFeedPost &&
-                                    stateViewModel.feedDraftContent.isBlank() &&
-                                    stateViewModel.feedSelectedMedia == null &&
-                                    stateViewModel.feedSelectedImages.isEmpty()
-                                ) {
-                                    isComposerDialogOpen = false
-                                }
-                            },
-                            enabled = !isPublishing && (draftContent.isNotBlank() || selectedMedia != null || selectedImages.isNotEmpty()),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = if (isPublishing) (publishButtonLabel ?: "Đang xử lý...") else "Đăng bài",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+        CreatePostComposerSheet(
+            stateViewModel = stateViewModel,
+            engine = engine,
+            imageLoader = imageLoader,
+            currentUserName = currentUserName,
+            currentUserAvatarUrl = currentUserAvatarUrl,
+            draftContent = draftContent,
+            selectedVisibility = PostVisibilityOption.fromRaw(stateViewModel.feedDraftVisibility),
+            selectedMedia = selectedMedia,
+            selectedMediaType = selectedMediaType,
+            rawPickedDraft = rawPickedDraft,
+            selectedImages = selectedImages,
+            selectedFilter = selectedFilter,
+            selectedMusicTrackId = stateViewModel.feedSelectedMusicTrackId,
+            cachedVideoSizeBytes = cachedVideoSizeBytes,
+            cachedVideoDurationMs = cachedVideoDurationMs,
+            isPublishing = isPublishing,
+            publishProgress = publishProgress,
+            publishButtonLabel = publishButtonLabel,
+            statusMessage = statusMessage,
+            activeFeedError = activeFeedError,
+            onDismiss = { if (!isPublishing) isComposerDialogOpen = false },
+            onDraftChange = { next ->
+                stateViewModel.updateFeedDraft(next)
+                if (stateViewModel.feedDiagnosticError != null) {
+                    stateViewModel.feedDiagnosticError = null
                 }
-            }
-        }
+                if (stateViewModel.networkError != null) {
+                    stateViewModel.networkError = null
+                }
+            },
+            onVisibilityChange = { option ->
+                haptics.onSegmentTick()
+                stateViewModel.updateFeedDraftVisibility(option.apiValue)
+            },
+            onPickImages = {
+                haptics.onSegmentTick()
+                imagePickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onPickVideo = {
+                haptics.onSegmentTick()
+                videoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                )
+            },
+            onOpenCamera = {
+                haptics.onSegmentTick()
+                stateViewModel.updateFeedShowInAppCamera(true)
+            },
+            onMusicTrackSelected = { trackId ->
+                haptics.onSegmentTick()
+                stateViewModel.updateFeedMusicTrackId(trackId)
+            },
+            onEditMedia = { draft ->
+                stateViewModel.openFeedMediaEditor(draft)
+            },
+            onClearMedia = {
+                stateViewModel.clearFeedMediaDraft(deleteCachedTempFile = true)
+            },
+            onRemoveImage = { uri ->
+                stateViewModel.removeFeedImage(uri)
+            },
+            onDismissError = {
+                stateViewModel.networkError = null
+                stateViewModel.feedDiagnosticError = null
+                stateViewModel.clearDiagnosticError(DiagnosticScope.FEED)
+                stateViewModel.clearDiagnosticError(DiagnosticScope.BOOKMARKS)
+                stateViewModel.clearDiagnosticError(DiagnosticScope.LIKES)
+            },
+            onRetryError = {
+                scope.launch { refreshFeed() }
+            },
+            onPublish = {
+                publishPost()
+                if (!stateViewModel.isPublishingFeedPost &&
+                    stateViewModel.feedDraftContent.isBlank() &&
+                    stateViewModel.feedSelectedMedia == null &&
+                    stateViewModel.feedSelectedImages.isEmpty()
+                ) {
+                    isComposerDialogOpen = false
+                }
+            },
+        )
     }
 
     viewerTarget?.let { target ->
@@ -3198,6 +2824,7 @@ internal fun FeedPostCard(
     onOpenComments: () -> Unit,
     onSharePost: (() -> Unit)? = null,
     onRequestDeletePost: () -> Unit,
+    onChangeVisibility: ((PostVisibilityOption) -> Unit)? = null,
     onReportDiagnosticError: (AppDiagnosticError) -> Unit = {},
     onAuthorClick: (String) -> Unit = {},
     onInquireAttachedProduct: () -> Unit = {},
@@ -3205,6 +2832,7 @@ internal fun FeedPostCard(
     showBottomDivider: Boolean = true,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var showVisibilityPickerSheet by remember { mutableStateOf(false) }
     var showLocalShareSheet by remember { mutableStateOf(false) }
     var showReportPostSheet by remember { mutableStateOf(false) }
     var reportPostSuccessNotice by remember { mutableStateOf<String?>(null) }
@@ -3448,6 +3076,26 @@ internal fun FeedPostCard(
                             )
                         }
                         if (isOwnPost) {
+                            val currentPostVisibility = PostVisibilityOption.fromRaw(post.visibility)
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Đổi quyền riêng tư",
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = currentPostVisibility.icon,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    showVisibilityPickerSheet = true
+                                },
+                            )
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -3515,6 +3163,17 @@ internal fun FeedPostCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+
+            if (showVisibilityPickerSheet) {
+                PostVisibilityPickerSheet(
+                    currentVisibility = PostVisibilityOption.fromRaw(post.visibility),
+                    onSelect = { selectedOption ->
+                        showVisibilityPickerSheet = false
+                        onChangeVisibility?.invoke(selectedOption)
+                    },
+                    onDismiss = { showVisibilityPickerSheet = false },
+                )
             }
 
             val isLiveReplayPost = post.content.startsWith("[Đã phát trực tiếp]")
@@ -3920,13 +3579,944 @@ internal fun FeedPostCard(
     }
 }
 
-internal fun postPrivacyIconAndLabel(visibility: String): Pair<ImageVector, String> =
-    when (visibility.trim().uppercase()) {
-        "COUPLE" -> Icons.Rounded.Favorite to "Chỉ dành cho Couple"
-        "FRIENDS" -> Icons.Rounded.Group to "Bạn bè"
-        "PRIVATE", "ONLY_ME" -> Icons.Rounded.Lock to "Riêng tư"
-        else -> Icons.Rounded.Public to "Công khai"
+internal enum class PostVisibilityOption(
+    val apiValue: String,
+    val label: String,
+    val subtitle: String,
+    val icon: ImageVector,
+) {
+    PUBLIC("public", "Công khai", "Mọi người đều có thể xem", Icons.Rounded.Public),
+    FRIENDS("friends", "Bạn bè", "Chỉ bạn bè của bạn xem được", Icons.Rounded.Group),
+    COUPLE("couple", "Couple", "Chỉ bạn và người yêu xem được", Icons.Rounded.Favorite),
+    PRIVATE("private", "Chỉ mình tôi", "Chỉ riêng bạn nhìn thấy bài viết", Icons.Rounded.Lock);
+
+    companion object {
+        fun fromRaw(raw: String): PostVisibilityOption =
+            when (raw.trim().lowercase()) {
+                "friends" -> FRIENDS
+                "couple" -> COUPLE
+                "private", "only_me" -> PRIVATE
+                else -> PUBLIC
+            }
     }
+}
+
+internal fun postPrivacyIconAndLabel(visibility: String): Pair<ImageVector, String> {
+    val option = PostVisibilityOption.fromRaw(visibility)
+    return option.icon to option.label
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PostVisibilityPickerSheet(
+    currentVisibility: PostVisibilityOption,
+    onSelect: (PostVisibilityOption) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val isDarkTheme = LocalLiquidGlassDarkTheme.current
+    val sheetBackground = if (isDarkTheme) Color(0xFF101014) else Color(0xFFFFFFFF)
+    val itemSurface = if (isDarkTheme) Color(0xFF1A1A20) else Color(0xFFF3F4F6)
+    val accentPink = Color(0xFFFF2D55)
+    val primaryText = if (isDarkTheme) Color.White else Color(0xFF111827)
+    val secondaryText = if (isDarkTheme) Color(0xFFA1A1AA) else Color(0xFF6B7280)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = sheetBackground,
+        contentColor = primaryText,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Đổi quyền riêng tư",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = primaryText,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+            PostVisibilityOption.entries.forEach { option ->
+                val isSelected = option == currentVisibility
+                Surface(
+                    color = if (isSelected) accentPink.copy(alpha = if (isDarkTheme) 0.16f else 0.10f) else itemSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = if (isSelected) BorderStroke(1.2.dp, accentPink.copy(alpha = 0.65f)) else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { onSelect(option) },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSelected) accentPink.copy(alpha = 0.22f)
+                                    else if (isDarkTheme) Color(0xFF26262E) else Color(0xFFE5E7EB)
+                                ),
+                        ) {
+                            Icon(
+                                imageVector = option.icon,
+                                contentDescription = null,
+                                tint = if (isSelected) accentPink else primaryText,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = primaryText,
+                            )
+                            Text(
+                                text = option.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = secondaryText,
+                            )
+                        }
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Đang chọn",
+                                tint = accentPink,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CreatePostComposerSheet(
+    stateViewModel: SoulLinkStateViewModel,
+    engine: SoulLinkEngine,
+    imageLoader: ImageLoader,
+    currentUserName: String,
+    currentUserAvatarUrl: String?,
+    draftContent: String,
+    selectedVisibility: PostVisibilityOption,
+    selectedMedia: MediaFilterDraft?,
+    selectedMediaType: String?,
+    rawPickedDraft: MediaFilterDraft?,
+    selectedImages: List<MediaFilterDraft.Photo>,
+    selectedFilter: SoulLinkFilterPreset,
+    selectedMusicTrackId: String?,
+    cachedVideoSizeBytes: Long,
+    cachedVideoDurationMs: Long,
+    isPublishing: Boolean,
+    publishProgress: Float?,
+    publishButtonLabel: String?,
+    statusMessage: String?,
+    activeFeedError: AppDiagnosticError?,
+    onDismiss: () -> Unit,
+    onDraftChange: (String) -> Unit,
+    onVisibilityChange: (PostVisibilityOption) -> Unit,
+    onPickImages: () -> Unit,
+    onPickVideo: () -> Unit,
+    onOpenCamera: () -> Unit,
+    onMusicTrackSelected: (String?) -> Unit,
+    onEditMedia: (MediaFilterDraft) -> Unit,
+    onClearMedia: () -> Unit,
+    onRemoveImage: (Uri) -> Unit,
+    onDismissError: () -> Unit,
+    onRetryError: () -> Unit,
+    onPublish: () -> Unit,
+) {
+    val context = LocalContext.current
+    val haptics = LocalSoulLinkHaptics.current
+    val isDarkTheme = LocalLiquidGlassDarkTheme.current
+    val accentPink = Color(0xFFFF2D55)
+    val sheetBackground = if (isDarkTheme) Color(0xFF000000) else Color(0xFFFFFFFF)
+    val surfaceElevated = if (isDarkTheme) Color(0xFF141418) else Color(0xFFF3F4F6)
+    val surfaceTool = if (isDarkTheme) Color(0xFF1C1C22) else Color(0xFFF1F3F5)
+    val dividerColor = if (isDarkTheme) Color(0xFF232328) else Color(0xFFE5E7EB)
+    val primaryText = if (isDarkTheme) Color.White else Color(0xFF111827)
+    val secondaryText = if (isDarkTheme) Color(0xFFA1A1AA) else Color(0xFF6B7280)
+
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var visibilityMenuExpanded by remember { mutableStateOf(false) }
+    var showMusicSheet by remember { mutableStateOf(false) }
+    var selectedTrackLabel by remember(selectedMusicTrackId) {
+        mutableStateOf(
+            selectedMusicTrackId?.let { id ->
+                RoyaltyFreeMusicCatalog.tracks.firstOrNull { it.id == id }?.let { "${it.title} · ${it.artist}" }
+                    ?: "Nhạc đã chọn"
+            }
+        )
+    }
+
+    val hasVideoDraft = selectedMedia is MediaFilterDraft.Video || selectedMediaType == "video"
+    val totalPhotoCount = (
+        selectedImages.size +
+            if (selectedMedia is MediaFilterDraft.Photo && selectedImages.none { it.uri == selectedMedia.uri }) 1 else 0
+        ).coerceAtMost(10)
+    val hasPublishableContent = draftContent.isNotBlank() ||
+        selectedMedia != null ||
+        selectedImages.isNotEmpty() ||
+        !selectedMusicTrackId.isNullOrBlank()
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!isPublishing) onDismiss() },
+        sheetState = sheetState,
+        containerColor = sheetBackground,
+        contentColor = primaryText,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 10.dp, bottom = 4.dp)
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (isDarkTheme) Color(0xFF3A3A42) else Color(0xFFD1D5DB)),
+            )
+        },
+        modifier = Modifier.fillMaxHeight(0.96f),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(sheetBackground)
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
+            // Top Header: Left Hủy pill, Centered title "Tạo bài viết mới"
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                Surface(
+                    color = surfaceElevated,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(enabled = !isPublishing) { onDismiss() },
+                ) {
+                    Text(
+                        text = "Hủy",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isPublishing) secondaryText else primaryText,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+
+                Text(
+                    text = "Tạo bài viết mới",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryText,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+
+            HorizontalDivider(thickness = 0.75.dp, color = dividerColor)
+
+            // Scrollable composer body
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                // Author info + Privacy pill dropdown
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    FeedAuthorAvatar(
+                        avatarUrl = currentUserAvatarUrl,
+                        displayName = currentUserName.ifBlank { "Bạn" },
+                        imageLoader = imageLoader,
+                        sizeDp = 44,
+                        isLive = false,
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = currentUserName.ifBlank { "Bạn" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = primaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+
+                        Box {
+                            Surface(
+                                color = surfaceElevated,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, dividerColor),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(enabled = !isPublishing) {
+                                        visibilityMenuExpanded = true
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = selectedVisibility.icon,
+                                        contentDescription = null,
+                                        tint = accentPink,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = selectedVisibility.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = primaryText,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "Chọn quyền riêng tư",
+                                        tint = secondaryText,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = visibilityMenuExpanded,
+                                onDismissRequest = { visibilityMenuExpanded = false },
+                                containerColor = if (isDarkTheme) Color(0xFF18181E) else Color(0xFFFFFFFF),
+                            ) {
+                                PostVisibilityOption.entries.forEach { option ->
+                                    val isSelected = option == selectedVisibility
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                Text(
+                                                    text = option.label,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (isSelected) accentPink else primaryText,
+                                                )
+                                                Text(
+                                                    text = option.subtitle,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = secondaryText,
+                                                )
+                                            }
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = option.icon,
+                                                contentDescription = null,
+                                                tint = if (isSelected) accentPink else secondaryText,
+                                                modifier = Modifier.size(19.dp),
+                                            )
+                                        },
+                                        trailingIcon = if (isSelected) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = accentPink,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        } else null,
+                                        onClick = {
+                                            visibilityMenuExpanded = false
+                                            onVisibilityChange(option)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Spacious multi-line content input
+                OutlinedTextField(
+                    value = draftContent,
+                    onValueChange = onDraftChange,
+                    enabled = !isPublishing,
+                    placeholder = {
+                        Text(
+                            text = "Bạn đang nghĩ gì?",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = secondaryText,
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = primaryText),
+                    minLines = 6,
+                    maxLines = 16,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = primaryText,
+                        unfocusedTextColor = primaryText,
+                        focusedPlaceholderColor = secondaryText,
+                        unfocusedPlaceholderColor = secondaryText,
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                        disabledBorderColor = Color.Transparent,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
+                        cursorColor = accentPink,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 160.dp),
+                )
+
+                // Selected music preview pill
+                AnimatedVisibility(visible = !selectedMusicTrackId.isNullOrBlank()) {
+                    Surface(
+                        color = surfaceElevated,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, accentPink.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(accentPink.copy(alpha = 0.16f)),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = accentPink,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Text(
+                                text = selectedTrackLabel ?: "Nhạc đã chọn",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = primaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = {
+                                    selectedTrackLabel = null
+                                    onMusicTrackSelected(null)
+                                },
+                                enabled = !isPublishing,
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Gỡ nhạc",
+                                    tint = secondaryText,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Selected primary media (video/photo) preview card
+                AnimatedVisibility(visible = selectedMedia != null) {
+                    val activeMedia = selectedMedia
+                    val isVideoDraft = selectedMediaType == "video" || activeMedia?.isVideo == true
+                    val liveNetworkStatus by NetworkStateMonitor.networkStatus.collectAsState()
+                    val liveEffectiveQuality by NetworkStateMonitor.effectiveQuality.collectAsState()
+                    val selectedVideoQuality = stateViewModel.feedSelectedVideoQuality
+
+                    LaunchedEffect(liveEffectiveQuality, isVideoDraft, activeMedia?.uri) {
+                        if (isVideoDraft && !stateViewModel.feedHasManualVideoQualityOverride) {
+                            val autoTarget = if (liveEffectiveQuality == EffectiveQuality.HIGH) {
+                                VideoExportQuality.FHD_1080P
+                            } else {
+                                VideoExportQuality.HD_720P
+                            }
+                            if (stateViewModel.feedSelectedVideoQuality != autoTarget) {
+                                stateViewModel.updateFeedVideoExportQuality(
+                                    quality = autoTarget,
+                                    isManualOverride = false,
+                                )
+                            }
+                        }
+                    }
+
+                    val previewThumbBitmap by produceState<Bitmap?>(
+                        initialValue = null,
+                        key1 = activeMedia?.uri,
+                        key2 = isVideoDraft,
+                    ) {
+                        val targetUri = activeMedia?.uri ?: return@produceState
+                        value = if (isVideoDraft) {
+                            VideoProcessor.extractThumbnailBitmap(context, targetUri)
+                        } else {
+                            ImageFilterProcessor.loadPreviewBitmap(context, targetUri)
+                        }
+                    }
+
+                    Surface(
+                        color = surfaceElevated,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, dividerColor),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(72.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.Black),
+                                ) {
+                                    val thumb = previewThumbBitmap
+                                    if (thumb != null) {
+                                        Image(
+                                            bitmap = thumb.asImageBitmap(),
+                                            contentDescription = "Xem trước media",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (isVideoDraft) {
+                                                Icons.Default.VideoLibrary
+                                            } else {
+                                                Icons.Default.PhotoLibrary
+                                            },
+                                            contentDescription = null,
+                                            tint = Color.White.copy(alpha = 0.75f),
+                                            modifier = Modifier.size(26.dp),
+                                        )
+                                    }
+                                    if (isVideoDraft) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.72f)),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.PlayArrow,
+                                                contentDescription = "Video đã sẵn sàng",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        text = if (isVideoDraft) {
+                                            val parts = buildList {
+                                                if (cachedVideoSizeBytes > 0L) {
+                                                    add(VideoProcessor.formatFileSizeLabel(cachedVideoSizeBytes))
+                                                }
+                                                if (cachedVideoDurationMs > 0L) {
+                                                    add(VideoProcessor.formatDurationLabel(cachedVideoDurationMs))
+                                                }
+                                            }
+                                            if (parts.isEmpty()) "Video đã chọn"
+                                            else "Video (${parts.joinToString(" · ")})"
+                                        } else {
+                                            "Ảnh đã chọn"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = primaryText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "Bộ lọc: ${selectedFilter.label}${if (isVideoDraft) " · Xuất ${selectedVideoQuality.badgeLabel} MP4" else ""}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = secondaryText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Row(
+                                        modifier = Modifier.padding(top = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Surface(
+                                            color = surfaceTool,
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable(enabled = !isPublishing && activeMedia != null) {
+                                                    onEditMedia(rawPickedDraft ?: activeMedia!!)
+                                                },
+                                        ) {
+                                            Text(
+                                                text = "Chỉnh sửa",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = primaryText,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                            )
+                                        }
+                                        Surface(
+                                            color = Color(0xFFFF3B30).copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable(enabled = !isPublishing) { onClearMedia() },
+                                        ) {
+                                            Text(
+                                                text = "Gỡ",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFFFF453A),
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (isVideoDraft) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "Độ phân giải xuất:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = secondaryText,
+                                    )
+                                    Surface(
+                                        color = sheetBackground,
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(1.dp, dividerColor),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            listOf(
+                                                VideoExportQuality.FHD_1080P,
+                                                VideoExportQuality.HD_720P,
+                                            ).forEach { option ->
+                                                val isSelected = selectedVideoQuality == option
+                                                Surface(
+                                                    color = if (isSelected) accentPink else Color.Transparent,
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(999.dp))
+                                                        .clickable(enabled = !isPublishing) {
+                                                            haptics.onSegmentTick()
+                                                            stateViewModel.updateFeedVideoExportQuality(
+                                                                quality = option,
+                                                                isManualOverride = true,
+                                                            )
+                                                        },
+                                                ) {
+                                                    Text(
+                                                        text = option.chipLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                        color = if (isSelected) Color.White else secondaryText,
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                val showCellularOrWeakWarning = selectedVideoQuality == VideoExportQuality.FHD_1080P && (
+                                    liveNetworkStatus.connectionType == ConnectionType.CELLULAR ||
+                                        liveNetworkStatus.speedTier == SpeedTier.WEAK ||
+                                        liveNetworkStatus.connectionType == ConnectionType.OFFLINE
+                                    )
+                                AnimatedVisibility(visible = showCellularOrWeakWarning) {
+                                    Text(
+                                        text = "Đang dùng mạng di động/mạng yếu, chọn 720p sẽ đăng nhanh và tiết kiệm data hơn",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color(0xFFE67E22),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Multi-photo preview row
+                if (selectedImages.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        selectedImages.forEach { photoDraft ->
+                            Box(
+                                modifier = Modifier
+                                    .size(84.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(surfaceElevated),
+                            ) {
+                                AsyncImage(
+                                    model = photoDraft.uri,
+                                    imageLoader = imageLoader,
+                                    contentDescription = "Ảnh đã chọn",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(5.dp)
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.72f))
+                                        .clickable(enabled = !isPublishing) {
+                                            onRemoveImage(photoDraft.uri)
+                                        },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Xóa ảnh",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isPublishing) {
+                    val progressValue = publishProgress
+                    if (progressValue != null) {
+                        LinearProgressIndicator(
+                            progress = { progressValue.coerceIn(0f, 1f) },
+                            color = accentPink,
+                            trackColor = surfaceElevated,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(999.dp)),
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            color = accentPink,
+                            trackColor = surfaceElevated,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(999.dp)),
+                        )
+                    }
+                }
+
+                if (activeFeedError != null) {
+                    InlineErrorDiagnosticText(
+                        error = activeFeedError,
+                        modifier = Modifier.fillMaxWidth(),
+                        onDismiss = onDismissError,
+                        onRetry = onRetryError,
+                    )
+                }
+
+                if (!statusMessage.isNullOrBlank()) {
+                    Text(
+                        text = statusMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accentPink,
+                    )
+                }
+            }
+
+            // Bottom pinned section: media counter, rounded tool buttons, and full-width publish CTA
+            HorizontalDivider(thickness = 0.75.dp, color = dividerColor)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(sheetBackground)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "${if (hasVideoDraft) 1 else 0}/1 Video · $totalPhotoCount/10 Ảnh",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = secondaryText,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ComposerToolButton(
+                        icon = Icons.Rounded.PhotoCamera,
+                        label = "Camera",
+                        enabled = !isPublishing,
+                        surfaceColor = surfaceTool,
+                        contentColor = primaryText,
+                        iconTint = Color(0xFF38BDF8),
+                        onClick = onOpenCamera,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ComposerToolButton(
+                        icon = Icons.Default.PhotoLibrary,
+                        label = "Ảnh ($totalPhotoCount/10)",
+                        enabled = !isPublishing && totalPhotoCount < 10,
+                        surfaceColor = surfaceTool,
+                        contentColor = primaryText,
+                        iconTint = Color(0xFF34D399),
+                        onClick = onPickImages,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ComposerToolButton(
+                        icon = Icons.Default.VideoLibrary,
+                        label = "Video",
+                        enabled = !isPublishing && !hasVideoDraft,
+                        surfaceColor = surfaceTool,
+                        contentColor = primaryText,
+                        iconTint = Color(0xFFFBBF24),
+                        onClick = onPickVideo,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ComposerToolButton(
+                        icon = Icons.Rounded.MusicNote,
+                        label = "Nhạc",
+                        enabled = !isPublishing,
+                        surfaceColor = surfaceTool,
+                        contentColor = primaryText,
+                        iconTint = accentPink,
+                        onClick = { showMusicSheet = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Button(
+                    onClick = onPublish,
+                    enabled = !isPublishing && hasPublishableContent,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accentPink,
+                        contentColor = Color.White,
+                        disabledContainerColor = accentPink.copy(alpha = if (isDarkTheme) 0.28f else 0.35f),
+                        disabledContentColor = Color.White.copy(alpha = 0.55f),
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                ) {
+                    Text(
+                        text = if (isPublishing) (publishButtonLabel ?: "Đang đăng bài...") else "Đăng bài viết",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+
+    if (showMusicSheet) {
+        EditorMusicLibrarySheet(
+            engine = engine,
+            selectedTrackId = selectedMusicTrackId,
+            onSelectTrack = { track ->
+                selectedTrackLabel = track?.let { "${it.title} · ${it.artist}" }
+                onMusicTrackSelected(track?.id)
+                showMusicSheet = false
+            },
+            onDismiss = { showMusicSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun ComposerToolButton(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    surfaceColor: Color,
+    contentColor: Color,
+    iconTint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = surfaceColor,
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (enabled) iconTint else contentColor.copy(alpha = 0.3f),
+                modifier = Modifier.size(21.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (enabled) contentColor else contentColor.copy(alpha = 0.38f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
 
 internal fun formatPostLocationBadge(distanceKm: Double?, province: String?): String? {
     if (distanceKm != null && distanceKm.isFinite() && distanceKm >= 0.0) {

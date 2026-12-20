@@ -19,6 +19,29 @@ class DirectReplyReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val safeIntent = intent ?: return
+        val appContext = context.applicationContext
+        val conversationType = safeIntent.getStringExtra(EXTRA_CONVERSATION_TYPE)?.trim()?.uppercase() ?: "DIRECT"
+        val targetId = safeIntent.getStringExtra(EXTRA_TARGET_ID)?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val notificationId = safeIntent.getIntExtra(EXTRA_NOTIFICATION_ID, -1)
+
+        if (safeIntent.action == ACTION_MARK_READ) {
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val engine = SoulLinkEngineProvider.get(appContext)
+                    if (conversationType == "DIRECT") {
+                        runCatching { engine.markDirectMessagesRead(targetId) }
+                    }
+                    if (notificationId >= 0) {
+                        appContext.getSystemService(NotificationManager::class.java)?.cancel(notificationId)
+                    }
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+            return
+        }
+
         val replyText = RemoteInput.getResultsFromIntent(safeIntent)
             ?.getCharSequence(SoulLinkNotificationHelper.KEY_TEXT_REPLY)
             ?.toString()
@@ -26,12 +49,8 @@ class DirectReplyReceiver : BroadcastReceiver() {
             ?.takeIf { it.isNotEmpty() }
             ?: return
 
-        val conversationType = safeIntent.getStringExtra(EXTRA_CONVERSATION_TYPE)?.trim()?.uppercase() ?: "DIRECT"
-        val targetId = safeIntent.getStringExtra(EXTRA_TARGET_ID)?.trim()?.takeIf { it.isNotEmpty() } ?: return
-        val notificationId = safeIntent.getIntExtra(EXTRA_NOTIFICATION_ID, -1)
         val senderTitle = safeIntent.getStringExtra(EXTRA_SENDER_TITLE)?.trim()?.takeIf { it.isNotEmpty() } ?: "Meyin"
 
-        val appContext = context.applicationContext
         val pendingResult = goAsync()
 
         CoroutineScope(Dispatchers.IO).launch {
@@ -103,6 +122,7 @@ class DirectReplyReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "DirectReplyReceiver"
+        const val ACTION_MARK_READ = "com.soullink.android.action.MARK_MESSAGE_READ"
         const val EXTRA_CONVERSATION_TYPE = "extra_reply_conv_type"
         const val EXTRA_TARGET_ID = "extra_reply_target_id"
         const val EXTRA_NOTIFICATION_ID = "extra_reply_notification_id"

@@ -49,6 +49,9 @@ struct MainHomeView: View {
 
     @State private var selectedTab: MainTab = .feed
     @State private var visitedTabs: Set<MainTab> = [.feed]
+    @State private var homeRefreshTrigger: Int = 0
+    @State private var videoRefreshTrigger: Int = 0
+    @State private var lastTabRetapAt: Date = .distantPast
     @State private var showCoupleSubScreen: Bool = false
     @State private var showFriendsSubScreen: Bool = false
     @State private var showCommunityGroupsSubScreen: Bool = false
@@ -78,7 +81,8 @@ struct MainHomeView: View {
                             onOpenCommunityGroups: { showCommunityGroupsSubScreen = true },
                             onOpenMusicPlayer: { showMusicPlayer = true },
                             onOpenSavedPosts: { showSavedAndLiked = true },
-                            onOpenFriends: { showFriendsSubScreen = true }
+                            onOpenFriends: { showFriendsSubScreen = true },
+                            refreshTrigger: homeRefreshTrigger
                         )
                         .opacity(selectedTab == .feed ? 1 : 0)
                         .allowsHitTesting(selectedTab == .feed)
@@ -86,7 +90,10 @@ struct MainHomeView: View {
                     }
 
                     if visitedTabs.contains(.reels) {
-                        ReelsClipsView(bottomOverlayPadding: layoutMetrics.bottomTabBarClearance)
+                        ReelsClipsView(
+                            bottomOverlayPadding: layoutMetrics.bottomTabBarClearance,
+                            refreshTrigger: videoRefreshTrigger
+                        )
                             .environmentObject(engineManager)
                             .opacity(selectedTab == .reels ? 1 : 0)
                             .allowsHitTesting(selectedTab == .reels)
@@ -146,6 +153,22 @@ struct MainHomeView: View {
                 )
             }
             .toolbar(.hidden, for: .navigationBar)
+            .overlay(alignment: .top) {
+                InAppNotificationBannerHost(
+                    banner: engineManager.activeInAppBanner,
+                    onDismiss: { engineManager.dismissInAppBanner() },
+                    onTap: { banner in
+                        if banner.openCouple {
+                            showCoupleSubScreen = true
+                        } else if banner.openNotifications {
+                            showNotificationsSubScreen = true
+                        } else if let tab = banner.targetTab {
+                            selectTab(tab)
+                        }
+                    }
+                )
+                .environmentObject(layoutMetrics)
+            }
             .navigationDestination(isPresented: $showFriendsSubScreen) {
                 FriendsAreaView()
                     .environmentObject(engineManager)
@@ -302,6 +325,20 @@ struct MainHomeView: View {
     }
 
     private func selectTab(_ tab: MainTab) {
+        if tab == selectedTab {
+            let now = Date()
+            guard now.timeIntervalSince(lastTabRetapAt) >= 0.7 else { return }
+            lastTabRetapAt = now
+            switch tab {
+            case .feed:
+                homeRefreshTrigger += 1
+            case .reels:
+                videoRefreshTrigger += 1
+            default:
+                break
+            }
+            return
+        }
         visitedTabs.insert(tab)
         selectedTab = tab
     }
@@ -337,9 +374,10 @@ struct MainHomeView: View {
             }
 
             Text(selectedTab.title)
-                .font(.system(size: layoutMetrics.isCompact ? 19 : 21, weight: .bold, design: .rounded))
+                .font(layoutMetrics.isCompact ? .headline.weight(.bold) : .title3.weight(.bold))
                 .foregroundColor(AppPalette.textPrimary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .fixedSize(horizontal: true, vertical: false)
                 .layoutPriority(2)
 
@@ -480,7 +518,7 @@ struct MainHomeView: View {
                         .frame(maxWidth: .infinity, alignment: .center)
 
                         Text(tab.title)
-                            .font(.system(size: layoutMetrics.isCompact ? 9.5 : 10.5, weight: isSelected ? .bold : .medium))
+                            .font(.caption2.weight(isSelected ? .bold : .medium))
                             .multilineTextAlignment(.center)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
@@ -545,6 +583,7 @@ struct MainHomeView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundColor(badge.isConnected ? AppPalette.textSecondary : dotColor)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)

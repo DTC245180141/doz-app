@@ -246,6 +246,7 @@ struct ReelsClipsView: View {
     @StateObject private var vm = ReelsClipsViewModel()
 
     var bottomOverlayPadding: CGFloat = 20
+    var refreshTrigger: Int = 0
 
     @State private var activePostId: String?
     @State private var previousActivePostId: String?
@@ -421,6 +422,18 @@ struct ReelsClipsView: View {
             await vm.loadInitialIfNeeded()
             if activePostId == nil, let first = vm.clips.first {
                 activePostId = first.id
+            }
+        }
+        .onChange(of: refreshTrigger) { _ in
+            activePostId = nil
+            previousActivePostId = nil
+            Task {
+                await vm.fetchClips()
+                if let first = vm.clips.first {
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        activePostId = first.id
+                    }
+                }
             }
         }
         .onChange(of: vm.clips.map(\.id)) { ids in

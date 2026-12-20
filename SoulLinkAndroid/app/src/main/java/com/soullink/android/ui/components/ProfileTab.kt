@@ -2157,6 +2157,12 @@ fun ProfileTabContent(
                             onOpenComments = { reelsCommentPostId = selectedPost.id },
                             onSharePost = { reelsSharePost = selectedPost },
                             onRequestDeletePost = {},
+                            onChangeVisibility = { option ->
+                                updateMyProfilePost(selectedPost.id) {
+                                    it.copy(visibility = option.apiValue.uppercase())
+                                }
+                                stateViewModel.applyPostVisibilityState(selectedPost.id, option.apiValue)
+                            },
                             onAuthorClick = { uid ->
                                 detailPostId = null
                                 onOpenUserProfile(uid)

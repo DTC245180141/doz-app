@@ -1427,7 +1427,7 @@ private fun PhotoEditorCanvasStage(
 }
 
 private fun TextOverlayFont.toComposeFontFamily(): FontFamily = when (this) {
-    TextOverlayFont.DEFAULT -> FontFamily.SansSerif
+    TextOverlayFont.DEFAULT -> FontFamily.Default
     TextOverlayFont.MODERN_BOLD -> FontFamily.SansSerif
     TextOverlayFont.CURSIVE -> FontFamily.Cursive
     TextOverlayFont.SERIF -> FontFamily.Serif
@@ -3472,7 +3472,7 @@ private fun AllowDownloadSettingRow(
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @OptIn(UnstableApi::class)
 @Composable
-private fun EditorMusicLibrarySheet(
+internal fun EditorMusicLibrarySheet(
     engine: SoulLinkEngine,
     selectedTrackId: String?,
     onSelectTrack: (RoyaltyFreeTrack?) -> Unit,

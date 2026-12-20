@@ -161,6 +161,22 @@ final class EngineManager: ObservableObject {
     @Published var preferredAppearance: AppAppearanceMode = .system
     @Published var latestCreatedPost: FeedPostRecord?
     @Published var pendingDeepLink: DeepLinkDestination?
+    @Published var activeInAppBanner: InAppBannerNotification?
+
+    func showInAppBanner(_ banner: InAppBannerNotification) {
+        activeInAppBanner = banner
+    }
+
+    func dismissInAppBanner() {
+        activeInAppBanner = nil
+    }
+
+    func syncAppBadgeCount() {
+        let totalUnread = max(0, unreadMessagesCount)
+            + max(0, unreadNotificationsCount)
+            + max(0, unreadSystemNotificationsCount)
+        PushNotificationManager.shared.updateBadgeCount(totalUnread)
+    }
 
     @Published var activeLiveRooms: [LiveRoomRecord] = []
     @Published var activeLiveRoom: LiveRoomRecord?
@@ -680,17 +696,110 @@ final class EngineManager: ObservableObject {
                 break
             }
 
-        case .directMessageReceived(_, _, _, let unreadCount):
+        case .directMessageReceived(let peerId, let message, _, let unreadCount):
             self.unreadMessagesCount = max(0, Int(unreadCount))
+            self.syncAppBadgeCount()
+            let myId = self.currentProfile?.id ?? ""
+            let isMine = message.isMine || (!myId.isEmpty && message.senderId.lowercased() == myId.lowercased())
+            if !isMine && message.messageType.uppercased() != "CALL_LOG" {
+                let effectivePeerId = peerId.isEmpty ? message.senderId : peerId
+                let isViewingSamePeer = PushNotificationManager.shared.activeDirectPeerId?.lowercased() == effectivePeerId.lowercased()
+                let title = message.senderName.isEmpty ? "Tin nhắn mới" : message.senderName
+                let body = message.content.isEmpty ? "Đã gửi cho bạn một tin nhắn mới" : message.content
+                if UIApplication.shared.applicationState == .active {
+                    if !isViewingSamePeer {
+                        self.showInAppBanner(
+                            InAppBannerNotification(
+                                id: "msg_\(message.id)",
+                                title: title,
+                                body: body,
+                                category: .message,
+                                directPeerId: effectivePeerId,
+                                targetTab: .chat
+                            )
+                        )
+                    }
+                } else {
+                    PushNotificationManager.shared.scheduleLocalNotification(
+                        identifier: "msg_\(message.id)",
+                        title: title,
+                        body: body,
+                        categoryIdentifier: PushNotificationManager.CategoryID.message,
+                        userInfo: ["peer_id": effectivePeerId, "sender_id": message.senderId],
+                        badgeCount: self.unreadMessagesCount + self.unreadNotificationsCount + self.unreadSystemNotificationsCount
+                    )
+                }
+            }
 
-        case .notificationReceived(_, let unreadCount):
+        case .notificationReceived(let notif, let unreadCount):
             self.unreadNotificationsCount = max(0, Int(unreadCount))
+            self.syncAppBadgeCount()
+            if !notif.isRead {
+                let upperType = notif.notificationType.uppercased()
+                let category: InAppBannerCategory = (upperType == "COUPLE_REQUEST") ? .couple : .interaction
+                let actorName = notif.actorDisplayName.isEmpty ? "Meyin" : notif.actorDisplayName
+                let title: String = {
+                    switch upperType {
+                    case "POST_LIKE": return "\(actorName) đã thích bài viết"
+                    case "POST_COMMENT": return "\(actorName) đã bình luận"
+                    case "FRIEND_REQUEST": return "Lời mời kết bạn mới"
+                    case "COUPLE_REQUEST": return "Lời mời ghép đôi"
+                    default: return "Thông báo mới"
+                    }
+                }()
+                let body = notif.previewText.isEmpty ? "Nhấn để xem chi tiết" : notif.previewText
+                if UIApplication.shared.applicationState == .active {
+                    self.showInAppBanner(
+                        InAppBannerNotification(
+                            id: "notif_\(notif.id)",
+                            title: title,
+                            body: body,
+                            category: category,
+                            avatarUrl: notif.actorAvatarUrl,
+                            openCouple: upperType == "COUPLE_REQUEST",
+                            openNotifications: upperType != "COUPLE_REQUEST",
+                            targetTab: (upperType == "POST_LIKE" || upperType == "POST_COMMENT") ? .feed : nil
+                        )
+                    )
+                } else {
+                    PushNotificationManager.shared.scheduleLocalNotification(
+                        identifier: "notif_\(notif.id)",
+                        title: title,
+                        body: body,
+                        categoryIdentifier: PushNotificationManager.CategoryID.interaction,
+                        userInfo: ["notification_type": upperType],
+                        badgeCount: self.unreadMessagesCount + self.unreadNotificationsCount + self.unreadSystemNotificationsCount
+                    )
+                }
+            }
 
         case .systemNotificationReceived(let sysNotif):
             self.systemNotifications.removeAll { $0.id == sysNotif.id }
             self.systemNotifications.insert(sysNotif, at: 0)
             if !sysNotif.isRead {
                 self.unreadSystemNotificationsCount += 1
+                self.syncAppBadgeCount()
+                let title = sysNotif.title.isEmpty ? "Cảnh báo bảo mật Meyin" : sysNotif.title
+                let body = sysNotif.body.isEmpty ? "Có cập nhật bảo mật hoặc thông báo hệ thống mới." : sysNotif.body
+                if UIApplication.shared.applicationState == .active {
+                    self.showInAppBanner(
+                        InAppBannerNotification(
+                            id: "sys_\(sysNotif.id)",
+                            title: title,
+                            body: body,
+                            category: .security,
+                            openNotifications: true
+                        )
+                    )
+                } else {
+                    PushNotificationManager.shared.scheduleLocalNotification(
+                        identifier: "sys_\(sysNotif.id)",
+                        title: title,
+                        body: body,
+                        categoryIdentifier: PushNotificationManager.CategoryID.security,
+                        badgeCount: self.unreadMessagesCount + self.unreadNotificationsCount + self.unreadSystemNotificationsCount
+                    )
+                }
             }
 
         case .liveRoomStarted(let room):

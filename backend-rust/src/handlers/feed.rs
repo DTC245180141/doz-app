@@ -227,7 +227,14 @@ async fn publish_post_updated(
                     .await;
             }
         }
-        PostVisibility::Public => {
+        PostVisibility::Private => {
+            let _: Result<i64, _> = redis::cmd("PUBLISH")
+                .arg(format!("user_channel:{author_id}"))
+                .arg(&payload)
+                .query_async(&mut conn)
+                .await;
+        }
+        PostVisibility::Friends | PostVisibility::Public => {
             let _: Result<i64, _> = redis::cmd("PUBLISH")
                 .arg(FEED_BROADCAST_CHANNEL)
                 .arg(&payload)
@@ -281,13 +288,40 @@ pub(crate) async fn ensure_post_accessible(
             ));
         }
 
-        if visibility == PostVisibility::Couple {
-            let partner = find_active_partner_id(state, viewer_id).await?;
-            if partner != Some(author_id) {
+        match visibility {
+            PostVisibility::Private => {
                 return Err(AppError::Forbidden(
-                    "You do not have permission to access this couple post".to_string(),
+                    "This post is private".to_string(),
                 ));
             }
+            PostVisibility::Couple => {
+                let partner = find_active_partner_id(state, viewer_id).await?;
+                if partner != Some(author_id) {
+                    return Err(AppError::Forbidden(
+                        "You do not have permission to access this couple post".to_string(),
+                    ));
+                }
+            }
+            PostVisibility::Friends => {
+                let is_friend: bool = sqlx::query_scalar(
+                    "SELECT EXISTS ( \
+                         SELECT 1 FROM friendships f \
+                         WHERE f.status = 'ACCEPTED' \
+                           AND ((f.user_one_id = $1 AND f.user_two_id = $2) \
+                             OR (f.user_one_id = $2 AND f.user_two_id = $1)) \
+                     )",
+                )
+                .bind(viewer_id)
+                .bind(author_id)
+                .fetch_one(&state.db.pg_pool)
+                .await?;
+                if !is_friend {
+                    return Err(AppError::Forbidden(
+                        "Only friends can access this post".to_string(),
+                    ));
+                }
+            }
+            PostVisibility::Public => {}
         }
     }
 
@@ -625,6 +659,8 @@ pub async fn create_post(
             }
             PostVisibility::Couple
         }
+        PostVisibility::Friends => PostVisibility::Friends,
+        PostVisibility::Private => PostVisibility::Private,
         PostVisibility::Public => PostVisibility::Public,
     };
 
