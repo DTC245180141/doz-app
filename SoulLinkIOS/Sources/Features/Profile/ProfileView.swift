@@ -506,19 +506,32 @@ struct ProfileView: View {
         .alert("Bảo vệ thiết bị mới", isPresented: $showSensitiveLockAlert) {
             Button("Đã hiểu", role: .cancel) {}
         } message: {
-            Text(sensitiveChangeLockMessage ?? "Tài khoản đang tạm khóa thao tác nhạy cảm trên thiết bị mới.")
+            Text(sensitiveChangeLockText)
         }
-        .sheet(item: Binding(
-            get: { selectedProfilePost.map { IdentifiablePostBox(record: $0) } },
-            set: { selectedProfilePost = $0?.record }
-        )) { box in
+        .sheet(item: selectedProfilePostBinding) { box in
             CommentsSheetView(post: box.record) { newCount in
-                myPosts = myPosts.map { $0.id == box.record.id ? $0.updating(commentsCount: max(0, newCount)) : $0 }
-                savedPosts = savedPosts.map { $0.id == box.record.id ? $0.updating(commentsCount: max(0, newCount)) : $0 }
-                likedPosts = likedPosts.map { $0.id == box.record.id ? $0.updating(commentsCount: max(0, newCount)) : $0 }
+                updateProfilePostCommentCount(postId: box.record.id, newCount: newCount)
             }
             .environmentObject(engineManager)
         }
+    }
+
+    private var sensitiveChangeLockText: String {
+        sensitiveChangeLockMessage ?? "Tài khoản đang tạm khóa thao tác nhạy cảm trên thiết bị mới."
+    }
+
+    private var selectedProfilePostBinding: Binding<IdentifiablePostBox?> {
+        Binding(
+            get: { selectedProfilePost.map { IdentifiablePostBox(record: $0) } },
+            set: { selectedProfilePost = $0?.record }
+        )
+    }
+
+    private func updateProfilePostCommentCount(postId: String, newCount: Int) {
+        let clamped = max(0, newCount)
+        myPosts = myPosts.map { $0.id == postId ? $0.updating(commentsCount: clamped) : $0 }
+        savedPosts = savedPosts.map { $0.id == postId ? $0.updating(commentsCount: clamped) : $0 }
+        likedPosts = likedPosts.map { $0.id == postId ? $0.updating(commentsCount: clamped) : $0 }
     }
 
     // MARK: - Profile Header Card

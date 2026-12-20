@@ -5,8 +5,12 @@ cd /d "%~dp0\SoulLinkAndroid"
 
 set "UNIFFI_DIR=%~dp0SoulLinkAndroid\app\build\generated\source\uniffi\main\kotlin\uniffi\soullink_core"
 set "RUST_SO=%~dp0SoulLinkAndroid\app\build\rustJniLibs\debug\arm64-v8a\libsoullink_core.so"
+set "CAN_SKIP_RUST=0"
+if exist "%UNIFFI_DIR%" (
+    if exist "%RUST_SO%" set "CAN_SKIP_RUST=1"
+)
 
-if exist "%UNIFFI_DIR%" if exist "%RUST_SO%" (
+if "%CAN_SKIP_RUST%"=="1" (
     echo [1/3] Da co san UniFFI binding + .so, dang build nhanh Debug APK ^(bo qua Rust + UniFFI^)...
     call gradlew.bat :app:assembleDebug -x buildRustDebug -x buildRustRelease -x generateUniffiKotlinBindings
 ) else (

@@ -91,3 +91,14 @@ Before finishing any task, verify:
 5. Follow `.agent/skills/build-optimization-and-guidance/SKILL.md`: avoid unnecessary release/clean builds, check only the modified layer, and **always end code-edit replies** with either:
    - `👉 Lệnh khuyên dùng: Chạy nhanh bản Debug (Chay-Nhanh-UI.bat hoặc nút Run Debug trong Android Studio) — KHÔNG cần build lại Rust hay Release.` (Kotlin/Compose-only edits), or
    - `⚠️ BẮT BUỘC build Full: Chạy release-new-version.ps1 / DongGoi-APK.bat vì đã sửa [reason].` (changes in `rust-core`/UniFFI/`AndroidManifest.xml`/new Gradle dep/`SOULLINK_HMAC_SECRET`/keystore/explicit Release).
+
+---
+
+## 6. Branding & Naming Policy (STRICT)
+
+- **Tên thương hiệu duy nhất được phép dùng:** **`Meyin`**.
+- **Tên cũ BỊ CẤM dùng khi viết mới:** `Soul-Link`, `SoulLink`, `soullink`, `DoffZuck`, `DoZ`.
+- **Quy tắc khi code / sửa code mới:**
+  1. **UI, text hiển thị, thông báo, log, comment, tên biến/hàm/class/file mới:** BẮT BUỘC dùng `Meyin` (hoặc `meyin` theo đúng convention ngôn ngữ). TUYỆT ĐỐI KHÔNG tự viết thêm tên cũ (`SoulLink`, `Soul-Link`, `DoffZuck`, `DoZ`).
+  2. **Di sản cũ không đổi tên được (Legacy Identifiers):** Các package, crate, module, folder, key/secret, env, hoặc file đã tồn tại sẵn mà việc đổi tên có thể làm gãy build/API (ví dụ: `com.soullink.android`, `soullink_core`, `SoulLinkIOS`, `SOULLINK_HMAC_SECRET`, ...) thì **GIỮ NGUYÊN, KHÔNG tự ý đổi tên**. Chỉ được *import/gọi lại* để tương thích, **cấm** dùng tên cũ làm mẫu để đẻ thêm file, class, endpoint, hay text UI mới.
+  3. **Trước khi hoàn tất task:** Tự rà lại toàn bộ phần diff vừa viết xem có vô tình lọt `soullink`, `soul-link`, `doffzuck`, `doz` nào ở UI text, log, hoặc tên mới tạo không; nếu có phải sửa ngay sang `Meyin` rồi mới báo xong.
