@@ -446,29 +446,7 @@ struct ProfileView: View {
             }
         }
         .alert("Đăng xuất khỏi Meyin?", isPresented: $showLogoutConfirm) {
-            Button("Lưu tài khoản & Đăng xuất") {
-                HapticFeedback.medium()
-                ImageMemoryCache.shared.clearAll()
-                engineManager.logout(notice: nil)
-            }
-            Button("Đăng xuất hẳn (Không lưu)", role: .destructive) {
-                HapticFeedback.medium()
-                if let current = profile {
-                    let slot = SavedAccountSlot(
-                        userId: current.id,
-                        username: resolvedPublicHandle,
-                        displayName: resolvedDisplayName,
-                        avatarUrl: current.avatarUrl,
-                        accessToken: "",
-                        refreshToken: "",
-                        updatedAtMs: 0
-                    )
-                    engineManager.removeSavedQuickAccount(slot)
-                }
-                ImageMemoryCache.shared.clearAll()
-                engineManager.logout(notice: nil)
-            }
-            Button("Hủy", role: .cancel) {}
+            logoutConfirmAlertActions
         } message: {
             Text("Chọn lưu tài khoản để đăng nhập nhanh 1 chạm lần sau, hoặc đăng xuất hẳn khỏi thiết bị này.")
         }
@@ -515,6 +493,37 @@ struct ProfileView: View {
             }
             .environmentObject(engineManager)
         }
+    }
+
+    @ViewBuilder
+    private var logoutConfirmAlertActions: some View {
+        Button("Lưu tài khoản & Đăng xuất") {
+            HapticFeedback.medium()
+            ImageMemoryCache.shared.clearAll()
+            engineManager.logout(notice: nil)
+        }
+        Button("Đăng xuất hẳn (Không lưu)", role: .destructive) {
+            performLogoutRemovingSavedAccount()
+        }
+        Button("Hủy", role: .cancel) {}
+    }
+
+    private func performLogoutRemovingSavedAccount() {
+        HapticFeedback.medium()
+        if let current = profile {
+            let slot = SavedAccountSlot(
+                userId: current.id,
+                username: resolvedPublicHandle,
+                displayName: resolvedDisplayName,
+                avatarUrl: current.avatarUrl,
+                accessToken: "",
+                refreshToken: "",
+                updatedAtMs: 0
+            )
+            engineManager.removeSavedQuickAccount(slot)
+        }
+        ImageMemoryCache.shared.clearAll()
+        engineManager.logout(notice: nil)
     }
 
     private var sensitiveChangeLockText: String {
