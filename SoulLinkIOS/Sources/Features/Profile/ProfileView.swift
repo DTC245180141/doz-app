@@ -189,6 +189,10 @@ struct ProfileView: View {
         return profile?.username.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
+    private var avatarPreviewSubtitle: String {
+        "@\(resolvedPublicHandle)"
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
@@ -268,7 +272,7 @@ struct ProfileView: View {
                 title: "Cắt ảnh đại diện",
                 sourceImage: payload.image,
                 isCircularMask: true,
-                previewSubtitle: "@\(resolvedPublicHandle)",
+                previewSubtitle: avatarPreviewSubtitle,
                 outputSize: 720,
                 isSaving: vm.isUploadingMedia,
                 onCancel: {
