@@ -193,6 +193,20 @@ struct ProfileView: View {
         "@\(resolvedPublicHandle)"
     }
 
+    @ViewBuilder
+    private var myQrInviteSheetContent: some View {
+        let handle: String = resolvedPublicHandle
+        let userId: String = profile?.id ?? ""
+        let payload: String = handle.isEmpty ? ("soullink://user/" + userId) : ("soullink://user/" + handle)
+        let subtitleText: String = resolvedDisplayName + " (@" + handle + ")"
+        MyQrInviteSheet(
+            title: "Mã QR cá nhân",
+            payloadText: payload,
+            subtitle: subtitleText
+        )
+        .environmentObject(engineManager)
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
@@ -407,14 +421,7 @@ struct ProfileView: View {
             .environmentObject(engineManager)
         }
         .sheet(isPresented: $showMyQrSheet) {
-            let handle = resolvedPublicHandle
-            let payload = handle.isEmpty ? "soullink://user/\(profile?.id ?? "")" : "soullink://user/\(handle)"
-            MyQrInviteSheet(
-                title: "Mã QR cá nhân",
-                payloadText: payload,
-                subtitle: "\(resolvedDisplayName) (@\(handle))"
-            )
-            .environmentObject(engineManager)
+            myQrInviteSheetContent
         }
         .navigationDestination(isPresented: $showPublicSelfProfile) {
             if let uid = profile?.id, !uid.isEmpty {
