@@ -309,11 +309,13 @@ internal enum ProtectedVideoLoader {
                 }
 
                 let ext = inferredVideoExtension(url: reqSpec.url, contentType: contentType)
+                MediaDiskCache.shared.ensureDirectoriesExist()
                 let destinationUrl = MediaDiskCache.shared.videoFileUrl(for: cacheKey, fileExtension: ext)
                 if FileManager.default.fileExists(atPath: destinationUrl.path) {
                     try? FileManager.default.removeItem(at: destinationUrl)
                 }
                 try FileManager.default.moveItem(at: tempDownloadedUrl, to: destinationUrl)
+                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destinationUrl.path)
                 return destinationUrl
             } catch let vErr as VideoPlaybackError {
                 lastError = vErr
@@ -328,8 +330,11 @@ internal enum ProtectedVideoLoader {
         if let engine = await MainActor.run(body: { engineManager.engine }),
            let rawBytes = try? await engine.fetchProtectedMediaBytes(pathOrUrl: rawPath),
            rawBytes.count > 256 {
+            MediaDiskCache.shared.ensureDirectoriesExist()
             let destinationUrl = MediaDiskCache.shared.videoFileUrl(for: cacheKey, fileExtension: "mp4")
             try rawBytes.write(to: destinationUrl, options: .atomic)
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destinationUrl.path)
+            MediaDiskCache.shared.pruneVideosIfNeeded()
             return destinationUrl
         }
 

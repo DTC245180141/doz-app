@@ -3,8 +3,16 @@ setlocal
 title Build Nhanh UI (Debug - Bo qua Rust va UniFFI)
 cd /d "%~dp0\SoulLinkAndroid"
 
-echo [1/3] Dang build Debug APK (bo qua Rust + UniFFI)...
-call gradlew.bat :app:assembleDebug -x buildRustDebug -x buildRustRelease -x generateUniffiKotlinBindings
+set "UNIFFI_DIR=%~dp0SoulLinkAndroid\app\build\generated\source\uniffi\main\kotlin\uniffi\soullink_core"
+set "RUST_SO=%~dp0SoulLinkAndroid\app\build\rustJniLibs\debug\arm64-v8a\libsoullink_core.so"
+
+if exist "%UNIFFI_DIR%" if exist "%RUST_SO%" (
+    echo [1/3] Da co san UniFFI binding + .so, dang build nhanh Debug APK ^(bo qua Rust + UniFFI^)...
+    call gradlew.bat :app:assembleDebug -x buildRustDebug -x buildRustRelease -x generateUniffiKotlinBindings
+) else (
+    echo [1/3] Thieu UniFFI binding hoac .so, tu dong chay build Debug kem Rust + UniFFI...
+    call gradlew.bat :app:assembleDebug -x buildRustRelease
+)
 
 if %ERRORLEVEL% NEQ 0 (
     echo [LOI] Build that bai! Kiem tra lai code Kotlin hoac thu build Full neu vua clean/sua rust-core.

@@ -160,10 +160,16 @@ final class ImageMemoryCache: @unchecked Sendable {
     }
 }
 
-/// Persistent local cache for authenticated remote images (`Caches/DoffZuckMediaCache/images`)
-/// and pre-downloaded MP4 videos (`tmp/DoffZuckVideoCache`).
+/// Persistent local cache for authenticated remote images (`Caches/DoffZuckMediaCache/images`, max 512 MB)
+/// and downloaded MP4/MOV videos (`Caches/DoffZuckVideoCache`, max 1.5 GB -> prune to ~1.2 GB).
+/// Total disk ceiling = 2.0 GB (2048 MB), excluded from iCloud backup.
 final class MediaDiskCache: @unchecked Sendable {
     static let shared = MediaDiskCache()
+
+    static let maxVideoCacheBytes: Int64 = 1_536 * 1024 * 1024 // 1.5 GB (1536 MB)
+    static let targetVideoCacheBytesAfterPrune: Int64 = 1_228 * 1024 * 1024 // ~1.2 GB (1228 MB)
+    static let maxImageCacheBytes: Int64 = 512 * 1024 * 1024 // 512 MB (0.5 GB)
+    static let targetImageCacheBytesAfterPrune: Int64 = 410 * 1024 * 1024 // ~410 MB (80%)
 
     private let fileManager = FileManager.default
     private let ioQueue = DispatchQueue(label: "com.doffzuck.ios.media-disk-cache", qos: .utility)
@@ -177,16 +183,49 @@ final class MediaDiskCache: @unchecked Sendable {
         self.imagesDirectory = cachesRoot
             .appendingPathComponent("DoffZuckMediaCache", isDirectory: true)
             .appendingPathComponent("images", isDirectory: true)
-        self.videosDirectory = fileManager.temporaryDirectory
+        self.videosDirectory = cachesRoot
             .appendingPathComponent("DoffZuckVideoCache", isDirectory: true)
 
+        ensureDirectoriesExist()
+    }
+
+    func ensureDirectoriesExist() {
         try? fileManager.createDirectory(at: imagesDirectory, withIntermediateDirectories: true)
         try? fileManager.createDirectory(at: videosDirectory, withIntermediateDirectories: true)
+        markExcludedFromBackup(imagesDirectory)
+        markExcludedFromBackup(videosDirectory)
+    }
+
+    private func markExcludedFromBackup(_ directory: URL) {
+        var mutableUrl = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutableUrl.setResourceValues(values)
+    }
+
+    /// Strips rotating query parameters / fragments (e.g. signed tokens, timestamps)
+    /// so subsequent playbacks of the same video/image hit the exact same disk cache key.
+    func canonicalCacheKey(for rawKey: String) -> String {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: trimmed) else {
+            return trimmed
+        }
+        components.query = nil
+        components.fragment = nil
+        return components.string ?? trimmed
     }
 
     func cacheHash(for key: String) -> String {
-        let digest = SHA256.hash(data: Data(key.utf8))
+        let normalized = canonicalCacheKey(for: key)
+        let digest = SHA256.hash(data: Data(normalized.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func touchAccessDate(at url: URL) {
+        let now = Date()
+        ioQueue.async { [fileManager] in
+            try? fileManager.setAttributes([.modificationDate: now], ofItemAtPath: url.path)
+        }
     }
 
     func imageFileUrl(for key: String) -> URL {
@@ -196,17 +235,19 @@ final class MediaDiskCache: @unchecked Sendable {
     func loadImageData(for key: String) -> Data? {
         let url = imageFileUrl(for: key)
         guard fileManager.fileExists(atPath: url.path) else { return nil }
+        touchAccessDate(at: url)
         return try? Data(contentsOf: url)
     }
 
     func storeImageData(_ data: Data, for key: String) {
         guard !data.isEmpty else { return }
         let url = imageFileUrl(for: key)
-        ioQueue.async { [fileManager, imagesDirectory] in
+        ioQueue.async { [weak self, fileManager, imagesDirectory] in
             if !fileManager.fileExists(atPath: imagesDirectory.path) {
                 try? fileManager.createDirectory(at: imagesDirectory, withIntermediateDirectories: true)
             }
             try? data.write(to: url, options: .atomic)
+            self?.pruneImagesIfNeeded()
         }
     }
 
@@ -222,34 +263,52 @@ final class MediaDiskCache: @unchecked Sendable {
             if let attrs = try? fileManager.attributesOfItem(atPath: candidate.path),
                let size = attrs[.size] as? NSNumber,
                size.int64Value > 1024 {
+                touchAccessDate(at: candidate)
                 return candidate
             }
         }
         return nil
     }
 
-    func pruneVideosIfNeeded(maxBytes: Int64 = 160 * 1024 * 1024) {
-        ioQueue.async { [fileManager, videosDirectory] in
+    func pruneVideosIfNeeded(
+        maxBytes: Int64 = MediaDiskCache.maxVideoCacheBytes,
+        targetBytes: Int64 = MediaDiskCache.targetVideoCacheBytesAfterPrune
+    ) {
+        pruneDirectoryIfNeeded(directory: videosDirectory, maxBytes: maxBytes, targetBytes: targetBytes)
+    }
+
+    func pruneImagesIfNeeded(
+        maxBytes: Int64 = MediaDiskCache.maxImageCacheBytes,
+        targetBytes: Int64 = MediaDiskCache.targetImageCacheBytesAfterPrune
+    ) {
+        pruneDirectoryIfNeeded(directory: imagesDirectory, maxBytes: maxBytes, targetBytes: targetBytes)
+    }
+
+    private func pruneDirectoryIfNeeded(directory: URL, maxBytes: Int64, targetBytes: Int64) {
+        ioQueue.async { [fileManager] in
             guard let files = try? fileManager.contentsOfDirectory(
-                at: videosDirectory,
-                includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+                at: directory,
+                includingPropertiesForKeys: [.fileSizeKey, .contentAccessDateKey, .contentModificationDateKey],
                 options: [.skipsHiddenFiles]
             ) else { return }
 
-            var entries: [(url: URL, size: Int64, date: Date)] = []
+            var entries: [(url: URL, size: Int64, lastUsed: Date)] = []
             var totalSize: Int64 = 0
             for url in files {
-                let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentAccessDateKey, .contentModificationDateKey])
                 let size = Int64(vals?.fileSize ?? 0)
-                let date = vals?.contentModificationDate ?? .distantPast
-                entries.append((url, size, date))
+                let accessDate = vals?.contentAccessDate ?? .distantPast
+                let modDate = vals?.contentModificationDate ?? .distantPast
+                let lastUsed = max(accessDate, modDate)
+                entries.append((url, size, lastUsed))
                 totalSize += size
             }
             guard totalSize > maxBytes else { return }
-            let sorted = entries.sorted { $0.date < $1.date }
+            let sorted = entries.sorted { $0.lastUsed < $1.lastUsed }
             var current = totalSize
+            let floorBytes = max(0, min(targetBytes, maxBytes))
             for item in sorted {
-                guard current > maxBytes / 2 else { break }
+                guard current > floorBytes else { break }
                 try? fileManager.removeItem(at: item.url)
                 current -= item.size
             }
@@ -257,11 +316,13 @@ final class MediaDiskCache: @unchecked Sendable {
     }
 
     func clearAll() {
-        ioQueue.async { [fileManager, imagesDirectory, videosDirectory] in
+        ioQueue.async { [weak self, fileManager, imagesDirectory, videosDirectory] in
             try? fileManager.removeItem(at: imagesDirectory)
             try? fileManager.removeItem(at: videosDirectory)
             try? fileManager.createDirectory(at: imagesDirectory, withIntermediateDirectories: true)
             try? fileManager.createDirectory(at: videosDirectory, withIntermediateDirectories: true)
+            self?.markExcludedFromBackup(imagesDirectory)
+            self?.markExcludedFromBackup(videosDirectory)
         }
     }
 }

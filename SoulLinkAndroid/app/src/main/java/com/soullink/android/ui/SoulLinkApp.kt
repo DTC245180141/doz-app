@@ -3914,14 +3914,14 @@ private fun MainHomeScreen(
                             stateViewModel.updateShowMessagesScreen(true)
                         }
                         banner.openCoupleSubScreen -> {
-                            stateViewModel.navigateToTab(4)
+                            stateViewModel.selectTab(4)
                             stateViewModel.updateShowCoupleSubScreen(true)
                         }
                         banner.openFriendsSubScreen -> {
                             stateViewModel.updateShowFriendsScreen(true)
                         }
                         banner.targetTab != null -> {
-                            stateViewModel.navigateToTab(banner.targetTab)
+                            stateViewModel.selectTab(banner.targetTab)
                         }
                     }
                 },
