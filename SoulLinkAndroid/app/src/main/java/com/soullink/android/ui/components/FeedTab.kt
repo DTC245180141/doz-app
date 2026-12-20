@@ -1408,10 +1408,10 @@ fun FeedTabContent(
     val feedMotionState = rememberLiquidGlassMotionState()
     val feedScrollConnection = rememberLiquidGlassScrollConnection(feedMotionState, scope)
     val isDarkFeedTheme = LocalLiquidGlassDarkTheme.current
-    val feedBgColor = if (isDarkFeedTheme) Color(0xFF000000) else Color(0xFFFFFFFF)
-    val feedTextColor = if (isDarkFeedTheme) Color(0xFFFFFFFF) else Color(0xFF000000)
-    val feedUnselectedTabColor = Color(0xFF8E8E93)
-    val feedDividerColor = if (isDarkFeedTheme) Color(0xFF262629) else Color(0xFFE5E5EA)
+    val feedBgColor = if (isDarkFeedTheme) Color(0xFF000000) else Color(0xFFF8F9FA)
+    val feedTextColor = if (isDarkFeedTheme) Color(0xFFFFFFFF) else Color(0xFF111827)
+    val feedUnselectedTabColor = if (isDarkFeedTheme) Color(0xFF8E8E93) else Color(0xFF6B7280)
+    val feedDividerColor = if (isDarkFeedTheme) Color(0xFF262629) else Color(0xFFE5E7EB)
 
     val feedDrawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     BackHandler(enabled = feedDrawerState.isOpen) {
@@ -2852,7 +2852,7 @@ internal fun FeedPostCard(
 
     val isDarkTheme = LocalLiquidGlassDarkTheme.current
     val cardBackgroundColor = if (isDarkTheme) Color(0xFF000000) else Color(0xFFFFFFFF)
-    val xDividerColor = if (isDarkTheme) Color(0xFF262629) else Color(0xFFE5E5EA)
+    val xDividerColor = if (isDarkTheme) Color(0xFF262629) else Color(0xFFE5E7EB)
     val cleanUsername = remember(post.authorUsername) { post.authorUsername.trim().removePrefix("@") }
     val timeLabel = remember(post.createdAt) { formatPostTimestamp(post.createdAt) }
 
@@ -3039,37 +3039,12 @@ internal fun FeedPostCard(
                                             )
                                         }
                                         VideoDownloadEligibility.ALLOWED -> {
-                                            isDownloadingVideo = true
-                                            videoDownloadProgress = null
-                                            cardScope.launch {
-                                                val res = runCatching {
-                                                    MediaDownloadManager.downloadPostVideoToGallery(
-                                                        context = cardContext,
-                                                        engine = engine,
-                                                        rawVideoPath = resolvedVideoPath,
-                                                        post = post,
-                                                        onProgress = { videoDownloadProgress = it },
-                                                    )
-                                                }
-                                                isDownloadingVideo = false
-                                                videoDownloadProgress = null
-                                                res.onSuccess {
-                                                    localHaptics.onPinUnlockSuccess()
-                                                    android.widget.Toast.makeText(
-                                                        cardContext,
-                                                        "Đã lưu video vào Movies/Meyin",
-                                                        android.widget.Toast.LENGTH_SHORT,
-                                                    ).show()
-                                                }.onFailure { err ->
-                                                    localHaptics.onPinUnlockError()
-                                                    onReportDiagnosticError(
-                                                        err.toDiagnosticError(
-                                                            featureName = "Feed_Video_Download",
-                                                            endpointOrSource = "MediaStore.Video.Media",
-                                                        ),
-                                                    )
-                                                }
-                                            }
+                                            MediaDownloadManager.startBackgroundVideoDownload(
+                                                context = cardContext,
+                                                engine = engine,
+                                                rawVideoPath = resolvedVideoPath,
+                                                post = post,
+                                            )
                                         }
                                     }
                                 },
@@ -6441,9 +6416,12 @@ private fun FeedHomeNavigationDrawerSheet(
 ) {
     val haptics = LocalSoulLinkHaptics.current
     val mediaState by DozMediaPlaybackController.state.collectAsState()
-    val oledBg = Color(0xFF000000)
-    val oledCard = Color(0xFF0E0E0E)
-    val oledBorder = Color(0xFF1F1F1F)
+    val isDarkDrawer = LocalLiquidGlassDarkTheme.current
+    val drawerBg = if (isDarkDrawer) Color(0xFF000000) else MaterialTheme.colorScheme.background
+    val drawerCard = if (isDarkDrawer) Color(0xFF0E0E0E) else MaterialTheme.colorScheme.surface
+    val drawerBorder = if (isDarkDrawer) Color(0xFF1F1F1F) else MaterialTheme.colorScheme.outlineVariant
+    val drawerFg = MaterialTheme.colorScheme.onSurface
+    val drawerSecondaryFg = MaterialTheme.colorScheme.onSurfaceVariant
     val currentFilter = when {
         filterFriendsOnly -> FeedDrawerFilter.FRIENDS
         activeFeedMode == HomeFeedMode.NEARBY -> FeedDrawerFilter.NEARBY
@@ -6451,14 +6429,14 @@ private fun FeedHomeNavigationDrawerSheet(
     }
 
     ModalDrawerSheet(
-        drawerContainerColor = oledBg,
-        drawerContentColor = Color.White,
+        drawerContainerColor = drawerBg,
+        drawerContentColor = drawerFg,
         drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
         modifier = Modifier
             .width(304.dp)
             .border(
                 width = 0.5.dp,
-                color = oledBorder,
+                color = drawerBorder,
                 shape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
             ),
     ) {
@@ -6479,16 +6457,16 @@ private fun FeedHomeNavigationDrawerSheet(
                     text = "Meyin",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = drawerFg,
                 )
                 Text(
                     text = "Menu Trang chủ",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF8E8E93),
+                    color = drawerSecondaryFg,
                 )
             }
 
-            HorizontalDivider(thickness = 0.5.dp, color = oledBorder)
+            HorizontalDivider(thickness = 0.5.dp, color = drawerBorder)
 
             FeedDrawerMenuRow(
                 icon = Icons.Rounded.MusicNote,
@@ -6505,9 +6483,9 @@ private fun FeedHomeNavigationDrawerSheet(
             )
 
             Surface(
-                color = oledCard,
+                color = drawerCard,
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(0.5.dp, oledBorder),
+                border = BorderStroke(0.5.dp, drawerBorder),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -6523,14 +6501,14 @@ private fun FeedHomeNavigationDrawerSheet(
                         Icon(
                             imageVector = Icons.Rounded.Tune,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = drawerFg,
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
                             text = "Lọc bảng tin",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
+                            color = drawerFg,
                         )
                     }
                     Row(
@@ -6545,10 +6523,10 @@ private fun FeedHomeNavigationDrawerSheet(
                                     onSelectFeedFilter(option)
                                 },
                                 shape = RoundedCornerShape(10.dp),
-                                color = if (selected) Color.White else Color(0xFF161616),
+                                color = if (selected) drawerFg else MaterialTheme.colorScheme.surfaceVariant,
                                 border = BorderStroke(
                                     width = 0.5.dp,
-                                    color = if (selected) Color.White else oledBorder,
+                                    color = if (selected) drawerFg else drawerBorder,
                                 ),
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -6560,7 +6538,7 @@ private fun FeedHomeNavigationDrawerSheet(
                                         text = option.label,
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) Color.Black else Color(0xFFB8B8BE),
+                                        color = if (selected) drawerBg else drawerSecondaryFg,
                                         maxLines = 1,
                                     )
                                 }
@@ -6610,10 +6588,15 @@ private fun FeedDrawerMenuRow(
     subtitle: String? = null,
     onClick: () -> Unit,
 ) {
+    val isDarkDrawer = LocalLiquidGlassDarkTheme.current
+    val rowBg = if (isDarkDrawer) Color(0xFF0E0E0E) else MaterialTheme.colorScheme.surface
+    val rowBorder = if (isDarkDrawer) Color(0xFF1F1F1F) else MaterialTheme.colorScheme.outlineVariant
+    val rowFg = MaterialTheme.colorScheme.onSurface
+    val rowSubFg = MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
-        color = Color(0xFF0E0E0E),
+        color = rowBg,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(0.5.dp, Color(0xFF1F1F1F)),
+        border = BorderStroke(0.5.dp, rowBorder),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
@@ -6629,7 +6612,7 @@ private fun FeedDrawerMenuRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = Color.White,
+                tint = rowFg,
                 modifier = Modifier.size(20.dp),
             )
             Column(
@@ -6640,13 +6623,13 @@ private fun FeedDrawerMenuRow(
                     text = title,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
+                    color = rowFg,
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF8E8E93),
+                        color = rowSubFg,
                     )
                 }
             }
@@ -6963,37 +6946,15 @@ internal fun rememberPostShareActionItems(
                     isLoading = isDownloading,
                     subtitle = if (isAllowed) "Lưu video" else "Tác giả đã tắt",
                     onClick = {
-                        if (!isAllowed || isDownloading) return@ShareActionItem
+                        if (!isAllowed) return@ShareActionItem
                         haptics.onSegmentTick()
-                        isDownloading = true
-                        scope.launch {
-                            val res = runCatching {
-                                com.soullink.android.ui.media.MediaDownloadManager.downloadPostVideoToGallery(
-                                    context = context,
-                                    engine = engine,
-                                    rawVideoPath = engine.resolveServerUrl(videoPath),
-                                    post = post,
-                                    onProgress = {},
-                                )
-                            }
-                            isDownloading = false
-                            res.onSuccess {
-                                haptics.onPinUnlockSuccess()
-                                android.widget.Toast.makeText(
-                                    context,
-                                    "Đã lưu video vào Movies/Meyin",
-                                    android.widget.Toast.LENGTH_SHORT,
-                                ).show()
-                                onDismiss()
-                            }.onFailure { err ->
-                                haptics.onPinUnlockError()
-                                android.widget.Toast.makeText(
-                                    context,
-                                    err.message ?: "Không thể tải video",
-                                    android.widget.Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        }
+                        onDismiss()
+                        com.soullink.android.ui.media.MediaDownloadManager.startBackgroundVideoDownload(
+                            context = context,
+                            engine = engine,
+                            rawVideoPath = engine.resolveServerUrl(videoPath),
+                            post = post,
+                        )
                     },
                 )
             )
@@ -7460,9 +7421,9 @@ private fun FriendsManagementBottomSheet(
     val haptics = LocalSoulLinkHaptics.current
     val isDark = LocalLiquidGlassDarkTheme.current
     val sheetBg = if (isDark) Color(0xFF000000) else Color(0xFFFFFFFF)
-    val sheetText = if (isDark) Color(0xFFFFFFFF) else Color(0xFF000000)
-    val sheetMuted = Color(0xFF8E8E93)
-    val sheetDivider = if (isDark) Color(0xFF262629) else Color(0xFFE5E5EA)
+    val sheetText = if (isDark) Color(0xFFFFFFFF) else Color(0xFF111827)
+    val sheetMuted = if (isDark) Color(0xFF8E8E93) else Color(0xFF6B7280)
+    val sheetDivider = if (isDark) Color(0xFF262629) else Color(0xFFE5E7EB)
 
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
     var isRefreshing by remember { mutableStateOf(false) }

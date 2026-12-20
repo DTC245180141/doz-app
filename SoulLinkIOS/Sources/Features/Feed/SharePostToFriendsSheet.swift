@@ -76,11 +76,28 @@ struct SharePostToFriendsSheet: View {
         return body.isEmpty ? "Xem bài viết của \(author) trên Meyin: \(link)" : "\(author): \(body)\n\(link)"
     }
 
+    private var hasDownloadableVideo: Bool {
+        let hasUrl = !(post.videoUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        return hasUrl && !VideoDownloadManager.isBlockedBySystemMusic(post)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 10) {
+                        if hasDownloadableVideo {
+                            let isAllowed = post.allowDownload
+                            actionPill(
+                                icon: "arrow.down.to.line",
+                                title: isAllowed ? "Tải xuống" : "Đã tắt tải",
+                                tint: isAllowed ? AppPalette.primary : AppPalette.textSecondary
+                            ) {
+                                let targetPost = post
+                                dismiss()
+                                VideoDownloadManager.shared.startDownload(clip: targetPost)
+                            }
+                        }
                         actionPill(icon: "link", title: "Sao chép link") {
                             UIPasteboard.general.string = "https://api.duanlqd.tech/posts/\(post.id)"
                             HapticFeedback.success()

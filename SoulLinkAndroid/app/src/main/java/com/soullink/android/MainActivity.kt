@@ -18,6 +18,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +65,7 @@ import com.soullink.android.ui.media.createFeedImageLoader
 import com.soullink.android.ui.media.createSoulLinkImageLoader
 import com.soullink.android.ui.preferences.SoulLinkPreferences
 import com.soullink.android.ui.theme.SoulLinkTheme
+import com.soullink.android.ui.theme.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -218,6 +220,9 @@ class MainActivity : FragmentActivity() {
         }
 
         setContent {
+            var themeMode by remember {
+                mutableStateOf(SoulLinkPreferences.getThemeMode(applicationContext))
+            }
             var dynamicColorEnabled by remember {
                 mutableStateOf(SoulLinkPreferences.isDynamicColorEnabled(applicationContext))
             }
@@ -225,20 +230,33 @@ class MainActivity : FragmentActivity() {
                 mutableStateOf(SoulLinkPreferences.getCoupleAccent(applicationContext))
             }
 
-            // Enforce OLED Pure Black Status Bar & Navigation Bar with light icons
-            DisposableEffect(Unit) {
+            val systemInDark = isSystemInDarkTheme()
+            val isDarkTheme = when (themeMode) {
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+                ThemeMode.SYSTEM -> systemInDark
+            }
+
+            // Reactively update Status Bar & Navigation Bar appearance for OLED Dark / Light Mode
+            DisposableEffect(isDarkTheme) {
+                val barColor = if (isDarkTheme) AndroidColor.BLACK else 0xFFF8F9FA.toInt()
+                val barStyle = if (isDarkTheme) {
+                    SystemBarStyle.dark(barColor)
+                } else {
+                    SystemBarStyle.light(barColor, barColor)
+                }
                 enableEdgeToEdge(
-                    statusBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
-                    navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle,
                 )
                 @Suppress("DEPRECATION")
-                window.statusBarColor = AndroidColor.BLACK
+                window.statusBarColor = barColor
                 @Suppress("DEPRECATION")
-                window.navigationBarColor = AndroidColor.BLACK
+                window.navigationBarColor = barColor
                 window.isNavigationBarContrastEnforced = false
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
-                controller.isAppearanceLightStatusBars = false
-                controller.isAppearanceLightNavigationBars = false
+                controller.isAppearanceLightStatusBars = !isDarkTheme
+                controller.isAppearanceLightNavigationBars = !isDarkTheme
                 lockMaxRefreshRate()
                 onDispose {}
             }
@@ -255,6 +273,7 @@ class MainActivity : FragmentActivity() {
             }
 
             SoulLinkTheme(
+                themeMode = themeMode,
                 dynamicColor = dynamicColorEnabled,
                 coupleAccent = coupleAccent,
             ) {
@@ -269,6 +288,11 @@ class MainActivity : FragmentActivity() {
                         SoulLinkApp(
                             stateViewModel = stateViewModel,
                             engine = engine,
+                            themeMode = themeMode,
+                            onThemeModeChange = { nextMode ->
+                                themeMode = nextMode
+                                SoulLinkPreferences.setThemeMode(applicationContext, nextMode)
+                            },
                             dynamicColorEnabled = dynamicColorEnabled,
                             onDynamicColorChange = { enabled ->
                                 dynamicColorEnabled = enabled

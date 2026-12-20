@@ -237,9 +237,9 @@ fun LiquidFloatingNavBar(
 ) {
     val isDark = LocalLiquidGlassDarkTheme.current
     val navSurfaceColor = if (isDark) Color(0xFF000000) else Color(0xFFFFFFFF)
-    val selectedColor = if (isDark) Color(0xFFFFFFFF) else Color(0xFF000000)
-    val unselectedColor = Color(0xFF8E8E93)
-    val dividerColor = if (isDark) Color(0xFF262629) else Color(0xFFE5E5EA)
+    val selectedColor = if (isDark) Color(0xFFFFFFFF) else Color(0xFF111827)
+    val unselectedColor = if (isDark) Color(0xFF8E8E93) else Color(0xFF6B7280)
+    val dividerColor = if (isDark) Color(0xFF262629) else Color(0xFFE5E7EB)
 
     val dimens = LocalAppDimens.current
     CompactScaledFontScope {

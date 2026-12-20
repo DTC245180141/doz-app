@@ -228,6 +228,7 @@ import com.soullink.android.ui.preferences.SoulLinkPreferences
 import com.soullink.android.ui.theme.IosDivider
 import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.LocalCouplePalette
+import com.soullink.android.ui.theme.ThemeMode
 import com.soullink.android.ui.theme.iosPress
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidTopAppBar
@@ -505,6 +506,8 @@ fun ProfileTabContent(
     status: CoreStatusDto,
     profile: UserProfileUiModel,
     scaffoldInnerPadding: PaddingValues,
+    themeMode: ThemeMode = ThemeMode.DARK,
+    onThemeModeChange: (ThemeMode) -> Unit = {},
     showSettingsSubScreen: Boolean = false,
     onOpenSettingsSubScreen: () -> Unit = {},
     onCloseSettingsSubScreen: () -> Unit = {},
@@ -743,6 +746,8 @@ fun ProfileTabContent(
             engine = engine,
             status = status,
             profile = profile,
+            themeMode = themeMode,
+            onThemeModeChange = onThemeModeChange,
             userStorageKey = userStorageKey,
             phoneInput = phoneInput,
             onPhoneInputChange = { phoneInput = it },
@@ -2471,9 +2476,9 @@ internal fun ProfilePostsAndVideosCarousels(
                                         .ifBlank { "Bài viết" }
                                 }
                                 Surface(
-                                    color = Color(0xFF121212),
+                                    color = MaterialTheme.colorScheme.surface,
                                     shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, Color(0xFF262626)),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     modifier = Modifier
                                         .width(168.dp)
                                         .height(80.dp)
@@ -2489,7 +2494,7 @@ internal fun ProfilePostsAndVideosCarousels(
                                         Text(
                                             text = timeLabel.ifBlank { "Gần đây" },
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFFA0A0A0),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -2497,7 +2502,7 @@ internal fun ProfilePostsAndVideosCarousels(
                                             text = titleLine,
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = Color(0xFFFFFFFF),
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -2604,9 +2609,9 @@ internal fun ProfilePostsAndVideosCarousels(
                                 }
 
                                 Surface(
-                                    color = Color(0xFF121212),
+                                    color = MaterialTheme.colorScheme.surface,
                                     shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, Color(0xFF262626)),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     modifier = Modifier
                                         .width(125.dp)
                                         .height(175.dp)
@@ -4325,6 +4330,8 @@ private fun ProfileSettingsSubScreen(
     engine: SoulLinkEngine,
     status: CoreStatusDto,
     profile: UserProfileUiModel,
+    themeMode: ThemeMode = ThemeMode.DARK,
+    onThemeModeChange: (ThemeMode) -> Unit = {},
     userStorageKey: String,
     phoneInput: String,
     onPhoneInputChange: (String) -> Unit,
@@ -5280,6 +5287,88 @@ private fun ProfileSettingsSubScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Giao diện ứng dụng",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = themeMode.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .border(
+                                    width = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                ThemeMode.DARK to "Tối (OLED)",
+                                ThemeMode.LIGHT to "Sáng",
+                                ThemeMode.SYSTEM to "Hệ thống",
+                            ).forEach { (mode, shortLabel) ->
+                                val selected = themeMode == mode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(
+                                            if (selected) {
+                                                MaterialTheme.colorScheme.surface
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                        )
+                                        .border(
+                                            width = if (selected) 0.5.dp else 0.dp,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.outline
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                            shape = RoundedCornerShape(9.dp),
+                                        )
+                                        .clickable {
+                                            if (!selected) {
+                                                haptics.onSegmentTick()
+                                                onThemeModeChange(mode)
+                                            }
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = shortLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    IosDivider()
+
                     var isAutoPipEnabled by remember {
                         mutableStateOf(SoulLinkPreferences.isAutoPipEnabled(context))
                     }
@@ -6478,9 +6567,17 @@ private fun SecurityActionRow(
                 )
             }
         }
-        val buttonBg = if (enabled) Color(0xFF242426) else Color(0xFF161618)
-        val buttonBorder = if (enabled) Color(0xFF38383A) else Color(0xFF262629)
-        val buttonContent = if (enabled) Color(0xFFFFFFFF) else Color(0xFFFFFFFF).copy(alpha = 0.38f)
+        val buttonBg = if (enabled) {
+            MaterialTheme.colorScheme.surfaceVariant
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        }
+        val buttonBorder = MaterialTheme.colorScheme.outline
+        val buttonContent = if (enabled) {
+            MaterialTheme.colorScheme.onSurface
+        } else {
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        }
         OutlinedButton(
             onClick = onClick,
             enabled = enabled,

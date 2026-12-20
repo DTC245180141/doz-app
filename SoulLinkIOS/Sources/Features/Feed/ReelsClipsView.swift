@@ -339,7 +339,7 @@ struct ReelsClipsView: View {
                                         Task { await vm.toggleBookmark(for: clip) }
                                     },
                                     onDownload: {
-                                        Task { await vm.downloadClipToPhotos(clip) }
+                                        VideoDownloadManager.shared.startDownload(clip: clip)
                                     },
                                     onShare: {
                                         HapticFeedback.light()

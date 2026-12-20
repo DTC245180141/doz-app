@@ -583,11 +583,12 @@ fun CoupleTabContent(
                     ) {
                         for (accent in AccentOptions) {
                             val selected = accent == coupleAccent
+                            val isDarkTheme = MaterialTheme.colorScheme.background.red < 0.5f
                             Box(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(CircleShape)
-                                    .background(accent.darkPrimary)
+                                    .background(if (isDarkTheme) accent.darkPrimary else accent.lightPrimary)
                                     .border(
                                         width = if (selected) 3.dp else 1.dp,
                                         color = if (selected) {

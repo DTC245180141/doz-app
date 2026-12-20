@@ -1028,7 +1028,7 @@ fun MessagesScreen(
             }
             val listBottomPadding = navClearingImeDp + composerClearanceDp
             val isDarkChatTheme = LocalLiquidGlassDarkTheme.current
-            val baseBgColor = if (isDarkChatTheme) Color(0xFF000000) else Color(0xFFFFFFFF)
+            val baseBgColor = if (isDarkChatTheme) Color(0xFF000000) else Color(0xFFF8F9FA)
 
             Box(
                 modifier = Modifier
@@ -2639,9 +2639,9 @@ private fun UnifiedConversationPickerList(
 ) {
     val isDark = LocalLiquidGlassDarkTheme.current
     val flatBgColor = if (isDark) Color(0xFF000000) else Color(0xFFFFFFFF)
-    val flatTextColor = if (isDark) Color(0xFFFFFFFF) else Color(0xFF000000)
-    val flatMutedColor = Color(0xFF8E8E93)
-    val flatDividerColor = if (isDark) Color(0xFF262629) else Color(0xFFE5E5EA)
+    val flatTextColor = if (isDark) Color(0xFFFFFFFF) else Color(0xFF111827)
+    val flatMutedColor = if (isDark) Color(0xFF8E8E93) else Color(0xFF6B7280)
+    val flatDividerColor = if (isDark) Color(0xFF262629) else Color(0xFFE5E7EB)
 
     val interactionNotifications = remember(notifications) {
         notifications.filter {
@@ -3593,9 +3593,9 @@ private fun InboxNotificationsFolderScreen(
     val haptics = LocalSoulLinkHaptics.current
     val isDark = LocalLiquidGlassDarkTheme.current
     val bgColor = if (isDark) Color(0xFF000000) else Color(0xFFFFFFFF)
-    val textColor = if (isDark) Color(0xFFFFFFFF) else Color(0xFF000000)
-    val mutedColor = Color(0xFF8E8E93)
-    val dividerColor = if (isDark) Color(0xFF262629) else Color(0xFFE5E5EA)
+    val textColor = if (isDark) Color(0xFFFFFFFF) else Color(0xFF111827)
+    val mutedColor = if (isDark) Color(0xFF8E8E93) else Color(0xFF6B7280)
+    val dividerColor = if (isDark) Color(0xFF262629) else Color(0xFFE5E7EB)
 
     val filteredNotifications = remember(stateViewModel.notifications, folder) {
         when (folder) {

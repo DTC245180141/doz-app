@@ -1853,34 +1853,12 @@ fun VerticalVideoFeedScreen(
                                                         android.widget.Toast.LENGTH_SHORT,
                                                     ).show()
                                                 } else {
-                                                    isSavingVideo = true
-                                                    scope.launch {
-                                                        val res = runCatching {
-                                                            com.soullink.android.ui.media.MediaDownloadManager.downloadPostVideoToGallery(
-                                                                context = context,
-                                                                engine = engine,
-                                                                rawVideoPath = engine.resolveServerUrl(activeVideoPath),
-                                                                post = activePost,
-                                                                onProgress = {},
-                                                            )
-                                                        }
-                                                        isSavingVideo = false
-                                                        res.onSuccess {
-                                                            haptics.onPinUnlockSuccess()
-                                                            android.widget.Toast.makeText(
-                                                                context,
-                                                                "Đã lưu video vào Movies/Meyin",
-                                                                android.widget.Toast.LENGTH_SHORT,
-                                                            ).show()
-                                                        }.onFailure { err ->
-                                                            haptics.onPinUnlockError()
-                                                            android.widget.Toast.makeText(
-                                                                context,
-                                                                err.message ?: "Không thể lưu video",
-                                                                android.widget.Toast.LENGTH_SHORT,
-                                                            ).show()
-                                                        }
-                                                    }
+                                                    com.soullink.android.ui.media.MediaDownloadManager.startBackgroundVideoDownload(
+                                                        context = context,
+                                                        engine = engine,
+                                                        rawVideoPath = engine.resolveServerUrl(activeVideoPath),
+                                                        post = activePost,
+                                                    )
                                                 }
                                             },
                                         )

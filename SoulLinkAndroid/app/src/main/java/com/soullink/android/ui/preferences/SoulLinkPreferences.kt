@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import com.soullink.android.ui.legal.TermsContent
 import com.soullink.android.ui.media.DataQualityPreference
 import com.soullink.android.ui.theme.CoupleThemeAccent
+import com.soullink.android.ui.theme.ThemeMode
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -32,6 +33,7 @@ import uniffi.soullink_core.UserContactMetadataRecord
  */
 object SoulLinkPreferences {
     private const val PREFS_NAME = "soullink_preferences"
+    private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
     private const val KEY_AUTO_PIP_ENABLED = "auto_pip_enabled"
     private const val KEY_COUPLE_ACCENT = "couple_accent_id"
@@ -80,6 +82,15 @@ object SoulLinkPreferences {
                 },
             ).also { pinDataStoreInstance = it }
         }
+    }
+
+    fun getThemeMode(context: Context): ThemeMode {
+        val raw = prefs(context).getString(KEY_THEME_MODE, ThemeMode.DARK.id)
+        return ThemeMode.fromId(raw)
+    }
+
+    fun setThemeMode(context: Context, mode: ThemeMode) {
+        prefs(context).edit().putString(KEY_THEME_MODE, mode.id).apply()
     }
 
     fun isDynamicColorEnabled(context: Context): Boolean =

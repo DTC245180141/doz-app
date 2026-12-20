@@ -137,6 +137,8 @@ struct MainHomeView: View {
             .background(AppPalette.background.ignoresSafeArea())
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 6) {
+                    FloatingVideoDownloadBarHost()
+                        .padding(.horizontal, layoutMetrics.horizontalPadding)
                     if mediaPlayer.isActive && !showMusicPlayer {
                         DynamicMediaPillHost {
                             showMusicPlayer = true

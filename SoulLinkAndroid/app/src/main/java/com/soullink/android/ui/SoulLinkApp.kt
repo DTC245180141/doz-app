@@ -151,6 +151,7 @@ import com.soullink.android.ui.components.DeviceBannedScreen
 import com.soullink.android.ui.components.DoffZuckSplashOverlay
 import com.soullink.android.ui.components.FeedTabContent
 import com.soullink.android.ui.components.ForceUpdateBlockingScreen
+import com.soullink.android.ui.components.GlobalVideoDownloadBarHost
 import com.soullink.android.ui.components.InAppNotificationBannerHost
 import com.soullink.android.ui.components.FriendsAreaScreen
 import com.soullink.android.ui.legal.TermsContent
@@ -195,6 +196,7 @@ import com.soullink.android.ui.model.toUiState
 import com.soullink.android.ui.preferences.SoulLinkPreferences
 import uniffi.soullink_core.PinAutoLockTimeout
 import com.soullink.android.ui.theme.CoupleThemeAccent
+import com.soullink.android.ui.theme.ThemeMode
 import com.soullink.android.ui.theme.IosDivider
 import com.soullink.android.ui.theme.glass.LiquidFloatingNavBar
 import com.soullink.android.ui.theme.glass.LiquidGlassGyroTracker
@@ -250,6 +252,8 @@ private val MainNavTabs: ImmutableList<LiquidNavTabItem> = persistentListOf(
 fun SoulLinkApp(
     stateViewModel: SoulLinkStateViewModel,
     engine: SoulLinkEngine,
+    themeMode: ThemeMode = ThemeMode.DARK,
+    onThemeModeChange: (ThemeMode) -> Unit = {},
     dynamicColorEnabled: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
     coupleAccent: CoupleThemeAccent,
@@ -424,6 +428,8 @@ fun SoulLinkApp(
                     stateViewModel = stateViewModel,
                     engine = engine,
                     status = currentStatus,
+                    themeMode = themeMode,
+                    onThemeModeChange = onThemeModeChange,
                     dynamicColorEnabled = dynamicColorEnabled,
                     onDynamicColorChange = onDynamicColorChange,
                     coupleAccent = coupleAccent,
@@ -1632,6 +1638,8 @@ private fun MainHomeScreen(
     stateViewModel: SoulLinkStateViewModel,
     engine: SoulLinkEngine,
     status: CoreStatusDto,
+    themeMode: ThemeMode,
+    onThemeModeChange: (ThemeMode) -> Unit,
     dynamicColorEnabled: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
     coupleAccent: CoupleThemeAccent,
@@ -2401,6 +2409,7 @@ private fun MainHomeScreen(
 
     val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    var isBottomNavCurrentlyVisible by remember { mutableStateOf(false) }
     val innerPadding = PaddingValues(
         top = statusTopPadding,
         bottom = navBottomPadding + 96.dp,
@@ -3373,6 +3382,8 @@ private fun MainHomeScreen(
                             status = status,
                             profile = profile,
                             scaffoldInnerPadding = innerPadding,
+                            themeMode = themeMode,
+                            onThemeModeChange = onThemeModeChange,
                             showSettingsSubScreen = showProfileSettings,
                             onOpenSettingsSubScreen = {
                                 stateViewModel.updateShowProfileSettings(true)
@@ -3588,6 +3599,11 @@ private fun MainHomeScreen(
             !(selectedTab == 2 && stateViewModel.selectedMarketItem != null) &&
             !(selectedTab == 3 && (activeConversation != null || showMessageArchive)) &&
             !(selectedTab == 4 && (showProfileSettings || showStoryArchive || showSavedAndLiked || showCoupleSubScreen))
+
+        DisposableEffect(shouldShowBottomNav) {
+            isBottomNavCurrentlyVisible = shouldShowBottomNav
+            onDispose { isBottomNavCurrentlyVisible = false }
+        }
 
         val liveNetworkStatus by NetworkStateMonitor.networkStatus.collectAsState()
         val liveDiagnosticErrors by stateViewModel.diagnosticErrors.collectAsState()
@@ -3874,6 +3890,10 @@ private fun MainHomeScreen(
             }
         }
         if (!isAppLocked) {
+            GlobalVideoDownloadBarHost(
+                bottomPadding = navBottomPadding + if (isBottomNavCurrentlyVisible) 66.dp else 14.dp,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
             InAppNotificationBannerHost(
                 banner = stateViewModel.activeInAppBanner,
                 imageLoader = imageLoader,
