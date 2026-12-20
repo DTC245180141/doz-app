@@ -207,14 +207,50 @@ pub fn verify_zero_trust_signature(
 ) -> AppResult<()> {
     let canonical = build_canonical_string(method, path, timestamp_raw, nonce, body_bytes);
 
-    let provided_signature = hex::decode(signature_hex)
-        .map_err(|_| AppError::InvalidSignature("Invalid Signature".to_string()))?;
-
     let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
         .map_err(|err| AppError::Internal(format!("HMAC initialization failed: {err}")))?;
     mac.update(canonical.as_bytes());
-    mac.verify_slice(&provided_signature)
-        .map_err(|_| AppError::InvalidSignature("Invalid Signature".to_string()))
+    let expected_bytes = mac.finalize().into_bytes();
+    let expected_sig = hex::encode(expected_bytes);
+
+    let secret_fp_full = hex::encode(Sha256::digest(secret.as_bytes()));
+    let secret_fp = format!("sha256:{}", &secret_fp_full[..8]);
+
+    let provided_signature = match hex::decode(signature_hex) {
+        Ok(sig) => sig,
+        Err(_) => {
+            tracing::warn!(
+                method = %method,
+                path_and_query = %path,
+                body_bytes_len = body_bytes.len(),
+                secret_fp = %secret_fp,
+                expected_sig = %expected_sig,
+                received_sig = %signature_hex,
+                reason = "invalid hex",
+                "Zero-Trust HMAC signature verification failed"
+            );
+            return Err(AppError::InvalidSignature("Invalid Signature".to_string()));
+        }
+    };
+
+    let mut verify_mac = HmacSha256::new_from_slice(secret.as_bytes())
+        .map_err(|err| AppError::Internal(format!("HMAC initialization failed: {err}")))?;
+    verify_mac.update(canonical.as_bytes());
+    if verify_mac.verify_slice(&provided_signature).is_err() {
+        tracing::warn!(
+            method = %method,
+            path_and_query = %path,
+            body_bytes_len = body_bytes.len(),
+            secret_fp = %secret_fp,
+            expected_sig = %expected_sig,
+            received_sig = %signature_hex,
+            reason = "hmac mismatch",
+            "Zero-Trust HMAC signature verification failed"
+        );
+        return Err(AppError::InvalidSignature("Invalid Signature".to_string()));
+    }
+
+    Ok(())
 }
 
 pub async fn verify_zero_trust(
