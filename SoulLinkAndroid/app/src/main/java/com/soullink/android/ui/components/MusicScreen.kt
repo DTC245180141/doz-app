@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -51,14 +52,18 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -72,6 +77,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -101,12 +107,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.soullink_core.SoulLinkEngine
 
-private val OledPureBlack = Color(0xFF000000)
-private val OledCardSurface = Color(0xFF0E0E0E)
-private val OledBorder = Color(0xFF1F1F1F)
-private val OledMutedText = Color(0xFF8E8E93)
-private val OledSubtleChip = Color(0xFF161616)
-
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MusicScreen(
     engine: SoulLinkEngine,
@@ -129,6 +130,8 @@ fun MusicScreen(
     var pendingCoverCropPair by remember { mutableStateOf<Pair<RoyaltyFreeTrack, Uri>?>(null) }
     var isSavingTrackCover by remember { mutableStateOf(false) }
     var showEqSheet by remember { mutableStateOf(false) }
+    var showFullPlayerSheet by remember { mutableStateOf(false) }
+    var isSearchFocused by remember { mutableStateOf(false) }
 
     val pickVideoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -270,13 +273,16 @@ fun MusicScreen(
         }
     }
 
+    val colorScheme = MaterialTheme.colorScheme
+    val isSearching = isSearchFocused || searchQuery.isNotEmpty()
     Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(OledPureBlack)
+            .background(colorScheme.background)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
         // Top Header
         Row(
@@ -289,7 +295,7 @@ fun MusicScreen(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Quay lại",
-                    tint = Color.White,
+                    tint = colorScheme.onBackground,
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
@@ -297,24 +303,24 @@ fun MusicScreen(
                     text = "Nghe nhạc",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = colorScheme.onBackground,
                 )
                 Text(
                     text = "Media3 • Chuẩn tối đa 320kbps",
                     style = MaterialTheme.typography.labelSmall,
-                    color = OledMutedText,
+                    color = colorScheme.onSurfaceVariant,
                 )
             }
             Surface(
-                color = OledSubtleChip,
+                color = colorScheme.surfaceVariant,
                 shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(0.5.dp, OledBorder),
+                border = BorderStroke(0.5.dp, colorScheme.outlineVariant),
             ) {
                 Text(
                     text = "≤ 320kbps",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
+                    color = colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
@@ -328,18 +334,18 @@ fun MusicScreen(
                     Icon(
                         imageVector = Icons.Rounded.Add,
                         contentDescription = "Tách nhạc & cắt âm thanh",
-                        tint = Color.White,
+                        tint = colorScheme.onBackground,
                     )
                 }
                 DropdownMenu(
                     expanded = showStudioMenu,
                     onDismissRequest = { showStudioMenu = false },
-                    containerColor = OledCardSurface,
+                    containerColor = colorScheme.surface,
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Tách nhạc từ video", color = Color.White) },
+                        text = { Text("Tách nhạc từ video", color = colorScheme.onSurface) },
                         leadingIcon = {
-                            Icon(Icons.Rounded.Movie, contentDescription = null, tint = Color.White)
+                            Icon(Icons.Rounded.Movie, contentDescription = null, tint = colorScheme.onSurface)
                         },
                         onClick = {
                             showStudioMenu = false
@@ -347,9 +353,9 @@ fun MusicScreen(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Cắt & chỉnh sửa âm thanh", color = Color.White) },
+                        text = { Text("Cắt & chỉnh sửa âm thanh", color = colorScheme.onSurface) },
                         leadingIcon = {
-                            Icon(Icons.Rounded.ContentCut, contentDescription = null, tint = Color.White)
+                            Icon(Icons.Rounded.ContentCut, contentDescription = null, tint = colorScheme.onSurface)
                         },
                         onClick = {
                             showStudioMenu = false
@@ -367,12 +373,12 @@ fun MusicScreen(
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
                     contentDescription = "Làm mới",
-                    tint = Color.White,
+                    tint = colorScheme.onBackground,
                 )
             }
         }
 
-        HorizontalDivider(thickness = 0.5.dp, color = OledBorder)
+        HorizontalDivider(thickness = 0.5.dp, color = colorScheme.outlineVariant)
 
         // Quick Studio Actions (Tách nhạc từ video / Cắt âm thanh)
         Row(
@@ -387,9 +393,9 @@ fun MusicScreen(
                     haptics.onSegmentTick()
                     pickVideoLauncher.launch(arrayOf("video/*"))
                 },
-                color = OledCardSurface,
+                color = colorScheme.surface,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(0.5.dp, OledBorder),
+                border = BorderStroke(0.5.dp, colorScheme.outlineVariant),
                 modifier = Modifier.weight(1f),
             ) {
                 Row(
@@ -400,7 +406,7 @@ fun MusicScreen(
                     Icon(
                         imageVector = Icons.Rounded.Movie,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = colorScheme.onSurface,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -408,7 +414,7 @@ fun MusicScreen(
                         text = "Tách nhạc video",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        color = colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -419,9 +425,9 @@ fun MusicScreen(
                     haptics.onSegmentTick()
                     pickAudioLauncher.launch(arrayOf("audio/*"))
                 },
-                color = OledCardSurface,
+                color = colorScheme.surface,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(0.5.dp, OledBorder),
+                border = BorderStroke(0.5.dp, colorScheme.outlineVariant),
                 modifier = Modifier.weight(1f),
             ) {
                 Row(
@@ -432,7 +438,7 @@ fun MusicScreen(
                     Icon(
                         imageVector = Icons.Rounded.ContentCut,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = colorScheme.onSurface,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -440,7 +446,7 @@ fun MusicScreen(
                         text = "Cắt âm thanh",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        color = colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -448,43 +454,11 @@ fun MusicScreen(
             }
         }
 
-        // Now Playing Card (Hero Artwork + Controls)
-        val activeTrackInCatalog = remember(mediaState.mediaId, allTracks) {
-            allTracks.firstOrNull { it.id == mediaState.mediaId } ?: allTracks.firstOrNull()
-        }
-        NowPlayingOledCard(
-            state = mediaState,
-            imageLoader = imageLoader,
-            isLowEndDevice = perfProfile.isLowEndDevice,
-            animateWaveform = perfProfile.allowFullWaveformAnimation && mediaState.isPlaying,
-            canEditCover = canEditTrackCover(activeTrackInCatalog),
-            onChangeCover = {
-                activeTrackInCatalog?.let {
-                    if (canEditTrackCover(it)) launchCoverPickerForTrack(it)
-                }
-            },
-            onOpenEq = {
-                haptics.onSegmentTick()
-                showEqSheet = true
-            },
-            onPlayDefaultFirst = {
-                val queue = buildQueueItems(filteredTracks.ifEmpty { allTracks })
-                if (queue.isNotEmpty()) {
-                    DozMediaPlaybackController.playMusicQueue(
-                        context = context,
-                        engine = engine,
-                        tracks = queue,
-                        startIndex = 0,
-                    )
-                }
-            },
-        )
-
-        // Search Bar
+        // Search Bar (pinned right below studio actions, above track list)
         Surface(
-            color = OledCardSurface,
+            color = colorScheme.surface,
             shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(0.5.dp, OledBorder),
+            border = BorderStroke(0.5.dp, colorScheme.outlineVariant),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -499,7 +473,7 @@ fun MusicScreen(
                 Icon(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = null,
-                    tint = OledMutedText,
+                    tint = colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
                 Box(modifier = Modifier.weight(1f)) {
@@ -507,7 +481,7 @@ fun MusicScreen(
                         Text(
                             text = "Tìm bài hát, ca sĩ, định dạng...",
                             style = MaterialTheme.typography.bodySmall,
-                            color = OledMutedText,
+                            color = colorScheme.onSurfaceVariant,
                         )
                     }
                     BasicTextField(
@@ -515,24 +489,30 @@ fun MusicScreen(
                         onValueChange = { searchQuery = it },
                         singleLine = true,
                         textStyle = TextStyle(
-                            color = Color.White,
+                            color = colorScheme.onSurface,
                             fontSize = MaterialTheme.typography.bodySmall.fontSize,
                         ),
-                        cursorBrush = SolidColor(Color.White),
-                        modifier = Modifier.fillMaxWidth(),
+                        cursorBrush = SolidColor(colorScheme.onSurface),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { isSearchFocused = it.isFocused },
                     )
                 }
                 if (searchQuery.isNotEmpty()) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "Xóa tìm kiếm",
-                        tint = OledMutedText,
+                        tint = colorScheme.onSurfaceVariant,
                         modifier = Modifier
                             .size(18.dp)
                             .clickable { searchQuery = "" },
                     )
                 }
             }
+        }
+
+        val activeTrackInCatalog = remember(mediaState.mediaId, allTracks) {
+            allTracks.firstOrNull { it.id == mediaState.mediaId } ?: allTracks.firstOrNull()
         }
 
         // Track List States
@@ -549,14 +529,14 @@ fun MusicScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         MeyinLoadingIndicator(
-                            color = Color.White,
+                            color = colorScheme.onBackground,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(28.dp),
                         )
                         Text(
                             text = "Đang tải kho nhạc...",
                             style = MaterialTheme.typography.bodySmall,
-                            color = OledMutedText,
+                            color = colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -577,13 +557,13 @@ fun MusicScreen(
                         Text(
                             text = state.message,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFFFF6B6B),
+                            color = colorScheme.error,
                         )
                         Button(
                             onClick = { scope.launch { loadLibrary() } },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.White,
-                                contentColor = Color.Black,
+                                containerColor = colorScheme.onBackground,
+                                contentColor = colorScheme.background,
                             ),
                         ) {
                             Text("Thử lại", fontWeight = FontWeight.SemiBold)
@@ -602,7 +582,7 @@ fun MusicScreen(
                     Text(
                         text = "Chưa có bài hát nào trong kho nhạc.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = OledMutedText,
+                        color = colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -618,7 +598,7 @@ fun MusicScreen(
                         Text(
                             text = "Không tìm thấy bài hát phù hợp.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = OledMutedText,
+                            color = colorScheme.onSurfaceVariant,
                         )
                     }
                 } else {
@@ -673,6 +653,72 @@ fun MusicScreen(
                     }
                 }
             }
+        }
+        // Compact Mini Player pinned at the bottom (auto-hidden while searching/typing)
+        if (!isSearching) {
+            CompactNowPlayingCard(
+                state = mediaState,
+                imageLoader = imageLoader,
+                onOpenFullPlayer = {
+                    haptics.onSegmentTick()
+                    showFullPlayerSheet = true
+                },
+                onOpenEq = {
+                    haptics.onSegmentTick()
+                    showEqSheet = true
+                },
+                onPlayDefaultFirst = {
+                    val queue = buildQueueItems(filteredTracks.ifEmpty { allTracks })
+                    if (queue.isNotEmpty()) {
+                        DozMediaPlaybackController.playMusicQueue(
+                            context = context,
+                            engine = engine,
+                            tracks = queue,
+                            startIndex = 0,
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    if (showFullPlayerSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showFullPlayerSheet = false },
+            sheetState = sheetState,
+            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+            containerColor = colorScheme.background,
+            contentColor = colorScheme.onBackground,
+        ) {
+            NowPlayingOledCard(
+                state = mediaState,
+                imageLoader = imageLoader,
+                isLowEndDevice = perfProfile.isLowEndDevice,
+                animateWaveform = perfProfile.allowFullWaveformAnimation && mediaState.isPlaying,
+                canEditCover = canEditTrackCover(activeTrackInCatalog),
+                onChangeCover = {
+                    activeTrackInCatalog?.let {
+                        if (canEditTrackCover(it)) launchCoverPickerForTrack(it)
+                    }
+                },
+                onOpenEq = {
+                    haptics.onSegmentTick()
+                    showEqSheet = true
+                },
+                onPlayDefaultFirst = {
+                    val queue = buildQueueItems(filteredTracks.ifEmpty { allTracks })
+                    if (queue.isNotEmpty()) {
+                        DozMediaPlaybackController.playMusicQueue(
+                            context = context,
+                            engine = engine,
+                            tracks = queue,
+                            startIndex = 0,
+                        )
+                    }
+                },
+            )
+            Spacer(modifier = Modifier.height(16.dp).navigationBarsPadding())
         }
     }
 
@@ -779,6 +825,161 @@ fun MusicScreen(
 }
 
 @Composable
+private fun CompactNowPlayingCard(
+    state: DozMediaPlaybackState,
+    imageLoader: ImageLoader,
+    onOpenFullPlayer: () -> Unit,
+    onOpenEq: () -> Unit,
+    onPlayDefaultFirst: () -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val haptics = LocalSoulLinkHaptics.current
+    val durationMs = state.durationMs.coerceAtLeast(0L)
+    val livePositionMs = state.positionMs.coerceIn(0L, durationMs.coerceAtLeast(1L))
+    val progress = if (durationMs > 0L) {
+        (livePositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val subLine = if (state.isActive) {
+        val pos = formatMusicPositionLabel(livePositionMs)
+        val dur = if (durationMs > 0L) formatMusicPositionLabel(durationMs) else "0:00"
+        val fmt = state.formatLabel.ifBlank { "≤ 320kbps" }
+        "$fmt • $pos / $dur"
+    } else {
+        "≤ 320kbps • Chạm để mở trình phát"
+    }
+
+    Surface(
+        onClick = onOpenFullPlayer,
+        color = colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(0.8.dp, colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colorScheme.surfaceVariant)
+                        .border(0.5.dp, colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
+                ) {
+                    val cleanArtwork = state.artworkUrl?.takeIf { it.isNotBlank() }
+                    if (cleanArtwork != null) {
+                        AsyncImage(
+                            model = resolveMusicArtworkModel(cleanArtwork),
+                            imageLoader = imageLoader,
+                            contentDescription = "Ảnh bìa bài hát",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Album,
+                            contentDescription = null,
+                            tint = colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = if (state.isActive && state.title.isNotBlank()) state.title else "Chưa phát bài hát",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = subLine,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                IconButton(
+                    onClick = onOpenEq,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = "Bộ chỉnh âm EQ",
+                        tint = colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                Surface(
+                    onClick = {
+                        haptics.onSegmentTick()
+                        if (state.isActive) {
+                            DozMediaPlaybackController.togglePlayPause()
+                        } else {
+                            onPlayDefaultFirst()
+                        }
+                    },
+                    shape = CircleShape,
+                    color = colorScheme.onBackground,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (state.isPlaying) "Tạm dừng" else "Phát",
+                            tint = colorScheme.background,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = {
+                        haptics.onSegmentTick()
+                        DozMediaPlaybackController.skipToNext()
+                    },
+                    enabled = state.isActive,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = "Bài kế tiếp",
+                        tint = if (state.isActive) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { progress },
+                color = colorScheme.onBackground,
+                trackColor = colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun NowPlayingOledCard(
     state: DozMediaPlaybackState,
     imageLoader: ImageLoader,
@@ -819,10 +1020,11 @@ private fun NowPlayingOledCard(
         }
     }
 
+    val colorScheme = MaterialTheme.colorScheme
     Surface(
-        color = OledPureBlack,
+        color = colorScheme.surface,
         shape = RoundedCornerShape(26.dp),
-        border = BorderStroke(1.dp, Color(0xFF22222A)),
+        border = BorderStroke(1.dp, colorScheme.outlineVariant),
         shadowElevation = if (isLowEndDevice) 0.dp else 10.dp,
         modifier = Modifier
             .fillMaxWidth()
@@ -834,9 +1036,9 @@ private fun NowPlayingOledCard(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Color(0xFF16161E),
-                            Color(0xFF0A0A0D),
-                            OledPureBlack,
+                            colorScheme.surfaceContainerHigh,
+                            colorScheme.surface,
+                            colorScheme.surface,
                         ),
                     ),
                 )
@@ -859,7 +1061,7 @@ private fun NowPlayingOledCard(
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(RoundedCornerShape(24.dp))
-                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp)),
+                            .border(1.dp, colorScheme.outlineVariant, RoundedCornerShape(24.dp)),
                     )
                 } else {
                     Box(
@@ -870,26 +1072,26 @@ private fun NowPlayingOledCard(
                             .background(
                                 Brush.radialGradient(
                                     colors = listOf(
-                                        Color(0xFF2B1E38),
-                                        Color(0xFF181822),
-                                        Color(0xFF0D0D12),
+                                        colorScheme.surfaceContainerHighest,
+                                        colorScheme.surfaceContainerHigh,
+                                        colorScheme.surfaceVariant,
                                     ),
                                 ),
                             )
-                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp)),
+                            .border(1.dp, colorScheme.outlineVariant, RoundedCornerShape(24.dp)),
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(92.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.06f))
-                                .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape),
+                                .background(colorScheme.onSurface.copy(alpha = 0.06f))
+                                .border(1.dp, colorScheme.outlineVariant, CircleShape),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Album,
                                 contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.85f),
+                                tint = colorScheme.onSurface.copy(alpha = 0.85f),
                                 modifier = Modifier.size(46.dp),
                             )
                         }
@@ -938,7 +1140,7 @@ private fun NowPlayingOledCard(
                     text = if (state.isActive && state.title.isNotBlank()) state.title else "Chưa phát bài hát",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = colorScheme.onSurface,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -946,7 +1148,7 @@ private fun NowPlayingOledCard(
                 Text(
                     text = if (state.isActive && state.artist.isNotBlank()) state.artist else "Chọn một bài bên dưới để thưởng thức",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = OledMutedText,
+                    color = colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -957,14 +1159,14 @@ private fun NowPlayingOledCard(
                     modifier = Modifier.padding(top = 2.dp),
                 ) {
                     Surface(
-                        color = Color(0xFF1A1A22),
+                        color = colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(0.5.dp, Color(0xFF2D2D38)),
+                        border = BorderStroke(0.5.dp, colorScheme.outlineVariant),
                     ) {
                         Text(
                             text = if (state.isActive) qualityBadge else "Tối đa 320kbps",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFD1D1D6),
+                            color = colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                         )
                     }
@@ -976,9 +1178,9 @@ private fun NowPlayingOledCard(
                     }
                     Surface(
                         onClick = onOpenEq,
-                        color = Color(0xFF1A1A22),
+                        color = colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(0.6.dp, Color(0xFF343442)),
+                        border = BorderStroke(0.6.dp, colorScheme.outlineVariant),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -988,14 +1190,14 @@ private fun NowPlayingOledCard(
                             Icon(
                                 imageVector = Icons.Rounded.GraphicEq,
                                 contentDescription = "Bộ chỉnh âm EQ",
-                                tint = Color.White,
+                                tint = colorScheme.onSurface,
                                 modifier = Modifier.size(13.dp),
                             )
                             Text(
                                 text = "EQ",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
+                                color = colorScheme.onSurface,
                             )
                         }
                     }
@@ -1018,12 +1220,12 @@ private fun NowPlayingOledCard(
                     },
                     enabled = state.isActive && durationMs > 0L,
                     colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = Color.White,
-                        inactiveTrackColor = Color(0xFF2C2C2E),
-                        disabledThumbColor = Color(0xFF48484A),
-                        disabledActiveTrackColor = Color(0xFF48484A),
-                        disabledInactiveTrackColor = Color(0xFF1C1C1E),
+                        thumbColor = colorScheme.onSurface,
+                        activeTrackColor = colorScheme.onSurface,
+                        inactiveTrackColor = colorScheme.surfaceVariant,
+                        disabledThumbColor = colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                        disabledActiveTrackColor = colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                        disabledInactiveTrackColor = colorScheme.surfaceVariant.copy(alpha = 0.6f),
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1036,12 +1238,12 @@ private fun NowPlayingOledCard(
                     Text(
                         text = formatMusicPositionLabel(displayedPositionMs),
                         style = MaterialTheme.typography.labelSmall,
-                        color = OledMutedText,
+                        color = colorScheme.onSurfaceVariant,
                     )
                     Text(
                         text = if (durationMs > 0L) formatMusicPositionLabel(durationMs) else "0:00",
                         style = MaterialTheme.typography.labelSmall,
-                        color = OledMutedText,
+                        color = colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -1061,7 +1263,7 @@ private fun NowPlayingOledCard(
                     Icon(
                         imageVector = Icons.Rounded.Shuffle,
                         contentDescription = "Phát ngẫu nhiên",
-                        tint = if (state.shuffleEnabled) Color.White else OledMutedText,
+                        tint = if (state.shuffleEnabled) colorScheme.onSurface else colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(22.dp),
                     )
                 }
@@ -1076,7 +1278,7 @@ private fun NowPlayingOledCard(
                     Icon(
                         imageVector = Icons.Rounded.SkipPrevious,
                         contentDescription = "Bài trước",
-                        tint = if (state.isActive) Color.White else Color(0xFF48484A),
+                        tint = if (state.isActive) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                         modifier = Modifier.size(32.dp),
                     )
                 }
@@ -1091,14 +1293,14 @@ private fun NowPlayingOledCard(
                         }
                     },
                     shape = CircleShape,
-                    color = Color.White,
+                    color = colorScheme.onBackground,
                     modifier = Modifier.size(60.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (state.isPlaying) "Tạm dừng" else "Phát",
-                            tint = Color.Black,
+                            tint = colorScheme.background,
                             modifier = Modifier.size(34.dp),
                         )
                     }
@@ -1114,7 +1316,7 @@ private fun NowPlayingOledCard(
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
                         contentDescription = "Bài kế tiếp",
-                        tint = if (state.isActive) Color.White else Color(0xFF48484A),
+                        tint = if (state.isActive) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                         modifier = Modifier.size(32.dp),
                     )
                 }
@@ -1131,9 +1333,9 @@ private fun NowPlayingOledCard(
                         Icons.Rounded.Repeat
                     }
                     val repeatTint = if (state.repeatMode == Player.REPEAT_MODE_OFF) {
-                        OledMutedText
+                        colorScheme.onSurfaceVariant
                     } else {
-                        Color.White
+                        colorScheme.onSurface
                     }
                     Icon(
                         imageVector = repeatIcon,
@@ -1159,6 +1361,7 @@ private fun MusicTrackRow(
     onChangeCover: () -> Unit,
     onClick: () -> Unit,
 ) {
+    val colorScheme = MaterialTheme.colorScheme
     val artistName = track.artist?.takeIf { it.isNotBlank() } ?: track.genre.ifBlank { "Meyin" }
     val sizeText = formatMusicSizeLabel(track.sizeBytes)
     val metaLine = listOfNotNull(
@@ -1170,11 +1373,11 @@ private fun MusicTrackRow(
 
     Surface(
         onClick = onClick,
-        color = if (isCurrent) Color(0xFF16161C) else OledCardSurface,
+        color = if (isCurrent) colorScheme.surfaceContainerHigh else colorScheme.surface,
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(
             width = if (isCurrent) 0.9.dp else 0.5.dp,
-            color = if (isCurrent) Color.White.copy(alpha = 0.45f) else OledBorder,
+            color = if (isCurrent) colorScheme.onSurface.copy(alpha = 0.45f) else colorScheme.outlineVariant,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -1192,9 +1395,9 @@ private fun MusicTrackRow(
                     .clip(RoundedCornerShape(12.dp))
                     .background(
                         if (isCurrent) {
-                            Color.White
+                            colorScheme.onBackground
                         } else {
-                            Color(0xFF1A1A22)
+                            colorScheme.surfaceVariant
                         },
                     ),
             ) {
@@ -1226,7 +1429,7 @@ private fun MusicTrackRow(
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = null,
-                        tint = Color.Black,
+                        tint = colorScheme.background,
                         modifier = Modifier.size(22.dp),
                     )
                 } else {
@@ -1234,7 +1437,7 @@ private fun MusicTrackRow(
                         text = index.toString(),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = OledMutedText,
+                        color = colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -1247,14 +1450,14 @@ private fun MusicTrackRow(
                     text = track.title,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                    color = Color.White,
+                    color = colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = metaLine,
                     style = MaterialTheme.typography.labelSmall,
-                    color = OledMutedText,
+                    color = colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1268,7 +1471,7 @@ private fun MusicTrackRow(
                     Icon(
                         imageVector = Icons.Default.AddPhotoAlternate,
                         contentDescription = "Đổi ảnh bìa bài nhạc",
-                        tint = OledMutedText,
+                        tint = colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -1295,6 +1498,7 @@ private fun NowPlayingMiniBars(
     isPlaying: Boolean,
     animate: Boolean,
 ) {
+    val colorScheme = MaterialTheme.colorScheme
     Row(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1306,7 +1510,7 @@ private fun NowPlayingMiniBars(
                     .width(3.dp)
                     .height(h)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (isPlaying) Color.White else OledMutedText),
+                    .background(if (isPlaying) colorScheme.onSurface else colorScheme.onSurfaceVariant),
             )
         }
     }

@@ -228,12 +228,11 @@ data class LiquidNavTabItem(
 )
 
 /**
- * Floating Pill Bottom Navigation Bar (iOS Frosted Glass + Spring Physics):
+ * Full-width Bottom Navigation Bar (Flush Bottom):
  * - Giữ nguyên đúng 5 tab khóa cứng của `MainNavTabs`.
- * - Tách khỏi 2 mép `16.dp`, cách đáy `12.dp` + `navigationBarsPadding()`, bo góc `32.dp`.
- * - Dùng [iosGlassSurface] bán trong suốt kèm viền `0.5.dp`.
- * - Chuyển icon mượt bằng `spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow)`
- *   kèm rung nhẹ `HapticFeedbackType.TextHandleMove`.
+ * - Nằm khít sát mép dưới màn hình, trải full chiều ngang (`fillMaxWidth()`).
+ * - Đặt `navigationBarsPadding()` BÊN TRONG container nền để nền kéo tràn xuống
+ *   tận mép dưới cùng kể cả vùng thanh cử chỉ/phím điều hướng của hệ thống.
  */
 @Composable
 fun LiquidFloatingNavBar(
@@ -246,32 +245,34 @@ fun LiquidFloatingNavBar(
 ) {
     val isDark = LocalLiquidGlassDarkTheme.current
     val haptic = LocalHapticFeedback.current
-    val pillShape = RoundedCornerShape(32.dp)
-    val activePillBg = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
-    val selectedColor = if (isDark) Color.White else Color(0xFF111827)
-    val unselectedColor = if (isDark) IosLabelSecondary else Color(0xFF6B7280)
-    val badgeBorderColor = if (isDark) Color(0xFF1C1C1E) else Color.White
+    val scheme = MaterialTheme.colorScheme
+    val barBg = if (isDark) Color.Black else scheme.surface
+    val topDividerColor = if (isDark) Color.White.copy(alpha = 0.12f) else scheme.outlineVariant
+    val activePillBg = if (isDark) Color.White.copy(alpha = 0.14f) else scheme.onSurface.copy(alpha = 0.08f)
+    val selectedColor = if (isDark) Color.White else scheme.onSurface
+    val unselectedColor = if (isDark) IosLabelSecondary else scheme.onSurfaceVariant
+    val badgeBorderColor = barBg
     val dimens = LocalAppDimens.current
 
     CompactScaledFontScope {
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 12.dp),
+                .background(barBg)
+                .navigationBarsPadding(),
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .align(Alignment.TopCenter)
+                    .background(topDividerColor),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(62.dp)
-                    .iosGlassSurface(
-                        shape = pillShape,
-                        isDark = isDark,
-                        fillAlpha = if (isDark) 0.78f else 0.84f,
-                        elevation = if (isDark) 10.dp else 10.dp,
-                    )
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                    .height(60.dp)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 tabs.forEachIndexed { index, item ->
