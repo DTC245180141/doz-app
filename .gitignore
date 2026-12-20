@@ -1,62 +1,88 @@
-# 1. File mật khẩu, cấu hình bí mật & key ký app (TUYỆT ĐỐI KHÔNG PUSH)
+# ==============================================================================
+# ALLOWLIST MODE: CHỈ CHO PHÉP PUSH FILE CẦN THIẾT ĐỂ BUILD iOS TRÊN GITHUB VM
+# (Tất cả file/thư mục khác mặc định bị chặn để an toàn khi công khai repo)
+# ==============================================================================
+
+# 1. Chặn toàn bộ mặc định
+*
+
+# 2. Chỉ cho phép các file/thư mục bắt buộc cho .github/workflows/build-ios.yml
+!.gitignore
+!.github/
+!.github/workflows/
+!.github/workflows/build-ios.yml
+
+!Cargo.toml
+!Cargo.lock
+
+!shared-types/
+!shared-types/**
+
+!SoulLinkAndroid/
+!SoulLinkAndroid/rust-core/
+!SoulLinkAndroid/rust-core/**
+
+!SoulLinkIOS/
+!SoulLinkIOS/**
+
+# ==============================================================================
+# 3. CHẶN TUYỆT ĐỐI FILE BẢO MẬT, SECRET, KEYSTORE & FILE BUILD TẠM
+#    (Áp dụng đè lên cả các thư mục được phép ở trên)
+# ==============================================================================
+
+# Secrets, env, certificates, provisioning, keystores
 .env
 *.env
+.env.*
 *.jks
 *.keystore
 *.p12
+*.p8
+*.cer
+*.crt
+*.pem
+*.key
 *.mobileprovision
+*.provisionprofile
+AuthKey_*.p8
 google-services.json
+GoogleService-Info.plist
 local.properties
 **/local.properties
 keystore.properties
 **/keystore.properties
 
-# 2. Dữ liệu uploads & database thử nghiệm tại máy
-uploads/*
-!uploads/.gitkeep
+# Database, logs, temp
 *.db
 *.sqlite
 *.sqlite3
+*.log
+*.bak
+*.tmp
 
-# 3. Thư mục build nặng của Rust, Android, iOS & Node
+# Rust, Xcode & iOS CI build outputs (được sinh tự động trên máy ảo GitHub)
 target/
 **/target/
-build/
-**/build/
-.gradle/
-**/.gradle/
 DerivedData/
-jniLibs/
-**/jniLibs/
-
-*.apk
-*.aab
+SoulLinkIOS/DoffZuck.xcodeproj/
+SoulLinkIOS/Frameworks/*
+!SoulLinkIOS/Frameworks/.gitkeep
+SoulLinkIOS/Generated/*
+!SoulLinkIOS/Generated/.gitkeep
 *.ipa
 *.xcarchive
-*.so
 *.a
+*.so
+*.dylib
 *.rlib
 *.dll
 *.exe
 *.pdb
 *.d
 *.rmeta
+*.xcuserstate
+xcuserdata/
 
-# 4. File cấu hình tạm của IDE
-.idea/
-.vscode/
+# OS & IDE temp files
 .DS_Store
 Thumbs.db
-
-data/
-.gemini/
-
-Tools/
-.vs/
-**/.vs/
-*.msi
-*.exe
-*.mp3
-media/
-!SoulLinkIOS/Sources/Features/Media/
-music_import/
