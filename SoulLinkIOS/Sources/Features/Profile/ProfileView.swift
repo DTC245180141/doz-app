@@ -507,7 +507,7 @@ struct ProfileView: View {
         .alert("Bảo vệ thiết bị mới", isPresented: $showSensitiveLockAlert) {
             Button("Đã hiểu", role: .cancel) {}
         } message: {
-            Text(sensitiveChangeLockText)
+            Text(verbatim: sensitiveChangeLockText)
         }
         .sheet(item: selectedProfilePostBinding) { box in
             CommentsSheetView(post: box.record) { newCount in
