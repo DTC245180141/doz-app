@@ -218,29 +218,9 @@ struct ProfileView: View {
             VStack(spacing: 16) {
                 profileHeaderCard
 
-                if let banner = vm.bannerText, !banner.isEmpty {
-                    Text(banner)
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(vm.bannerIsError ? AppPalette.danger : AppPalette.success)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .background(vm.bannerIsError ? AppPalette.dangerSoft : AppPalette.successSoft)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
+                profileBannerSection
 
-                if let lockBanner = sensitiveChangeLockMessage {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "shield.slash.fill")
-                            .foregroundColor(AppPalette.danger)
-                        Text(lockBanner)
-                            .font(.caption)
-                            .foregroundColor(AppPalette.danger)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                    .background(AppPalette.dangerSoft)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
+                sensitiveChangeLockBannerSection
 
                 profileStatsAndTabsCard
                 contactMetadataCard
@@ -549,6 +529,41 @@ struct ProfileView: View {
 
     private var sensitiveChangeLockText: String {
         sensitiveChangeLockMessage ?? "Tài khoản đang tạm khóa thao tác nhạy cảm trên thiết bị mới."
+    }
+
+    @ViewBuilder
+    private var profileBannerSection: some View {
+        if let banner = vm.bannerText, !banner.isEmpty {
+            Text(verbatim: banner)
+                .font(.caption.weight(.medium))
+                .foregroundColor(vm.bannerIsError ? AppPalette.danger : AppPalette.success)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(vm.bannerIsError ? AppPalette.dangerSoft : AppPalette.successSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    @ViewBuilder
+    private var sensitiveChangeLockBannerSection: some View {
+        if let lockBanner = sensitiveChangeLockMessage {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "shield.slash.fill")
+                    .foregroundColor(AppPalette.danger)
+                Text(verbatim: lockBanner)
+                    .font(.caption)
+                    .foregroundColor(AppPalette.danger)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(AppPalette.dangerSoft)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    private struct IdentifiablePostBox: Identifiable {
+        let record: FeedPostRecord
+        var id: String { record.id }
     }
 
     private var selectedProfilePostBinding: Binding<IdentifiablePostBox?> {
@@ -1267,7 +1282,7 @@ struct ProfileView: View {
             }
         }
 
-        async let publicProfileTask: PublicUserProfileSnapshot? = uid.isEmpty ? nil : (try? await engine.getPublicUserProfile(userId: uid))
+        async let publicProfileTask = uid.isEmpty ? nil : (try? await engine.getPublicUserProfile(userId: uid))
         async let friendsTask = engine.getFriendsByArea(areaFilter: nil)
         async let savedTask: [FeedPostRecord]? = try? await engineManager.fetchMyBookmarkedPosts()
         async let likedTask: [FeedPostRecord]? = try? await engineManager.fetchMyLikedPosts()

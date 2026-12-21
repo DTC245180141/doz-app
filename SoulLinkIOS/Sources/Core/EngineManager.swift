@@ -537,9 +537,9 @@ final class EngineManager: ObservableObject {
                     self.applyInitializedEngine(snapshot)
                 }
             } catch {
-                let formatted = EngineManager.formatCoreError(error)
                 await MainActor.run { [weak self] in
                     guard let self else { return }
+                    let formatted = EngineManager.formatCoreError(error)
                     self.isInitializingEngine = false
                     self.engine = nil
                     self.coreStatus = nil

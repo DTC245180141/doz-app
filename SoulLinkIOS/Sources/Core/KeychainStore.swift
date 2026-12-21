@@ -793,7 +793,7 @@ final class KeychainStore: @unchecked Sendable {
         guard status == errSecSuccess, let item, CFGetTypeID(item) == SecKeyGetTypeID() else {
             return nil
         }
-        let secKey: SecKey? = item as? SecKey
+        let secKey = item as! SecKey
         return secKey
     }
 
