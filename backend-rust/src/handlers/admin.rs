@@ -1148,21 +1148,7 @@ pub async fn unban_cloudflare_ip(
 // =========================================================================
 
 fn resolve_media_disk_path(upload_dir: &StdPath, url: &str) -> Option<PathBuf> {
-    if let Some(fname) = url
-        .strip_prefix("/uploads/posts/")
-        .or_else(|| url.strip_prefix("/media/posts/"))
-    {
-        if !fname.is_empty() && !fname.contains('/') && !fname.contains('\\') && !fname.contains("..") {
-            return Some(upload_dir.join("posts").join(fname));
-        }
-    } else if let Some(fname) = url
-        .strip_prefix("/media/videos/")
-        .or_else(|| url.strip_prefix("/api/v1/media/video/"))
-        .or_else(|| url.strip_prefix("/uploads/videos/"))
-        && !fname.is_empty() && !fname.contains('/') && !fname.contains('\\') && !fname.contains("..") {
-            return Some(upload_dir.join("videos").join(fname));
-        }
-    None
+    crate::storage::resolve_object_key_disk_path(upload_dir, url)
 }
 
 async fn sum_media_urls_bytes(upload_dir: &StdPath, urls: &[String]) -> u64 {
@@ -1561,7 +1547,7 @@ pub async fn admin_cleanup_media(
     }
 
     let group_rows = sqlx::query(
-        "SELECT image_urls, video_url, video_thumbnail_url FROM group_messages_or_posts",
+        "SELECT image_urls, video_url, video_thumbnail_url, file_url FROM group_messages_or_posts",
     )
     .fetch_all(&state.db.pg_pool)
     .await?;
@@ -1578,6 +1564,34 @@ pub async fn admin_cleanup_media(
             }
         if let Ok(Some(t)) = row.try_get::<Option<String>, _>("video_thumbnail_url")
             && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &t) {
+                referenced_paths.insert(p);
+            }
+        if let Ok(Some(f)) = row.try_get::<Option<String>, _>("file_url")
+            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &f) {
+                referenced_paths.insert(p);
+            }
+    }
+
+    let message_rows = sqlx::query(
+        "SELECT file_url, ciphertext, encrypted_payload FROM messages \
+         WHERE file_url IS NOT NULL \
+            OR encrypted_payload IS NOT NULL \
+            OR ciphertext LIKE '%uploads/%' \
+            OR ciphertext LIKE '%/media/%'",
+    )
+    .fetch_all(&state.db.pg_pool)
+    .await?;
+    for row in message_rows {
+        if let Ok(Some(f)) = row.try_get::<Option<String>, _>("file_url")
+            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &f) {
+                referenced_paths.insert(p);
+            }
+        if let Ok(ct) = row.try_get::<String, _>("ciphertext")
+            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &ct) {
+                referenced_paths.insert(p);
+            }
+        if let Ok(Some(ep)) = row.try_get::<Option<String>, _>("encrypted_payload")
+            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &ep) {
                 referenced_paths.insert(p);
             }
     }

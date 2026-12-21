@@ -109,13 +109,30 @@ fn ws_event_lane_key(ev: &WsEvent) -> String {
     }
 }
 
+const EVENT_LANE_CAPACITY: usize = 256;
+const MAX_ACTIVE_EVENT_LANES: usize = 64;
+const OVERFLOW_EVENT_LANE_KEY: &str = "__overflow_social__";
+
+fn is_transient_ws_event(ev: &WsEvent) -> bool {
+    matches!(
+        ev,
+        WsEvent::Typing { .. }
+            | WsEvent::GroupTyping { .. }
+            | WsEvent::PresenceUpdate { .. }
+            | WsEvent::LiveHeartBurst { .. }
+            | WsEvent::LiveRoomUpdated { .. }
+            | WsEvent::LiveChatMessage { .. }
+            | WsEvent::LiveViewerJoined { .. }
+    )
+}
+
 /// Unified Realtime Coordinator owning the WebSocket State Machine, Call State Machine,
 /// and direct Rust event pipeline (zero Kotlin polling loop).
 pub struct RealtimeCoordinator {
     ws_client: Arc<WsClient>,
     call_machine: Arc<CallStateMachine>,
     pipeline_deps: Arc<EventPipelineDeps>,
-    event_lanes: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<WsEvent>>>>,
+    event_lanes: Arc<Mutex<HashMap<String, mpsc::Sender<WsEvent>>>>,
 }
 
 impl RealtimeCoordinator {
@@ -219,23 +236,48 @@ impl RealtimeCoordinator {
 
     fn dispatch_to_fifo_lane(
         deps: &Arc<EventPipelineDeps>,
-        lanes: &Arc<Mutex<HashMap<String, mpsc::UnboundedSender<WsEvent>>>>,
+        lanes: &Arc<Mutex<HashMap<String, mpsc::Sender<WsEvent>>>>,
         ev: WsEvent,
     ) {
-        let lane_key = ws_event_lane_key(&ev);
+        let mut lane_key = ws_event_lane_key(&ev);
+        let transient = is_transient_ws_event(&ev);
         let Ok(mut guard) = lanes.lock() else {
             return;
         };
-        if let Some(tx) = guard.get(&lane_key)
-            && tx.send(ev.clone()).is_ok()
-        {
-            return;
+        guard.retain(|_, tx| !tx.is_closed());
+        if !guard.contains_key(&lane_key) && guard.len() >= MAX_ACTIVE_EVENT_LANES {
+            lane_key = OVERFLOW_EVENT_LANE_KEY.to_string();
+        }
+        if let Some(tx) = guard.get(&lane_key) {
+            match tx.try_send(ev) {
+                Ok(()) => return,
+                Err(mpsc::error::TrySendError::Full(returned_ev)) => {
+                    if transient {
+                        tracing::debug!(lane = %lane_key, "Event lane full; dropped transient WS event");
+                        return;
+                    }
+                    tracing::warn!(lane = %lane_key, "Event lane full; applying async backpressure for critical WS event");
+                    let tx_clone = tx.clone();
+                    drop(guard);
+                    if let Ok(rt) = crate::runtime::core_runtime() {
+                        rt.spawn(async move {
+                            let _ = tx_clone.send(returned_ev).await;
+                        });
+                    }
+                    return;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    tracing::warn!(lane = %lane_key, "Event lane closed unexpectedly; recreating lane");
+                    guard.remove(&lane_key);
+                    return;
+                }
+            }
         }
         let Ok(rt) = crate::runtime::core_runtime() else {
             return;
         };
-        let (tx, mut rx) = mpsc::unbounded_channel::<WsEvent>();
-        let _ = tx.send(ev);
+        let (tx, mut rx) = mpsc::channel::<WsEvent>(EVENT_LANE_CAPACITY);
+        let _ = tx.try_send(ev);
         guard.insert(lane_key.clone(), tx);
         drop(guard);
 
@@ -246,7 +288,7 @@ impl RealtimeCoordinator {
                 process_ws_event(Arc::clone(&worker_deps), next_ev).await;
             }
             if let Ok(mut g) = lanes_ref.lock()
-                && g.get(&lane_key).is_some_and(mpsc::UnboundedSender::is_closed)
+                && g.get(&lane_key).is_some_and(mpsc::Sender::is_closed)
             {
                 g.remove(&lane_key);
             }

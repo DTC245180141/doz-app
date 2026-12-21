@@ -781,7 +781,7 @@ async fn process_video_with_ffmpeg(
 
 pub async fn upload_video(
     State(state): State<AppState>,
-    Extension(_auth): Extension<AuthenticatedUser>,
+    Extension(auth): Extension<AuthenticatedUser>,
     req: Request,
 ) -> AppResult<(StatusCode, Json<ApiResponse<UploadedVideoResponse>>)> {
     let dir = state.config.upload_dir.join("videos");
@@ -914,6 +914,11 @@ pub async fn upload_video(
     } else {
         meta
     };
+
+    record_media_owner(&state, &object_key, auth.user_id).await;
+    if thumb_ok {
+        record_media_owner(&state, &thumb_object_key, auth.user_id).await;
+    }
 
     let video_url = state
         .media_storage
@@ -1567,6 +1572,10 @@ pub async fn complete_chunked_video_upload(
     }
 
     let object_key = format!("uploads/videos/{filename}");
+    record_media_owner(&state, &object_key, auth.user_id).await;
+    if thumb_ok {
+        record_media_owner(&state, &thumb_object_key, auth.user_id).await;
+    }
     let url = state
         .media_storage
         .sign_url(&object_key, DEFAULT_MEDIA_URL_TTL_SECS);
@@ -1797,6 +1806,389 @@ pub async fn stream_file_with_range(
     build_file_stream_response(file, total_len, range_header, content_type, cache_control).await
 }
 
+const MEDIA_OWNER_TTL_SECS: u64 = 7 * 24 * 3600;
+
+fn escape_like_literal(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+pub(crate) async fn record_media_owner(state: &AppState, object_key: &str, user_id: Uuid) {
+    let Some(normalized) = normalize_object_key(object_key) else {
+        return;
+    };
+    let redis_key = format!("media_owner:{normalized}");
+    match state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+    {
+        Ok(mut conn) => {
+            let res: Result<(), _> = redis::cmd("SET")
+                .arg(&redis_key)
+                .arg(user_id.to_string())
+                .arg("EX")
+                .arg(MEDIA_OWNER_TTL_SECS)
+                .query_async(&mut conn)
+                .await;
+            if let Err(err) = res {
+                tracing::warn!(%user_id, object_key = %normalized, error = %err, "Failed to record media owner in Redis");
+            }
+        }
+        Err(err) => {
+            tracing::warn!(%user_id, object_key = %normalized, error = %err, "Redis unavailable while recording media owner");
+        }
+    }
+}
+
+pub(crate) async fn get_media_owner(state: &AppState, object_key: &str) -> Option<Uuid> {
+    let normalized = normalize_object_key(object_key)?;
+    let redis_key = format!("media_owner:{normalized}");
+    let mut conn = state
+        .db
+        .redis_client
+        .get_multiplexed_async_connection()
+        .await
+        .ok()?;
+    let raw: Option<String> = redis::cmd("GET")
+        .arg(&redis_key)
+        .query_async(&mut conn)
+        .await
+        .ok()?;
+    raw.and_then(|s| Uuid::parse_str(s.trim()).ok())
+}
+
+fn is_valid_video_or_thumb_filename(filename: &str) -> bool {
+    validate_video_filename(filename).is_some()
+        || filename
+            .strip_suffix("_thumb.jpg")
+            .is_some_and(|stem| Uuid::parse_str(stem).is_ok())
+}
+
+async fn ensure_couple_media_accessible(
+    state: &AppState,
+    user_id: Uuid,
+    rest: &str,
+) -> AppResult<()> {
+    let couple_id_str = rest.split('/').next().unwrap_or("");
+    let couple_id = Uuid::parse_str(couple_id_str)
+        .map_err(|_| AppError::Forbidden("Không có quyền truy cập media couple".to_string()))?;
+    let is_member: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+            SELECT 1 FROM couples \
+            WHERE id = $1 AND status IN ('ACTIVE', 'MARRIED', 'BREAKUP_PENDING') \
+              AND (user_1_id = $2 OR user_2_id = $2) \
+        )",
+    )
+    .bind(couple_id)
+    .bind(user_id)
+    .fetch_one(&state.db.pg_pool)
+    .await?;
+
+    if !is_member {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền truy cập media couple này".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn ensure_video_accessible(
+    state: &AppState,
+    user_id: Uuid,
+    filename: &str,
+) -> AppResult<()> {
+    let trimmed = filename.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || !is_valid_video_or_thumb_filename(trimmed)
+    {
+        return Err(AppError::BadRequest(
+            "Tên file video không hợp lệ".to_string(),
+        ));
+    }
+
+    let object_key = format!("uploads/videos/{trimmed}");
+    if get_media_owner(state, &object_key).await == Some(user_id) {
+        return Ok(());
+    }
+
+    let api_url = format!("/api/v1/media/video/{trimmed}");
+    let media_url = format!("/media/videos/{trimmed}");
+    let uploads_url = format!("/uploads/videos/{trimmed}");
+    let suffix_pattern = format!("%/videos/{}%", escape_like_literal(trimmed));
+
+    let post_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM posts \
+         WHERE COALESCE(is_hidden, FALSE) = FALSE \
+           AND ( \
+               (video_url IS NOT NULL AND ( \
+                   video_url = $1 OR video_url = $2 OR video_url = $3 OR video_url = $4 OR video_url LIKE $5 ESCAPE '\\' \
+               )) \
+               OR (video_thumbnail_url IS NOT NULL AND ( \
+                   video_thumbnail_url = $1 OR video_thumbnail_url = $2 OR video_thumbnail_url = $3 OR video_thumbnail_url = $4 OR video_thumbnail_url LIKE $5 ESCAPE '\\' \
+               )) \
+           ) \
+         LIMIT 20",
+    )
+    .bind(&object_key)
+    .bind(&api_url)
+    .bind(&media_url)
+    .bind(&uploads_url)
+    .bind(&suffix_pattern)
+    .fetch_all(&state.db.pg_pool)
+    .await?;
+
+    let mut has_access = false;
+    for post_id in post_ids {
+        if crate::handlers::feed::ensure_post_accessible(state, post_id, user_id)
+            .await
+            .is_ok()
+        {
+            has_access = true;
+            break;
+        }
+    }
+
+    if !has_access {
+        has_access = sqlx::query_scalar::<_, bool>(
+            "SELECT ( \
+                 EXISTS ( \
+                     SELECT 1 FROM stories s \
+                     WHERE ( \
+                         (s.media_url IS NOT NULL AND ( \
+                             s.media_url = $2 OR s.media_url = $3 OR s.media_url = $4 OR s.media_url = $5 OR s.media_url LIKE $6 ESCAPE '\\' \
+                         )) \
+                         OR (s.thumbnail_url IS NOT NULL AND ( \
+                             s.thumbnail_url = $2 OR s.thumbnail_url = $3 OR s.thumbnail_url = $4 OR s.thumbnail_url = $5 OR s.thumbnail_url LIKE $6 ESCAPE '\\' \
+                         )) \
+                     ) \
+                     AND ( \
+                         s.author_id = $1 \
+                         OR COALESCE(s.visibility, 'PUBLIC') = 'PUBLIC' \
+                         OR (s.visibility = 'FRIENDS' AND EXISTS ( \
+                             SELECT 1 FROM friendships f \
+                             WHERE LOWER(f.status) = 'accepted' \
+                               AND ((f.requester_id = $1 AND f.addressee_id = s.author_id) \
+                                 OR (f.addressee_id = $1 AND f.requester_id = s.author_id)) \
+                         )) \
+                         OR (s.visibility = 'COUPLE' AND EXISTS ( \
+                             SELECT 1 FROM couples c \
+                             WHERE c.status IN ('ACTIVE', 'MARRIED') \
+                               AND ((c.user_1_id = $1 AND c.user_2_id = s.author_id) \
+                                 OR (c.user_2_id = $1 AND c.user_1_id = s.author_id)) \
+                         )) \
+                     ) \
+                     AND NOT EXISTS ( \
+                         SELECT 1 FROM user_blocks b \
+                         WHERE (b.blocker_id = $1 AND b.blocked_id = s.author_id) \
+                            OR (b.blocked_id = $1 AND b.blocker_id = s.author_id) \
+                     ) \
+                 ) \
+                 OR EXISTS ( \
+                     SELECT 1 \
+                     FROM group_messages_or_posts gmp \
+                     INNER JOIN group_members gm ON gm.group_id = gmp.group_id \
+                     WHERE gm.user_id = $1 \
+                       AND COALESCE(gmp.is_recalled, FALSE) = FALSE \
+                       AND ( \
+                           (gmp.video_url IS NOT NULL AND ( \
+                               gmp.video_url = $2 OR gmp.video_url = $3 OR gmp.video_url = $4 OR gmp.video_url = $5 OR gmp.video_url LIKE $6 ESCAPE '\\' \
+                           )) \
+                           OR (gmp.video_thumbnail_url IS NOT NULL AND ( \
+                               gmp.video_thumbnail_url = $2 OR gmp.video_thumbnail_url = $3 OR gmp.video_thumbnail_url = $4 OR gmp.video_thumbnail_url = $5 OR gmp.video_thumbnail_url LIKE $6 ESCAPE '\\' \
+                           )) \
+                           OR (gmp.file_url IS NOT NULL AND ( \
+                               gmp.file_url = $2 OR gmp.file_url = $3 OR gmp.file_url = $4 OR gmp.file_url = $5 OR gmp.file_url LIKE $6 ESCAPE '\\' \
+                           )) \
+                       ) \
+                 ) \
+                 OR EXISTS ( \
+                     SELECT 1 FROM messages m \
+                     WHERE (m.sender_id = $1 OR m.receiver_id = $1) \
+                       AND COALESCE(m.is_recalled, FALSE) = FALSE \
+                       AND m.file_url IS NOT NULL \
+                       AND ( \
+                           m.file_url = $2 OR m.file_url = $3 OR m.file_url = $4 OR m.file_url = $5 OR m.file_url LIKE $6 ESCAPE '\\' \
+                       ) \
+                 ) \
+             )",
+        )
+        .bind(user_id)
+        .bind(&object_key)
+        .bind(&api_url)
+        .bind(&media_url)
+        .bind(&uploads_url)
+        .bind(&suffix_pattern)
+        .fetch_one(&state.db.pg_pool)
+        .await?;
+    }
+
+    if !has_access {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền truy cập video này".to_string(),
+        ));
+    }
+
+    Ok(())
+}
+
+pub(crate) async fn ensure_media_owned_for_attach(
+    state: &AppState,
+    user_id: Uuid,
+    object_key: &str,
+) -> AppResult<()> {
+    let normalized = normalize_object_key(object_key)
+        .ok_or_else(|| AppError::Forbidden("Object key media không hợp lệ".to_string()))?;
+    if normalized.starts_with("uploads/reports/") || normalized.starts_with("uploads/tmp/") {
+        return Err(AppError::Forbidden(
+            "Không có quyền sử dụng tệp media nội bộ này".to_string(),
+        ));
+    }
+
+    if let Some(owner_id) = get_media_owner(state, &normalized).await {
+        if owner_id == user_id {
+            return Ok(());
+        }
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền sử dụng tệp media của người dùng khác".to_string(),
+        ));
+    }
+
+    let rel = normalized.strip_prefix("uploads/").unwrap_or(&normalized);
+    let like_pattern = format!("%/{}%", escape_like_literal(rel));
+    let alt_video_pattern = normalized
+        .strip_prefix("uploads/videos/")
+        .map(|fname| format!("%/api/v1/media/video/{}%", escape_like_literal(fname)))
+        .unwrap_or_else(|| like_pattern.clone());
+
+    let is_owner_in_db: bool = sqlx::query_scalar(
+        "SELECT ( \
+             EXISTS ( \
+                 SELECT 1 FROM posts p \
+                 WHERE p.author_id = $1 \
+                   AND ( \
+                       p.video_url = $2 OR p.video_url LIKE $3 ESCAPE '\\' OR p.video_url LIKE $4 ESCAPE '\\' \
+                       OR p.video_thumbnail_url = $2 OR p.video_thumbnail_url LIKE $3 ESCAPE '\\' OR p.video_thumbnail_url LIKE $4 ESCAPE '\\' \
+                       OR p.image_urls @> to_jsonb(ARRAY[$2]::text[]) \
+                       OR p.image_urls::text LIKE $3 ESCAPE '\\' OR p.image_urls::text LIKE $4 ESCAPE '\\' \
+                   ) \
+             ) \
+             OR EXISTS ( \
+                 SELECT 1 FROM stories s \
+                 WHERE s.author_id = $1 \
+                   AND ( \
+                       s.media_url = $2 OR s.media_url LIKE $3 ESCAPE '\\' OR s.media_url LIKE $4 ESCAPE '\\' \
+                       OR s.thumbnail_url = $2 OR s.thumbnail_url LIKE $3 ESCAPE '\\' OR s.thumbnail_url LIKE $4 ESCAPE '\\' \
+                   ) \
+             ) \
+             OR EXISTS ( \
+                 SELECT 1 FROM group_messages_or_posts g \
+                 WHERE g.author_id = $1 \
+                   AND ( \
+                       g.file_url = $2 OR g.file_url LIKE $3 ESCAPE '\\' OR g.file_url LIKE $4 ESCAPE '\\' \
+                       OR g.video_url = $2 OR g.video_url LIKE $3 ESCAPE '\\' OR g.video_url LIKE $4 ESCAPE '\\' \
+                       OR g.video_thumbnail_url = $2 OR g.video_thumbnail_url LIKE $3 ESCAPE '\\' OR g.video_thumbnail_url LIKE $4 ESCAPE '\\' \
+                       OR g.image_urls @> to_jsonb(ARRAY[$2]::text[]) \
+                       OR g.image_urls::text LIKE $3 ESCAPE '\\' OR g.image_urls::text LIKE $4 ESCAPE '\\' \
+                   ) \
+             ) \
+             OR EXISTS ( \
+                 SELECT 1 FROM messages m \
+                 WHERE m.sender_id = $1 \
+                   AND m.file_url IS NOT NULL \
+                   AND (m.file_url = $2 OR m.file_url LIKE $3 ESCAPE '\\' OR m.file_url LIKE $4 ESCAPE '\\') \
+             ) \
+             OR EXISTS ( \
+                 SELECT 1 FROM couple_memories cm \
+                 WHERE cm.author_id = $1 \
+                   AND cm.image_url IS NOT NULL \
+                   AND (cm.image_url = $2 OR cm.image_url LIKE $3 ESCAPE '\\' OR cm.image_url LIKE $4 ESCAPE '\\') \
+             ) \
+             OR EXISTS ( \
+                 SELECT 1 FROM market_items mi \
+                 WHERE mi.seller_id = $1 \
+                   AND ( \
+                       COALESCE(mi.media_urls, '[]'::jsonb) @> to_jsonb(ARRAY[$2]::text[]) \
+                       OR COALESCE(mi.media_urls, '[]'::jsonb)::text LIKE $3 ESCAPE '\\' \
+                       OR COALESCE(mi.media_urls, '[]'::jsonb)::text LIKE $4 ESCAPE '\\' \
+                   ) \
+             ) \
+             OR EXISTS ( \
+                 SELECT 1 FROM users u \
+                 WHERE u.id = $1 \
+                   AND ( \
+                       u.avatar_url = $2 OR u.avatar_url LIKE $3 ESCAPE '\\' OR u.avatar_url LIKE $4 ESCAPE '\\' \
+                       OR u.cover_url = $2 OR u.cover_url LIKE $3 ESCAPE '\\' OR u.cover_url LIKE $4 ESCAPE '\\' \
+                   ) \
+             ) \
+         )",
+    )
+    .bind(user_id)
+    .bind(&normalized)
+    .bind(&like_pattern)
+    .bind(&alt_video_pattern)
+    .fetch_one(&state.db.pg_pool)
+    .await?;
+
+    if !is_owner_in_db {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền sử dụng tệp media này".to_string(),
+        ));
+    }
+
+    Ok(())
+}
+
+pub(crate) async fn ensure_media_accessible_for_message(
+    state: &AppState,
+    user_id: Uuid,
+    raw_url: &str,
+) -> AppResult<()> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+
+    if let Some(object_key) = normalize_object_key(trimmed) {
+        if object_key.starts_with("uploads/reports/") || object_key.starts_with("uploads/tmp/") {
+            return Err(AppError::Forbidden(
+                "Không có quyền sử dụng tệp media nội bộ này".to_string(),
+            ));
+        }
+        if let Some(rest) = object_key.strip_prefix("uploads/files/") {
+            ensure_chat_file_accessible(state, user_id, rest).await
+        } else if let Some(rest) = object_key.strip_prefix("uploads/videos/") {
+            ensure_video_accessible(state, user_id, rest).await
+        } else if let Some(rest) = object_key.strip_prefix("uploads/posts/") {
+            crate::handlers::feed::ensure_post_image_accessible(state, user_id, rest).await
+        } else if let Some(rest) = object_key.strip_prefix("uploads/couple/") {
+            ensure_couple_media_accessible(state, user_id, rest).await
+        } else {
+            ensure_media_owned_for_attach(state, user_id, &object_key).await
+        }
+    } else {
+        let lower = trimmed.to_ascii_lowercase();
+        let is_suspicious = trimmed.starts_with('/')
+            || lower.contains("/media/")
+            || lower.contains("/uploads/")
+            || lower.contains("/api/v1/media/")
+            || trimmed.contains("..")
+            || trimmed.contains('\\')
+            || !(lower.starts_with("https://") || lower.starts_with("http://"));
+        if is_suspicious {
+            return Err(AppError::Forbidden(
+                "Đường dẫn media đính kèm không hợp lệ".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// GET /api/v1/media/video/{filename}, GET /media/videos/{filename}, GET /uploads/videos/{filename}
 /// Stream file `.mp4` bằng `tokio::fs::File` + `AsyncSeekExt` + chunked stream (64 KiB):
 /// - Tuyệt đối không đọc toàn bộ file video vào `Vec<u8>` trên RAM server.
@@ -1814,124 +2206,7 @@ pub async fn stream_video(
         ));
     };
 
-    let object_key = format!("uploads/videos/{filename}");
-    let api_url = format!("/api/v1/media/video/{filename}");
-    let media_url = format!("/media/videos/{filename}");
-    let uploads_url = format!("/uploads/videos/{filename}");
-    let suffix_pattern = format!("%/videos/{filename}%");
-
-    let post_ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM posts \
-         WHERE COALESCE(is_hidden, FALSE) = FALSE \
-           AND video_url IS NOT NULL \
-           AND ( \
-               video_url = $1 \
-               OR video_url = $2 \
-               OR video_url = $3 \
-               OR video_url = $4 \
-               OR video_url LIKE $5 \
-           ) \
-         LIMIT 20",
-    )
-    .bind(&object_key)
-    .bind(&api_url)
-    .bind(&media_url)
-    .bind(&uploads_url)
-    .bind(&suffix_pattern)
-    .fetch_all(&state.db.pg_pool)
-    .await?;
-
-    let mut has_access = false;
-    for post_id in post_ids {
-        if crate::handlers::feed::ensure_post_accessible(&state, post_id, auth.user_id)
-            .await
-            .is_ok()
-        {
-            has_access = true;
-            break;
-        }
-    }
-
-    if !has_access {
-        has_access = sqlx::query_scalar::<_, bool>(
-            "SELECT ( \
-                 EXISTS ( \
-                     SELECT 1 FROM stories s \
-                     WHERE s.media_url IS NOT NULL \
-                       AND ( \
-                           s.media_url = $2 \
-                           OR s.media_url = $3 \
-                           OR s.media_url = $4 \
-                           OR s.media_url = $5 \
-                           OR s.media_url LIKE $6 \
-                       ) \
-                       AND ( \
-                           s.author_id = $1 \
-                           OR COALESCE(s.visibility, 'PUBLIC') = 'PUBLIC' \
-                           OR (s.visibility = 'FRIENDS' AND EXISTS ( \
-                               SELECT 1 FROM friendships f \
-                               WHERE LOWER(f.status) = 'accepted' \
-                                 AND ((f.requester_id = $1 AND f.addressee_id = s.author_id) \
-                                   OR (f.addressee_id = $1 AND f.requester_id = s.author_id)) \
-                           )) \
-                           OR (s.visibility = 'COUPLE' AND EXISTS ( \
-                               SELECT 1 FROM couples c \
-                               WHERE c.status IN ('ACTIVE', 'MARRIED') \
-                                 AND ((c.user_1_id = $1 AND c.user_2_id = s.author_id) \
-                                   OR (c.user_2_id = $1 AND c.user_1_id = s.author_id)) \
-                           )) \
-                       ) \
-                       AND NOT EXISTS ( \
-                           SELECT 1 FROM user_blocks b \
-                           WHERE (b.blocker_id = $1 AND b.blocked_id = s.author_id) \
-                              OR (b.blocked_id = $1 AND b.blocker_id = s.author_id) \
-                       ) \
-                 ) \
-                 OR EXISTS ( \
-                     SELECT 1 \
-                     FROM group_messages_or_posts gmp \
-                     INNER JOIN group_members gm ON gm.group_id = gmp.group_id \
-                     WHERE gm.user_id = $1 \
-                       AND COALESCE(gmp.is_recalled, FALSE) = FALSE \
-                       AND gmp.video_url IS NOT NULL \
-                       AND ( \
-                           gmp.video_url = $2 \
-                           OR gmp.video_url = $3 \
-                           OR gmp.video_url = $4 \
-                           OR gmp.video_url = $5 \
-                           OR gmp.video_url LIKE $6 \
-                       ) \
-                 ) \
-                 OR EXISTS ( \
-                     SELECT 1 FROM messages m \
-                     WHERE (m.sender_id = $1 OR m.receiver_id = $1) \
-                       AND COALESCE(m.is_recalled, FALSE) = FALSE \
-                       AND m.file_url IS NOT NULL \
-                       AND ( \
-                           m.file_url = $2 \
-                           OR m.file_url = $3 \
-                           OR m.file_url = $4 \
-                           OR m.file_url = $5 \
-                           OR m.file_url LIKE $6 \
-                       ) \
-                 ) \
-             )",
-        )
-        .bind(auth.user_id)
-        .bind(&object_key)
-        .bind(&api_url)
-        .bind(&media_url)
-        .bind(&uploads_url)
-        .bind(&suffix_pattern)
-        .fetch_one(&state.db.pg_pool)
-        .await?;
-    }
-
-    if !has_access {
-        return Err(AppError::Forbidden(
-            "Bạn không có quyền truy cập video này".to_string(),
-        ));
-    }
+    ensure_video_accessible(&state, auth.user_id, &filename).await?;
 
     let safe_path = state.config.upload_dir.join("videos").join(&filename);
     let range_header = headers.get(header::RANGE).and_then(|val| val.to_str().ok());
@@ -2073,7 +2348,7 @@ fn classify_chat_message_type(ext_lower: &str) -> &'static str {
 /// Hỗ trợ upload file tài liệu (.pdf, .docx, .xlsx, .zip, .txt, .apk...), ảnh, audio/video tối đa 50 MB.
 pub async fn upload_chat_file(
     State(state): State<AppState>,
-    Extension(_auth): Extension<AuthenticatedUser>,
+    Extension(auth): Extension<AuthenticatedUser>,
     Query(query): Query<ChatUploadQuery>,
     headers: HeaderMap,
     body: Bytes,
@@ -2146,6 +2421,9 @@ pub async fn upload_chat_file(
         .await
         .map_err(|err| AppError::Internal(format!("Không thể lưu file tải lên: {err}")))?;
 
+    let object_key = format!("uploads/files/{stored_filename}");
+    record_media_owner(&state, &object_key, auth.user_id).await;
+
     let url = format!("/api/v1/media/files/{stored_filename}");
 
     Ok((
@@ -2185,6 +2463,9 @@ async fn ensure_chat_file_accessible(
         ));
     }
     let object_key = format!("uploads/files/{trimmed}");
+    if get_media_owner(state, &object_key).await == Some(user_id) {
+        return Ok(());
+    }
     let api_url = format!("/api/v1/media/files/{trimmed}");
     let media_url = format!("/media/files/{trimmed}");
     let uploads_url = format!("/uploads/files/{trimmed}");
@@ -2383,30 +2664,15 @@ pub async fn refresh_signed_url(
         ));
     }
 
-    // Kiểm tra quyền truy cập bắt buộc cho media riêng tư của Couple
+    // Kiểm tra quyền truy cập bắt buộc theo từng namespace
     if let Some(rest) = object_key.strip_prefix("uploads/couple/") {
-        let couple_id_str = rest.split('/').next().unwrap_or("");
-        let couple_id = Uuid::parse_str(couple_id_str)
-            .map_err(|_| AppError::Forbidden("Không có quyền truy cập media couple".to_string()))?;
-        let is_member: bool = sqlx::query_scalar(
-            "SELECT EXISTS ( \
-                SELECT 1 FROM couples \
-                WHERE id = $1 AND status IN ('ACTIVE', 'MARRIED', 'BREAKUP_PENDING') \
-                  AND (user_1_id = $2 OR user_2_id = $2) \
-            )",
-        )
-        .bind(couple_id)
-        .bind(auth.user_id)
-        .fetch_one(&state.db.pg_pool)
-        .await?;
-
-        if !is_member {
-            return Err(AppError::Forbidden(
-                "Bạn không có quyền truy cập media couple này".to_string(),
-            ));
-        }
+        ensure_couple_media_accessible(&state, auth.user_id, rest).await?;
     } else if let Some(rest) = object_key.strip_prefix("uploads/files/") {
         ensure_chat_file_accessible(&state, auth.user_id, rest).await?;
+    } else if let Some(rest) = object_key.strip_prefix("uploads/videos/") {
+        ensure_video_accessible(&state, auth.user_id, rest).await?;
+    } else if let Some(rest) = object_key.strip_prefix("uploads/posts/") {
+        crate::handlers::feed::ensure_post_image_accessible(&state, auth.user_id, rest).await?;
     }
 
     if !state.media_storage.exists(&object_key).await? {

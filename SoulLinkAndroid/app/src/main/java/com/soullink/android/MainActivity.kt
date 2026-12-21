@@ -446,12 +446,15 @@ class MainActivity : FragmentActivity() {
 
     private fun extractIncomingGroupInvite(intent: Intent?): String? {
         val data = intent?.data ?: return null
-        return if (data.scheme.equals("soullink", ignoreCase = true) &&
-            data.host.equals("group", ignoreCase = true)
+        if (!data.scheme.equals("soullink", ignoreCase = true) ||
+            !data.host.equals("group", ignoreCase = true)
         ) {
-            data.toString()
-        } else {
-            null
+            return null
         }
+        val hasCode = data.pathSegments.any { it.isNotBlank() } ||
+            !data.getQueryParameter("code").isNullOrBlank() ||
+            !data.getQueryParameter("invite").isNullOrBlank()
+        // Chỉ chuyển tiếp URI hợp lệ để SoulLinkApp hiển thị hộp thoại xác nhận trước khi gọi join.
+        return if (hasCode) data.toString().trim() else null
     }
 }

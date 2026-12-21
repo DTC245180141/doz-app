@@ -1470,9 +1470,10 @@ pub async fn delete_account(
         &state,
         auth.user_id,
         "SECURITY_CHANGE",
-        "Mật khẩu tài khoản đã được thay đổi",
-        "Mật khẩu của bạn vừa được cập nhật. Tất cả phiên đăng nhập cũ đã được thu hồi.",
+        "Tài khoản đã được xóa",
+        "Tài khoản Meyin của bạn đã được xóa vĩnh viễn. Tất cả phiên đăng nhập đã được thu hồi.",
         serde_json::json!({
+            "action": "account_deleted",
             "timestamp": Utc::now().to_rfc3339(),
         }),
     )
@@ -1997,6 +1998,25 @@ pub async fn verify_cccd(
     headers: HeaderMap,
     Json(payload): Json<VerifyCccdRequest>,
 ) -> AppResult<Response> {
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:verify_cccd:user:{}", auth.user_id),
+        5,
+        900,
+        "Bạn đã gửi yêu cầu xác thực CCCD quá nhiều lần. Vui lòng thử lại sau 15 phút.",
+    )
+    .await?;
+    if !client_ip.is_empty() && client_ip != "unknown" {
+        crate::spam_guard::check_redis_rate_limit(
+            &state,
+            &format!("rl:verify_cccd:ip:{client_ip}"),
+            10,
+            900,
+            "Quá nhiều yêu cầu xác thực CCCD từ địa chỉ IP này. Vui lòng thử lại sau.",
+        )
+        .await?;
+    }
     if let Some(blocked) = check_sensitive_action_cooldown(&state, auth.user_id).await? {
         return Ok(blocked);
     }
@@ -2064,7 +2084,6 @@ pub async fn verify_cccd(
 
     tx.commit().await?;
 
-    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
     record_audit_log(
         &state,
         Some(auth.user_id),
@@ -2094,6 +2113,25 @@ pub async fn revoke_cccd(
     headers: HeaderMap,
     Json(payload): Json<RevokeCccdRequest>,
 ) -> AppResult<Response> {
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:revoke_cccd:user:{}", auth.user_id),
+        5,
+        900,
+        "Bạn đã gửi yêu cầu gỡ xác thực CCCD quá nhiều lần. Vui lòng thử lại sau 15 phút.",
+    )
+    .await?;
+    if !client_ip.is_empty() && client_ip != "unknown" {
+        crate::spam_guard::check_redis_rate_limit(
+            &state,
+            &format!("rl:revoke_cccd:ip:{client_ip}"),
+            10,
+            900,
+            "Quá nhiều yêu cầu gỡ xác thực CCCD từ địa chỉ IP này. Vui lòng thử lại sau.",
+        )
+        .await?;
+    }
     if let Some(blocked) = check_sensitive_action_cooldown(&state, auth.user_id).await? {
         return Ok(blocked);
     }
@@ -2201,7 +2239,6 @@ pub async fn revoke_cccd(
     .execute(&state.db.pg_pool)
     .await?;
 
-    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
     record_audit_log(
         &state,
         Some(auth.user_id),

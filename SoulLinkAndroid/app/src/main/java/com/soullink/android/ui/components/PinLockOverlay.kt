@@ -185,21 +185,32 @@ fun AppPinLockOverlay(
     val haptics = LocalSoulLinkHaptics.current
     val scope = rememberCoroutineScope()
 
-    val initialPinSecurity = remember(activeEngine) {
-        runCatching { activeEngine.getPinSecurityState() }.getOrNull()
-    }
-    val resolvedUsername = remember(currentUsername, activeEngine) {
-        currentUsername?.trim()?.takeIf { it.isNotEmpty() }
-            ?: runCatching { activeEngine.getProfileSnapshot().username.trim() }.getOrDefault("")
+    var resolvedUsername by remember(currentUsername) {
+        mutableStateOf(currentUsername?.trim().orEmpty())
     }
 
     var enteredPin by remember { mutableStateOf("") }
     var isVerifying by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var failedAttempts by remember { mutableIntStateOf(initialPinSecurity?.failedAttempts ?: 0) }
-    var lockoutUntilMs by remember { mutableLongStateOf(initialPinSecurity?.lockoutUntilMs ?: 0L) }
-    var remainingLockoutSecs by remember {
-        mutableIntStateOf(computeRemainingLockoutSeconds(initialPinSecurity?.lockoutUntilMs ?: 0L))
+    var failedAttempts by remember { mutableIntStateOf(0) }
+    var lockoutUntilMs by remember { mutableLongStateOf(0L) }
+    var remainingLockoutSecs by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(activeEngine, currentUsername) {
+        val (sec, uname) = withContext(Dispatchers.IO) {
+            val s = runCatching { activeEngine.getPinSecurityState() }.getOrNull()
+            val u = currentUsername?.trim()?.takeIf { it.isNotEmpty() }
+                ?: runCatching { activeEngine.getProfileSnapshot().username.trim() }.getOrDefault("")
+            s to u
+        }
+        if (sec != null) {
+            failedAttempts = sec.failedAttempts
+            lockoutUntilMs = sec.lockoutUntilMs
+            remainingLockoutSecs = computeRemainingLockoutSeconds(sec.lockoutUntilMs)
+        }
+        if (resolvedUsername.isEmpty() && uname.isNotEmpty()) {
+            resolvedUsername = uname
+        }
     }
     var showForgotPinSheet by rememberSaveable { mutableStateOf(false) }
     var showCreateNewPinAfterReset by rememberSaveable { mutableStateOf(false) }
@@ -854,10 +865,6 @@ fun PinSetupDialog(
     val haptics = LocalSoulLinkHaptics.current
     val scope = rememberCoroutineScope()
 
-    val initialPinSecurity = remember(activeEngine, mode) {
-        runCatching { activeEngine.getPinSecurityState() }.getOrNull()
-    }
-
     var step by remember(mode) {
         mutableStateOf(
             when (mode) {
@@ -870,10 +877,17 @@ fun PinSetupDialog(
     var pendingNewPin by remember(mode) { mutableStateOf("") }
     var isSaving by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
-    var failedAttempts by remember(mode) { mutableIntStateOf(initialPinSecurity?.failedAttempts ?: 0) }
-    var lockoutUntilMs by remember(mode) { mutableLongStateOf(initialPinSecurity?.lockoutUntilMs ?: 0L) }
-    var remainingLockoutSecs by remember(mode) {
-        mutableIntStateOf(computeRemainingLockoutSeconds(initialPinSecurity?.lockoutUntilMs ?: 0L))
+    var failedAttempts by remember(mode) { mutableIntStateOf(0) }
+    var lockoutUntilMs by remember(mode) { mutableLongStateOf(0L) }
+    var remainingLockoutSecs by remember(mode) { mutableIntStateOf(0) }
+
+    LaunchedEffect(activeEngine, mode) {
+        val sec = withContext(Dispatchers.IO) {
+            runCatching { activeEngine.getPinSecurityState() }.getOrNull()
+        } ?: return@LaunchedEffect
+        failedAttempts = sec.failedAttempts
+        lockoutUntilMs = sec.lockoutUntilMs
+        remainingLockoutSecs = computeRemainingLockoutSeconds(sec.lockoutUntilMs)
     }
     val shakeOffset = remember { Animatable(0f) }
 

@@ -189,42 +189,34 @@ pub async fn require_unbanned_device(
         } else if dev_clean_cached && user_clean_cached {
             Ok(false)
         } else {
-            let res = sqlx::query_scalar::<_, bool>(
-                "SELECT ( \
-                     ($1::text IS NOT NULL AND EXISTS ( \
-                         SELECT 1 FROM banned_devices WHERE device_fingerprint = $1 \
-                     )) \
-                     OR EXISTS ( \
-                         SELECT 1 FROM user_devices \
-                         WHERE is_banned = TRUE \
-                           AND ( \
-                               ($1::text IS NOT NULL AND device_id = $1) \
-                               OR ($2::uuid IS NOT NULL AND user_id = $2) \
-                           ) \
-                     ) \
-                     OR ( \
-                         $2::uuid IS NOT NULL AND EXISTS ( \
+            let res = sqlx::query_as::<_, (bool, bool)>(
+                "SELECT \
+                     ($1::text IS NOT NULL AND ( \
+                         EXISTS (SELECT 1 FROM banned_devices WHERE device_fingerprint = $1) \
+                         OR EXISTS (SELECT 1 FROM user_devices WHERE device_id = $1 AND is_banned = TRUE) \
+                     )), \
+                     ($2::uuid IS NOT NULL AND ( \
+                         EXISTS (SELECT 1 FROM user_devices WHERE user_id = $2 AND is_banned = TRUE) \
+                         OR EXISTS ( \
                              SELECT 1 FROM users \
                              WHERE id = $2 \
                                AND is_banned = TRUE \
                                AND LOWER(COALESCE(account_status, 'active')) <> 'locked_inactive' \
                          ) \
-                     ) \
-                 )",
+                     ))",
             )
             .bind(device_id.as_deref())
             .bind(user_id)
             .fetch_one(&state.db.pg_pool)
             .await;
 
-            if let Ok(is_banned_val) = res
+            if let Ok((dev_banned, user_banned)) = res
                 && let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await
             {
-                let val = if is_banned_val { "1" } else { "0" };
                 if let Some(dev_id) = device_id.as_deref() {
                     let _: Result<String, _> = redis::cmd("SET")
                         .arg(format!("ban_check:dev:{dev_id}"))
-                        .arg(val)
+                        .arg(if dev_banned { "1" } else { "0" })
                         .arg("EX")
                         .arg(45)
                         .query_async(&mut conn)
@@ -233,14 +225,14 @@ pub async fn require_unbanned_device(
                 if let Some(uid) = user_id {
                     let _: Result<String, _> = redis::cmd("SET")
                         .arg(format!("ban_check:user:{uid}"))
-                        .arg(val)
+                        .arg(if user_banned { "1" } else { "0" })
                         .arg("EX")
                         .arg(45)
                         .query_async(&mut conn)
                         .await;
                 }
             }
-            res
+            res.map(|(dev_banned, user_banned)| dev_banned || user_banned)
         };
 
         match banned_result {

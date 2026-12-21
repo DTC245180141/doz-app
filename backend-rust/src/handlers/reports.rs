@@ -1,6 +1,8 @@
+use std::net::SocketAddr;
+
 use axum::{
     body::Bytes,
-    extract::{Path, Query, State},
+    extract::{ConnectInfo, Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Extension, Json,
@@ -344,9 +346,23 @@ pub async fn sync_banned_devices_to_redis(state: &AppState) {
 /// POST /api/v1/device/check -> Kiểm tra thiết bị có nằm trong `banned_devices` không (gọi lúc app khởi động).
 pub async fn check_device(
     State(state): State<AppState>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Json(payload): Json<DeviceCheckRequest>,
 ) -> AppResult<Response> {
+    let client_ip =
+        crate::handlers::telemetry::extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    if !client_ip.is_empty() && client_ip != "unknown" {
+        crate::spam_guard::check_redis_rate_limit(
+            &state,
+            &format!("rl:check_device:ip:{client_ip}"),
+            30,
+            60,
+            "Quá nhiều yêu cầu kiểm tra thiết bị. Vui lòng thử lại sau.",
+        )
+        .await?;
+    }
+
     let fp = payload
         .device_fingerprint
         .trim()
@@ -359,6 +375,17 @@ pub async fn check_device(
                 .unwrap_or("")
                 .to_string()
         });
+
+    if !fp.is_empty() {
+        crate::spam_guard::check_redis_rate_limit(
+            &state,
+            &format!("rl:check_device:fp:{fp}"),
+            15,
+            60,
+            "Quá nhiều yêu cầu kiểm tra thiết bị này. Vui lòng thử lại sau.",
+        )
+        .await?;
+    }
 
     if fp.is_empty() {
         return Ok((

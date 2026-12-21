@@ -38,6 +38,15 @@ const INITIAL_BACKOFF_MS: u64 = 2_000;
 const MAX_BACKOFF_MS: u64 = 30_000;
 const MAX_JITTER_MS: u64 = 450;
 const OUTBOX_MAX_RETRY_COUNT: i32 = 5;
+const MAX_WS_MESSAGE_SIZE_BYTES: usize = 2 * 1024 * 1024; // 2 MiB
+const MAX_WS_FRAME_SIZE_BYTES: usize = 1024 * 1024; // 1 MiB
+
+fn build_ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    let mut cfg = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+    cfg.max_message_size = Some(MAX_WS_MESSAGE_SIZE_BYTES);
+    cfg.max_frame_size = Some(MAX_WS_FRAME_SIZE_BYTES);
+    cfg
+}
 
 fn classify_ws_outbox_message(json_text: &str) -> Option<(String, String, String)> {
     if !json_text.contains("\"SEND_MESSAGE\"") && !json_text.contains("\"SEND_GROUP_MESSAGE\"") {
@@ -411,6 +420,7 @@ impl WsClient {
             let mut use_legacy_ws_path = false;
             let mut retried_clock_sync = false;
             let mut retried_auth_refresh = false;
+            let mut reported_exhausted_outbox: HashSet<String> = HashSet::new();
 
             loop {
                 let active_path = if use_legacy_ws_path {
@@ -529,9 +539,10 @@ impl WsClient {
                 };
 
                 let tls_connector = tls_config.as_ref().map(|cfg| Connector::Rustls(Arc::clone(cfg)));
+                let ws_config = build_ws_config();
                 let connect_result = tokio::time::timeout(
                     WS_CONNECT_TIMEOUT,
-                    connect_async_tls_with_config(ws_req, None, false, tls_connector),
+                    connect_async_tls_with_config(ws_req, Some(ws_config), false, tls_connector),
                 )
                 .await;
                 let ws_stream = match connect_result {
@@ -927,8 +938,38 @@ impl WsClient {
                 let mut outbox_flush_failed = false;
 
                 // Flush un-acked chat messages from SQLite `pending_ws_outbox` in FIFO order on connect/reconnect.
+                // Do NOT silently purge exhausted rows: preserve them and surface a clear retry diagnostic to UI.
                 if let Some(ref cache_db) = local_cache {
-                    let _ = cache_db.purge_exhausted_ws_outbox(OUTBOX_MAX_RETRY_COUNT);
+                    if let Ok(all_items) = cache_db.list_pending_ws_outbox(i32::MAX) {
+                        let newly_exhausted: Vec<String> = all_items
+                            .iter()
+                            .filter(|item| {
+                                item.retry_count >= OUTBOX_MAX_RETRY_COUNT
+                                    && reported_exhausted_outbox.insert(item.outbox_id.clone())
+                            })
+                            .map(|item| item.outbox_id.clone())
+                            .collect();
+                        if !newly_exhausted.is_empty() {
+                            tracing::error!(
+                                count = newly_exhausted.len(),
+                                max_retries = OUTBOX_MAX_RETRY_COUNT,
+                                ids = ?newly_exhausted,
+                                "WS outbox messages exceeded retry limit; keeping in SQLite and surfacing error to UI"
+                            );
+                            event_bus.raise_diagnostic(CoreDiagnosticError::new(
+                                DiagnosticScope::ChatDirect,
+                                None,
+                                "ERR_OUTBOX_EXHAUSTED",
+                                endpoint_guess.clone(),
+                                format!(
+                                    "Có {} tin nhắn chưa gửi được sau {} lần thử. Vui lòng kiểm tra kết nối và gửi lại.",
+                                    newly_exhausted.len(),
+                                    OUTBOX_MAX_RETRY_COUNT
+                                ),
+                                format!("Exhausted outbox IDs: {}", newly_exhausted.join(", ")),
+                            ));
+                        }
+                    }
                     if let Ok(pending_items) = cache_db.list_pending_ws_outbox(OUTBOX_MAX_RETRY_COUNT) {
                         for item in pending_items {
                             let already_queued = queued_outbox_ids

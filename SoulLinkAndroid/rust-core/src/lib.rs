@@ -5632,7 +5632,9 @@ impl SoulLinkEngine {
         eph_secret_opt: Option<&str>,
         raw_bytes: Vec<u8>,
     ) -> Result<Vec<u8>, AppError> {
-        if raw_bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_EPH) {
+        if raw_bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_EPH_V2)
+            || raw_bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_EPH)
+        {
             let Some(eph_sec) = eph_secret_opt else {
                 return Err(AppError::Crypto {
                     reason: "Thiếu khóa giải mã tệp đính kèm E2EE".to_string(),
@@ -5643,7 +5645,9 @@ impl SoulLinkEngine {
                 &raw_bytes,
             );
         }
-        if raw_bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_PEER) {
+        if raw_bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_PEER_V2)
+            || raw_bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_PEER)
+        {
             let clean_peer = peer_id
                 .map(str::trim)
                 .filter(|s| !s.is_empty())

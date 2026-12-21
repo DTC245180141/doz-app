@@ -26,7 +26,10 @@ use crate::{
     handlers::{
         location::resolve_author_publish_location,
         location::resolve_viewer_reference_location,
-        media::{ensure_finalized_video_exists, stream_file_with_range},
+        media::{
+            ensure_finalized_video_exists, ensure_media_owned_for_attach, get_media_owner,
+            record_media_owner, stream_file_with_range,
+        },
         messages::cleanup_unreferenced_media_url,
         notifications::{create_and_push_notification, remove_post_like_notification},
         telemetry::{extract_client_ip, record_audit_log},
@@ -234,7 +237,34 @@ async fn publish_post_updated(
                 .query_async(&mut conn)
                 .await;
         }
-        PostVisibility::Friends | PostVisibility::Public => {
+        PostVisibility::Friends => {
+            let mut channels = std::collections::HashSet::new();
+            channels.insert(format!("user_channel:{author_id}"));
+            if let Ok(Some(partner_id)) = find_active_partner_id(state, author_id).await {
+                channels.insert(format!("user_channel:{partner_id}"));
+            }
+            if let Ok(friend_ids) = sqlx::query_scalar::<_, Uuid>(
+                "SELECT CASE WHEN requester_id = $1 THEN addressee_id ELSE requester_id END \
+                 FROM friendships \
+                 WHERE status = 'accepted' AND (requester_id = $1 OR addressee_id = $1)",
+            )
+            .bind(author_id)
+            .fetch_all(&state.db.pg_pool)
+            .await
+            {
+                for fid in friend_ids {
+                    channels.insert(format!("user_channel:{fid}"));
+                }
+            }
+            for ch in channels {
+                let _: Result<i64, _> = redis::cmd("PUBLISH")
+                    .arg(&ch)
+                    .arg(&payload)
+                    .query_async(&mut conn)
+                    .await;
+            }
+        }
+        PostVisibility::Public => {
             let _: Result<i64, _> = redis::cmd("PUBLISH")
                 .arg(FEED_BROADCAST_CHANNEL)
                 .arg(&payload)
@@ -306,9 +336,9 @@ pub(crate) async fn ensure_post_accessible(
                 let is_friend: bool = sqlx::query_scalar(
                     "SELECT EXISTS ( \
                          SELECT 1 FROM friendships f \
-                         WHERE f.status = 'ACCEPTED' \
-                           AND ((f.user_one_id = $1 AND f.user_two_id = $2) \
-                             OR (f.user_one_id = $2 AND f.user_two_id = $1)) \
+                         WHERE f.status = 'accepted' \
+                           AND ((f.requester_id = $1 AND f.addressee_id = $2) \
+                             OR (f.requester_id = $2 AND f.addressee_id = $1)) \
                      )",
                 )
                 .bind(viewer_id)
@@ -355,7 +385,7 @@ async fn fetch_reaction_counts_for_post(
 
 pub async fn upload_post_image(
     State(state): State<AppState>,
-    Extension(_auth): Extension<AuthenticatedUser>,
+    Extension(auth): Extension<AuthenticatedUser>,
     body: Bytes,
 ) -> AppResult<(StatusCode, Json<ApiResponse<UploadedMediaResponse>>)> {
     if body.is_empty() {
@@ -380,6 +410,7 @@ pub async fn upload_post_image(
     let size_bytes = body.len();
 
     state.media_storage.put_bytes(&object_key, &body).await?;
+    record_media_owner(&state, &object_key, auth.user_id).await;
 
     let image_url = state
         .media_storage
@@ -411,20 +442,30 @@ fn validate_post_image_filename(filename: &str) -> Option<&'static str> {
     }
 }
 
-pub async fn serve_post_upload(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    Path(filename): Path<String>,
-    headers: HeaderMap,
-) -> AppResult<impl IntoResponse> {
-    let Some(content_type) = validate_post_image_filename(&filename) else {
+pub(crate) async fn ensure_post_image_accessible(
+    state: &AppState,
+    user_id: Uuid,
+    filename: &str,
+) -> AppResult<()> {
+    let trimmed = filename.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || validate_post_image_filename(trimmed).is_none()
+    {
         return Err(AppError::BadRequest(
             "Invalid post media filename".to_string(),
         ));
-    };
+    }
 
-    let suffix_pattern = format!("%/posts/{filename}%");
-    let exact_pattern = format!("%/posts/{filename}");
+    let object_key = format!("uploads/posts/{trimmed}");
+    if get_media_owner(state, &object_key).await == Some(user_id) {
+        return Ok(());
+    }
+
+    let suffix_pattern = format!("%/posts/{trimmed}%");
+    let exact_pattern = format!("%/posts/{trimmed}");
 
     let post_ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM posts \
@@ -438,13 +479,13 @@ pub async fn serve_post_upload(
     )
     .bind(&suffix_pattern)
     .bind(&suffix_pattern)
-    .bind(format!("uploads/posts/{filename}"))
+    .bind(&object_key)
     .fetch_all(&state.db.pg_pool)
     .await?;
 
     let mut has_access = false;
     for post_id in post_ids {
-        if ensure_post_accessible(&state, post_id, auth.user_id)
+        if ensure_post_accessible(state, post_id, user_id)
             .await
             .is_ok()
         {
@@ -498,10 +539,17 @@ pub async fn serve_post_upload(
                            OR gmp.video_thumbnail_url LIKE $3 \
                        ) \
                  ) \
+                 OR EXISTS ( \
+                     SELECT 1 FROM messages m \
+                     WHERE (m.sender_id = $1 OR m.receiver_id = $1) \
+                       AND COALESCE(m.is_recalled, FALSE) = FALSE \
+                       AND m.file_url IS NOT NULL \
+                       AND (m.file_url = $2 OR m.file_url LIKE $4) \
+                 ) \
              )",
         )
-        .bind(auth.user_id)
-        .bind(format!("uploads/posts/{filename}"))
+        .bind(user_id)
+        .bind(&object_key)
         .bind(&exact_pattern)
         .bind(&suffix_pattern)
         .fetch_one(&state.db.pg_pool)
@@ -513,6 +561,23 @@ pub async fn serve_post_upload(
             "Bạn không có quyền truy cập tệp media này".to_string(),
         ));
     }
+
+    Ok(())
+}
+
+pub async fn serve_post_upload(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    Path(filename): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<impl IntoResponse> {
+    let Some(content_type) = validate_post_image_filename(&filename) else {
+        return Err(AppError::BadRequest(
+            "Invalid post media filename".to_string(),
+        ));
+    };
+
+    ensure_post_image_accessible(&state, auth.user_id, &filename).await?;
 
     let safe_path = state.config.upload_dir.join("posts").join(&filename);
     let range_header = headers
@@ -614,14 +679,16 @@ pub async fn create_post(
                 "Invalid post image filename".to_string(),
             ));
         }
+        ensure_media_owned_for_attach(&state, auth.user_id, &object_key).await?;
         normalized_image_urls.push(object_key);
     }
     let image_urls = normalized_image_urls;
 
     let video_url = if let Some(ref v_url) = video_url {
-        ensure_finalized_video_exists(&state.config.upload_dir, v_url).await?;
         let key = normalize_object_key(v_url)
             .ok_or_else(|| AppError::BadRequest("Invalid video_url path".to_string()))?;
+        ensure_media_owned_for_attach(&state, auth.user_id, &key).await?;
+        ensure_finalized_video_exists(&state.config.upload_dir, v_url).await?;
         Some(key)
     } else {
         None
@@ -643,6 +710,7 @@ pub async fn create_post(
                 "Invalid post video_thumbnail_url filename".to_string(),
             ));
         }
+        ensure_media_owned_for_attach(&state, auth.user_id, &object_key).await?;
         Some(object_key)
     } else {
         None
@@ -1763,6 +1831,7 @@ pub(crate) async fn hydrate_feed_posts_from_rows(
         }
     }
 
+    let live_hosts = crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool).await;
     let mut posts = Vec::with_capacity(rows.len());
     for row in rows {
         let id: Uuid = row.try_get("id")?;
@@ -1811,7 +1880,6 @@ pub(crate) async fn hydrate_feed_posts_from_rows(
                 .and_then(|pid| attached_products_map.get(&pid).cloned());
 
             let f_author_id: Uuid = row.try_get("author_id")?;
-            let live_hosts = crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool).await;
             posts.push(FeedPostDto {
                 id,
                 author: PostAuthorDto {

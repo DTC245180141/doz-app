@@ -11,7 +11,7 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use chacha20poly1305::{
     ChaCha20Poly1305, Nonce,
-    aead::{Aead, KeyInit},
+    aead::{Aead, KeyInit, Payload},
 };
 use hkdf::Hkdf;
 use rand::{RngCore, rngs::OsRng};
@@ -26,8 +26,18 @@ use crate::{EncryptedPayloadDto, error::AppError};
 const HKDF_SALT: &[u8] = b"soul-link-e2ee-v1-salt";
 const HKDF_INFO: &[u8] = b"soul-link-chacha20poly1305-message-key";
 const HKDF_FILE_INFO: &[u8] = b"soul-link-chacha20poly1305-file-key";
+const TEXT_E2EE_AAD: &[u8] = b"meyin-e2ee-msg-v2";
 pub const CHAT_FILE_MAGIC_PEER: &[u8; 8] = b"SLE2EE1\0";
 pub const CHAT_FILE_MAGIC_EPH: &[u8; 8] = b"SLE2EE2\0";
+pub const CHAT_FILE_MAGIC_PEER_V2: &[u8; 8] = b"SLE2EE3\0";
+pub const CHAT_FILE_MAGIC_EPH_V2: &[u8; 8] = b"SLE2EE4\0";
+
+/// Best-effort in-place wiping for sensitive key buffers until `zeroize` crate is added to Cargo.toml.
+#[inline]
+fn zeroize_buf(buf: &mut [u8]) {
+    buf.fill(0);
+    std::hint::black_box(buf);
+}
 const X25519_KEY_LEN: usize = 32;
 const CHACHA_KEY_LEN: usize = 32;
 const CHACHA_NONCE_LEN: usize = 12;
@@ -109,7 +119,7 @@ pub fn encrypt_private_key_backup(
     let mut wrap_key = derive_backup_wrap_key_argon2id(pin, &salt)?;
     let cipher = ChaCha20Poly1305::new((&wrap_key).into());
     let encrypt_res = cipher.encrypt(Nonce::from_slice(&nonce), private_key_bytes.as_slice());
-    wrap_key.fill(0);
+    zeroize_buf(&mut wrap_key);
 
     let ciphertext = encrypt_res.map_err(|_| BackupError::InvalidPayload {
         reason: "Mã hóa ChaCha20-Poly1305 thất bại".to_string(),
@@ -165,7 +175,7 @@ pub fn decrypt_private_key_backup(
     let mut wrap_key = derive_backup_wrap_key_argon2id(pin, &salt)?;
     let cipher = ChaCha20Poly1305::new((&wrap_key).into());
     let decrypt_res = cipher.decrypt(Nonce::from_slice(&nonce), ciphertext.as_slice());
-    wrap_key.fill(0);
+    zeroize_buf(&mut wrap_key);
 
     decrypt_res.map_err(|_| BackupError::WrongPinOrCorrupted)
 }
@@ -685,9 +695,10 @@ impl IdentityKeyPair {
         }
     }
 
-    pub fn derive_shared_key_with_secret(
+    fn derive_shared_key_with_info(
         secret_key: &StaticSecret,
         peer_public_key_b64: &str,
+        info: &[u8],
     ) -> Result<[u8; CHACHA_KEY_LEN], AppError> {
         let peer_bytes = BASE64_STANDARD
             .decode(peer_public_key_b64.trim())
@@ -703,16 +714,31 @@ impl IdentityKeyPair {
         let shared = secret_key.diffie_hellman(&peer_pub);
         if !shared.was_contributory() {
             return Err(AppError::Crypto {
-                reason: "Khóa công khai X25519 của đối phương không hợp lệ (non-contributory)".to_string(),
+                reason: "Khóa công khai X25519 của đối phương không hợp lệ (non-contributory)"
+                    .to_string(),
             });
         }
         let hkdf = Hkdf::<Sha256>::new(Some(HKDF_SALT), shared.as_bytes());
         let mut derived = [0_u8; CHACHA_KEY_LEN];
-        hkdf.expand(HKDF_INFO, &mut derived)
+        hkdf.expand(info, &mut derived)
             .map_err(|_| AppError::Crypto {
                 reason: "HKDF-SHA256 expansion failed".to_string(),
             })?;
         Ok(derived)
+    }
+
+    pub fn derive_shared_key_with_secret(
+        secret_key: &StaticSecret,
+        peer_public_key_b64: &str,
+    ) -> Result<[u8; CHACHA_KEY_LEN], AppError> {
+        Self::derive_shared_key_with_info(secret_key, peer_public_key_b64, HKDF_INFO)
+    }
+
+    pub fn derive_shared_file_key_with_secret(
+        secret_key: &StaticSecret,
+        peer_public_key_b64: &str,
+    ) -> Result<[u8; CHACHA_KEY_LEN], AppError> {
+        Self::derive_shared_key_with_info(secret_key, peer_public_key_b64, HKDF_FILE_INFO)
     }
 
     pub fn derive_shared_key(
@@ -723,23 +749,37 @@ impl IdentityKeyPair {
         Self::derive_shared_key_with_secret(&guard.secret_key, peer_public_key_b64)
     }
 
+    pub fn derive_shared_file_key(
+        &self,
+        peer_public_key_b64: &str,
+    ) -> Result<[u8; CHACHA_KEY_LEN], AppError> {
+        let guard = self.read_keys();
+        Self::derive_shared_file_key_with_secret(&guard.secret_key, peer_public_key_b64)
+    }
+
     pub fn encrypt_e2ee_text(
         &self,
         peer_public_key_b64: &str,
         plaintext: &str,
     ) -> Result<EncryptedPayloadDto, AppError> {
-        let shared_key = self.derive_shared_key(peer_public_key_b64)?;
+        let mut shared_key = self.derive_shared_key(peer_public_key_b64)?;
         let cipher = ChaCha20Poly1305::new((&shared_key).into());
 
         let mut nonce_bytes = [0_u8; CHACHA_NONCE_LEN];
         OsRng.fill_bytes(&mut nonce_bytes);
         let nonce = Nonce::from_slice(&nonce_bytes);
 
-        let ciphertext = cipher
-            .encrypt(nonce, plaintext.as_bytes())
-            .map_err(|_| AppError::Crypto {
-                reason: "ChaCha20-Poly1305 encryption failed".to_string(),
-            })?;
+        let encrypt_res = cipher.encrypt(
+            nonce,
+            Payload {
+                msg: plaintext.as_bytes(),
+                aad: TEXT_E2EE_AAD,
+            },
+        );
+        zeroize_buf(&mut shared_key);
+        let ciphertext = encrypt_res.map_err(|_| AppError::Crypto {
+            reason: "ChaCha20-Poly1305 encryption failed".to_string(),
+        })?;
 
         Ok(EncryptedPayloadDto {
             ciphertext_b64: BASE64_STANDARD.encode(ciphertext),
@@ -781,9 +821,20 @@ impl IdentityKeyPair {
 
         let nonce = Nonce::from_slice(&nonce_arr);
         for secret in std::iter::once(&active_secret).chain(prev_secrets.iter()) {
-            let shared_key = Self::derive_shared_key_with_secret(secret, peer_public_key_b64)?;
+            let mut shared_key = Self::derive_shared_key_with_secret(secret, peer_public_key_b64)?;
             let cipher = ChaCha20Poly1305::new((&shared_key).into());
-            if let Ok(plaintext) = cipher.decrypt(nonce, ciphertext.as_ref()) {
+            // Prefer v2 AAD-authenticated ciphertext, fallback to legacy v1 (empty AAD) for old messages.
+            let decrypted = cipher
+                .decrypt(
+                    nonce,
+                    Payload {
+                        msg: ciphertext.as_ref(),
+                        aad: TEXT_E2EE_AAD,
+                    },
+                )
+                .or_else(|_| cipher.decrypt(nonce, ciphertext.as_ref()));
+            zeroize_buf(&mut shared_key);
+            if let Ok(plaintext) = decrypted {
                 return String::from_utf8(plaintext).map_err(|_| AppError::Crypto {
                     reason: "Decrypted payload is not valid UTF-8".to_string(),
                 });
@@ -808,46 +859,61 @@ impl IdentityKeyPair {
         })
     }
 
-    /// Encrypts binary attachment bytes using X25519 ECDH + HKDF-SHA256 + ChaCha20-Poly1305.
-    /// Envelope layout: `b"SLE2EE1\0" (8B) || nonce (12B) || ciphertext`.
+    /// Encrypts binary attachment bytes using X25519 ECDH + HKDF-SHA256 (`HKDF_FILE_INFO`) + ChaCha20-Poly1305 with AAD.
+    /// Envelope layout: `b"SLE2EE3\0" (8B) || nonce (12B) || ciphertext`.
     pub fn encrypt_e2ee_bytes(
         &self,
         peer_public_key_b64: &str,
         plaintext: &[u8],
     ) -> Result<Vec<u8>, AppError> {
-        let shared_key = self.derive_shared_key(peer_public_key_b64)?;
+        let mut shared_key = self.derive_shared_file_key(peer_public_key_b64)?;
         let cipher = ChaCha20Poly1305::new((&shared_key).into());
         let mut nonce_bytes = [0_u8; CHACHA_NONCE_LEN];
         OsRng.fill_bytes(&mut nonce_bytes);
-        let ciphertext = cipher
-            .encrypt(Nonce::from_slice(&nonce_bytes), plaintext)
-            .map_err(|_| AppError::Crypto {
-                reason: "ChaCha20-Poly1305 file encryption failed".to_string(),
-            })?;
-        let mut out = Vec::with_capacity(CHAT_FILE_MAGIC_PEER.len() + CHACHA_NONCE_LEN + ciphertext.len());
-        out.extend_from_slice(CHAT_FILE_MAGIC_PEER);
+        let encrypt_res = cipher.encrypt(
+            Nonce::from_slice(&nonce_bytes),
+            Payload {
+                msg: plaintext,
+                aad: CHAT_FILE_MAGIC_PEER_V2,
+            },
+        );
+        zeroize_buf(&mut shared_key);
+        let ciphertext = encrypt_res.map_err(|_| AppError::Crypto {
+            reason: "ChaCha20-Poly1305 file encryption failed".to_string(),
+        })?;
+        let mut out = Vec::with_capacity(
+            CHAT_FILE_MAGIC_PEER_V2.len() + CHACHA_NONCE_LEN + ciphertext.len(),
+        );
+        out.extend_from_slice(CHAT_FILE_MAGIC_PEER_V2);
         out.extend_from_slice(&nonce_bytes);
         out.extend_from_slice(&ciphertext);
         Ok(out)
     }
 
     /// Decrypts a binary attachment encrypted with [`Self::encrypt_e2ee_bytes`] using the active
-    /// key and historical key ring. Returns legacy unencrypted bytes untouched when no E2EE header is present.
+    /// key and historical key ring. Supports v2 (`SLE2EE3\0` with `HKDF_FILE_INFO` + AAD) and
+    /// legacy v1 (`SLE2EE1\0` with `HKDF_INFO`, empty AAD). Fails closed when magic header is missing.
     pub fn decrypt_e2ee_bytes(
         &self,
         peer_public_key_b64: &str,
         encrypted_blob: &[u8],
     ) -> Result<Vec<u8>, AppError> {
-        if !encrypted_blob.starts_with(CHAT_FILE_MAGIC_PEER) {
-            return Ok(encrypted_blob.to_vec());
-        }
-        let header_len = CHAT_FILE_MAGIC_PEER.len() + CHACHA_NONCE_LEN;
+        let (is_v2, magic_len) = if encrypted_blob.starts_with(CHAT_FILE_MAGIC_PEER_V2) {
+            (true, CHAT_FILE_MAGIC_PEER_V2.len())
+        } else if encrypted_blob.starts_with(CHAT_FILE_MAGIC_PEER) {
+            (false, CHAT_FILE_MAGIC_PEER.len())
+        } else {
+            return Err(AppError::Crypto {
+                reason: "Tệp E2EE đính kèm thiếu hoặc sai magic header (fail-closed)".to_string(),
+            });
+        };
+        let header_len = magic_len + CHACHA_NONCE_LEN;
         if encrypted_blob.len() <= header_len {
             return Err(AppError::Crypto {
                 reason: "Tệp E2EE đính kèm bị hỏng (thiếu nonce/ciphertext)".to_string(),
             });
         }
-        let nonce_bytes = &encrypted_blob[CHAT_FILE_MAGIC_PEER.len()..header_len];
+        let nonce_bytes = &encrypted_blob[magic_len..header_len];
         let ciphertext = &encrypted_blob[header_len..];
 
         let (active_secret, prev_secrets) = {
@@ -863,9 +929,25 @@ impl IdentityKeyPair {
 
         let nonce = Nonce::from_slice(nonce_bytes);
         for secret in std::iter::once(&active_secret).chain(prev_secrets.iter()) {
-            let shared_key = Self::derive_shared_key_with_secret(secret, peer_public_key_b64)?;
+            let mut shared_key = if is_v2 {
+                Self::derive_shared_file_key_with_secret(secret, peer_public_key_b64)?
+            } else {
+                Self::derive_shared_key_with_secret(secret, peer_public_key_b64)?
+            };
             let cipher = ChaCha20Poly1305::new((&shared_key).into());
-            if let Ok(plaintext) = cipher.decrypt(nonce, ciphertext) {
+            let decrypted = if is_v2 {
+                cipher.decrypt(
+                    nonce,
+                    Payload {
+                        msg: ciphertext,
+                        aad: CHAT_FILE_MAGIC_PEER_V2,
+                    },
+                )
+            } else {
+                cipher.decrypt(nonce, ciphertext)
+            };
+            zeroize_buf(&mut shared_key);
+            if let Ok(plaintext) = decrypted {
                 return Ok(plaintext);
             }
         }
@@ -875,10 +957,10 @@ impl IdentityKeyPair {
         })
     }
 
-    /// Encrypts binary attachment bytes using an ephemeral X25519 ECDH exchange + ChaCha20-Poly1305.
+    /// Encrypts binary attachment bytes using an ephemeral X25519 ECDH exchange + ChaCha20-Poly1305 with AAD.
     /// Returns `(encrypted_blob, eph_secret_b64)` where `eph_secret_b64` is carried out-of-band
     /// inside the E2EE message envelope (e.g. URL `#k=` fragment, never sent to the HTTP server).
-    /// Envelope layout: `b"SLE2EE2\0" (8B) || eph_pub_b (32B) || nonce (12B) || ciphertext`.
+    /// Envelope layout: `b"SLE2EE4\0" (8B) || eph_pub_b (32B) || nonce (12B) || ciphertext`.
     pub fn encrypt_ephemeral_e2ee_bytes(plaintext: &[u8]) -> Result<(Vec<u8>, String), AppError> {
         let eph_secret_a = StaticSecret::from(generate_random_secret_bytes());
         let eph_secret_b = StaticSecret::from(generate_random_secret_bytes());
@@ -896,41 +978,62 @@ impl IdentityKeyPair {
                 reason: "HKDF-SHA256 expansion failed for ephemeral file key".to_string(),
             })?;
 
+        let mut aad = Vec::with_capacity(CHAT_FILE_MAGIC_EPH_V2.len() + X25519_KEY_LEN);
+        aad.extend_from_slice(CHAT_FILE_MAGIC_EPH_V2);
+        aad.extend_from_slice(eph_pub_b.as_bytes());
+
         let cipher = ChaCha20Poly1305::new((&derived).into());
         let mut nonce_bytes = [0_u8; CHACHA_NONCE_LEN];
         OsRng.fill_bytes(&mut nonce_bytes);
-        let ciphertext = cipher
-            .encrypt(Nonce::from_slice(&nonce_bytes), plaintext)
-            .map_err(|_| AppError::Crypto {
-                reason: "ChaCha20-Poly1305 ephemeral file encryption failed".to_string(),
-            })?;
+        let encrypt_res = cipher.encrypt(
+            Nonce::from_slice(&nonce_bytes),
+            Payload {
+                msg: plaintext,
+                aad: &aad,
+            },
+        );
+        zeroize_buf(&mut derived);
+        let ciphertext = encrypt_res.map_err(|_| AppError::Crypto {
+            reason: "ChaCha20-Poly1305 ephemeral file encryption failed".to_string(),
+        })?;
 
         let mut out = Vec::with_capacity(
-            CHAT_FILE_MAGIC_EPH.len() + X25519_KEY_LEN + CHACHA_NONCE_LEN + ciphertext.len(),
+            CHAT_FILE_MAGIC_EPH_V2.len() + X25519_KEY_LEN + CHACHA_NONCE_LEN + ciphertext.len(),
         );
-        out.extend_from_slice(CHAT_FILE_MAGIC_EPH);
+        out.extend_from_slice(CHAT_FILE_MAGIC_EPH_V2);
         out.extend_from_slice(eph_pub_b.as_bytes());
         out.extend_from_slice(&nonce_bytes);
         out.extend_from_slice(&ciphertext);
-        Ok((out, BASE64_STANDARD.encode(eph_secret_a.to_bytes())))
+        let mut secret_bytes = eph_secret_a.to_bytes();
+        let secret_b64 = BASE64_STANDARD.encode(secret_bytes);
+        zeroize_buf(&mut secret_bytes);
+        Ok((out, secret_b64))
     }
 
     pub fn decrypt_ephemeral_e2ee_bytes(
         eph_secret_b64: &str,
         encrypted_blob: &[u8],
     ) -> Result<Vec<u8>, AppError> {
-        if !encrypted_blob.starts_with(CHAT_FILE_MAGIC_EPH) {
-            return Ok(encrypted_blob.to_vec());
-        }
-        let header_len = CHAT_FILE_MAGIC_EPH.len() + X25519_KEY_LEN + CHACHA_NONCE_LEN;
+        let (is_v2, magic_len) = if encrypted_blob.starts_with(CHAT_FILE_MAGIC_EPH_V2) {
+            (true, CHAT_FILE_MAGIC_EPH_V2.len())
+        } else if encrypted_blob.starts_with(CHAT_FILE_MAGIC_EPH) {
+            (false, CHAT_FILE_MAGIC_EPH.len())
+        } else {
+            return Err(AppError::Crypto {
+                reason: "Tệp E2EE đính kèm thiếu hoặc sai magic header ephemeral (fail-closed)"
+                    .to_string(),
+            });
+        };
+        let header_len = magic_len + X25519_KEY_LEN + CHACHA_NONCE_LEN;
         if encrypted_blob.len() <= header_len {
             return Err(AppError::Crypto {
                 reason: "Tệp E2EE đính kèm bị hỏng (thiếu header ephemeral)".to_string(),
             });
         }
-        let secret_arr = decode_x25519_secret_b64(eph_secret_b64)?;
+        let mut secret_arr = decode_x25519_secret_b64(eph_secret_b64)?;
         let eph_secret_a = StaticSecret::from(secret_arr);
-        let pub_start = CHAT_FILE_MAGIC_EPH.len();
+        zeroize_buf(&mut secret_arr);
+        let pub_start = magic_len;
         let pub_end = pub_start + X25519_KEY_LEN;
         let mut pub_arr = [0_u8; X25519_KEY_LEN];
         pub_arr.copy_from_slice(&encrypted_blob[pub_start..pub_end]);
@@ -951,12 +1054,26 @@ impl IdentityKeyPair {
 
         let nonce_bytes = &encrypted_blob[pub_end..header_len];
         let ciphertext = &encrypted_blob[header_len..];
-        ChaCha20Poly1305::new((&derived).into())
-            .decrypt(Nonce::from_slice(nonce_bytes), ciphertext)
-            .map_err(|_| AppError::Crypto {
-                reason: "Không thể giải mã tệp đính kèm E2EE (xác thực ChaCha20-Poly1305 thất bại)"
-                    .to_string(),
-            })
+        let cipher = ChaCha20Poly1305::new((&derived).into());
+        let decrypt_res = if is_v2 {
+            let mut aad = Vec::with_capacity(CHAT_FILE_MAGIC_EPH_V2.len() + X25519_KEY_LEN);
+            aad.extend_from_slice(CHAT_FILE_MAGIC_EPH_V2);
+            aad.extend_from_slice(eph_pub_b.as_bytes());
+            cipher.decrypt(
+                Nonce::from_slice(nonce_bytes),
+                Payload {
+                    msg: ciphertext,
+                    aad: &aad,
+                },
+            )
+        } else {
+            cipher.decrypt(Nonce::from_slice(nonce_bytes), ciphertext)
+        };
+        zeroize_buf(&mut derived);
+        decrypt_res.map_err(|_| AppError::Crypto {
+            reason: "Không thể giải mã tệp đính kèm E2EE (xác thực ChaCha20-Poly1305 thất bại)"
+                .to_string(),
+        })
     }
 
     pub fn fingerprint(&self) -> String {
@@ -1187,11 +1304,11 @@ mod tests {
         let bob = IdentityKeyPair::load_or_create(&dir_b).expect("bob");
         let payload = b"PDF-binary-content-\x00\x01\x02\xff-SoulLink";
 
-        // 1. Peer X25519 + ChaCha20-Poly1305
+        // 1. Peer X25519 + ChaCha20-Poly1305 (v2 with HKDF_FILE_INFO + AAD)
         let enc_peer = alice
             .encrypt_e2ee_bytes(&bob.public_key_b64(), payload)
             .expect("peer encrypt bytes");
-        assert!(enc_peer.starts_with(CHAT_FILE_MAGIC_PEER));
+        assert!(enc_peer.starts_with(CHAT_FILE_MAGIC_PEER_V2));
         assert_ne!(&enc_peer[..], payload);
         let dec_peer = bob
             .decrypt_e2ee_bytes(&alice.public_key_b64(), &enc_peer)
@@ -1204,21 +1321,34 @@ mod tests {
         tampered[last] ^= 0x55;
         assert!(bob.decrypt_e2ee_bytes(&alice.public_key_b64(), &tampered).is_err());
 
-        // 2. Ephemeral X25519 + ChaCha20-Poly1305
+        // 2. Ephemeral X25519 + ChaCha20-Poly1305 (v2 with AAD)
         let (enc_eph, eph_sec) =
             IdentityKeyPair::encrypt_ephemeral_e2ee_bytes(payload).expect("eph encrypt");
-        assert!(enc_eph.starts_with(CHAT_FILE_MAGIC_EPH));
+        assert!(enc_eph.starts_with(CHAT_FILE_MAGIC_EPH_V2));
         let dec_eph = IdentityKeyPair::decrypt_ephemeral_e2ee_bytes(&eph_sec, &enc_eph)
             .expect("eph decrypt");
         assert_eq!(dec_eph.as_slice(), payload);
 
-        // 3. Legacy plaintext passthrough
+        // 3. Legacy v1 fallback still decrypts old SLE2EE1\0 blobs
+        let v1_key = alice.derive_shared_key(&bob.public_key_b64()).expect("v1 key");
+        let v1_nonce = [7_u8; CHACHA_NONCE_LEN];
+        let v1_ct = ChaCha20Poly1305::new((&v1_key).into())
+            .encrypt(Nonce::from_slice(&v1_nonce), payload.as_slice())
+            .expect("v1 encrypt");
+        let mut v1_blob = Vec::with_capacity(CHAT_FILE_MAGIC_PEER.len() + CHACHA_NONCE_LEN + v1_ct.len());
+        v1_blob.extend_from_slice(CHAT_FILE_MAGIC_PEER);
+        v1_blob.extend_from_slice(&v1_nonce);
+        v1_blob.extend_from_slice(&v1_ct);
         assert_eq!(
-            bob.decrypt_e2ee_bytes(&alice.public_key_b64(), payload)
-                .expect("legacy passthrough")
+            bob.decrypt_e2ee_bytes(&alice.public_key_b64(), &v1_blob)
+                .expect("v1 fallback decrypt")
                 .as_slice(),
             payload
         );
+
+        // 4. Missing magic header MUST fail closed
+        assert!(bob.decrypt_e2ee_bytes(&alice.public_key_b64(), payload).is_err());
+        assert!(IdentityKeyPair::decrypt_ephemeral_e2ee_bytes(&eph_sec, payload).is_err());
 
         let _ = fs::remove_dir_all(dir_a);
         let _ = fs::remove_dir_all(dir_b);

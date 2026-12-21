@@ -27,7 +27,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,9 +57,14 @@ fun DeviceBannedScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val shortFingerprint = remember(context) {
-        val fp = DeviceFingerprintProvider.getFingerprint(context)
-        if (fp.length > 16) "${fp.take(8)}••••${fp.takeLast(6)}" else fp
+    var shortFingerprint by remember(context) { mutableStateOf("••••••••") }
+    LaunchedEffect(context) {
+        val fp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { DeviceFingerprintProvider.getFingerprint(context) }.getOrDefault("")
+        }
+        if (fp.isNotEmpty()) {
+            shortFingerprint = if (fp.length > 16) "${fp.take(8)}••••${fp.takeLast(6)}" else fp
+        }
     }
 
     BackHandler(enabled = true) {

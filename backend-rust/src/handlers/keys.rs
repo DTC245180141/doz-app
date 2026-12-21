@@ -189,39 +189,16 @@ pub async fn record_key_backup_attempt(
     Extension(auth): Extension<AuthenticatedUser>,
     Json(payload): Json<KeyBackupAttemptRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<KeyBackupAttemptResponse>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:key_backup_attempt:user:{}", auth.user_id),
+        10,
+        900,
+        "Bạn đã thử xác minh mã PIN sao lưu quá nhiều lần. Vui lòng thử lại sau 15 phút.",
+    )
+    .await?;
+
     let now = Utc::now();
-
-    if payload.success {
-        let _ = sqlx::query(
-            "UPDATE user_key_backups \
-             SET failed_attempts = 0, locked_until = NULL, updated_at = NOW() \
-             WHERE user_id = $1",
-        )
-        .bind(auth.user_id)
-        .execute(&state.db.pg_pool)
-        .await?;
-
-        crate::handlers::system_notifications::record_and_push_system_notification(
-            &state,
-            auth.user_id,
-            "SECURITY_CHANGE",
-            "Đã khôi phục khóa E2EE bằng mã PIN",
-            "Khóa mã hóa tin nhắn E2EE vừa được giải mã và khôi phục thành công.",
-            serde_json::json!({
-                "timestamp": now.to_rfc3339(),
-            }),
-        )
-        .await;
-
-        return Ok((
-            StatusCode::OK,
-            Json(ApiResponse::ok(KeyBackupAttemptResponse {
-                failed_attempts: 0,
-                max_attempts: MAX_FAILED_PIN_ATTEMPTS,
-                locked_until: None,
-            })),
-        ));
-    }
 
     let existing = sqlx::query(
         "SELECT failed_attempts, locked_until FROM user_key_backups WHERE user_id = $1",
@@ -243,13 +220,40 @@ pub async fn record_key_backup_attempt(
         return Err(AppError::TooManyRequests(format_lock_remaining(until, now)));
     }
 
-    // If a previous lock expired, reset counter from 0 before incrementing.
-    let base_attempts: i32 = if current_locked_until.is_some() {
+    let current_attempts: i32 = if current_locked_until.is_some() {
         0
     } else {
         row.try_get("failed_attempts").unwrap_or(0)
     };
-    let next_attempts = base_attempts.saturating_add(1);
+
+    if payload.success {
+        // Security: Never trust a client-supplied `success: true` flag to clear `failed_attempts`
+        // or `locked_until` on the server (prevents trivial brute-force lockout reset).
+        // Only an authenticated `upsert_key_backup` or natural lock expiration resets the counter.
+        crate::handlers::system_notifications::record_and_push_system_notification(
+            &state,
+            auth.user_id,
+            "SECURITY_CHANGE",
+            "Đã khôi phục khóa E2EE bằng mã PIN",
+            "Khóa mã hóa tin nhắn E2EE vừa được giải mã và khôi phục thành công.",
+            serde_json::json!({
+                "timestamp": now.to_rfc3339(),
+            }),
+        )
+        .await;
+
+        return Ok((
+            StatusCode::OK,
+            Json(ApiResponse::ok(KeyBackupAttemptResponse {
+                failed_attempts: current_attempts,
+                max_attempts: MAX_FAILED_PIN_ATTEMPTS,
+                locked_until: None,
+            })),
+        ));
+    }
+
+    // If a previous lock expired, reset counter from 0 before incrementing.
+    let next_attempts = current_attempts.saturating_add(1);
 
     if next_attempts >= MAX_FAILED_PIN_ATTEMPTS {
         let lock_until = now + Duration::minutes(PIN_LOCK_DURATION_MINUTES);

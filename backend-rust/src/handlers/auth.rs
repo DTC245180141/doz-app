@@ -1584,6 +1584,23 @@ pub async fn verify_owner(
     Extension(auth): Extension<AuthenticatedUser>,
     Json(payload): Json<VerifyOwnerRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<VerifyOwnerResponse>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:verify_owner:user:{}", auth.user_id),
+        5,
+        300,
+        "Bạn đã xác minh mật khẩu quá nhiều lần. Vui lòng thử lại sau 5 phút.",
+    )
+    .await?;
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:verify_owner:dev:{}", auth.device_id),
+        10,
+        300,
+        "Thiết bị đã gửi quá nhiều yêu cầu xác minh mật khẩu. Vui lòng thử lại sau.",
+    )
+    .await?;
+
     let input_username = payload.username.trim().to_lowercase();
     if input_username.is_empty() || payload.password.is_empty() {
         return Err(AppError::BadRequest(
@@ -1909,12 +1926,44 @@ pub async fn forgot_password_request(
 /// POST /api/v1/auth/forgot-password/verify-otp
 pub async fn forgot_password_verify_otp(
     State(state): State<AppState>,
+    Extension(verified_device): Extension<VerifiedDevice>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(payload): Json<ForgotPasswordVerifyOtpRequest>,
 ) -> AppResult<(
     StatusCode,
     Json<ApiResponse<ForgotPasswordVerifyOtpResponse>>,
 )> {
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:forgot_verify:dev:{}", verified_device.device_id),
+        10,
+        600,
+        "Bạn đã xác thực OTP quá nhiều lần. Vui lòng thử lại sau.",
+    )
+    .await?;
+    if !client_ip.is_empty() && client_ip != "unknown" {
+        crate::spam_guard::check_redis_rate_limit(
+            &state,
+            &format!("rl:forgot_verify:ip:{client_ip}"),
+            20,
+            600,
+            "Quá nhiều lần xác thực OTP từ địa chỉ IP này. Vui lòng thử lại sau.",
+        )
+        .await?;
+    }
+
     let email = normalize_forgot_email(&payload.email)?;
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:forgot_verify:email:{email}"),
+        5,
+        600,
+        "Bạn đã nhập sai OTP quá nhiều lần cho email này. Vui lòng thử lại sau.",
+    )
+    .await?;
+
     let mut conn = state
         .db
         .redis_client
@@ -1947,9 +1996,40 @@ pub async fn forgot_password_verify_otp(
 /// POST /api/v1/auth/forgot-password/reset & /api/v1/auth/forgot-password/confirm
 pub async fn forgot_password_reset(
     State(state): State<AppState>,
+    Extension(verified_device): Extension<VerifiedDevice>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(payload): Json<ForgotPasswordResetRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<ForgotPasswordResetResponse>>)> {
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:forgot_reset:dev:{}", verified_device.device_id),
+        10,
+        600,
+        "Bạn đã đặt lại mật khẩu quá nhiều lần. Vui lòng thử lại sau.",
+    )
+    .await?;
+    if !client_ip.is_empty() && client_ip != "unknown" {
+        crate::spam_guard::check_redis_rate_limit(
+            &state,
+            &format!("rl:forgot_reset:ip:{client_ip}"),
+            20,
+            600,
+            "Quá nhiều yêu cầu đặt lại mật khẩu từ địa chỉ IP này. Vui lòng thử lại sau.",
+        )
+        .await?;
+    }
+
     let email = normalize_forgot_email(&payload.email)?;
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:forgot_reset:email:{email}"),
+        5,
+        600,
+        "Quá nhiều yêu cầu đặt lại mật khẩu cho email này. Vui lòng thử lại sau.",
+    )
+    .await?;
     validate_password(&payload.new_password)?;
 
     let mut conn = state
@@ -2227,8 +2307,30 @@ pub async fn remove_device_account_by_id(
 pub async fn unlink_device_account(
     State(state): State<AppState>,
     Extension(verified_device): Extension<VerifiedDevice>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(payload): Json<RemoveDeviceAccountRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<RemoveDeviceAccountResponse>>)> {
+    let client_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:unlink_dev_acc:dev:{}", verified_device.device_id),
+        5,
+        600,
+        "Bạn đã thử gỡ tài khoản khỏi thiết bị quá nhiều lần. Vui lòng thử lại sau.",
+    )
+    .await?;
+    if !client_ip.is_empty() && client_ip != "unknown" {
+        crate::spam_guard::check_redis_rate_limit(
+            &state,
+            &format!("rl:unlink_dev_acc:ip:{client_ip}"),
+            10,
+            600,
+            "Quá nhiều yêu cầu gỡ tài khoản từ địa chỉ IP này. Vui lòng thử lại sau.",
+        )
+        .await?;
+    }
+
     let password = payload
         .password
         .as_deref()

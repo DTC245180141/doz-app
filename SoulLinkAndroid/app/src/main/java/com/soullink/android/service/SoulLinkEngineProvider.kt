@@ -24,10 +24,18 @@ object SoulLinkEngineProvider {
                 dataDir = context.applicationContext.filesDir.absolutePath,
                 apiBaseUrl = SoulLinkPreferences.getCustomServerUrl(context.applicationContext),
             ).also { engine ->
-                runCatching {
-                    engine.setDeviceFingerprint(
-                        DeviceFingerprintProvider.getFingerprint(context.applicationContext),
-                    )
+                val appCtx = context.applicationContext
+                val persistedFp = SoulLinkPreferences.getPersistedDeviceId(appCtx)
+                if (persistedFp != null) {
+                    runCatching { engine.setDeviceFingerprint(persistedFp) }
+                } else {
+                    Thread({
+                        runCatching {
+                            engine.setDeviceFingerprint(
+                                DeviceFingerprintProvider.getFingerprint(appCtx),
+                            )
+                        }
+                    }, "meyin-fp-init").apply { isDaemon = true }.start()
                 }
                 runCatching {
                     val model = listOf(Build.MANUFACTURER, Build.MODEL)

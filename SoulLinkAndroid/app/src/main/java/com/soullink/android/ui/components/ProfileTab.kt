@@ -4399,13 +4399,10 @@ private fun ProfileSettingsSubScreen(
     var contactFeedbackIsError by remember { mutableStateOf(false) }
     var securityFeedback by remember { mutableStateOf<String?>(null) }
 
-    val initialPinSecurity = remember(engine) {
-        runCatching { engine.getPinSecurityState() }.getOrNull()
-    }
-    var hasCustomPin by remember { mutableStateOf(initialPinSecurity?.pinEnabled == true) }
-    var isAutoLockEnabled by remember { mutableStateOf(initialPinSecurity?.autoLockEnabled ?: true) }
+    var hasCustomPin by remember { mutableStateOf(false) }
+    var isAutoLockEnabled by remember { mutableStateOf(true) }
     var autoLockTimeout by remember {
-        mutableStateOf(initialPinSecurity?.timeoutMode ?: PinAutoLockTimeout.IMMEDIATE)
+        mutableStateOf(PinAutoLockTimeout.IMMEDIATE)
     }
     var biometricAvailability by remember {
         mutableStateOf(BiometricAuthHelper.checkAvailability(context))
@@ -4414,7 +4411,17 @@ private fun ProfileSettingsSubScreen(
         mutableStateOf(biometricAvailability == BiometricAuthHelper.BiometricAvailability.READY)
     }
     var isBiometricUnlockEnabled by remember {
-        mutableStateOf(initialPinSecurity?.biometricEnabled == true)
+        mutableStateOf(false)
+    }
+
+    LaunchedEffect(engine) {
+        val sec = withContext(Dispatchers.IO) {
+            runCatching { engine.getPinSecurityState() }.getOrNull()
+        } ?: return@LaunchedEffect
+        hasCustomPin = sec.pinEnabled
+        isAutoLockEnabled = sec.autoLockEnabled
+        autoLockTimeout = sec.timeoutMode
+        isBiometricUnlockEnabled = sec.biometricEnabled
     }
     var pendingEnableBiometricAfterPin by remember { mutableStateOf(false) }
     var biometricHintMessage by remember { mutableStateOf<String?>(null) }

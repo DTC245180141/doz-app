@@ -245,6 +245,9 @@ pub fn group_record_to_cache_message(e: &GroupFeedEntryRecord, my_id: &str) -> M
     }
 }
 
+const MAX_CACHED_THREADS_IN_RAM: usize = 32;
+const MAX_MESSAGES_PER_THREAD_IN_RAM: usize = 200;
+
 /// Self-contained E2EE Chat & Message Lifecycle engine inside Rust Core.
 /// Owns encryption/decryption, SQLite WAL persistence, optimistic reconciliation,
 /// archive state, recall state, and CoreEvent pushing.
@@ -255,6 +258,7 @@ pub struct ChatDomainService {
     event_bus: Arc<CoreEventBus>,
     chat_media_dir: RwLock<PathBuf>,
     threads: RwLock<HashMap<String, Vec<ChatMessageItem>>>,
+    thread_lru: RwLock<std::collections::VecDeque<String>>,
     typing: RwLock<HashMap<String, Option<String>>>,
     verified_peer_keys: RwLock<HashSet<String>>,
     unread_messages_count: AtomicI64,
@@ -280,6 +284,7 @@ impl ChatDomainService {
             event_bus,
             chat_media_dir: RwLock::new(default_chat_media_dir),
             threads: RwLock::new(HashMap::new()),
+            thread_lru: RwLock::new(std::collections::VecDeque::new()),
             typing: RwLock::new(HashMap::new()),
             verified_peer_keys: RwLock::new(HashSet::new()),
             unread_messages_count: AtomicI64::new(0),
@@ -1520,10 +1525,29 @@ impl ChatDomainService {
             raw_nonce: Some(nonce.to_string()),
             raw_sender_pub_key: effective_pk,
         });
-        let visible = self
+        let visible = match self
             .local_cache
             .upsert_messages_with_raw("DIRECT", &peer_str, &[(msg_record.clone(), raw_meta)])
-            .unwrap_or_else(|_| vec![msg_record.clone()]);
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                tracing::error!(
+                    peer_id = %peer_str,
+                    message_id = %msg_record.id,
+                    error = %err,
+                    "Failed to persist incoming direct message to SQLite"
+                );
+                self.event_bus.raise_diagnostic(CoreDiagnosticError::new(
+                    DiagnosticScope::ChatDirect,
+                    None,
+                    "ERR_SQLITE_WRITE",
+                    "local://sqlite/messages",
+                    "Không thể lưu tin nhắn vào bộ nhớ cục bộ",
+                    err.to_string(),
+                ));
+                vec![msg_record.clone()]
+            }
+        };
         if visible.is_empty() {
             // Locally deleted tombstone — ignore silently
             return;
@@ -1595,10 +1619,29 @@ impl ChatDomainService {
         self.ensure_thread_hydrated("GROUP", &record.group_id);
         let my_id = self.http_ctx.current_user_id();
         let cache_msg = group_record_to_cache_message(record, &my_id);
-        let visible = self
+        let visible = match self
             .local_cache
             .upsert_messages("GROUP", &record.group_id, std::slice::from_ref(&cache_msg))
-            .unwrap_or_else(|_| vec![cache_msg.clone()]);
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                tracing::error!(
+                    group_id = %record.group_id,
+                    message_id = %cache_msg.id,
+                    error = %err,
+                    "Failed to persist incoming group message to SQLite"
+                );
+                self.event_bus.raise_diagnostic(CoreDiagnosticError::new(
+                    DiagnosticScope::ChatGroup,
+                    None,
+                    "ERR_SQLITE_WRITE",
+                    "local://sqlite/messages",
+                    "Không thể lưu tin nhắn nhóm vào bộ nhớ cục bộ",
+                    err.to_string(),
+                ));
+                vec![cache_msg.clone()]
+            }
+        };
         if visible.is_empty() {
             return;
         }
@@ -1633,6 +1676,27 @@ impl ChatDomainService {
         }
     }
 
+    fn touch_thread_lru_and_evict(&self, guard: &mut HashMap<String, Vec<ChatMessageItem>>, key: &str) {
+        if let Ok(mut lru) = self.thread_lru.write() {
+            if let Some(pos) = lru.iter().position(|k| k == key) {
+                lru.remove(pos);
+            }
+            lru.push_back(key.to_string());
+            while guard.len() > MAX_CACHED_THREADS_IN_RAM {
+                if let Some(evict_key) = lru.pop_front() {
+                    if evict_key != key {
+                        guard.remove(&evict_key);
+                    } else {
+                        lru.push_back(evict_key);
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
     fn ensure_thread_hydrated(&self, conv_type: &str, target_id: &str) {
         let norm_type = conv_type.trim().to_uppercase();
         let norm_target = target_id.trim().to_string();
@@ -1645,15 +1709,19 @@ impl ChatDomainService {
         {
             return;
         }
-        let cached: Vec<ChatMessageItem> = self
+        let mut cached: Vec<ChatMessageItem> = self
             .local_cache
             .get_cached_messages_for_conversation(&norm_type, &norm_target)
             .unwrap_or_default()
             .iter()
             .map(|m| ChatMessageItem::from_record(&norm_type, &norm_target, m))
             .collect();
+        if cached.len() > MAX_MESSAGES_PER_THREAD_IN_RAM {
+            cached.truncate(MAX_MESSAGES_PER_THREAD_IN_RAM);
+        }
         if let Ok(mut guard) = self.threads.write() {
-            guard.entry(key).or_insert(cached);
+            guard.entry(key.clone()).or_insert(cached);
+            self.touch_thread_lru_and_evict(&mut guard, &key);
         }
     }
 
@@ -1705,7 +1773,7 @@ impl ChatDomainService {
                 Ok(g) => g,
                 Err(_) => return (None, false),
             };
-            let list = guard.entry(key).or_insert_with(|| {
+            let list = guard.entry(key.clone()).or_insert_with(|| {
                 self.local_cache
                     .get_cached_messages_for_conversation(&norm_type, &norm_target)
                     .unwrap_or_default()
@@ -1739,9 +1807,14 @@ impl ChatDomainService {
                 false
             } else {
                 list.insert(0, item);
+                if list.len() > MAX_MESSAGES_PER_THREAD_IN_RAM {
+                    list.truncate(MAX_MESSAGES_PER_THREAD_IN_RAM);
+                }
                 true
             };
-            (list.clone(), reconciled, inserted_new)
+            let snapshot = list.clone();
+            self.touch_thread_lru_and_evict(&mut guard, &key);
+            (snapshot, reconciled, inserted_new)
         };
 
         let thread = self.compose_thread_state(&norm_type, &norm_target, updated_list);
@@ -2520,7 +2593,7 @@ mod tests {
             .expect("sqlite after recall");
         assert!(sqlite_after_recall[0].is_recalled);
 
-        // 4. Corrupted E2EE ciphertext raises CoreDiagnosticError on ChatDirect scope
+        // 4. Corrupted E2EE ciphertext suppresses diagnostic dialog and renders inline locked bubble
         let bad_id = Uuid::new_v4();
         alice_chat
             .on_incoming_direct_message(
@@ -2550,10 +2623,15 @@ mod tests {
             e,
             CoreEvent::MessageRecalled { message_id, .. } if message_id == &server_msg_id.to_string()
         )));
-        assert!(events.iter().any(|e| matches!(
+        assert!(!events.iter().any(|e| matches!(
             e,
             CoreEvent::DiagnosticErrorRaised { error }
                 if error.scope == DiagnosticScope::ChatDirect && error.error_code == "ERR_E2EE_DECRYPT"
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            CoreEvent::DirectMessageReceived { message, .. }
+                if message.id == bad_id.to_string() && message.decrypt_error.is_some()
         )));
 
         let _ = std::fs::remove_dir_all(dir_alice);

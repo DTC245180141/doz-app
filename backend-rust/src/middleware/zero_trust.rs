@@ -207,12 +207,6 @@ pub fn verify_zero_trust_signature(
 ) -> AppResult<()> {
     let canonical = build_canonical_string(method, path, timestamp_raw, nonce, body_bytes);
 
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
-        .map_err(|err| AppError::Internal(format!("HMAC initialization failed: {err}")))?;
-    mac.update(canonical.as_bytes());
-    let expected_bytes = mac.finalize().into_bytes();
-    let expected_sig = hex::encode(expected_bytes);
-
     let secret_fp_full = hex::encode(Sha256::digest(secret.as_bytes()));
     let secret_fp = format!("sha256:{}", &secret_fp_full[..8]);
 
@@ -222,10 +216,9 @@ pub fn verify_zero_trust_signature(
             tracing::warn!(
                 method = %method,
                 path_and_query = %path,
+                timestamp = %timestamp_raw,
                 body_bytes_len = body_bytes.len(),
                 secret_fp = %secret_fp,
-                expected_sig = %expected_sig,
-                received_sig = %signature_hex,
                 reason = "invalid hex",
                 "Zero-Trust HMAC signature verification failed"
             );
@@ -240,10 +233,9 @@ pub fn verify_zero_trust_signature(
         tracing::warn!(
             method = %method,
             path_and_query = %path,
+            timestamp = %timestamp_raw,
             body_bytes_len = body_bytes.len(),
             secret_fp = %secret_fp,
-            expected_sig = %expected_sig,
-            received_sig = %signature_hex,
             reason = "hmac mismatch",
             "Zero-Trust HMAC signature verification failed"
         );

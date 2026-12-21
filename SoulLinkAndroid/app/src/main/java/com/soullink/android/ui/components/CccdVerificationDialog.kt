@@ -2,33 +2,22 @@ package com.soullink.android.ui.components
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.OptIn
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ExperimentalGetImage
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.Preview
-import androidx.camera.core.resolutionselector.ResolutionSelector
-import androidx.camera.core.resolutionselector.ResolutionStrategy
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -49,7 +38,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,24 +51,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.google.mlkit.vision.barcode.BarcodeScannerOptions
-import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.common.InputImage
 import com.soullink.android.ui.diagnostic.AppDiagnosticError
 import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText
 import com.soullink.android.ui.diagnostic.diagnosticError
 import com.soullink.android.ui.diagnostic.toDiagnosticError
 import com.soullink.android.ui.haptics.rememberSoulLinkHaptics
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -95,7 +76,6 @@ private enum class CccdVerifyMode {
  * Dialog xác thực tài khoản "Người dùng thực" bằng quét QR góc phải trên thẻ CCCD gắn chip
  * thông qua Google ML Kit Barcode Scanning (xử lý trực tiếp trên RAM, không lưu ảnh ra đĩa).
  */
-@OptIn(ExperimentalGetImage::class)
 @Composable
 fun CccdVerificationDialog(
     engine: SoulLinkEngine,
@@ -148,13 +128,12 @@ fun CccdVerificationDialog(
     var birthYearInput by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
     var diagnosticError by remember { mutableStateOf<AppDiagnosticError?>(null) }
-    var scanAttemptCounter by remember { mutableIntStateOf(0) }
+    var isScanLocked by remember { mutableStateOf(false) }
 
     fun submitVerification(
         qrPayload: String?,
         cccdNumber: String?,
         birthYear: Int?,
-        onResetLock: () -> Unit = {},
     ) {
         if (isSubmitting) return
         isSubmitting = true
@@ -188,7 +167,6 @@ fun CccdVerificationDialog(
                     featureName = "Profile_CCCD_Validate",
                     endpointOrSource = "rust-core::domain::qr",
                 )
-                onResetLock()
                 return@launch
             }
             val result = withContext(Dispatchers.IO) {
@@ -213,7 +191,6 @@ fun CccdVerificationDialog(
                     featureName = "Profile_CCCD",
                     endpointOrSource = "$baseUrl/api/v1/account/verify-cccd",
                 )
-                onResetLock()
             }
         }
     }
@@ -231,7 +208,10 @@ fun CccdVerificationDialog(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
@@ -296,6 +276,7 @@ fun CccdVerificationDialog(
                             if (!isSubmitting) {
                                 haptics.onSegmentTick()
                                 mode = CccdVerifyMode.QR_SCAN
+                                isScanLocked = false
                                 diagnosticError = null
                             }
                         },
@@ -353,15 +334,15 @@ fun CccdVerificationDialog(
                         }
                     } else {
                         CccdQrCameraPreview(
-                            scanResetKey = scanAttemptCounter,
-                            isPaused = isSubmitting,
+                            isPaused = isSubmitting || isScanLocked,
                             onQrDetected = { rawQr ->
+                                if (isSubmitting || isScanLocked) return@CccdQrCameraPreview
+                                isScanLocked = true
                                 haptics.onSegmentTick()
                                 submitVerification(
                                     qrPayload = rawQr,
                                     cccdNumber = null,
                                     birthYear = null,
-                                    onResetLock = { scanAttemptCounter += 1 },
                                 )
                             },
                             onCameraError = { msg ->
@@ -440,6 +421,19 @@ fun CccdVerificationDialog(
                     error = diagnosticError,
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                if (mode == CccdVerifyMode.QR_SCAN && isScanLocked && !isSubmitting) {
+                    OutlinedButton(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            diagnosticError = null
+                            isScanLocked = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Quét lại")
+                    }
+                }
 
                 if (isSubmitting && mode == CccdVerifyMode.QR_SCAN) {
                     Row(
@@ -532,18 +526,51 @@ fun RevokeCccdDialog(
     var cccdNumberInput by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
     var diagnosticError by remember { mutableStateOf<AppDiagnosticError?>(null) }
-    var scanAttemptCounter by remember { mutableIntStateOf(0) }
+    var isScanLocked by remember { mutableStateOf(false) }
 
     fun submitRevoke(
         qrPayload: String?,
         fullName: String?,
         cccdNumber: String?,
-        onResetLock: () -> Unit = {},
     ) {
         if (isSubmitting) return
         isSubmitting = true
         diagnosticError = null
         scope.launch {
+            val preValidationError = withContext(Dispatchers.Default) {
+                runCatching {
+                    val cleanQr = qrPayload?.trim()?.takeIf { it.isNotEmpty() }
+                    val cleanName = fullName?.trim()?.takeIf { it.isNotEmpty() }
+                    val cleanCccd = cccdNumber?.trim()?.takeIf { it.isNotEmpty() }
+                    when {
+                        cleanQr != null -> {
+                            val parsed = engine.parseCccdQr(cleanQr)
+                            if (!parsed.isValid) {
+                                error(parsed.errorReason ?: "Mã QR CCCD không hợp lệ")
+                            }
+                        }
+                        cleanCccd != null -> {
+                            if (cleanName == null) {
+                                error("Vui lòng nhập đầy đủ Họ và tên theo thẻ CCCD cũ")
+                            }
+                            val parsed = engine.validateManualCccd(cleanCccd, null)
+                            if (!parsed.isValid) {
+                                error(parsed.errorReason ?: "Số CCCD không hợp lệ")
+                            }
+                        }
+                        else -> error("Vui lòng quét mã QR CCCD cũ hoặc nhập Họ tên và Số CCCD 12 chữ số")
+                    }
+                }.exceptionOrNull()
+            }
+            if (preValidationError != null) {
+                isSubmitting = false
+                haptics.onPinUnlockError()
+                diagnosticError = preValidationError.toDiagnosticError(
+                    featureName = "Profile_CCCD_Revoke_Validate",
+                    endpointOrSource = "rust-core::domain::qr",
+                )
+                return@launch
+            }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     engine.revokeCccd(
@@ -566,7 +593,6 @@ fun RevokeCccdDialog(
                     featureName = "Profile_CCCD_Revoke",
                     endpointOrSource = "$baseUrl/api/v1/users/verify-cccd/revoke",
                 )
-                onResetLock()
             }
         }
     }
@@ -584,7 +610,10 @@ fun RevokeCccdDialog(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
@@ -631,6 +660,7 @@ fun RevokeCccdDialog(
                             if (!isSubmitting) {
                                 haptics.onSegmentTick()
                                 mode = CccdVerifyMode.QR_SCAN
+                                isScanLocked = false
                                 diagnosticError = null
                             }
                         },
@@ -688,15 +718,15 @@ fun RevokeCccdDialog(
                         }
                     } else {
                         CccdQrCameraPreview(
-                            scanResetKey = scanAttemptCounter,
-                            isPaused = isSubmitting,
+                            isPaused = isSubmitting || isScanLocked,
                             onQrDetected = { rawQr ->
+                                if (isSubmitting || isScanLocked) return@CccdQrCameraPreview
+                                isScanLocked = true
                                 haptics.onSegmentTick()
                                 submitRevoke(
                                     qrPayload = rawQr,
                                     fullName = null,
                                     cccdNumber = null,
-                                    onResetLock = { scanAttemptCounter += 1 },
                                 )
                             },
                             onCameraError = { msg ->
@@ -776,6 +806,19 @@ fun RevokeCccdDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
+                if (mode == CccdVerifyMode.QR_SCAN && isScanLocked && !isSubmitting) {
+                    OutlinedButton(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            diagnosticError = null
+                            isScanLocked = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Quét lại")
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
@@ -794,7 +837,6 @@ fun RevokeCccdDialog(
 
 @Composable
 private fun CccdQrCameraPreview(
-    scanResetKey: Int,
     isPaused: Boolean,
     onQrDetected: (String) -> Unit,
     onCameraError: (String) -> Unit,
@@ -804,9 +846,10 @@ private fun CccdQrCameraPreview(
             .fillMaxWidth()
             .height(230.dp)
             .clip(RoundedCornerShape(18.dp)),
-        scanResetKey = scanResetKey,
+        // Giữ scanResetKey cố định để retry chỉ reset cờ khóa quét, không khởi tạo lại CameraX/ML Kit.
+        scanResetKey = 0,
         isPaused = isPaused,
-        oneShot = true,
+        oneShot = false,
         viewfinderSize = 164.dp,
         viewfinderBorderAlpha = 0.88f,
         viewfinderBorderColor = Color(0xFF14B8A6),

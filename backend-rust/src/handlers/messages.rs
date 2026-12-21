@@ -42,26 +42,74 @@ fn resolve_upload_disk_path(upload_dir: &std::path::Path, url: &str) -> Option<P
     crate::storage::resolve_object_key_disk_path(upload_dir, url)
 }
 
+fn escape_like_literal(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 pub(crate) async fn cleanup_unreferenced_media_url(state: &AppState, media_url: &str) {
     let trimmed = media_url.trim();
-    if trimmed.is_empty() || resolve_upload_disk_path(&state.config.upload_dir, trimmed).is_none() {
+    if trimmed.is_empty() {
+        return;
+    }
+    let Some(normalized_key) = crate::storage::normalize_object_key(trimmed) else {
+        return;
+    };
+    if resolve_upload_disk_path(&state.config.upload_dir, &normalized_key).is_none() {
         return;
     }
 
+    let rel = normalized_key
+        .strip_prefix("uploads/")
+        .unwrap_or(&normalized_key);
+    let like_pattern = format!("%/{}%", escape_like_literal(rel));
+    let alt_video_pattern = normalized_key
+        .strip_prefix("uploads/videos/")
+        .map(|fname| format!("%/api/v1/media/video/{}%", escape_like_literal(fname)))
+        .unwrap_or_else(|| like_pattern.clone());
+
     let ref_count: i64 = sqlx::query_scalar(
         "SELECT \
-            (SELECT COUNT(*) FROM stories WHERE media_url = $1 OR thumbnail_url = $1) \
-          + (SELECT COUNT(*) FROM posts WHERE video_url = $1 OR video_thumbnail_url = $1 OR image_urls @> to_jsonb(ARRAY[$1]::text[])) \
-          + (SELECT COUNT(*) FROM group_messages_or_posts WHERE file_url = $1 OR video_url = $1 OR video_thumbnail_url = $1 OR image_urls @> to_jsonb(ARRAY[$1]::text[])) \
-          + (SELECT COUNT(*) FROM messages WHERE file_url = $1 OR ciphertext = $1 OR encrypted_payload = $1)",
+            (SELECT COUNT(*) FROM stories \
+             WHERE media_url = $1 OR media_url = $2 OR media_url LIKE $3 ESCAPE '\\' OR media_url LIKE $4 ESCAPE '\\' \
+                OR thumbnail_url = $1 OR thumbnail_url = $2 OR thumbnail_url LIKE $3 ESCAPE '\\' OR thumbnail_url LIKE $4 ESCAPE '\\') \
+          + (SELECT COUNT(*) FROM posts \
+             WHERE video_url = $1 OR video_url = $2 OR video_url LIKE $3 ESCAPE '\\' OR video_url LIKE $4 ESCAPE '\\' \
+                OR video_thumbnail_url = $1 OR video_thumbnail_url = $2 OR video_thumbnail_url LIKE $3 ESCAPE '\\' OR video_thumbnail_url LIKE $4 ESCAPE '\\' \
+                OR image_urls @> to_jsonb(ARRAY[$1]::text[]) OR image_urls @> to_jsonb(ARRAY[$2]::text[]) \
+                OR image_urls::text LIKE $3 ESCAPE '\\' OR image_urls::text LIKE $4 ESCAPE '\\') \
+          + (SELECT COUNT(*) FROM group_messages_or_posts \
+             WHERE file_url = $1 OR file_url = $2 OR file_url LIKE $3 ESCAPE '\\' OR file_url LIKE $4 ESCAPE '\\' \
+                OR video_url = $1 OR video_url = $2 OR video_url LIKE $3 ESCAPE '\\' OR video_url LIKE $4 ESCAPE '\\' \
+                OR video_thumbnail_url = $1 OR video_thumbnail_url = $2 OR video_thumbnail_url LIKE $3 ESCAPE '\\' OR video_thumbnail_url LIKE $4 ESCAPE '\\' \
+                OR image_urls @> to_jsonb(ARRAY[$1]::text[]) OR image_urls @> to_jsonb(ARRAY[$2]::text[]) \
+                OR image_urls::text LIKE $3 ESCAPE '\\' OR image_urls::text LIKE $4 ESCAPE '\\') \
+          + (SELECT COUNT(*) FROM messages \
+             WHERE file_url = $1 OR file_url = $2 OR file_url LIKE $3 ESCAPE '\\' OR file_url LIKE $4 ESCAPE '\\' \
+                OR ciphertext = $1 OR ciphertext = $2 OR ciphertext LIKE $3 ESCAPE '\\' OR ciphertext LIKE $4 ESCAPE '\\' \
+                OR encrypted_payload = $1 OR encrypted_payload = $2 OR encrypted_payload LIKE $3 ESCAPE '\\' OR encrypted_payload LIKE $4 ESCAPE '\\') \
+          + (SELECT COUNT(*) FROM users \
+             WHERE avatar_url = $1 OR avatar_url = $2 OR avatar_url LIKE $3 ESCAPE '\\' OR avatar_url LIKE $4 ESCAPE '\\' \
+                OR cover_url = $1 OR cover_url = $2 OR cover_url LIKE $3 ESCAPE '\\' OR cover_url LIKE $4 ESCAPE '\\') \
+          + (SELECT COUNT(*) FROM couple_memories \
+             WHERE image_url = $1 OR image_url = $2 OR image_url LIKE $3 ESCAPE '\\' OR image_url LIKE $4 ESCAPE '\\') \
+          + (SELECT COUNT(*) FROM market_items \
+             WHERE COALESCE(media_urls, '[]'::jsonb) @> to_jsonb(ARRAY[$1]::text[]) \
+                OR COALESCE(media_urls, '[]'::jsonb) @> to_jsonb(ARRAY[$2]::text[]) \
+                OR COALESCE(media_urls, '[]'::jsonb)::text LIKE $3 ESCAPE '\\' \
+                OR COALESCE(media_urls, '[]'::jsonb)::text LIKE $4 ESCAPE '\\')",
     )
     .bind(trimmed)
+    .bind(&normalized_key)
+    .bind(&like_pattern)
+    .bind(&alt_video_pattern)
     .fetch_one(&state.db.pg_pool)
     .await
     .unwrap_or(1);
 
     if ref_count == 0
-        && let Some(disk_path) = resolve_upload_disk_path(&state.config.upload_dir, trimmed) {
+        && let Some(disk_path) = resolve_upload_disk_path(&state.config.upload_dir, &normalized_key) {
             let _ = tokio::fs::remove_file(disk_path).await;
         }
 }

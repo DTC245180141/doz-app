@@ -1,5 +1,7 @@
+use std::net::SocketAddr;
+
 use axum::{
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::{header::AUTHORIZATION, HeaderMap},
     middleware::Next,
     response::Response,
@@ -8,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     error::{AppError, AppResult},
+    handlers::telemetry::extract_client_ip,
     state::AppState,
 };
 
@@ -60,6 +63,23 @@ pub async fn require_admin_auth(
     request: Request,
     next: Next,
 ) -> AppResult<Response> {
+    let connect_info = request.extensions().get::<ConnectInfo<SocketAddr>>();
+    let client_ip = extract_client_ip(request.headers(), connect_info);
+    let ip_bucket = if client_ip.is_empty() {
+        "unknown"
+    } else {
+        client_ip.as_str()
+    };
+
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:admin:ip:{ip_bucket}"),
+        120,
+        60,
+        "Quá nhiều yêu cầu tới API quản trị. Vui lòng thử lại sau.",
+    )
+    .await?;
+
     let expected_key = state.config.admin_master_key.trim();
     if expected_key.is_empty() {
         return Err(AppError::Unauthorized(
@@ -67,13 +87,35 @@ pub async fn require_admin_auth(
         ));
     }
 
-    let provided_key = extract_admin_key_from_headers(request.headers()).ok_or_else(|| {
-        AppError::Unauthorized("Missing X-Admin-Key or Bearer admin token".to_string())
-    })?;
+    let provided_key = match extract_admin_key_from_headers(request.headers()) {
+        Some(key) => key,
+        None => {
+            crate::spam_guard::check_redis_rate_limit(
+                &state,
+                &format!("rl:admin_auth_fail:ip:{ip_bucket}"),
+                10,
+                600,
+                "Quá nhiều lần xác thực quản trị thất bại. Vui lòng thử lại sau 10 phút.",
+            )
+            .await?;
+            return Err(AppError::Unauthorized(
+                "Missing X-Admin-Key or Bearer admin token".to_string(),
+            ));
+        }
+    };
 
     if !constant_time_admin_key_matches(expected_key, provided_key) {
+        crate::spam_guard::check_redis_rate_limit(
+            &state,
+            &format!("rl:admin_auth_fail:ip:{ip_bucket}"),
+            10,
+            600,
+            "Quá nhiều lần xác thực quản trị thất bại. Vui lòng thử lại sau 10 phút.",
+        )
+        .await?;
         tracing::warn!(
             path = %request.uri().path(),
+            ip = %ip_bucket,
             "Rejected unauthorized request to /api/admin/*"
         );
         return Err(AppError::Unauthorized("Invalid ADMIN_MASTER_KEY".to_string()));

@@ -1716,6 +1716,9 @@ private fun MainHomeScreen(
     var couplePairingDialogOpen by rememberSaveable { mutableStateOf(false) }
     var showCreateE2eePinBackupSheet by rememberSaveable { mutableStateOf(false) }
     var showRestoreE2eePinBackupDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingGroupInviteCode by rememberSaveable { mutableStateOf<String?>(null) }
+    var isJoiningPendingGroup by remember { mutableStateOf(false) }
+    var pendingGroupJoinError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(stateViewModel.profile.id) {
         val uid = stateViewModel.profile.id.trim()
@@ -2300,22 +2303,8 @@ private fun MainHomeScreen(
         val code = incomingGroupInviteCode?.trim()
         if (!code.isNullOrEmpty()) {
             onConsumeIncomingGroupInviteCode()
-            val joined = withContext(Dispatchers.IO) {
-                runCatching { engine.joinGroupByInvite(code).toUiModel() }
-            }
-            joined.onSuccess { g ->
-                haptics.onPinUnlockSuccess()
-                if (g.isChatGroup) {
-                    refreshChatGroups()
-                    stateViewModel.updateActiveCommunityGroup(null)
-                    stateViewModel.updateActiveConversation(ActiveConversationTarget.Group(g))
-                    stateViewModel.updateShowMessagesScreen(true)
-                } else {
-                    stateViewModel.updateActiveCommunityGroup(g)
-                }
-            }.onFailure {
-                haptics.onPinUnlockError()
-            }
+            pendingGroupJoinError = null
+            pendingGroupInviteCode = code
         }
     }
 
@@ -3630,6 +3619,99 @@ private fun MainHomeScreen(
             if (!hasConnectionFailure) {
                 isConnectionDialogDismissed = false
             }
+        }
+
+        val activeGroupInvite = pendingGroupInviteCode
+        if (!isAppLocked && !activeGroupInvite.isNullOrBlank()) {
+            val displayInviteCode = remember(activeGroupInvite) {
+                val parsed = runCatching { android.net.Uri.parse(activeGroupInvite) }.getOrNull()
+                parsed?.lastPathSegment?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: parsed?.getQueryParameter("code")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: parsed?.getQueryParameter("invite")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: activeGroupInvite
+            }
+            AlertDialog(
+                onDismissRequest = {
+                    if (!isJoiningPendingGroup) {
+                        pendingGroupInviteCode = null
+                        pendingGroupJoinError = null
+                    }
+                },
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = {
+                    Text(
+                        text = "Xác nhận tham gia nhóm",
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Bạn có muốn tham gia nhóm từ liên kết mời này không?",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = "Mã mời: $displayInviteCode",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        pendingGroupJoinError?.takeIf { it.isNotBlank() }?.let { errText ->
+                            Text(
+                                text = errText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        enabled = !isJoiningPendingGroup,
+                        onClick = {
+                            haptics.onSegmentTick()
+                            pendingGroupInviteCode = null
+                            pendingGroupJoinError = null
+                        },
+                    ) {
+                        Text("Hủy")
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = !isJoiningPendingGroup,
+                        onClick = {
+                            haptics.onSegmentTick()
+                            scope.launch {
+                                isJoiningPendingGroup = true
+                                pendingGroupJoinError = null
+                                val joined = withContext(Dispatchers.IO) {
+                                    runCatching { engine.joinGroupByInvite(activeGroupInvite).toUiModel() }
+                                }
+                                isJoiningPendingGroup = false
+                                joined.onSuccess { g ->
+                                    haptics.onPinUnlockSuccess()
+                                    pendingGroupInviteCode = null
+                                    pendingGroupJoinError = null
+                                    if (g.isChatGroup) {
+                                        refreshChatGroups()
+                                        stateViewModel.updateActiveCommunityGroup(null)
+                                        stateViewModel.updateActiveConversation(ActiveConversationTarget.Group(g))
+                                        stateViewModel.updateShowMessagesScreen(true)
+                                    } else {
+                                        stateViewModel.updateActiveCommunityGroup(g)
+                                    }
+                                }.onFailure { err ->
+                                    haptics.onPinUnlockError()
+                                    pendingGroupJoinError = err.message
+                                        ?: "Không thể tham gia nhóm. Vui lòng thử lại."
+                                }
+                            }
+                        },
+                    ) {
+                        Text(if (isJoiningPendingGroup) "Đang tham gia..." else "Tham gia")
+                    }
+                },
+            )
         }
 
         if (!isAppLocked && hasConnectionFailure && !isConnectionDialogDismissed) {

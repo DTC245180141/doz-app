@@ -39,7 +39,6 @@ use crate::{
 
 const PRESENCE_TTL_SECS: u64 = 120;
 const WS_PING_INTERVAL_SECS: u64 = 20;
-const PRESENCE_BROADCAST_CHANNEL: &str = "presence_channel";
 const FEED_BROADCAST_CHANNEL: &str = "feed_channel";
 const MAX_CIPHERTEXT_LEN: usize = 600 * 1024; // Covers <300KB WebP base64 + AEAD overhead
 const CALL_SESSION_TTL_SECS: u64 = 6 * 60 * 60;
@@ -236,7 +235,7 @@ async fn load_user_conversation_channels(
 
     if let Ok(rows) = sqlx::query(
         "SELECT requester_id, addressee_id FROM friendships \
-         WHERE status = 'ACCEPTED' AND (requester_id = $1 OR addressee_id = $1)",
+         WHERE status = 'accepted' AND (requester_id = $1 OR addressee_id = $1)",
     )
     .bind(user_id)
     .fetch_all(&state.db.pg_pool)
@@ -284,6 +283,53 @@ async fn load_user_conversation_channels(
     channels.into_iter().collect()
 }
 
+async fn load_presence_audience_user_ids(state: &AppState, user_id: Uuid) -> Vec<Uuid> {
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT peer_id FROM ( \
+             SELECT CASE WHEN requester_id = $1 THEN addressee_id ELSE requester_id END AS peer_id \
+             FROM friendships \
+             WHERE status = 'accepted' AND (requester_id = $1 OR addressee_id = $1) \
+             UNION \
+             SELECT CASE WHEN user_1_id = $1 THEN user_2_id ELSE user_1_id END AS peer_id \
+             FROM couples \
+             WHERE status IN ('ACTIVE', 'MARRIED') \
+               AND (user_1_id = $1 OR user_2_id = $1) \
+               AND user_2_id IS NOT NULL \
+             UNION \
+             SELECT DISTINCT gm2.user_id AS peer_id \
+             FROM group_members gm1 \
+             JOIN group_members gm2 ON gm1.group_id = gm2.group_id \
+             WHERE gm1.user_id = $1 AND gm2.user_id <> $1 \
+         ) audience \
+         WHERE peer_id IS NOT NULL AND peer_id <> $1 \
+         LIMIT 500",
+    )
+    .bind(user_id)
+    .fetch_all(&state.db.pg_pool)
+    .await
+    .unwrap_or_default()
+}
+
+async fn publish_presence_event(
+    state: &AppState,
+    conn: &mut redis::aio::MultiplexedConnection,
+    user_id: Uuid,
+    event: &WsEvent,
+) {
+    let Ok(payload) = serde_json::to_string(event) else {
+        return;
+    };
+    let mut audience = load_presence_audience_user_ids(state, user_id).await;
+    audience.push(user_id);
+    for target_id in audience {
+        let _: Result<i64, _> = redis::cmd("PUBLISH")
+            .arg(user_channel(target_id))
+            .arg(&payload)
+            .query_async(conn)
+            .await;
+    }
+}
+
 async fn set_presence_online(state: &AppState, user_id: Uuid, conn_id: &str) {
     crate::middleware::activity_lifecycle::touch_user_activity(state, user_id).await;
     let now = Utc::now();
@@ -319,13 +365,7 @@ async fn set_presence_online(state: &AppState, user_id: Uuid, conn_id: &str) {
             status: PresenceStatus::Online,
             last_seen_at: now,
         };
-        if let Ok(payload) = serde_json::to_string(&event) {
-            let _: Result<i64, _> = redis::cmd("PUBLISH")
-                .arg(PRESENCE_BROADCAST_CHANNEL)
-                .arg(payload)
-                .query_async(&mut conn)
-                .await;
-        }
+        publish_presence_event(state, &mut conn, user_id, &event).await;
     }
 
     let _ = sqlx::query("UPDATE users SET last_seen_at = NOW() WHERE id = $1")
@@ -389,13 +429,7 @@ async fn set_presence_offline(state: &AppState, user_id: Uuid, conn_id: &str) {
                 status: PresenceStatus::Offline,
                 last_seen_at: now,
             };
-            if let Ok(payload) = serde_json::to_string(&event) {
-                let _: Result<i64, _> = redis::cmd("PUBLISH")
-                    .arg(PRESENCE_BROADCAST_CHANNEL)
-                    .arg(payload)
-                    .query_async(&mut conn)
-                    .await;
-            }
+            publish_presence_event(state, &mut conn, user_id, &event).await;
         }
     }
 
@@ -440,10 +474,6 @@ async fn handle_socket(
         if let Err(err) = pubsub.subscribe(user_channel(user_id)).await {
             tracing::error!(%user_id, error = %err, "Failed to subscribe to user Redis channel");
             return;
-        }
-
-        if let Err(err) = pubsub.subscribe(PRESENCE_BROADCAST_CHANNEL).await {
-            tracing::warn!(%user_id, error = %err, "Failed to subscribe to presence Redis channel");
         }
 
         if let Err(err) = pubsub.subscribe(FEED_BROADCAST_CHANNEL).await {
@@ -734,6 +764,17 @@ async fn handle_client_text(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
+            if let Some(ref raw_file_url) = clean_file_url
+                && let Err(err) = crate::handlers::media::ensure_media_accessible_for_message(
+                    state,
+                    sender_id,
+                    raw_file_url,
+                )
+                .await
+            {
+                tracing::warn!(%sender_id, %to_user_id, error = %err, "Rejected WS direct message due to unauthorized media object key");
+                return;
+            }
             let clean_file_name = file_name
                 .as_deref()
                 .map(str::trim)

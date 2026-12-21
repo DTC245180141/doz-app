@@ -290,27 +290,76 @@ object DozMediaPlaybackController {
             .build()
     }
 
+    private fun computeInSampleSize(srcWidth: Int, srcHeight: Int, maxDim: Int): Int {
+        var inSampleSize = 1
+        val largest = maxOf(srcWidth, srcHeight)
+        while ((largest / inSampleSize) > maxDim * 2) {
+            inSampleSize *= 2
+        }
+        return inSampleSize.coerceAtLeast(1)
+    }
+
+    private fun decodeSampledBitmapFromBytes(bytes: ByteArray, maxDim: Int): Bitmap? {
+        if (bytes.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    private fun decodeSampledBitmapFromFile(path: String, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        return BitmapFactory.decodeFile(path, opts)
+    }
+
+    private fun readStreamBounded(stream: java.io.InputStream, maxBytes: Int = 8 * 1024 * 1024): ByteArray? {
+        val buffer = ByteArray(16 * 1024)
+        var total = 0
+        return ByteArrayOutputStream(32 * 1024).use { out ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) return null
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        }
+    }
+
     private suspend fun loadArtworkJpegBytes(
         appContext: Context,
         artworkUrl: String,
     ): ByteArray? = withContext(Dispatchers.IO) {
         val clean = artworkUrl.trim()
         if (clean.isEmpty()) return@withContext null
+        val maxDim = 512
         val decoded = runCatching {
             when {
                 clean.startsWith("content://", ignoreCase = true) ||
                     clean.startsWith("file://", ignoreCase = true) -> {
-                    appContext.contentResolver.openInputStream(Uri.parse(clean))?.use { stream ->
-                        BitmapFactory.decodeStream(stream)
-                    }
+                    val rawBytes = appContext.contentResolver.openInputStream(Uri.parse(clean))?.use { stream ->
+                        readStreamBounded(stream)
+                    } ?: return@runCatching null
+                    decodeSampledBitmapFromBytes(rawBytes, maxDim)
                 }
                 clean.startsWith("/") -> {
                     val engine = currentEngine
                     if (engine != null && (clean.startsWith("/uploads/") || clean.startsWith("/media/") || clean.startsWith("/api/"))) {
                         val bytes = engine.fetchProtectedMediaBytes(clean)
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        decodeSampledBitmapFromBytes(bytes, maxDim)
                     } else {
-                        BitmapFactory.decodeFile(clean)
+                        decodeSampledBitmapFromFile(clean, maxDim)
                     }
                 }
                 clean.startsWith("http://", ignoreCase = true) ||
@@ -318,7 +367,7 @@ object DozMediaPlaybackController {
                     val engine = currentEngine
                     if (engine != null && (clean.contains("/uploads/") || clean.contains("/media/"))) {
                         val bytes = engine.fetchProtectedMediaBytes(clean)
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        decodeSampledBitmapFromBytes(bytes, maxDim)
                     } else {
                         val conn = (URL(clean).openConnection() as HttpURLConnection).apply {
                             connectTimeout = 8_000
@@ -327,7 +376,8 @@ object DozMediaPlaybackController {
                         }
                         try {
                             if (conn.responseCode in 200..299) {
-                                conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                                val rawBytes = conn.inputStream.use { readStreamBounded(it) } ?: return@runCatching null
+                                decodeSampledBitmapFromBytes(rawBytes, maxDim)
                             } else {
                                 null
                             }
@@ -341,7 +391,6 @@ object DozMediaPlaybackController {
         }.getOrNull() ?: return@withContext null
 
         try {
-            val maxDim = 512
             val w = decoded.width.coerceAtLeast(1)
             val h = decoded.height.coerceAtLeast(1)
             val scaled = if (w > maxDim || h > maxDim) {

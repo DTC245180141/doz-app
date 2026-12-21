@@ -2274,12 +2274,7 @@ class SoulLinkStateViewModel(
                                 viewModelScope.launch(Dispatchers.Main.immediate) {
                                     resetOnLogout()
                                 }
-                                SoulLinkRealtimeHub.notifySessionKickedNewDevice(
-                                    context = appContext,
-                                    reason = event.reason,
-                                    newDeviceModel = event.newDeviceModel,
-                                    kickedAtIso = event.kickedAt,
-                                )
+                                // SoulLinkRealtimeHub đã xử lý notifySessionKickedNewDevice() để tránh hiển thị/thông báo trùng.
                             }
                             is CoreEvent.AppVersionOutdated -> Unit
                             is CoreEvent.DeviceBanned -> {

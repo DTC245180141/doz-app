@@ -1136,8 +1136,9 @@ mod tests {
             .expect("thread");
         assert_eq!(thread.messages[0].content, "Tin nhắn sau khi đổi khóa");
         assert!(thread.messages[0].decrypt_error.is_none());
+        // WS payload sender_public_key must NOT overwrite the cached peer identity key.
         let (_, cached_pk) = db.get_friend_contact(&peer_id.to_string()).expect("cached");
-        assert_eq!(cached_pk, peer_new_keys.public_key_b64());
+        assert_eq!(cached_pk, peer_old_keys.public_key_b64());
 
         let _ = std::fs::remove_dir_all(dir_me);
         let _ = std::fs::remove_dir_all(dir_old);

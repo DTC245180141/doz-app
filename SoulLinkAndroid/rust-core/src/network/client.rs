@@ -366,9 +366,43 @@ impl CoreHttpContext {
                 reason: format!("Failed to serialize session: {err}"),
             }
         })?;
-        fs::write(&self.session_file_path, encoded).map_err(|err| SoulLinkError::Storage {
-            reason: format!("Failed to persist session: {err}"),
-        })
+        if let Some(parent) = self.session_file_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|err| SoulLinkError::Storage {
+                reason: format!("Failed to create session directory: {err}"),
+            })?;
+        }
+        let file_name = self
+            .session_file_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("session.json");
+        let tmp_path = self
+            .session_file_path
+            .with_file_name(format!("{file_name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+        let write_result = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut file = fs::File::create(&tmp_path)?;
+            file.write_all(encoded.as_bytes())?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&tmp_path);
+            tracing::error!(path = %self.session_file_path.display(), error = %err, "Failed to write temporary session file");
+            return Err(SoulLinkError::Storage {
+                reason: format!("Failed to persist session: {err}"),
+            });
+        }
+        if let Err(err) = fs::rename(&tmp_path, &self.session_file_path) {
+            let _ = fs::remove_file(&tmp_path);
+            tracing::error!(path = %self.session_file_path.display(), error = %err, "Failed to atomically replace session.json");
+            return Err(SoulLinkError::Storage {
+                reason: format!("Failed to atomically replace session: {err}"),
+            });
+        }
+        Ok(())
     }
 
     pub fn current_bearer_token(&self) -> Option<String> {
@@ -414,14 +448,16 @@ impl CoreHttpContext {
         self.bump_session_generation();
         let _ = self.local_cache.remove_app_setting("auth.access_token");
         let _ = self.local_cache.remove_app_setting("auth.refresh_token");
-        let _ = self.update_session(|s| {
+        if let Err(err) = self.update_session(|s| {
             s.access_token = None;
             s.refresh_token = None;
             s.user_id = None;
             s.username = None;
             s.display_name = None;
             s.sensitive_change_locked_until = None;
-        });
+        }) {
+            tracing::error!(error = %err, "Failed to persist cleared session");
+        }
     }
 
     pub fn current_user_id(&self) -> String {
@@ -900,14 +936,16 @@ impl CoreHttpContext {
     /// và xóa toàn bộ diagnostics. Dùng chung cho các luồng hủy phiên (SessionExpired, kicked, DEVICE_BANNED).
     fn clear_session_and_run_cleanup(&self) {
         self.bump_session_generation();
-        let _ = self.update_session(|s| {
+        if let Err(err) = self.update_session(|s| {
             s.access_token = None;
             s.refresh_token = None;
             s.user_id = None;
             s.username = None;
             s.display_name = None;
             s.sensitive_change_locked_until = None;
-        });
+        }) {
+            tracing::error!(error = %err, "Failed to persist cleared session");
+        }
         let _ = self.local_cache.clear_user_cache_on_logout();
 
         let hook = self
@@ -1216,13 +1254,16 @@ impl CoreHttpContext {
             });
         }
 
-        let _ = self.update_session(|s| {
+        if let Err(err) = self.update_session(|s| {
             s.access_token = Some(auth.access_token.clone());
             s.refresh_token = Some(auth.refresh_token.clone());
             s.user_id = Some(auth.user.id.to_string());
             s.username = Some(auth.user.username.clone());
             s.display_name = Some(auth.user.display_name.clone());
-        });
+        }) {
+            tracing::error!(error = %err, "Failed to persist refreshed session tokens");
+            return Err(err);
+        }
 
         Ok(auth.access_token)
     }
