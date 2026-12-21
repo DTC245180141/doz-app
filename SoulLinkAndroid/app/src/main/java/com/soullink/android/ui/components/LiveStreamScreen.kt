@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -353,6 +354,8 @@ fun LiveStreamScreen(
         }
     }
 
+    val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+
     fun createLivePeerConnection(remoteUserId: String): PeerConnection? {
         val iceServers = listOf(
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
@@ -378,7 +381,9 @@ fun LiveStreamScreen(
                 override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
                     val track = receiver?.track()
                     if (track is VideoTrack) {
-                        remoteVideoTrack = track
+                        mainExecutor.execute {
+                            remoteVideoTrack = track
+                        }
                     }
                 }
                 override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
@@ -714,7 +719,12 @@ fun LiveStreamScreen(
                         .heightIn(max = 180.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(stateViewModel.liveChatMessages) { msg ->
+                    itemsIndexed(
+                        items = stateViewModel.liveChatMessages,
+                        key = { index, msg ->
+                            "${msg.roomId}_${msg.senderId}_${msg.createdAt}_${msg.text.hashCode()}_$index"
+                        },
+                    ) { _, msg ->
                         Surface(
                             color = Color.Black.copy(alpha = 0.52f),
                             shape = RoundedCornerShape(14.dp),
@@ -847,6 +857,7 @@ private fun HostCameraXLivePreview(
 ) {
     val context = LocalContext.current
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val planeCopyScratch = remember { PlaneCopyScratch() }
     val previewView = remember {
         PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
     }
@@ -886,9 +897,36 @@ private fun HostCameraXLivePreview(
                     val uPlane = imageProxy.planes[1]
                     val vPlane = imageProxy.planes[2]
                     val buffer = JavaI420Buffer.allocate(w, h)
-                    copyPlane(yPlane.buffer, yPlane.rowStride, buffer.dataY, buffer.strideY, w, h)
-                    copyPlane(uPlane.buffer, uPlane.rowStride, buffer.dataU, buffer.strideU, (w + 1) / 2, (h + 1) / 2)
-                    copyPlane(vPlane.buffer, vPlane.rowStride, buffer.dataV, buffer.strideV, (w + 1) / 2, (h + 1) / 2)
+                    copyPlane(
+                        src = yPlane.buffer,
+                        srcRowStride = yPlane.rowStride,
+                        srcPixelStride = yPlane.pixelStride,
+                        dst = buffer.dataY,
+                        dstStride = buffer.strideY,
+                        width = w,
+                        height = h,
+                        scratch = planeCopyScratch,
+                    )
+                    copyPlane(
+                        src = uPlane.buffer,
+                        srcRowStride = uPlane.rowStride,
+                        srcPixelStride = uPlane.pixelStride,
+                        dst = buffer.dataU,
+                        dstStride = buffer.strideU,
+                        width = (w + 1) / 2,
+                        height = (h + 1) / 2,
+                        scratch = planeCopyScratch,
+                    )
+                    copyPlane(
+                        src = vPlane.buffer,
+                        srcRowStride = vPlane.rowStride,
+                        srcPixelStride = vPlane.pixelStride,
+                        dst = buffer.dataV,
+                        dstStride = buffer.strideV,
+                        width = (w + 1) / 2,
+                        height = (h + 1) / 2,
+                        scratch = planeCopyScratch,
+                    )
                     val frame = VideoFrame(buffer, imageProxy.imageInfo.rotationDegrees, SystemClock.elapsedRealtimeNanos())
                     observer.onFrameCaptured(frame)
                     frame.release()
@@ -932,22 +970,77 @@ private fun HostCameraXLivePreview(
     )
 }
 
+private class PlaneCopyScratch {
+    var srcRowBytes: ByteArray = ByteArray(0)
+    var dstRowBytes: ByteArray = ByteArray(0)
+
+    fun ensureSrc(size: Int): ByteArray {
+        if (srcRowBytes.size < size) {
+            srcRowBytes = ByteArray(size)
+        }
+        return srcRowBytes
+    }
+
+    fun ensureDst(size: Int): ByteArray {
+        if (dstRowBytes.size < size) {
+            dstRowBytes = ByteArray(size)
+        }
+        return dstRowBytes
+    }
+}
+
 private fun copyPlane(
     src: ByteBuffer,
-    srcStride: Int,
+    srcRowStride: Int,
+    srcPixelStride: Int,
     dst: ByteBuffer,
     dstStride: Int,
     width: Int,
     height: Int,
+    scratch: PlaneCopyScratch,
 ) {
-    src.rewind()
-    dst.rewind()
-    val rowBytes = ByteArray(width)
-    for (row in 0 until height) {
-        src.position(row * srcStride)
-        src.get(rowBytes, 0, width.coerceAtMost(src.remaining()))
-        dst.position(row * dstStride)
-        dst.put(rowBytes, 0, width.coerceAtMost(dst.remaining()))
+    if (width <= 0 || height <= 0 || srcPixelStride <= 0 || srcRowStride <= 0 || dstStride <= 0) return
+    val srcBuf = src.duplicate()
+    val dstBuf = dst.duplicate()
+    val srcLimit = srcBuf.limit()
+    val dstLimit = dstBuf.limit()
+
+    if (srcPixelStride == 1) {
+        val rowBytes = scratch.ensureDst(width)
+        for (row in 0 until height) {
+            val srcPos = row * srcRowStride
+            val dstPos = row * dstStride
+            if (srcPos >= srcLimit || dstPos >= dstLimit) break
+            val srcAvailable = srcLimit - srcPos
+            val dstAvailable = dstLimit - dstPos
+            val copyLen = minOf(width, srcAvailable, dstAvailable)
+            if (copyLen <= 0) continue
+            srcBuf.position(srcPos)
+            srcBuf.get(rowBytes, 0, copyLen)
+            dstBuf.position(dstPos)
+            dstBuf.put(rowBytes, 0, copyLen)
+        }
+    } else {
+        // Hỗ trợ cả NV12/NV21 (pixelStride == 2) và các định dạng stride > 1 tổng quát.
+        val requiredRowSpan = (width - 1) * srcPixelStride + 1
+        val srcRow = scratch.ensureSrc(requiredRowSpan)
+        val dstRow = scratch.ensureDst(width)
+        for (row in 0 until height) {
+            val srcPos = row * srcRowStride
+            val dstPos = row * dstStride
+            if (srcPos >= srcLimit || dstPos >= dstLimit) break
+            val srcAvailable = (srcLimit - srcPos).coerceAtMost(requiredRowSpan)
+            val dstAvailable = dstLimit - dstPos
+            if (srcAvailable <= 0 || dstAvailable <= 0) continue
+            srcBuf.position(srcPos)
+            srcBuf.get(srcRow, 0, srcAvailable)
+            val maxCols = minOf(width, dstAvailable, (srcAvailable - 1) / srcPixelStride + 1)
+            for (col in 0 until maxCols) {
+                dstRow[col] = srcRow[col * srcPixelStride]
+            }
+            dstBuf.position(dstPos)
+            dstBuf.put(dstRow, 0, maxCols)
+        }
     }
 }
 

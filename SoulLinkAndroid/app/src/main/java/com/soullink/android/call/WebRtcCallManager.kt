@@ -8,6 +8,8 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.soullink.android.service.SoulLinkEngineProvider
@@ -48,12 +50,18 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoCapturer
+import org.webrtc.VideoSink
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 enum class WebRtcConnectionStage {
     IDLE,
@@ -278,8 +286,29 @@ object WebRtcCallManager {
     private val rtcExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "soullink-webrtc").apply { isDaemon = true }
     }
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val iceLock = Any()
+    private val sinkLock = Any()
+    private const val SIGNAL_TYPE_ICE_RESTART = "call_ice_restart"
+    private const val SINK_TEARDOWN_TIMEOUT_MS = 300L
+
+    private data class RegisteredVideoSink(
+        val sink: VideoSink,
+        val onReleaseBeforeDispose: (() -> Unit)?,
+    )
+
+    private val activeVideoSinks = IdentityHashMap<VideoTrack, MutableList<RegisteredVideoSink>>()
+    private val disposedVideoTracks: MutableSet<VideoTrack> = Collections.newSetFromMap(WeakHashMap())
+
+    @Volatile
+    private var isDisposingResources = false
+
+    @Volatile
+    private var isMakingIceRestartOffer = false
+
+    @Volatile
+    private var cachedSelfUserId: String = ""
 
     private var factoryInitialized = false
     private var eglBase: EglBase? = null
@@ -827,6 +856,7 @@ object WebRtcCallManager {
                 object : SimpleSdpObserver("setRemoteAnswer") {
                     override fun onSetSuccess() {
                         Log.i(TAG, "setRemoteAnswer success callId=$callId; flushing queued ICE")
+                        isMakingIceRestartOffer = false
                         val shouldFlush = synchronized(iceLock) {
                             if (_callState.value.callId == callId && peerConnection === pc) {
                                 remoteDescriptionSet = true
@@ -846,6 +876,7 @@ object WebRtcCallManager {
 
                     override fun onSetFailure(error: String?) {
                         super.onSetFailure(error)
+                        isMakingIceRestartOffer = false
                         _callState.update {
                             it.copy(
                                 errorMessage = error,
@@ -1112,6 +1143,98 @@ object WebRtcCallManager {
             )
     }
 
+    fun attachVideoSink(
+        track: VideoTrack,
+        sink: VideoSink,
+        onReleaseBeforeDispose: (() -> Unit)? = null,
+    ): Boolean {
+        synchronized(sinkLock) {
+            if (isDisposingResources || disposedVideoTracks.contains(track)) {
+                return false
+            }
+            val added = runCatching { track.addSink(sink) }.isSuccess
+            if (!added) return false
+            activeVideoSinks.getOrPut(track) { mutableListOf() }
+                .add(RegisteredVideoSink(sink = sink, onReleaseBeforeDispose = onReleaseBeforeDispose))
+            return true
+        }
+    }
+
+    fun detachVideoSink(track: VideoTrack, sink: VideoSink) {
+        synchronized(sinkLock) {
+            val list = activeVideoSinks[track]
+            list?.removeAll { it.sink === sink }
+            if (list != null && list.isEmpty()) {
+                activeVideoSinks.remove(track)
+            }
+            if (!disposedVideoTracks.contains(track)) {
+                runCatching { track.removeSink(sink) }
+            }
+        }
+    }
+
+    private fun detachAllVideoSinksSynchronously(tracksToDispose: List<VideoTrack>) {
+        val snapshot = synchronized(sinkLock) {
+            tracksToDispose.forEach { disposedVideoTracks.add(it) }
+            activeVideoSinks.keys.forEach { disposedVideoTracks.add(it) }
+            val copied = activeVideoSinks.entries.map { (track, sinks) ->
+                track to sinks.toList()
+            }
+            activeVideoSinks.clear()
+            copied
+        }
+        if (snapshot.isEmpty()) return
+
+        val detachAction = {
+            snapshot.forEach { (track, sinks) ->
+                sinks.forEach { entry ->
+                    runCatching { track.removeSink(entry.sink) }
+                    runCatching { entry.onReleaseBeforeDispose?.invoke() }
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            detachAction()
+        } else {
+            val latch = CountDownLatch(1)
+            val posted = mainHandler.post {
+                try {
+                    detachAction()
+                } finally {
+                    latch.countDown()
+                }
+            }
+            if (posted) {
+                runCatching { latch.await(SINK_TEARDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+            } else {
+                detachAction()
+            }
+        }
+    }
+
+    private fun resolveIsPolitePeer(peerId: String): Boolean {
+        var selfId = cachedSelfUserId
+        if (selfId.isBlank()) {
+            val ctx = appContextRef
+            if (ctx != null) {
+                selfId = runCatching {
+                    SoulLinkEngineProvider.get(ctx).getProfileSnapshot().id
+                }.getOrNull().orEmpty()
+                if (selfId.isNotBlank()) {
+                    cachedSelfUserId = selfId
+                }
+            }
+        }
+        val normalizedPeerId = peerId.trim()
+        val normalizedSelfId = selfId.trim()
+        return if (normalizedSelfId.isNotBlank() && normalizedPeerId.isNotBlank() && normalizedSelfId != normalizedPeerId) {
+            normalizedSelfId < normalizedPeerId
+        } else {
+            // Fallback xác định nếu chưa có user ID: người nhận cuộc gọi là polite peer
+            _callState.value.isIncoming
+        }
+    }
+
     fun onRemoteOffer(callId: String, peerId: String, sdpOffer: String) {
         if (sdpOffer.isBlank()) return
         Log.i(TAG, "onRemoteOffer (ICE restart/renegotiation) callId=$callId sdpLen=${sdpOffer.length}")
@@ -1119,66 +1242,174 @@ object WebRtcCallManager {
             val state = _callState.value
             if (state.callId != callId || state.stage == WebRtcConnectionStage.ENDED) return@execute
             val pc = peerConnection ?: return@execute
-            val offerDesc = SessionDescription(
-                SessionDescription.Type.OFFER,
-                preferWebRtcCodecs(sdpOffer, state.isVideoCall),
-            )
-            pc.setRemoteDescription(
-                object : SimpleSdpObserver("setRemoteRestartOffer") {
-                    override fun onSetSuccess() {
-                        val shouldFlush = synchronized(iceLock) {
-                            if (_callState.value.callId == callId && peerConnection === pc) {
-                                remoteDescriptionSet = true
-                                true
-                            } else {
-                                false
-                            }
+            val targetPeerId = peerId.ifBlank { state.peerId }
+            val signalingState = pc.signalingState()
+            val offerCollision = isMakingIceRestartOffer ||
+                signalingState != PeerConnection.SignalingState.STABLE
+            val isPolite = resolveIsPolitePeer(targetPeerId)
+
+            if (offerCollision && !isPolite) {
+                Log.w(
+                    TAG,
+                    "ICE restart glare ignored (impolite peer) callId=$callId signaling=$signalingState",
+                )
+                return@execute
+            }
+
+            if (offerCollision && isPolite) {
+                Log.i(
+                    TAG,
+                    "ICE restart glare detected (polite peer) -> rolling back local offer callId=$callId signaling=$signalingState",
+                )
+                val rollbackDesc = SessionDescription(SessionDescription.Type.ROLLBACK, "")
+                pc.setLocalDescription(
+                    object : SimpleSdpObserver("rollbackLocalOffer") {
+                        override fun onSetSuccess() {
+                            isMakingIceRestartOffer = false
+                            applyRemoteRestartOfferAndAnswer(
+                                pc = pc,
+                                callId = callId,
+                                targetPeerId = targetPeerId,
+                                isVideoCall = state.isVideoCall,
+                                sdpOffer = sdpOffer,
+                            )
                         }
-                        if (shouldFlush) {
-                            rtcExecutor.execute {
-                                if (_callState.value.callId == callId && peerConnection === pc) {
-                                    flushPendingIceCandidates(callId, pc)
+
+                        override fun onSetFailure(error: String?) {
+                            super.onSetFailure(error)
+                            isMakingIceRestartOffer = false
+                            _callState.update {
+                                if (it.callId != callId) {
+                                    it
+                                } else {
+                                    it.copy(
+                                        errorMessage = error,
+                                        diagnosticError = diagnosticError(
+                                            featureName = "WebRTC_Call",
+                                            reason = "WebRTC Rollback Failed",
+                                            endpointOrSource = "PeerConnection.setLocalDescription(ROLLBACK)",
+                                            rawDetail = error,
+                                        ),
+                                    )
                                 }
                             }
                         }
-                        val answerConstraints = MediaConstraints().apply {
-                            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-                            mandatory.add(
-                                MediaConstraints.KeyValuePair(
-                                    "OfferToReceiveVideo",
-                                    if (state.isVideoCall) "true" else "false",
+                    },
+                    rollbackDesc,
+                )
+                return@execute
+            }
+
+            applyRemoteRestartOfferAndAnswer(
+                pc = pc,
+                callId = callId,
+                targetPeerId = targetPeerId,
+                isVideoCall = state.isVideoCall,
+                sdpOffer = sdpOffer,
+            )
+        }
+    }
+
+    private fun applyRemoteRestartOfferAndAnswer(
+        pc: PeerConnection,
+        callId: String,
+        targetPeerId: String,
+        isVideoCall: Boolean,
+        sdpOffer: String,
+    ) {
+        if (_callState.value.callId != callId || peerConnection !== pc) return
+        val offerDesc = SessionDescription(
+            SessionDescription.Type.OFFER,
+            preferWebRtcCodecs(sdpOffer, isVideoCall),
+        )
+        pc.setRemoteDescription(
+            object : SimpleSdpObserver("setRemoteRestartOffer") {
+                override fun onSetSuccess() {
+                    val shouldFlush = synchronized(iceLock) {
+                        if (_callState.value.callId == callId && peerConnection === pc) {
+                            remoteDescriptionSet = true
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldFlush) {
+                        rtcExecutor.execute {
+                            if (_callState.value.callId == callId && peerConnection === pc) {
+                                flushPendingIceCandidates(callId, pc)
+                            }
+                        }
+                    }
+                    val answerConstraints = MediaConstraints().apply {
+                        mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+                        mandatory.add(
+                            MediaConstraints.KeyValuePair(
+                                "OfferToReceiveVideo",
+                                if (isVideoCall) "true" else "false",
+                            ),
+                        )
+                    }
+                    pc.createAnswer(
+                        object : SimpleSdpObserver("createRestartAnswer") {
+                            override fun onCreateSuccess(desc: SessionDescription?) {
+                                val rawAnswer = desc ?: return
+                                val answer = SessionDescription(
+                                    rawAnswer.type,
+                                    preferWebRtcCodecs(rawAnswer.description, isVideoCall),
+                                )
+                                pc.setLocalDescription(
+                                    object : SimpleSdpObserver("setLocalRestartAnswer") {
+                                        override fun onSetSuccess() {
+                                            isMakingIceRestartOffer = false
+                                            CallSignalingClient.sendCallAnswer(
+                                                targetUserId = targetPeerId,
+                                                callId = callId,
+                                                sdpAnswer = answer.description,
+                                            )
+                                        }
+
+                                        override fun onSetFailure(error: String?) {
+                                            super.onSetFailure(error)
+                                            isMakingIceRestartOffer = false
+                                            Log.w(TAG, "setLocalRestartAnswer failed callId=$callId: $error")
+                                        }
+                                    },
+                                    answer,
+                                )
+                            }
+
+                            override fun onCreateFailure(error: String?) {
+                                super.onCreateFailure(error)
+                                isMakingIceRestartOffer = false
+                                Log.w(TAG, "createRestartAnswer failed callId=$callId: $error")
+                            }
+                        },
+                        answerConstraints,
+                    )
+                }
+
+                override fun onSetFailure(error: String?) {
+                    super.onSetFailure(error)
+                    isMakingIceRestartOffer = false
+                    _callState.update {
+                        if (it.callId != callId) {
+                            it
+                        } else {
+                            it.copy(
+                                errorMessage = error,
+                                diagnosticError = diagnosticError(
+                                    featureName = "WebRTC_Call",
+                                    reason = "WebRTC setRemoteRestartOffer Failed",
+                                    endpointOrSource = "PeerConnection.setRemoteDescription(RESTART_OFFER)",
+                                    rawDetail = error,
                                 ),
                             )
                         }
-                        pc.createAnswer(
-                            object : SimpleSdpObserver("createRestartAnswer") {
-                                override fun onCreateSuccess(desc: SessionDescription?) {
-                                    val rawAnswer = desc ?: return
-                                    val answer = SessionDescription(
-                                        rawAnswer.type,
-                                        preferWebRtcCodecs(rawAnswer.description, state.isVideoCall),
-                                    )
-                                    pc.setLocalDescription(
-                                        object : SimpleSdpObserver("setLocalRestartAnswer") {
-                                            override fun onSetSuccess() {
-                                                CallSignalingClient.sendCallAnswer(
-                                                    targetUserId = peerId.ifBlank { state.peerId },
-                                                    callId = callId,
-                                                    sdpAnswer = answer.description,
-                                                )
-                                            }
-                                        },
-                                        answer,
-                                    )
-                                }
-                            },
-                            answerConstraints,
-                        )
                     }
-                },
-                offerDesc,
-            )
-        }
+                }
+            },
+            offerDesc,
+        )
     }
 
     private fun ensureFactoryInitialized(appContext: Context) {
@@ -1752,6 +1983,7 @@ object WebRtcCallManager {
     }
 
     private fun resetIceRecoveryState() {
+        isMakingIceRestartOffer = false
         synchronized(iceLock) {
             iceRecoveryJob?.cancel()
             iceRecoveryJob = null
@@ -1837,6 +2069,15 @@ object WebRtcCallManager {
                 val pc = peerConnection
                 val state = _callState.value
                 if (pc != null && state.callId == callId && state.stage != WebRtcConnectionStage.ENDED) {
+                    val signalingState = pc.signalingState()
+                    if (isMakingIceRestartOffer || signalingState != PeerConnection.SignalingState.STABLE) {
+                        Log.i(
+                            TAG,
+                            "Skipping ICE restart offer due to ongoing negotiation callId=$callId signaling=$signalingState makingOffer=$isMakingIceRestartOffer",
+                        )
+                        return@execute
+                    }
+                    isMakingIceRestartOffer = true
                     runCatching {
                         pc.restartIce()
                         val iceRestartConstraints = MediaConstraints().apply {
@@ -1852,7 +2093,10 @@ object WebRtcCallManager {
                         pc.createOffer(
                             object : SimpleSdpObserver("createIceRestartOffer") {
                                 override fun onCreateSuccess(desc: SessionDescription?) {
-                                    val rawOffer = desc ?: return
+                                    val rawOffer = desc ?: run {
+                                        isMakingIceRestartOffer = false
+                                        return
+                                    }
                                     val offer = SessionDescription(
                                         rawOffer.type,
                                         preferWebRtcCodecs(rawOffer.description, state.isVideoCall),
@@ -1860,7 +2104,10 @@ object WebRtcCallManager {
                                     pc.setLocalDescription(
                                         object : SimpleSdpObserver("setLocalIceRestartOffer") {
                                             override fun onSetSuccess() {
-                                                Log.i(TAG, "Sending ICE restart Offer for callId=$callId")
+                                                // TODO(webrtc-signaling): Cần bổ sung signal riêng `SIGNAL_TYPE_ICE_RESTART` ("call_ice_restart")
+                                                // trong rust-core (send_ws_call_ice_restart), backend-rust và CallSignalingClient.kt
+                                                // để tránh dùng chung đường truyền với sendCallInvite (khi chưa nằm trong phạm vi file được sửa).
+                                                Log.i(TAG, "Sending $SIGNAL_TYPE_ICE_RESTART Offer for callId=$callId (fallback transport: active call_invite)")
                                                 CallSignalingClient.sendCallInvite(
                                                     targetUserId = state.peerId,
                                                     callId = callId,
@@ -1868,14 +2115,27 @@ object WebRtcCallManager {
                                                     sdpOffer = offer.description,
                                                 )
                                             }
+
+                                            override fun onSetFailure(error: String?) {
+                                                super.onSetFailure(error)
+                                                isMakingIceRestartOffer = false
+                                                Log.w(TAG, "setLocalIceRestartOffer failed for callId=$callId: $error")
+                                            }
                                         },
                                         offer,
                                     )
+                                }
+
+                                override fun onCreateFailure(error: String?) {
+                                    super.onCreateFailure(error)
+                                    isMakingIceRestartOffer = false
+                                    Log.w(TAG, "createIceRestartOffer failed for callId=$callId: $error")
                                 }
                             },
                             iceRestartConstraints,
                         )
                     }.onFailure { err ->
+                        isMakingIceRestartOffer = false
                         Log.w(TAG, "restartIce failed for callId=$callId: ${err.message}")
                     }
                 }
@@ -1912,63 +2172,77 @@ object WebRtcCallManager {
     }
 
     private fun disposePeerResourcesOnly(preserveCallId: String? = null) {
-        synchronized(iceLock) {
-            remoteDescriptionSet = false
-            iceRecoveryJob?.cancel()
-            iceRecoveryJob = null
-            latestIceState = null
-            latestPeerState = null
-            if (preserveCallId == null) {
-                pendingIceCandidates.clear()
-            } else {
-                pendingIceCandidates.keys.removeAll { it != preserveCallId }
+        isDisposingResources = true
+        isMakingIceRestartOffer = false
+        try {
+            synchronized(iceLock) {
+                remoteDescriptionSet = false
+                iceRecoveryJob?.cancel()
+                iceRecoveryJob = null
+                latestIceState = null
+                latestPeerState = null
+                if (preserveCallId == null) {
+                    pendingIceCandidates.clear()
+                } else {
+                    pendingIceCandidates.keys.removeAll { it != preserveCallId }
+                }
             }
+
+            localPreviewRendererInitialized = false
+            isCameraCapturing = false
+
+            val tracksToDetach = buildList {
+                localVideoTrack?.let(::add)
+                _callState.value.remoteVideoTrack?.let(::add)
+            }
+
+            _callState.update {
+                it.copy(
+                    localVideoTrack = null,
+                    remoteVideoTrack = null,
+                )
+            }
+
+            // Gỡ toàn bộ VideoSink và giải phóng SurfaceViewRenderer trước khi dispose track / EglBase.
+            detachAllVideoSinksSynchronously(tracksToDetach)
+
+            runCatching { videoCapturer?.stopCapture() }
+            runCatching { videoCapturer?.dispose() }
+            videoCapturer = null
+
+            runCatching { localVideoTrack?.setEnabled(false) }
+            runCatching { localVideoTrack?.dispose() }
+            localVideoTrack = null
+
+            runCatching { localAudioTrack?.setEnabled(false) }
+            runCatching { localAudioTrack?.dispose() }
+            localAudioTrack = null
+
+            runCatching { videoSource?.dispose() }
+            videoSource = null
+
+            runCatching { audioSource?.dispose() }
+            audioSource = null
+
+            runCatching { surfaceTextureHelper?.dispose() }
+            surfaceTextureHelper = null
+
+            runCatching { peerConnection?.close() }
+            runCatching { peerConnection?.dispose() }
+            peerConnection = null
+
+            runCatching { audioDeviceModule?.release() }
+            audioDeviceModule = null
+
+            runCatching { peerConnectionFactory?.dispose() }
+            peerConnectionFactory = null
+
+            runCatching { eglBase?.release() }
+            eglBase = null
+            _callState.update { it.copy(eglContext = null) }
+        } finally {
+            isDisposingResources = false
         }
-
-        localPreviewRendererInitialized = false
-        isCameraCapturing = false
-
-        _callState.update {
-            it.copy(
-                localVideoTrack = null,
-                remoteVideoTrack = null,
-            )
-        }
-
-        runCatching { videoCapturer?.stopCapture() }
-        runCatching { videoCapturer?.dispose() }
-        videoCapturer = null
-
-        runCatching { localVideoTrack?.setEnabled(false) }
-        runCatching { localVideoTrack?.dispose() }
-        localVideoTrack = null
-
-        runCatching { localAudioTrack?.setEnabled(false) }
-        runCatching { localAudioTrack?.dispose() }
-        localAudioTrack = null
-
-        runCatching { videoSource?.dispose() }
-        videoSource = null
-
-        runCatching { audioSource?.dispose() }
-        audioSource = null
-
-        runCatching { surfaceTextureHelper?.dispose() }
-        surfaceTextureHelper = null
-
-        runCatching { peerConnection?.close() }
-        runCatching { peerConnection?.dispose() }
-        peerConnection = null
-
-        runCatching { audioDeviceModule?.release() }
-        audioDeviceModule = null
-
-        runCatching { peerConnectionFactory?.dispose() }
-        peerConnectionFactory = null
-
-        runCatching { eglBase?.release() }
-        eglBase = null
-        _callState.update { it.copy(eglContext = null) }
     }
 
     /**

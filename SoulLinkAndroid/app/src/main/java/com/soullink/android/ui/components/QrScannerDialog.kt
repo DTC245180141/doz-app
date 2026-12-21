@@ -203,10 +203,14 @@ fun QrScannerDialog(
                         .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
                         .build()
                     val scanner = BarcodeScanning.getClient(options)
-                    val task = scanner.process(image)
-                    com.google.android.gms.tasks.Tasks.await(task)
-                        .firstOrNull { !it.rawValue.isNullOrBlank() }
-                        ?.rawValue
+                    try {
+                        val task = scanner.process(image)
+                        com.google.android.gms.tasks.Tasks.await(task)
+                            .firstOrNull { !it.rawValue.isNullOrBlank() }
+                            ?.rawValue
+                    } finally {
+                        runCatching { scanner.close() }
+                    }
                 }.getOrNull()
             }
             isProcessingScan = false
@@ -237,8 +241,11 @@ fun QrScannerDialog(
                 .background(Color.Black),
         ) {
             if (hasCameraPermission) {
-                QrCameraPreviewBox(
-                    lifecycleOwner = lifecycleOwner,
+                SharedQrScannerView(
+                    modifier = Modifier.fillMaxSize(),
+                    isPaused = isProcessingScan || scanCooldownActive,
+                    oneShot = false,
+                    viewfinderSize = null,
                     onCameraReady = { cam ->
                         cameraRef = cam
                         hasFlashUnit = cam.cameraInfo.hasFlashUnit()
@@ -500,84 +507,4 @@ private fun QrScannerViewfinderOverlay(
             drawLine(accent, seg1.second, end, strokeWidth = strokeWidth, cap = StrokeCap.Round)
         }
     }
-}
-
-@androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
-@Composable
-private fun QrCameraPreviewBox(
-    lifecycleOwner: androidx.lifecycle.LifecycleOwner,
-    onCameraReady: (Camera) -> Unit,
-    onQrDetected: (String) -> Unit,
-) {
-    val context = LocalContext.current
-    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
-    val barcodeScanner = remember {
-        val options = BarcodeScannerOptions.Builder()
-            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-            .build()
-        BarcodeScanning.getClient(options)
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching { barcodeScanner.close() }
-            runCatching { analysisExecutor.shutdown() }
-        }
-    }
-
-    AndroidView(
-        modifier = Modifier.fillMaxSize(),
-        factory = { ctx ->
-            val previewView = PreviewView(ctx).apply {
-                scaleType = PreviewView.ScaleType.FILL_CENTER
-            }
-            val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-            cameraProviderFuture.addListener(
-                {
-                    val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull()
-                        ?: return@addListener
-                    val preview = Preview.Builder().build().apply {
-                        surfaceProvider = previewView.surfaceProvider
-                    }
-                    val imageAnalysis = ImageAnalysis.Builder()
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .build()
-                    imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
-                        val mediaImage = imageProxy.image
-                        if (mediaImage == null) {
-                            imageProxy.close()
-                            return@setAnalyzer
-                        }
-                        val inputImage = InputImage.fromMediaImage(
-                            mediaImage,
-                            imageProxy.imageInfo.rotationDegrees,
-                        )
-                        barcodeScanner.process(inputImage)
-                            .addOnSuccessListener { barcodes ->
-                                val raw = barcodes.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue
-                                if (raw != null) {
-                                    onQrDetected(raw)
-                                }
-                            }
-                            .addOnCompleteListener {
-                                imageProxy.close()
-                            }
-                    }
-
-                    runCatching {
-                        cameraProvider.unbindAll()
-                        val camera = cameraProvider.bindToLifecycle(
-                            lifecycleOwner,
-                            CameraSelector.DEFAULT_BACK_CAMERA,
-                            preview,
-                            imageAnalysis,
-                        )
-                        onCameraReady(camera)
-                    }
-                },
-                ContextCompat.getMainExecutor(ctx),
-            )
-            previewView
-        },
-    )
 }

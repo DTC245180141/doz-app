@@ -47,8 +47,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.soullink.android.service.DozMediaPlaybackController
 import com.soullink.android.service.SoulLinkNotificationHelper
 import com.soullink.android.ui.SoulLinkApp
@@ -179,37 +183,42 @@ class MainActivity : FragmentActivity() {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         lifecycleScope.launch {
-            DozMediaPlaybackController.state.collectLatest { mediaState ->
-                val w = mediaState.videoWidth.coerceAtLeast(1)
-                val h = mediaState.videoHeight.coerceAtLeast(1)
-                val aspectRatio = Rational(w, h)
-                val isPlayingVideo = mediaState.isPlayingVideo
-                val togglePendingIntent = PendingIntent.getBroadcast(
-                    this@MainActivity,
-                    3001,
-                    Intent(ACTION_PIP_TOGGLE_PLAY_PAUSE).setPackage(packageName),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-                val playPauseAction = RemoteAction(
-                    AndroidIcon.createWithResource(
-                        this@MainActivity,
-                        if (isPlayingVideo) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                    ),
-                    if (isPlayingVideo) "Tạm dừng" else "Phát tiếp",
-                    if (isPlayingVideo) "Tạm dừng video" else "Phát tiếp video",
-                    togglePendingIntent,
-                )
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(aspectRatio)
-                    .setAutoEnterEnabled(
-                        mediaState.autoPipEnabled &&
-                            isPlayingVideo &&
-                            !mediaState.isBackgroundAudioOnly,
-                    )
-                    .setSeamlessResizeEnabled(true)
-                    .setActions(listOf(playPauseAction))
-                    .build()
-                runCatching { setPictureInPictureParams(params) }
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                DozMediaPlaybackController.state
+                    .map { mediaState ->
+                        Triple(
+                            mediaState.isPlayingVideo && !mediaState.isBackgroundAudioOnly,
+                            mediaState.autoPipEnabled,
+                            mediaState.videoWidth.coerceAtLeast(1) to mediaState.videoHeight.coerceAtLeast(1),
+                        )
+                    }
+                    .distinctUntilChanged()
+                    .collectLatest { (isVideoActiveForPip, autoPipEnabled, dimensions) ->
+                        val (w, h) = dimensions
+                        val aspectRatio = Rational(w, h)
+                        val togglePendingIntent = PendingIntent.getBroadcast(
+                            this@MainActivity,
+                            3001,
+                            Intent(ACTION_PIP_TOGGLE_PLAY_PAUSE).setPackage(packageName),
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                        )
+                        val playPauseAction = RemoteAction(
+                            AndroidIcon.createWithResource(
+                                this@MainActivity,
+                                if (isVideoActiveForPip) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                            ),
+                            if (isVideoActiveForPip) "Tạm dừng" else "Phát tiếp",
+                            if (isVideoActiveForPip) "Tạm dừng video" else "Phát tiếp video",
+                            togglePendingIntent,
+                        )
+                        val params = PictureInPictureParams.Builder()
+                            .setAspectRatio(aspectRatio)
+                            .setAutoEnterEnabled(autoPipEnabled && isVideoActiveForPip)
+                            .setSeamlessResizeEnabled(true)
+                            .setActions(listOf(playPauseAction))
+                            .build()
+                        runCatching { setPictureInPictureParams(params) }
+                    }
             }
         }
         lifecycleScope.launch(Dispatchers.IO) {

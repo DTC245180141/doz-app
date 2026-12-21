@@ -697,11 +697,14 @@ object DozMediaPlaybackController {
                 val controller = mediaController ?: break
                 if (!controller.isPlaying) break
                 val dur = controller.duration.coerceAtLeast(0L)
-                _state.update {
-                    it.copy(
-                        positionMs = controller.currentPosition.coerceAtLeast(0L),
-                        durationMs = if (dur > 0L) dur else it.durationMs,
-                    )
+                val nextPos = controller.currentPosition.coerceAtLeast(0L)
+                _state.update { current ->
+                    val nextDur = if (dur > 0L) dur else current.durationMs
+                    if (current.positionMs == nextPos && current.durationMs == nextDur) {
+                        current
+                    } else {
+                        current.copy(positionMs = nextPos, durationMs = nextDur)
+                    }
                 }
                 delay(500L)
             }

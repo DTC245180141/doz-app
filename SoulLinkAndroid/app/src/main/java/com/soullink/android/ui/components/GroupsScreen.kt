@@ -2753,7 +2753,6 @@ internal fun GroupMembersDialog(
     }
 }
 
-@androidx.annotation.OptIn(ExperimentalGetImage::class)
 @Composable
 private fun GroupQrCameraPreview(
     scanResetKey: Int,
@@ -2761,110 +2760,19 @@ private fun GroupQrCameraPreview(
     onQrDetected: (String) -> Unit,
     onCameraError: (String) -> Unit,
 ) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val previewView = remember { PreviewView(context) }
-    val handlingQr = remember(scanResetKey) { AtomicBoolean(false) }
-
-    DisposableEffect(lifecycleOwner, scanResetKey) {
-        val mainExecutor = ContextCompat.getMainExecutor(context)
-        val analysisExecutor = Executors.newSingleThreadExecutor()
-        val scannerOptions = BarcodeScannerOptions.Builder()
-            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-            .build()
-        val scanner = BarcodeScanning.getClient(scannerOptions)
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-        var boundProvider: ProcessCameraProvider? = null
-
-        cameraProviderFuture.addListener(
-            {
-                runCatching {
-                    val cameraProvider = cameraProviderFuture.get()
-                    boundProvider = cameraProvider
-                    val preview = Preview.Builder().build().also {
-                        it.surfaceProvider = previewView.surfaceProvider
-                    }
-                    val resolutionSelector = ResolutionSelector.Builder()
-                        .setResolutionStrategy(
-                            ResolutionStrategy(
-                                Size(1280, 720),
-                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-                            ),
-                        )
-                        .build()
-                    val imageAnalysis = ImageAnalysis.Builder()
-                        .setResolutionSelector(resolutionSelector)
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .build()
-
-                    imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
-                        val mediaImage = imageProxy.image
-                        if (mediaImage == null || isPaused || handlingQr.get()) {
-                            imageProxy.close()
-                            return@setAnalyzer
-                        }
-                        val inputImage = InputImage.fromMediaImage(
-                            mediaImage,
-                            imageProxy.imageInfo.rotationDegrees,
-                        )
-                        scanner.process(inputImage)
-                            .addOnSuccessListener { barcodes ->
-                                val rawValue = barcodes
-                                    .firstOrNull { !it.rawValue.isNullOrBlank() }
-                                    ?.rawValue
-                                    ?.trim()
-                                if (!rawValue.isNullOrEmpty() && handlingQr.compareAndSet(false, true)) {
-                                    mainExecutor.execute { onQrDetected(rawValue) }
-                                }
-                            }
-                            .addOnCompleteListener {
-                                imageProxy.close()
-                            }
-                    }
-
-                    cameraProvider.unbindAll()
-                    cameraProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        CameraSelector.DEFAULT_BACK_CAMERA,
-                        preview,
-                        imageAnalysis,
-                    )
-                }.onFailure { err ->
-                    onCameraError("Không thể mở camera: ${err.message ?: "lỗi thiết bị"}")
-                }
-            },
-            mainExecutor,
-        )
-
-        onDispose {
-            runCatching { boundProvider?.unbindAll() }
-            runCatching { scanner.close() }
-            analysisExecutor.shutdown()
-        }
-    }
-
-    Box(
+    SharedQrScannerView(
         modifier = Modifier
             .fillMaxWidth()
             .height(220.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color.Black),
-        contentAlignment = Alignment.Center,
-    ) {
-        AndroidView(
-            factory = { previewView },
-            modifier = Modifier.fillMaxSize(),
-        )
-        Box(
-            modifier = Modifier
-                .size(164.dp)
-                .border(
-                    width = 2.dp,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                    shape = RoundedCornerShape(16.dp),
-                ),
-        )
-    }
+            .clip(RoundedCornerShape(18.dp)),
+        scanResetKey = scanResetKey,
+        isPaused = isPaused,
+        oneShot = true,
+        viewfinderSize = 164.dp,
+        viewfinderBorderAlpha = 0.85f,
+        onQrDetected = onQrDetected,
+        onCameraError = onCameraError,
+    )
 }
 
 private fun saveGroupQrToGallery(context: Context, pngBytes: ByteArray, inviteCode: String) {

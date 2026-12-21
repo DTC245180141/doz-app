@@ -95,6 +95,9 @@ class DozMediaPlaybackService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        if (controllerInfo.packageName != packageName && controllerInfo.uid != android.os.Process.myUid()) {
+            return null
+        }
         return mediaSession
     }
 

@@ -173,6 +173,7 @@ import com.soullink.android.R
 import com.soullink.android.SoulLinkApplication
 import com.soullink.android.service.SoulLinkRealtimeHub
 import com.soullink.android.ui.SoulLinkStateViewModel
+import com.soullink.android.ui.refreshSessionTokenLocked
 import com.soullink.android.ui.diagnostic.AppDiagnosticError
 import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText
 import com.soullink.android.ui.diagnostic.isSessionExpiredBanner
@@ -651,12 +652,15 @@ private suspend fun reactToStoryRemote(
     var didRefreshToken = false
 
     for (attempt in 0 until 3) {
+        val attemptStartedAtMs = System.currentTimeMillis()
         val auth = engine.getMediaAuthHeaders(path)
         val signed = engine.signZeroTrustRequest("POST", path, body)
         val conn = (URL(auth.fullUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 15000
             readTimeout = 20000
+            // Chặn tự động follow redirect để không rò rỉ Authorization/HMAC header sang origin khác.
+            instanceFollowRedirects = false
             doOutput = true
             setRequestProperty("Authorization", auth.authorization)
             setRequestProperty("x-device-id", signed.deviceId)
@@ -672,6 +676,9 @@ private suspend fun reactToStoryRemote(
         try {
             conn.outputStream.use { os -> os.write(body.toByteArray(Charsets.UTF_8)) }
             val statusCode = conn.responseCode
+            if (statusCode in 300..399) {
+                throw IllegalStateException("Yêu cầu bị chuyển hướng bất thường (HTTP $statusCode).")
+            }
             val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
             val respText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (statusCode !in 200..299) {
@@ -685,7 +692,7 @@ private suspend fun reactToStoryRemote(
                 }
                 if (!didRefreshToken && (statusCode == 401 || errorCode == "ERR_TOKEN_EXPIRED")) {
                     didRefreshToken = true
-                    if (runCatching { engine.refreshSessionToken() }.isSuccess) {
+                    if (refreshSessionTokenLocked(engine, attemptStartedAtMs).isSuccess) {
                         continue
                     }
                     throw IllegalStateException("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.")

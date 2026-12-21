@@ -106,6 +106,38 @@ import uniffi.soullink_core.MilestoneCelebrationRecord
 import uniffi.soullink_core.SoulLinkEngine
 import uniffi.soullink_core.WsConnectionState
 
+private val sessionTokenRefreshMutex = Mutex()
+
+@Volatile
+private var lastSessionTokenRefreshSuccessMs: Long = 0L
+private const val SESSION_TOKEN_REFRESH_DEBOUNCE_MS = 2_000L
+
+/**
+ * Điều phối gọi `engine.refreshSessionToken()` qua Mutex chung để tránh nhiều request 401
+ * đồng thời refresh trùng và ghi đè token vừa cấp mới.
+ */
+internal suspend fun refreshSessionTokenLocked(
+    engine: SoulLinkEngine,
+    requestStartedAtMs: Long,
+): Result<Unit> = sessionTokenRefreshMutex.withLock {
+    val now = System.currentTimeMillis()
+    if (lastSessionTokenRefreshSuccessMs > requestStartedAtMs ||
+        (lastSessionTokenRefreshSuccessMs > 0L && now - lastSessionTokenRefreshSuccessMs < SESSION_TOKEN_REFRESH_DEBOUNCE_MS)
+    ) {
+        return@withLock Result.success(Unit)
+    }
+    val result = withContext(Dispatchers.IO) {
+        runCatching {
+            engine.refreshSessionToken()
+            Unit
+        }
+    }
+    if (result.isSuccess) {
+        lastSessionTokenRefreshSuccessMs = System.currentTimeMillis()
+    }
+    result
+}
+
 /**
  * ViewModel trung tâm kết hợp [SavedStateHandle] cho toàn bộ ứng dụng Soul-Link:
  *
@@ -2640,24 +2672,52 @@ class SoulLinkStateViewModel(
         likedPosts = syncList(likedPosts)
     }
 
-    // TODO(network-ssl-pinning): Hiện request ký Zero-Trust này đi qua HttpURLConnection ở Kotlin
-    // (không dùng CertificatePinner của Rust reqwest). Cần chuyển sang Rust Core HTTP client ở đợt refactor network sau.
+    // TODO(network-ssl-pinning): Yêu cầu GET không kèm body đã được định tuyến qua Rust Core (SSL Pinning).
+    // Các method POST/PUT/PATCH/DELETE (hoặc GET có body) tạm còn dùng HttpURLConnection — cần bổ sung
+    // helper signed HTTP tổng quát (method, path, body) trong Rust Core UniFFI.
     suspend fun sendSignedApiRequest(
         method: String,
         path: String,
         jsonBody: String? = null,
     ): JSONObject = withContext(Dispatchers.IO) {
-        val isIdempotent = method.equals("GET", ignoreCase = true) ||
-            method.equals("HEAD", ignoreCase = true)
+        val upperMethod = method.trim().uppercase()
+        val isIdempotent = upperMethod == "GET" || upperMethod == "HEAD"
         val maxAttempts = if (isIdempotent) 3 else 2
         var didRefreshToken = false
         var didResyncClock = false
         var lastException: Exception? = null
 
+        // GET không body -> dùng Rust Core client đã bật SSL Certificate Pinning.
+        if (upperMethod == "GET" && jsonBody == null) {
+            for (attempt in 0 until maxAttempts) {
+                try {
+                    val rawBytes = engine.fetchProtectedMediaBytes(path)
+                    val respText = rawBytes.toString(Charsets.UTF_8)
+                    withContext(Dispatchers.Main.immediate) {
+                        clearNetworkError()
+                    }
+                    return@withContext JSONObject(respText)
+                } catch (e: Exception) {
+                    lastException = e
+                    val isTransientNetwork = e is java.net.SocketTimeoutException ||
+                        e is java.net.ConnectException ||
+                        e is java.net.UnknownHostException ||
+                        e.message?.contains("timeout", ignoreCase = true) == true
+                    if (isTransientNetwork && attempt + 1 < maxAttempts) {
+                        val delayMs = if (attempt == 0) 800L else 1500L
+                        delay(delayMs)
+                        continue
+                    }
+                    throw e
+                }
+            }
+            throw lastException ?: IllegalStateException("Request failed after retries")
+        }
+
         for (attempt in 0 until maxAttempts) {
             try {
+                val attemptStartedAtMs = System.currentTimeMillis()
                 val auth = engine.getMediaAuthHeaders(path)
-                val upperMethod = method.trim().uppercase()
                 val signed = if (upperMethod == "GET" && jsonBody == null) {
                     null
                 } else {
@@ -2669,6 +2729,8 @@ class SoulLinkStateViewModel(
                     conn.requestMethod = upperMethod
                     conn.connectTimeout = 15000
                     conn.readTimeout = 30000
+                    // Chặn tự động follow redirect để không rò rỉ Authorization/HMAC header sang origin khác.
+                    conn.instanceFollowRedirects = false
                     conn.setRequestProperty("Authorization", auth.authorization)
                     conn.setRequestProperty("x-device-id", signed?.deviceId ?: auth.deviceId)
                     conn.setRequestProperty("x-timestamp", signed?.timestamp ?: auth.timestamp)
@@ -2688,6 +2750,9 @@ class SoulLinkStateViewModel(
                     }
 
                     val statusCode = conn.responseCode
+                    if (statusCode in 300..399) {
+                        throw IllegalStateException("Yêu cầu bị chuyển hướng bất thường (HTTP $statusCode).")
+                    }
                     if (isIdempotent && statusCode in listOf(408, 429, 500, 502, 503, 504) && attempt + 1 < maxAttempts) {
                         val delayMs = if (attempt == 0) 800L else 1500L
                         delay(delayMs)
@@ -2711,7 +2776,7 @@ class SoulLinkStateViewModel(
 
                         if (!didRefreshToken && (statusCode == 401 || errorCode == "ERR_TOKEN_EXPIRED")) {
                             didRefreshToken = true
-                            val refreshed = runCatching { engine.refreshSessionToken() }
+                            val refreshed = refreshSessionTokenLocked(engine, attemptStartedAtMs)
                             if (refreshed.isSuccess) {
                                 continue
                             }

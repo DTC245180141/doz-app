@@ -311,7 +311,25 @@ private suspend fun applyColorMatrixToPhotoFile(
         ExifInterface.ORIENTATION_NORMAL,
     ) ?: ExifInterface.ORIENTATION_NORMAL
 
-    val decoded = BitmapFactory.decodeFile(file.absolutePath) ?: return@withContext
+    val maxDimensionPx = 2048
+    val boundsOptions = BitmapFactory.Options().apply {
+        inJustDecodeBounds = true
+    }
+    BitmapFactory.decodeFile(file.absolutePath, boundsOptions)
+    if (boundsOptions.outWidth <= 0 || boundsOptions.outHeight <= 0) return@withContext
+
+    var sampleSize = 1
+    while (boundsOptions.outWidth / sampleSize > maxDimensionPx ||
+        boundsOptions.outHeight / sampleSize > maxDimensionPx
+    ) {
+        sampleSize *= 2
+    }
+
+    val decodeOptions = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOptions) ?: return@withContext
     var orientedBitmap: Bitmap? = null
     var filteredBitmap: Bitmap? = null
     try {
@@ -325,7 +343,11 @@ private suspend fun applyColorMatrixToPhotoFile(
             }
         }
         orientedBitmap = if (!rotMatrix.isIdentity) {
-            Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, rotMatrix, true)
+            val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, rotMatrix, true)
+            if (rotated !== decoded) {
+                decoded.recycle()
+            }
+            rotated
         } else {
             decoded
         }
@@ -340,11 +362,13 @@ private suspend fun applyColorMatrixToPhotoFile(
             filteredBitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
         }
     } finally {
-        if (orientedBitmap != null && orientedBitmap != decoded) {
+        if (orientedBitmap != null && orientedBitmap !== decoded && !orientedBitmap.isRecycled) {
             orientedBitmap.recycle()
         }
-        decoded.recycle()
-        filteredBitmap?.recycle()
+        if (!decoded.isRecycled) {
+            decoded.recycle()
+        }
+        filteredBitmap?.takeIf { !it.isRecycled }?.recycle()
     }
 }
 

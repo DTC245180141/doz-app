@@ -68,6 +68,7 @@ import org.webrtc.EglBase
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 /**
@@ -733,14 +734,23 @@ private fun WebRtcVideoRendererView(
 ) {
     key(videoTrack, eglContext) {
         var rendererRef by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+        val released = remember { AtomicBoolean(false) }
+
+        fun releaseRendererOnce(target: SurfaceViewRenderer?) {
+            val view = target ?: return
+            if (released.compareAndSet(false, true)) {
+                runCatching { view.clearImage() }
+                runCatching { view.release() }
+            }
+        }
 
         DisposableEffect(videoTrack, eglContext) {
             onDispose {
                 val view = rendererRef
                 rendererRef = null
                 if (view != null) {
-                    runCatching { videoTrack.removeSink(view) }
-                    runCatching { view.release() }
+                    WebRtcCallManager.detachVideoSink(videoTrack, view)
+                    releaseRendererOnce(view)
                 }
             }
         }
@@ -756,9 +766,20 @@ private fun WebRtcVideoRendererView(
                     if (isMediaOverlay) {
                         setZOrderMediaOverlay(true)
                     }
-                    videoTrack.addSink(this)
-                    rendererRef = this
-                    onRendererInitialized?.invoke(eglContext)
+                    val attached = WebRtcCallManager.attachVideoSink(
+                        track = videoTrack,
+                        sink = this,
+                        onReleaseBeforeDispose = {
+                            rendererRef = null
+                            releaseRendererOnce(this)
+                        },
+                    )
+                    if (attached) {
+                        rendererRef = this
+                        onRendererInitialized?.invoke(eglContext)
+                    } else {
+                        releaseRendererOnce(this)
+                    }
                 }
             },
             update = { view ->
