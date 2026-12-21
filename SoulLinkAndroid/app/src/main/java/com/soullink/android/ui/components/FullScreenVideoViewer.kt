@@ -226,7 +226,7 @@ fun FullScreenVideoViewer(
     val dismissThresholdPx = with(density) { 120.dp.toPx() }
     var preferSoftwareDecoder by remember(videoUrl) { mutableStateOf(false) }
 
-    val player = remember(context, engine, preferSoftwareDecoder) {
+    val player = remember(context, engine, videoUrl, preferSoftwareDecoder) {
         VideoProcessor.createLowRamExoPlayer(
             context = context,
             engine = engine,
@@ -235,6 +235,13 @@ fun FullScreenVideoViewer(
         ).apply {
             repeatMode = Player.REPEAT_MODE_ONE
             VideoProcessor.applyVideoAudioFocus(this, isMuted = isMuted)
+        }
+    }
+
+    DisposableEffect(player) {
+        onDispose {
+            runCatching { player.stop() }
+            runCatching { player.release() }
         }
     }
 
@@ -364,8 +371,6 @@ fun FullScreenVideoViewer(
         onDispose {
             isDisposed = true
             player.removeListener(listener)
-            player.stop()
-            player.release()
         }
     }
 

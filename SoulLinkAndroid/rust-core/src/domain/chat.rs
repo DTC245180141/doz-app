@@ -1258,6 +1258,7 @@ impl ChatDomainService {
             }
         };
 
+        let outbox_id = format!("dm:{peer_str}:{}", encrypted.nonce_b64.trim());
         let ws_msg = WsClientMessage::SendMessage {
             to_user_id: parsed_peer,
             msg_type: wire_msg_type,
@@ -1297,6 +1298,8 @@ impl ChatDomainService {
         self.prepend_message_in_ram("DIRECT", &peer_str, optimistic_item, false, None);
 
         if let Err(err) = send_ws_frame(ws_msg).await {
+            // Remove from pending_ws_outbox so reconnect does not resend a message rolled back as failed
+            let _ = self.local_cache.delete_ws_outbox_item(&outbox_id);
             self.rollback_optimistic_message_in_ram("DIRECT", &peer_str, &client_msg_id);
             let ws_endpoint = crate::realtime::ws_client::format_ws_endpoint(
                 &self.http_ctx.full_endpoint_url(""),

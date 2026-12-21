@@ -202,6 +202,7 @@ object SoulLinkRealtimeHub {
                                 is CoreEvent.GroupMessageReceived,
                                 is CoreEvent.NotificationReceived,
                                 is CoreEvent.CoupleLifecycleNotified,
+                                is CoreEvent.SystemNotificationReceived,
                                 -> {
                                     if (!isProcessStarted.get()) {
                                         hubScope.launch {
@@ -235,6 +236,7 @@ object SoulLinkRealtimeHub {
                                 is CoreEvent.DeviceBanned -> {
                                     _deviceBannedReason.value = event.reason
                                     hubScope.launch {
+                                        runCatching { engine.disconnectRealtimeWs() }
                                         runCatching { engine.logout() }
                                         SoulLinkSyncService.stop(appContext)
                                     }
@@ -291,7 +293,8 @@ object SoulLinkRealtimeHub {
                     }
                     return
                 }
-                val needsReconnect = switched || (onLostOrSwitch && !engine.isRealtimeWsConnected())
+                val isWsConnected = runCatching { engine.isRealtimeWsConnected() }.getOrDefault(false)
+                val needsReconnect = switched || (onLostOrSwitch && !isWsConnected)
                 if (!needsReconnect) return
                 hubScope.launch {
                     val stage = runCatching { engine.getCoreStatus().stage }.getOrDefault("GATE")

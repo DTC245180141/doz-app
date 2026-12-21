@@ -575,30 +575,46 @@ pub async fn upload_video_from_stream_chunked(
             continue;
         }
 
-        let max_bytes = u32::try_from(expected_len).unwrap_or(DEFAULT_CHUNK_SIZE_BYTES as u32);
-        let reader_clone = Arc::clone(&stream_reader);
-        let read_data = tokio::task::spawn_blocking(move || reader_clone.read_chunk(offset, max_bytes))
-            .await
-            .map_err(|err| SoulLinkError::Storage {
-                reason: format!("Luồng đọc chunk video bị gián đoạn tại chunk {chunk_index}: {err}"),
+        let expected_len_usize =
+            usize::try_from(expected_len).map_err(|_| SoulLinkError::InvalidInput {
+                reason: "Kích thước chunk video vượt giới hạn bộ nhớ".to_string(),
             })?;
-        if let Some(err_msg) = read_data.error_message.filter(|m| !m.trim().is_empty()) {
-            return Err(SoulLinkError::Storage { reason: err_msg });
-        }
-        if read_data.bytes.is_empty() {
-            return Err(SoulLinkError::Storage {
-                reason: format!(
-                    "Stream video trả về rỗng tại chunk {chunk_index}/{total_chunks} (offset {offset})"
-                ),
-            });
+        let mut chunk_bytes = Vec::with_capacity(expected_len_usize);
+        while (chunk_bytes.len() as u64) < expected_len {
+            let cur_offset = offset + chunk_bytes.len() as u64;
+            let remaining = expected_len.saturating_sub(chunk_bytes.len() as u64);
+            let max_bytes = u32::try_from(remaining).unwrap_or(DEFAULT_CHUNK_SIZE_BYTES as u32);
+            let reader_clone = Arc::clone(&stream_reader);
+            let read_data =
+                tokio::task::spawn_blocking(move || reader_clone.read_chunk(cur_offset, max_bytes))
+                    .await
+                    .map_err(|err| SoulLinkError::Storage {
+                        reason: format!(
+                            "Luồng đọc chunk video bị gián đoạn tại chunk {chunk_index}: {err}"
+                        ),
+                    })?;
+            if let Some(err_msg) = read_data.error_message.filter(|m| !m.trim().is_empty()) {
+                return Err(SoulLinkError::Storage { reason: err_msg });
+            }
+            if read_data.bytes.is_empty() {
+                return Err(SoulLinkError::Storage {
+                    reason: format!(
+                        "Stream video kết thúc sớm (EOF) tại chunk {chunk_index}/{total_chunks} (đã đọc {}/{} byte tại offset {offset})",
+                        chunk_bytes.len(),
+                        expected_len
+                    ),
+                });
+            }
+            let take_len = read_data.bytes.len().min(remaining as usize);
+            chunk_bytes.extend_from_slice(&read_data.bytes[..take_len]);
         }
 
         let meta = build_chunk_step_meta(
             chunk_index,
             total_chunks,
             offset,
-            &read_data.bytes,
-            uploaded_bytes + read_data.bytes.len() as u64,
+            &chunk_bytes,
+            uploaded_bytes + chunk_bytes.len() as u64,
             total_size,
         );
         tracing::debug!(
@@ -609,10 +625,10 @@ pub async fn upload_video_from_stream_chunked(
             "Uploading streamed 2MB video chunk"
         );
 
-        ctx.send_signed_video_chunk(&upload_id, chunk_index, total_chunks, &read_data.bytes)
+        ctx.send_signed_video_chunk(&upload_id, chunk_index, total_chunks, &chunk_bytes)
             .await?;
 
-        uploaded_bytes += read_data.bytes.len() as u64;
+        uploaded_bytes += chunk_bytes.len() as u64;
         uploaded_set.insert(chunk_index);
         persist_uploaded_chunk_progress(
             ctx,

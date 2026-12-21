@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{OptionalExtension, params};
 use shared_types::{calculate_continuous_love_days, canonical_milestone_specs};
 
@@ -228,12 +228,19 @@ impl LocalCacheDb {
             .anniversaries
             .into_iter()
             .map(|mut item| {
-                if let Ok(dt) = DateTime::parse_from_rfc3339(item.event_date.trim()) {
-                    item.days_remaining = crate::domain::couple::compute_days_remaining(
-                        dt.with_timezone(&Utc),
-                        item.is_recurring,
-                        now,
-                    );
+                let raw_date = item.event_date.trim();
+                let parsed_dt = DateTime::parse_from_rfc3339(raw_date)
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .ok()
+                    .or_else(|| {
+                        NaiveDate::parse_from_str(raw_date, "%Y-%m-%d")
+                            .ok()
+                            .and_then(|d| d.and_hms_opt(0, 0, 0))
+                            .map(|ndt| DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc))
+                    });
+                if let Some(dt) = parsed_dt {
+                    item.days_remaining =
+                        crate::domain::couple::compute_days_remaining(dt, item.is_recurring, now);
                 }
                 item
             })

@@ -57,10 +57,11 @@ fn classify_ws_outbox_message(json_text: &str) -> Option<(String, String, String
                 clean_nonce,
             ))
         }
-        WsClientMessage::SendGroupMessage { group_id, .. } => {
-            let outbox_id = format!("gm:{group_id}:{}", uuid::Uuid::new_v4());
-            Some((outbox_id, group_id.to_string(), String::new()))
-        }
+        // SendGroupMessage in shared-types has no server-echoed client_msg_id yet, so persisting
+        // it into pending_ws_outbox with an empty client_msg_id causes un-acked duplicate resends
+        // on reconnect. Returning None still waits for live WS reconnect in send_json_wait without
+        // retrying endlessly in SQLite.
+        WsClientMessage::SendGroupMessage { .. } => None,
         _ => None,
     }
 }
@@ -1184,6 +1185,9 @@ impl WsClient {
         }
         if let Ok(mut guard) = self.outbound_tx.lock() {
             *guard = None;
+        }
+        if let Ok(mut qguard) = self.queued_outbox_ids.lock() {
+            qguard.clear();
         }
         let endpoint = self
             .last_endpoint

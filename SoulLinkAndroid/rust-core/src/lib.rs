@@ -2331,8 +2331,8 @@ impl SoulLinkEngine {
             backup_b64,
         )?;
 
-        // If the user is currently logged in, publish the restored X25519 public key
-        // to the server so peers immediately stop encrypting against any old key.
+        // If the user is currently logged in, record `needs_pubkey_sync` and publish the restored
+        // X25519 public key asynchronously so we never block the UI thread via `rt.block_on`.
         let has_session = self
             .session
             .read()
@@ -2340,16 +2340,13 @@ impl SoulLinkEngine {
             .and_then(|s| s.access_token.as_ref().map(|t| !t.is_empty()))
             .unwrap_or(false);
         if has_session {
-            if tokio::runtime::Handle::try_current().is_ok() {
-                return Err(AppError::Network {
-                    reason: "Không thể đồng bộ khóa công khai E2EE đồng bộ từ trong Tokio runtime; hãy dùng API async."
-                        .to_string(),
-                });
-            }
-            let rt = runtime::core_runtime()?;
+            let _ = self
+                .local_cache
+                .set_app_setting("e2ee.needs_pubkey_sync", "1");
             let http_ctx = self.http_ctx.clone();
+            let local_cache = self.local_cache.clone();
             let new_pub = public_key_b64.clone();
-            rt.block_on(async move {
+            let sync_fut = async move {
                 let payload = UpdateProfileRequest {
                     display_name: None,
                     bio: None,
@@ -2363,15 +2360,30 @@ impl SoulLinkEngine {
                     public_key_x25519: Some(new_pub),
                 };
                 let path = obfstr!("/api/v1/users/profile").to_string();
-                http_ctx
+                match http_ctx
                     .authenticated_request::<UpdateProfileRequest, UserProfile>(
                         reqwest::Method::PATCH,
                         &path,
                         Some(&payload),
                     )
                     .await
-            })?;
-            tracing::info!("Published imported E2EE public key to server");
+                {
+                    Ok(_) => {
+                        let _ = local_cache.remove_app_setting("e2ee.needs_pubkey_sync");
+                        tracing::info!("Published imported E2EE public key to server");
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            "Deferred Meyin E2EE public key sync after backup import (will retry): {err}"
+                        );
+                    }
+                }
+            };
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(sync_fut);
+            } else if let Ok(rt) = runtime::core_runtime() {
+                rt.spawn(sync_fut);
+            }
         }
 
         Ok(public_key_b64)
@@ -2763,6 +2775,7 @@ impl SoulLinkEngine {
         let _: UserProfile = self
             .authenticated_request(reqwest::Method::PATCH, &path, Some(&payload))
             .await?;
+        let _ = self.local_cache.remove_app_setting("e2ee.needs_pubkey_sync");
         Ok(())
     }
 

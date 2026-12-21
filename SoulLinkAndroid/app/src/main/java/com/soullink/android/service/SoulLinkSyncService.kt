@@ -32,7 +32,7 @@ class SoulLinkSyncService : Service() {
         }
 
         if (!promoteToForeground()) {
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
@@ -40,12 +40,18 @@ class SoulLinkSyncService : Service() {
         val stage = runCatching { engine.getCoreStatus().stage }.getOrDefault("GATE")
         if (stage != "MAIN") {
             stopForegroundCompat()
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
         SoulLinkRealtimeHub.ensureStarted(applicationContext)
         return START_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "SoulLinkSyncService timed out (startId=$startId, fgsType=$fgsType); stopping cleanly")
+        stopForegroundCompat()
+        stopSelf(startId)
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -77,24 +83,31 @@ class SoulLinkSyncService : Service() {
         } else {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         }
-        return runCatching {
+        return try {
             startForeground(
                 SoulLinkNotificationHelper.SYNC_NOTIFICATION_ID,
                 notification,
                 fgsType,
             )
             true
-        }.getOrElse { err ->
+        } catch (err: Exception) {
             Log.w(TAG, "Failed to startForeground with type=$fgsType: ${err.message}")
-            runCatching {
+            if (err is android.app.ForegroundServiceStartNotAllowedException) {
+                return false
+            }
+            try {
                 startForeground(
                     SoulLinkNotificationHelper.SYNC_NOTIFICATION_ID,
                     notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
                 )
                 true
-            }.getOrElse { fallbackErr ->
-                Log.e(TAG, "Unable to promote SoulLinkSyncService to foreground: ${fallbackErr.message}", fallbackErr)
+            } catch (fallbackErr: Exception) {
+                Log.e(
+                    TAG,
+                    "Unable to promote SoulLinkSyncService to foreground: ${fallbackErr.message}",
+                    fallbackErr,
+                )
                 false
             }
         }

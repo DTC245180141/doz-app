@@ -71,20 +71,48 @@ class VideoUploadForegroundService : Service() {
                     ?: currentStageTitle
                 val pct = intent?.getIntExtra(EXTRA_PROGRESS_PCT, currentProgressPct)
                     ?: currentProgressPct
-                startForeground(
-                    NOTIFICATION_ID,
-                    buildNotification(this, title, pct),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-                )
+                val promoted = try {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        buildNotification(this, title, pct),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                    )
+                    true
+                } catch (err: Exception) {
+                    Log.e(
+                        TAG,
+                        "Failed to promote VideoUploadForegroundService to foreground: ${err.message}",
+                        err,
+                    )
+                    false
+                }
+                if (!promoted) {
+                    hasStartedForeground = false
+                    pendingStopAfterStart = false
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
                 hasStartedForeground = true
                 if (pendingStopAfterStart && activeTaskJobs.isEmpty()) {
                     pendingStopAfterStart = false
                     stopForegroundCompat()
-                    stopSelf()
+                    stopSelf(startId)
                 }
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(
+            TAG,
+            "VideoUploadForegroundService timed out (startId=$startId, fgsType=$fgsType); cancelling active task",
+        )
+        pendingStopAfterStart = false
+        cancelActiveTask()
+        hasStartedForeground = false
+        stopForegroundCompat()
+        stopSelf(startId)
     }
 
     override fun onDestroy() {

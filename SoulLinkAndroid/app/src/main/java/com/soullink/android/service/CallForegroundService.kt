@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -61,43 +62,23 @@ class CallForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_DECLINE_CALL -> {
-                val activeWebRtc = WebRtcCallManager.callState.value
-                val callId = intent.getStringExtra(EXTRA_CALL_ID).orEmpty()
-                    .ifBlank { _callState.value.callId.ifBlank { activeWebRtc.callId } }
-                val peerId = intent.getStringExtra(EXTRA_PEER_ID).orEmpty()
-                    .ifBlank { _callState.value.peerId.ifBlank { activeWebRtc.peerId } }
-                Log.i(TAG, "User declined incoming call $callId from notification")
-                WebRtcCallManager.endCall()
-                CallSignalingClient.declineIncomingCall(
+                handleCallAction(
                     context = applicationContext,
-                    callId = callId,
-                    peerId = peerId,
-                    emitLocalEvent = true,
+                    action = ACTION_DECLINE_CALL,
+                    callIdExtra = intent.getStringExtra(EXTRA_CALL_ID),
+                    peerIdExtra = intent.getStringExtra(EXTRA_PEER_ID),
                 )
-                clearSessionAndStop()
+                clearSessionAndStop(startId)
                 return START_NOT_STICKY
             }
             ACTION_END_CALL -> {
-                val activeWebRtc = WebRtcCallManager.callState.value
-                val callId = intent.getStringExtra(EXTRA_CALL_ID).orEmpty()
-                    .ifBlank { _callState.value.callId.ifBlank { activeWebRtc.callId } }
-                val peerId = intent.getStringExtra(EXTRA_PEER_ID).orEmpty()
-                    .ifBlank { _callState.value.peerId.ifBlank { activeWebRtc.peerId } }
-                val durationSec = if (activeWebRtc.connectedAtMs > 0L) {
-                    ((System.currentTimeMillis() - activeWebRtc.connectedAtMs) / 1000L).coerceAtLeast(1L)
-                } else {
-                    0L
-                }
-                Log.i(TAG, "Received ACTION_END_CALL from notification or UI for $callId")
-                WebRtcCallManager.endCall()
-                CallSignalingClient.endCurrentCall(
+                handleCallAction(
                     context = applicationContext,
-                    callId = callId,
-                    peerId = peerId,
-                    durationSec = durationSec,
-                    emitLocalEvent = true,
+                    action = ACTION_END_CALL,
+                    callIdExtra = intent.getStringExtra(EXTRA_CALL_ID),
+                    peerIdExtra = intent.getStringExtra(EXTRA_PEER_ID),
                 )
-                clearSessionAndStop()
+                clearSessionAndStop(startId)
                 return START_NOT_STICKY
             }
             ACTION_START_CALL,
@@ -146,15 +127,20 @@ class CallForegroundService : Service() {
                 acquireCallWakeLock()
 
                 val notification = buildCallNotification(this, nextState)
-                runCatching {
+                try {
                     startForeground(NOTIFICATION_ID, notification, fgsType)
-                }.onFailure { err ->
+                } catch (err: Exception) {
                     Log.e(TAG, "Failed to promote CallForegroundService to foreground: ${err.message}", err)
-                    clearSessionAndStop()
+                    clearSessionAndStop(startId)
                 }
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "CallForegroundService timed out (startId=$startId, fgsType=$fgsType); stopping cleanly")
+        clearSessionAndStop(startId)
     }
 
     override fun onDestroy() {
@@ -163,12 +149,40 @@ class CallForegroundService : Service() {
         super.onDestroy()
     }
 
-    private fun clearSessionAndStop() {
+    private fun clearSessionAndStop(startId: Int? = null) {
         _callState.value = ActiveCallNotificationState()
         releaseCallWakeLock()
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
-        stopSelf()
+        if (startId != null) {
+            stopSelf(startId)
+        } else {
+            stopSelf()
+        }
+    }
+
+    /**
+     * BroadcastReceiver xử lý nút Từ chối / Kết thúc cuộc gọi từ Notification mà không phải
+     * gọi `PendingIntent.getService` từ nền (tránh `ForegroundServiceStartNotAllowedException`
+     * trên Android 14/15/16).
+     */
+    class CallActionReceiver : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action != ACTION_DECLINE_CALL && action != ACTION_END_CALL) return
+            val appContext = context.applicationContext
+            handleCallAction(
+                context = appContext,
+                action = action,
+                callIdExtra = intent.getStringExtra(EXTRA_CALL_ID),
+                peerIdExtra = intent.getStringExtra(EXTRA_PEER_ID),
+            )
+            _callState.value = ActiveCallNotificationState()
+            appContext.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+            runCatching {
+                appContext.stopService(Intent(appContext, CallForegroundService::class.java))
+            }
+        }
     }
 
     private fun acquireCallWakeLock() {
@@ -219,6 +233,47 @@ class CallForegroundService : Service() {
 
         private val _callState = MutableStateFlow(ActiveCallNotificationState())
         val callState: StateFlow<ActiveCallNotificationState> = _callState.asStateFlow()
+
+        internal fun handleCallAction(
+            context: Context,
+            action: String,
+            callIdExtra: String?,
+            peerIdExtra: String?,
+        ) {
+            val activeWebRtc = WebRtcCallManager.callState.value
+            val callId = callIdExtra.orEmpty()
+                .ifBlank { _callState.value.callId.ifBlank { activeWebRtc.callId } }
+            val peerId = peerIdExtra.orEmpty()
+                .ifBlank { _callState.value.peerId.ifBlank { activeWebRtc.peerId } }
+            when (action) {
+                ACTION_DECLINE_CALL -> {
+                    Log.i(TAG, "User declined incoming call $callId from notification")
+                    WebRtcCallManager.endCall()
+                    CallSignalingClient.declineIncomingCall(
+                        context = context,
+                        callId = callId,
+                        peerId = peerId,
+                        emitLocalEvent = true,
+                    )
+                }
+                ACTION_END_CALL -> {
+                    val durationSec = if (activeWebRtc.connectedAtMs > 0L) {
+                        ((System.currentTimeMillis() - activeWebRtc.connectedAtMs) / 1000L).coerceAtLeast(1L)
+                    } else {
+                        0L
+                    }
+                    Log.i(TAG, "Received ACTION_END_CALL from notification or UI for $callId")
+                    WebRtcCallManager.endCall()
+                    CallSignalingClient.endCurrentCall(
+                        context = context,
+                        callId = callId,
+                        peerId = peerId,
+                        durationSec = durationSec,
+                        emitLocalEvent = true,
+                    )
+                }
+            }
+        }
 
         /**
          * Tính toán động `foregroundServiceType` phù hợp với quyền Runtime hiện có trên Android 14+
@@ -427,7 +482,7 @@ class CallForegroundService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 
-            val declineIntent = Intent(context, CallForegroundService::class.java).apply {
+            val declineIntent = Intent(context, CallActionReceiver::class.java).apply {
                 action = if (state.status == CallSessionStatus.RINGING_INCOMING) {
                     ACTION_DECLINE_CALL
                 } else {
@@ -436,7 +491,7 @@ class CallForegroundService : Service() {
                 putExtra(EXTRA_CALL_ID, state.callId)
                 putExtra(EXTRA_PEER_ID, state.peerId)
             }
-            val hangUpPendingIntent = PendingIntent.getService(
+            val hangUpPendingIntent = PendingIntent.getBroadcast(
                 context,
                 11,
                 declineIntent,

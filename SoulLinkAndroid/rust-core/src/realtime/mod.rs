@@ -279,17 +279,29 @@ impl RealtimeCoordinator {
     }
 
     /// Sends call signaling (`CallInvite`/`CallAnswer`/`CallIceCandidate`/`CallEnd`...)
-    /// waiting briefly for an in-flight WebSocket reconnect instead of dropping immediately.
+    /// without blocking the caller thread. If WebSocket is reconnecting, queues the wait-and-send
+    /// asynchronously on the Tokio runtime to avoid ANRs across UniFFI.
     pub fn send_call_signal_message(&self, msg: &WsClientMessage) -> Result<(), AppError> {
         let json = serialize_ws_client_message(msg)?;
-        if self.ws_client.is_connected() || tokio::runtime::Handle::try_current().is_ok() {
+        if self.ws_client.is_connected() {
             return self.ws_client.send_json(json);
         }
+        let ws_client = Arc::clone(&self.ws_client);
+        let send_fut = async move {
+            if let Err(err) = ws_client
+                .send_json_wait(json, std::time::Duration::from_secs(10))
+                .await
+            {
+                tracing::warn!("Failed to deliver deferred Meyin call signal over WS: {err}");
+            }
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(send_fut);
+            return Ok(());
+        }
         let rt = crate::runtime::core_runtime()?;
-        rt.block_on(
-            self.ws_client
-                .send_json_wait(json, std::time::Duration::from_secs(10)),
-        )
+        rt.spawn(send_fut);
+        Ok(())
     }
 
     pub async fn send_client_message_wait(
