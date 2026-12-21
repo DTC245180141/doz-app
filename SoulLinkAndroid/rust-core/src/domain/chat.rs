@@ -2923,7 +2923,8 @@ mod tests {
         assert!(file_uri.starts_with("file://"));
         assert!(!file_uri.contains("base64"));
 
-        let expected_path = dir_alice.join("chat_media").join(format!("{msg_id}.webp"));
+        let expected_stem = crate::storage::media_cache::hashed_chat_media_stem(&msg_id.to_string());
+        let expected_path = dir_alice.join("chat_media").join(format!("{expected_stem}.webp"));
         assert!(expected_path.is_file());
         assert_eq!(
             std::fs::read(&expected_path).expect("read cached webp"),

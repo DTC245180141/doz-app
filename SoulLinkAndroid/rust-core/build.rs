@@ -32,4 +32,10 @@ fn main() {
             }
         }
     }
+
+    if env::var("PROFILE").as_deref() == Ok("release") {
+        println!(
+            "cargo:warning=SOULLINK_HMAC_SECRET is not set for release build; VaultProvider will refuse mock fallback."
+        );
+    }
 }

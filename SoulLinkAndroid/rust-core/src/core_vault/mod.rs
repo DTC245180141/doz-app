@@ -19,6 +19,7 @@ pub struct DevMockVault;
 
 impl VaultProvider for DevMockVault {
     fn hmac_secret(&self) -> String {
+        #[cfg(debug_assertions)]
         if let Ok(runtime_secret) = std::env::var("SOULLINK_HMAC_SECRET") {
             let trimmed = runtime_secret.trim();
             if !trimmed.is_empty() {
@@ -31,11 +32,20 @@ impl VaultProvider for DevMockVault {
                 return trimmed.to_string();
             }
         }
-        // Synchronized 1:1 with backend-rust::config::DEFAULT_DEV_HMAC_SECRET
-        obfstr!("dev-mock-hmac-secret-do-not-use-in-prod").to_string()
+        #[cfg(debug_assertions)]
+        {
+            // Synchronized 1:1 with backend-rust::config::DEFAULT_DEV_HMAC_SECRET
+            obfstr!("dev-mock-hmac-secret-do-not-use-in-prod").to_string()
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            tracing::error!("SOULLINK_HMAC_SECRET missing in release build");
+            String::new()
+        }
     }
 
     fn api_base_url(&self) -> String {
+        #[cfg(debug_assertions)]
         if let Ok(runtime_url) = std::env::var("SOULLINK_API_URL") {
             let trimmed = runtime_url.trim().trim_end_matches('/');
             if !trimmed.is_empty() {

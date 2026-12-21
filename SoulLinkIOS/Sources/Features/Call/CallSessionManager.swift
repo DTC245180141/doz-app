@@ -510,9 +510,8 @@ final class CallSessionManager: NSObject, ObservableObject {
             }
             if completion != nil {
                 let busyUuid = UUID()
-                let busyName = (signal.peerName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-                    ? signal.peerName!
-                    : "Người dùng Meyin"
+                let trimmedBusyName = signal.peerName?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let busyName = (trimmedBusyName?.isEmpty == false ? trimmedBusyName : nil) ?? "Người dùng Meyin"
                 let busyUpdate = CXCallUpdate()
                 busyUpdate.remoteHandle = CXHandle(type: .generic, value: busyName)
                 busyUpdate.localizedCallerName = busyName
@@ -539,9 +538,8 @@ final class CallSessionManager: NSObject, ObservableObject {
 
         let uuid = UUID(uuidString: signal.callId) ?? UUID()
         callIdByUuid[uuid] = signal.callId
-        let callerName = (signal.peerName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            ? signal.peerName!
-            : "Người dùng Meyin"
+        let trimmedCallerName = signal.peerName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let callerName = (trimmedCallerName?.isEmpty == false ? trimmedCallerName : nil) ?? "Người dùng Meyin"
 
         isMuted = false
         isSpeakerEnabled = signal.isVideo

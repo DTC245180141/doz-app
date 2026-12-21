@@ -30,23 +30,27 @@ final class ProfileViewModel: ObservableObject {
         }
     }
 
-    func uploadAvatar(data: Data, using engineManager: EngineManager) async {
-        guard let engine = engineManager.engine, !isUploadingMedia else { return }
+    func uploadAvatar(data: Data, using engineManager: EngineManager) async -> Bool {
+        guard let engine = engineManager.engine, !isUploadingMedia else { return false }
         isUploadingMedia = true
         bannerText = nil
         defer { isUploadingMedia = false }
 
         do {
-            let compressed = LocalMediaProcessor.compressImageForUpload(data: data, maxDimension: 720) ?? data
+            let compressed = await Task.detached(priority: .userInitiated) {
+                LocalMediaProcessor.compressImageForUpload(data: data, maxDimension: 720)
+            }.value ?? data
             _ = try await engine.uploadAvatarBytes(imageBytes: compressed)
             await refreshMyProfile(using: engineManager)
             HapticFeedback.success()
             bannerIsError = false
             bannerText = "Đã cập nhật ảnh đại diện mới."
+            return true
         } catch {
             HapticFeedback.error()
             bannerIsError = true
             bannerText = EngineManager.formatCoreError(error)
+            return false
         }
     }
 
@@ -57,7 +61,9 @@ final class ProfileViewModel: ObservableObject {
         defer { isUploadingMedia = false }
 
         do {
-            let compressed = LocalMediaProcessor.compressImageForUpload(data: data, maxDimension: 1280) ?? data
+            let compressed = await Task.detached(priority: .userInitiated) {
+                LocalMediaProcessor.compressImageForUpload(data: data, maxDimension: 1280)
+            }.value ?? data
             _ = try await engine.uploadCoverBytes(imageBytes: compressed)
             await refreshMyProfile(using: engineManager)
             HapticFeedback.success()
@@ -296,8 +302,10 @@ struct ProfileView: View {
                 },
                 onConfirm: { jpegData, _ in
                     Task {
-                        await vm.uploadAvatar(data: jpegData, using: engineManager)
-                        pendingAvatarCrop = nil
+                        let ok = await vm.uploadAvatar(data: jpegData, using: engineManager)
+                        if ok {
+                            pendingAvatarCrop = nil
+                        }
                     }
                 }
             )
@@ -511,6 +519,7 @@ struct ProfileView: View {
         Button("Lưu tài khoản & Đăng xuất") {
             HapticFeedback.medium()
             ImageMemoryCache.shared.clearAll()
+            MediaDiskCache.shared.clearAll()
             engineManager.logout(notice: nil)
         }
         Button("Đăng xuất hẳn (Không lưu)", role: .destructive) {
@@ -534,6 +543,7 @@ struct ProfileView: View {
             engineManager.removeSavedQuickAccount(slot)
         }
         ImageMemoryCache.shared.clearAll()
+        MediaDiskCache.shared.clearAll()
         engineManager.logout(notice: nil)
     }
 
@@ -1248,26 +1258,42 @@ struct ProfileView: View {
 
     private func loadExtendedProfileData() async {
         guard let engine = engineManager.engine else { return }
-        if let uid = engineManager.currentProfile?.id, !uid.isEmpty {
+        let uid = engineManager.currentProfile?.id ?? ""
+        if !uid.isEmpty {
             if let meta = engineManager.getUserContactMetadata(userId: uid),
                phoneInput.isEmpty && emailInput.isEmpty {
                 phoneInput = meta.phoneNumber
                 emailInput = meta.email
             }
-            if let pub = try? await engine.getPublicUserProfile(userId: uid) {
-                myPosts = pub.posts
-            }
         }
-        friendsCount = (await engine.getFriendsByArea(areaFilter: nil)).count
-        savedPosts = (try? await engineManager.fetchMyBookmarkedPosts()) ?? []
-        likedPosts = (try? await engineManager.fetchMyLikedPosts()) ?? []
 
-        if let resp = try? await engineManager.sendSignedJsonRequest(method: "GET", path: "/api/v1/market/items?mine=true&limit=20&offset=0"),
-           let arr = resp["data"] as? [[String: Any]] {
-            let myId = engineManager.currentProfile?.id ?? ""
-            myMarketItems = arr.compactMap { MarketViewModel.parseMarketItem($0, myUserId: myId) }
+        async let publicProfileTask: PublicUserProfileSnapshot? = uid.isEmpty ? nil : (try? await engine.getPublicUserProfile(userId: uid))
+        async let friendsTask = engine.getFriendsByArea(areaFilter: nil)
+        async let savedTask: [FeedPostRecord]? = try? await engineManager.fetchMyBookmarkedPosts()
+        async let likedTask: [FeedPostRecord]? = try? await engineManager.fetchMyLikedPosts()
+        async let marketTask: [String: Any]? = try? await engineManager.sendSignedJsonRequest(method: "GET", path: "/api/v1/market/items?mine=true&limit=20&offset=0")
+        async let proTask: [String: Any]? = try? await engineManager.sendSignedJsonRequest(method: "GET", path: "/api/v1/market/pro-seller/status")
+
+        let (pub, friends, saved, liked, resp, proResp) = await (
+            publicProfileTask,
+            friendsTask,
+            savedTask,
+            likedTask,
+            marketTask,
+            proTask
+        )
+
+        if let pub {
+            myPosts = pub.posts
         }
-        if let proResp = try? await engineManager.sendSignedJsonRequest(method: "GET", path: "/api/v1/market/pro-seller/status"),
+        friendsCount = friends.count
+        savedPosts = saved ?? []
+        likedPosts = liked ?? []
+
+        if let resp, let arr = resp["data"] as? [[String: Any]] {
+            myMarketItems = arr.compactMap { MarketViewModel.parseMarketItem($0, myUserId: uid) }
+        }
+        if let proResp,
            let data = proResp["data"] as? [String: Any],
            let tier = data["seller_tier"] as? String {
             proSellerTier = tier.lowercased()

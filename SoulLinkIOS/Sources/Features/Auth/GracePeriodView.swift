@@ -11,12 +11,19 @@ struct GracePeriodView: View {
         EngineManager.parseIso8601Date(engineManager.graceExpiresAt)
     }
 
+    private static let deadlineFormatterLock = NSLock()
+    private static let deadlineFormatter: DateFormatter = {
+        let display = DateFormatter()
+        display.locale = Locale(identifier: "vi_VN")
+        display.dateFormat = "HH:mm · dd/MM/yyyy"
+        return display
+    }()
+
     private var formattedDeadline: String? {
         if let date = expirationDate {
-            let display = DateFormatter()
-            display.locale = Locale(identifier: "vi_VN")
-            display.dateFormat = "HH:mm · dd/MM/yyyy"
-            return display.string(from: date)
+            Self.deadlineFormatterLock.lock()
+            defer { Self.deadlineFormatterLock.unlock() }
+            return Self.deadlineFormatter.string(from: date)
         }
         let raw = engineManager.graceExpiresAt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return raw.isEmpty ? nil : raw

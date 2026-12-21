@@ -23,6 +23,8 @@ struct MusicPlayerView: View {
     @State private var pendingCoverCrop: PendingCoverCrop?
     @State private var isSavingTrackCover: Bool = false
     @State private var coverFeedbackMessage: String?
+    @State private var isDraggingSeekSlider: Bool = false
+    @State private var draggingSeekMs: Double = 0
 
     private struct PendingCoverCrop: Identifiable {
         let id = UUID()
@@ -239,7 +241,8 @@ struct MusicPlayerView: View {
 
     private func nowPlayingCard(_ track: DozMusicTrack) -> some View {
         let total = max(1.0, Double(player.durationMs))
-        let current = min(total, Double(player.currentPositionMs))
+        let displayMs = isDraggingSeekSlider ? draggingSeekMs : Double(player.currentPositionMs)
+        let current = min(total, max(0, displayMs))
         return VStack(spacing: 12) {
             HStack(spacing: 12) {
                 Button {
@@ -285,14 +288,29 @@ struct MusicPlayerView: View {
                 Slider(
                     value: Binding(
                         get: { current },
-                        set: { player.seek(toMs: Int64($0)) }
+                        set: { newValue in
+                            draggingSeekMs = newValue
+                            if !isDraggingSeekSlider {
+                                isDraggingSeekSlider = true
+                            }
+                        }
                     ),
-                    in: 0...total
+                    in: 0...total,
+                    onEditingChanged: { editing in
+                        if editing {
+                            draggingSeekMs = Double(player.currentPositionMs)
+                            isDraggingSeekSlider = true
+                        } else {
+                            let targetMs = Int64(min(total, max(0, draggingSeekMs)))
+                            isDraggingSeekSlider = false
+                            player.seek(toMs: targetMs)
+                        }
+                    }
                 )
                 .tint(AppPalette.primary)
 
                 HStack {
-                    Text(DozMusicTrack.formatDuration(ms: player.currentPositionMs))
+                    Text(DozMusicTrack.formatDuration(ms: Int64(current)))
                         .font(.caption2.monospacedDigit())
                         .foregroundColor(AppPalette.textSecondary)
                     Spacer()
@@ -432,19 +450,9 @@ struct MusicPlayerView: View {
                 .frame(width: size, height: size)
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         } else if !cleanArt.isEmpty {
-            if cleanArt.hasPrefix("file://"), let fileUrl = URL(string: cleanArt),
-               let data = try? Data(contentsOf: fileUrl),
-               let img = UIImage(data: data) {
-                Image(uiImage: img)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: size, height: size)
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            } else {
-                ProtectedAsyncImage(urlOrPath: cleanArt, contentMode: .fill)
-                    .frame(width: size, height: size)
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            }
+            ProtectedAsyncImage(urlOrPath: cleanArt, contentMode: .fill)
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         } else {
             ZStack {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -536,12 +544,14 @@ struct MusicPlayerView: View {
                     let durMs = (item["duration_ms"] as? NSNumber)?.int64Value ?? 180_000
                     let serverArt = (item["artwork_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                     let effectiveArt = (serverArt?.isEmpty == false ? serverArt : nil) ?? overrides[id]
+                    let safeArtist = (artist?.isEmpty == false ? artist : nil) ?? "Meyin Audio"
+                    let safeGenre = (genre?.isEmpty == false ? genre : nil) ?? "320kbps"
                     remote.append(
                         DozMusicTrack(
                             id: id,
                             title: title,
-                            artist: (artist?.isEmpty == false ? artist! : "Meyin Audio"),
-                            genre: (genre?.isEmpty == false ? genre! : "320kbps"),
+                            artist: safeArtist,
+                            genre: safeGenre,
                             durationMs: durMs,
                             streamPath: "/api/v1/music/stream/\(id)",
                             artworkUrl: effectiveArt,

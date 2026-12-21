@@ -34,12 +34,19 @@ struct MarketCategoryOption: Identifiable, Hashable {
         }
     }
 
-    static func formatVndPrice(_ price: Int64) -> String {
-        if price <= 0 { return "Miễn phí / Thỏa thuận" }
+    private static let vndFormatterLock = NSLock()
+    private static let vndFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         formatter.groupingSeparator = "."
-        let formatted = formatter.string(from: NSNumber(value: price)) ?? "\(price)"
+        return formatter
+    }()
+
+    static func formatVndPrice(_ price: Int64) -> String {
+        if price <= 0 { return "Miễn phí / Thỏa thuận" }
+        vndFormatterLock.lock()
+        let formatted = vndFormatter.string(from: NSNumber(value: price)) ?? "\(price)"
+        vndFormatterLock.unlock()
         return "\(formatted) đ"
     }
 }
@@ -1312,8 +1319,14 @@ private struct CreateMarketItemSheet: View {
     @State private var conditionStatus: String = "like_new"
     @State private var locationText: String = ""
     @State private var descriptionText: String = ""
+    private struct PickedMarketImage: Identifiable {
+        let id = UUID()
+        let data: Data
+        let thumbnail: UIImage
+    }
+
     @State private var pickedPhotoItems: [PhotosPickerItem] = []
-    @State private var pickedImagesData: [Data] = []
+    @State private var pickedImages: [PickedMarketImage] = []
     @State private var isSubmitting: Bool = false
     @State private var errorMessage: String?
 
@@ -1327,7 +1340,7 @@ private struct CreateMarketItemSheet: View {
                 VStack(spacing: 14) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("Ảnh sản phẩm (\(pickedImagesData.count)/5)")
+                            Text("Ảnh sản phẩm (\(pickedImages.count)/5)")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundColor(AppPalette.textPrimary)
                             Spacer()
@@ -1343,27 +1356,25 @@ private struct CreateMarketItemSheet: View {
                             .disabled(isSubmitting)
                         }
 
-                        if !pickedImagesData.isEmpty {
+                        if !pickedImages.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
-                                    ForEach(Array(pickedImagesData.enumerated()), id: \.offset) { idx, data in
-                                        if let img = UIImage(data: data) {
-                                            ZStack(alignment: .topTrailing) {
-                                                Image(uiImage: img)
-                                                    .resizable()
-                                                    .scaledToFill()
-                                                    .frame(width: 76, height: 76)
-                                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                                Button {
-                                                    pickedImagesData.remove(at: idx)
-                                                } label: {
-                                                    Image(systemName: "xmark.circle.fill")
-                                                        .font(.caption)
-                                                        .foregroundColor(.white)
-                                                        .background(Color.black.opacity(0.65).clipShape(Circle()))
-                                                }
-                                                .padding(3)
+                                    ForEach(pickedImages) { item in
+                                        ZStack(alignment: .topTrailing) {
+                                            Image(uiImage: item.thumbnail)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(width: 76, height: 76)
+                                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            Button {
+                                                pickedImages.removeAll { $0.id == item.id }
+                                            } label: {
+                                                Image(systemName: "xmark.circle.fill")
+                                                    .font(.caption)
+                                                    .foregroundColor(.white)
+                                                    .background(Color.black.opacity(0.65).clipShape(Circle()))
                                             }
+                                            .padding(3)
                                         }
                                     }
                                 }
@@ -1465,13 +1476,18 @@ private struct CreateMarketItemSheet: View {
     }
 
     private func loadPickedImages(_ items: [PhotosPickerItem]) async {
-        var loaded: [Data] = []
+        var loaded: [PickedMarketImage] = []
         for item in items.prefix(5) {
             if let data = try? await item.loadTransferable(type: Data.self) {
-                loaded.append(data)
+                let thumb = await Task.detached(priority: .userInitiated) {
+                    UIImage(data: data)
+                }.value
+                if let thumb {
+                    loaded.append(PickedMarketImage(data: data, thumbnail: thumb))
+                }
             }
         }
-        pickedImagesData = loaded
+        pickedImages = loaded
     }
 
     private func publishListing() async {
@@ -1489,7 +1505,7 @@ private struct CreateMarketItemSheet: View {
                 category: category,
                 conditionStatus: conditionStatus,
                 locationText: locationText,
-                imagesData: pickedImagesData,
+                imagesData: pickedImages.map(\.data),
                 using: engineManager
             )
             HapticFeedback.success()

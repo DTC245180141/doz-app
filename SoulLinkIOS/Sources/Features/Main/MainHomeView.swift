@@ -45,7 +45,6 @@ enum MainTab: Int, CaseIterable, Identifiable {
 struct MainHomeView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
-    @ObservedObject private var mediaPlayer = DozMediaPlayerManager.shared
 
     @State private var selectedTab: MainTab = .feed
     @State private var visitedTabs: Set<MainTab> = [.feed]
@@ -139,11 +138,11 @@ struct MainHomeView: View {
                 VStack(spacing: 6) {
                     FloatingVideoDownloadBarHost()
                         .padding(.horizontal, layoutMetrics.horizontalPadding)
-                    if mediaPlayer.isActive && !showMusicPlayer {
-                        DynamicMediaPillHost {
-                            showMusicPlayer = true
-                        }
-                        .padding(.horizontal, layoutMetrics.horizontalPadding)
+                    if !showMusicPlayer {
+                        MiniPlayerPillWrapper(
+                            horizontalPadding: layoutMetrics.horizontalPadding,
+                            onOpenMusicPlayer: { showMusicPlayer = true }
+                        )
                     }
                     floatingBottomTabBar
                 }
@@ -489,8 +488,6 @@ struct MainHomeView: View {
         let inactiveTint: Color = isDarkReelsBar ? Color.white.opacity(0.72) : AppPalette.textSecondary
         let activePillBg: Color = isDarkReelsBar ? AppPalette.primary.opacity(0.22) : AppPalette.primarySoft
         let chatTabBadge = engineManager.unreadMessagesCount
-            + engineManager.unreadNotificationsCount
-            + engineManager.unreadSystemNotificationsCount
 
         return HStack(spacing: layoutMetrics.isCompact ? 2 : 4) {
             ForEach(MainTab.allCases) { tab in
@@ -601,4 +598,17 @@ struct MainHomeView: View {
 private struct IdentifiableLiveRoom: Identifiable {
     let room: LiveRoomRecord
     var id: String { room.id }
+}
+
+private struct MiniPlayerPillWrapper: View {
+    @ObservedObject private var mediaPlayer = DozMediaPlayerManager.shared
+    let horizontalPadding: CGFloat
+    let onOpenMusicPlayer: () -> Void
+
+    var body: some View {
+        if mediaPlayer.isActive {
+            DynamicMediaPillHost(onOpenMusicPlayer: onOpenMusicPlayer)
+                .padding(.horizontal, horizontalPadding)
+        }
+    }
 }

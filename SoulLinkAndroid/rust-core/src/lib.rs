@@ -819,6 +819,7 @@ impl SoulLinkEngine {
             .use_preconfigured_tls((*tls_config).clone())
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(30))
             .timeout(Duration::from_secs(30))
             .tcp_keepalive(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(60))

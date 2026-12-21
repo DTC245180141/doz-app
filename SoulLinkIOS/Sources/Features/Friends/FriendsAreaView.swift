@@ -210,48 +210,66 @@ private final class QrScannerViewController: UIViewController, AVCaptureMetadata
         }
     }
 
-    private func configureCaptureSession() {
-        guard let device = AVCaptureDevice.default(for: .video) else {
-            DispatchQueue.main.async { [weak self] in
-                self?.onCameraError?("Thiết bị không có camera khả dụng để quét QR.")
+    deinit {
+        let session = captureSession
+        sessionQueue.async {
+            if session.isRunning {
+                session.stopRunning()
             }
-            return
         }
+    }
 
-        do {
-            let input = try AVCaptureDeviceInput(device: device)
-            guard captureSession.canAddInput(input) else {
+    private func configureCaptureSession() {
+        sessionQueue.async { [weak self] in
+            guard let self, !self.isConfigured else { return }
+            guard let device = AVCaptureDevice.default(for: .video) else {
                 DispatchQueue.main.async { [weak self] in
-                    self?.onCameraError?("Không thể gắn đầu vào camera.")
+                    self?.onCameraError?("Thiết bị không có camera khả dụng để quét QR.")
                 }
                 return
             }
-            captureSession.addInput(input)
 
-            let output = AVCaptureMetadataOutput()
-            guard captureSession.canAddOutput(output) else {
-                DispatchQueue.main.async { [weak self] in
-                    self?.onCameraError?("Không thể khởi tạo bộ đọc mã QR.")
+            do {
+                let input = try AVCaptureDeviceInput(device: device)
+                self.captureSession.beginConfiguration()
+                guard self.captureSession.canAddInput(input) else {
+                    self.captureSession.commitConfiguration()
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onCameraError?("Không thể gắn đầu vào camera.")
+                    }
+                    return
                 }
-                return
-            }
-            captureSession.addOutput(output)
-            output.setMetadataObjectsDelegate(self, queue: DispatchQueue.main)
-            output.metadataObjectTypes = [.qr]
+                self.captureSession.addInput(input)
 
-            let layer = AVCaptureVideoPreviewLayer(session: captureSession)
-            layer.videoGravity = .resizeAspectFill
-            layer.frame = view.bounds
-            view.layer.addSublayer(layer)
-            previewLayer = layer
-            isConfigured = true
+                let output = AVCaptureMetadataOutput()
+                guard self.captureSession.canAddOutput(output) else {
+                    self.captureSession.commitConfiguration()
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onCameraError?("Không thể khởi tạo bộ đọc mã QR.")
+                    }
+                    return
+                }
+                self.captureSession.addOutput(output)
+                output.setMetadataObjectsDelegate(self, queue: DispatchQueue.main)
+                output.metadataObjectTypes = [.qr]
+                self.captureSession.commitConfiguration()
+                self.isConfigured = true
 
-            sessionQueue.async { [weak self] in
-                self?.captureSession.startRunning()
-            }
-        } catch {
-            DispatchQueue.main.async { [weak self] in
-                self?.onCameraError?("Lỗi mở camera: \(error.localizedDescription)")
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    let layer = AVCaptureVideoPreviewLayer(session: self.captureSession)
+                    layer.videoGravity = .resizeAspectFill
+                    layer.frame = self.view.bounds
+                    self.view.layer.addSublayer(layer)
+                    self.previewLayer = layer
+                }
+
+                self.captureSession.startRunning()
+            } catch {
+                self.captureSession.commitConfiguration()
+                DispatchQueue.main.async { [weak self] in
+                    self?.onCameraError?("Lỗi mở camera: \(error.localizedDescription)")
+                }
             }
         }
     }
@@ -379,12 +397,17 @@ struct MyQrInviteSheet: View {
 
 @MainActor
 final class FriendsAreaViewModel: ObservableObject {
-    @Published var friends: [FriendLocationInfo] = []
+    @Published var friends: [FriendLocationInfo] = [] {
+        didSet { rebuildFilterChips() }
+    }
     @Published var incomingRequests: [PendingFriendRequestRecord] = []
     @Published var outgoingRequests: [PendingFriendRequestRecord] = []
     @Published var searchResults: [UserSearchRecord] = []
-    @Published var myLocation: UserLocationRecord?
+    @Published var myLocation: UserLocationRecord? {
+        didSet { rebuildFilterChips() }
+    }
     @Published var selectedFilterId: String = "all"
+    @Published private(set) var filterChips: [AreaFilterChipRecord] = []
 
     @Published var isLoading: Bool = false
     @Published var isSearching: Bool = false
@@ -398,7 +421,11 @@ final class FriendsAreaViewModel: ObservableObject {
 
     private var hasLoadedOnce: Bool = false
 
-    var filterChips: [AreaFilterChipRecord] {
+    init() {
+        rebuildFilterChips()
+    }
+
+    private func rebuildFilterChips() {
         let inputs = friends.map {
             FriendGeoInput(
                 userId: $0.userId,
@@ -408,7 +435,7 @@ final class FriendsAreaViewModel: ObservableObject {
                 distanceKm: $0.distanceKm
             )
         }
-        return buildAreaFilterChipsShared(friends: inputs, myArea: myLocation?.cityDistrict ?? "")
+        filterChips = buildAreaFilterChipsShared(friends: inputs, myArea: myLocation?.cityDistrict ?? "")
     }
 
     var filteredFriends: [FriendLocationInfo] {
@@ -438,7 +465,6 @@ final class FriendsAreaViewModel: ObservableObject {
             }
         }
         guard !hasLoadedOnce else { return }
-        hasLoadedOnce = true
         await refreshAll(using: engineManager)
     }
 
@@ -456,6 +482,7 @@ final class FriendsAreaViewModel: ObservableObject {
             let snapshot = try await engine.getFriendRequests()
             self.incomingRequests = snapshot.incoming
             self.outgoingRequests = snapshot.outgoing
+            self.hasLoadedOnce = true
         } catch {
             self.errorMessage = EngineManager.formatCoreError(error)
         }
@@ -677,7 +704,7 @@ struct FriendsAreaView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 14) {
+            LazyVStack(spacing: 14) {
                 searchAndQrToolbar
 
                 if let errorMessage = vm.errorMessage, !errorMessage.isEmpty {
@@ -860,7 +887,7 @@ struct FriendsAreaView: View {
 
     private var locationSharingCard: some View {
         let isSharing = vm.myLocation?.isSharingEnabled ?? false
-        let areaLabel = (vm.myLocation?.cityDistrict.isEmpty == false ? vm.myLocation!.cityDistrict : "Chưa cập nhật vị trí")
+        let areaLabel = (vm.myLocation?.cityDistrict.isEmpty == false ? vm.myLocation?.cityDistrict : nil) ?? "Chưa cập nhật vị trí"
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
@@ -1082,7 +1109,7 @@ struct FriendsAreaView: View {
     // MARK: - Search Results
 
     private var searchResultsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        LazyVStack(alignment: .leading, spacing: 10) {
             Text("Kết quả tìm kiếm")
                 .font(.subheadline.weight(.bold))
                 .foregroundColor(AppPalette.textPrimary)
@@ -1228,7 +1255,7 @@ struct FriendsAreaView: View {
 
     private var friendsListSection: some View {
         let items = vm.filteredFriends
-        return VStack(alignment: .leading, spacing: 10) {
+        return LazyVStack(alignment: .leading, spacing: 10) {
             Text("Danh sách bạn bè (\(items.count))")
                 .font(.subheadline.weight(.bold))
                 .foregroundColor(AppPalette.textPrimary)

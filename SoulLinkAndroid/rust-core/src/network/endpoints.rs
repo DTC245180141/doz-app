@@ -401,9 +401,9 @@ pub async fn fetch_couple_dashboard_state(
     build_couple_state_from_status_with_parts(
         ctx,
         status,
-        mood_res.ok().flatten(),
-        anniv_res.unwrap_or_default(),
-        memories_res.map(|p| p.memories).unwrap_or_default(),
+        mood_res.ok(),
+        anniv_res.ok(),
+        memories_res.ok().map(|p| p.memories),
         my_display_name,
     )
 }
@@ -426,9 +426,9 @@ pub async fn build_couple_dashboard_state_from_status(
     build_couple_state_from_status_with_parts(
         ctx,
         status,
-        mood_res.ok().flatten(),
-        anniv_res.unwrap_or_default(),
-        memories_res.map(|p| p.memories).unwrap_or_default(),
+        mood_res.ok(),
+        anniv_res.ok(),
+        memories_res.ok().map(|p| p.memories),
         my_display_name,
     )
 }
@@ -436,27 +436,50 @@ pub async fn build_couple_dashboard_state_from_status(
 fn build_couple_state_from_status_with_parts(
     ctx: &CoreHttpContext,
     status: CoupleStatusResponse,
-    mood_dto: Option<UserMoodDto>,
-    anniversaries: Vec<AnniversaryDto>,
-    memories: Vec<SharedMemoryDto>,
+    mood_res: Option<Option<UserMoodDto>>,
+    anniv_res: Option<Vec<AnniversaryDto>>,
+    memories_res: Option<Vec<SharedMemoryDto>>,
     my_display_name: &str,
 ) -> Result<CoupleDashboardState, SoulLinkError> {
-    let state = assemble_couple_dashboard_state(
+    let mood_ok = mood_res.is_some();
+    let anniv_ok = anniv_res.is_some();
+    let memories_ok = memories_res.is_some();
+    let cached_prev = if !mood_ok || !anniv_ok || !memories_ok {
+        ctx.local_cache.get_cached_couple_dashboard().ok().flatten()
+    } else {
+        None
+    };
+
+    let mut state = assemble_couple_dashboard_state(
         &ctx.local_cache,
         status,
-        mood_dto,
-        anniversaries,
-        memories,
+        mood_res.flatten(),
+        anniv_res.unwrap_or_default(),
+        memories_res.unwrap_or_default(),
         my_display_name,
     );
+
+    if let Some(prev) = cached_prev {
+        if !mood_ok {
+            state.dashboard.current_mood = prev.current_mood;
+        }
+        if !anniv_ok {
+            state.dashboard.anniversaries = prev.anniversaries;
+        }
+        if !memories_ok {
+            state.dashboard.memories = prev.memories;
+        }
+    }
 
     let _ = ctx
         .local_cache
         .upsert_couple_dashboard_record(&state.dashboard);
-    if let Some(ref mood) = state.dashboard.current_mood {
-        let _ = ctx.local_cache.upsert_current_mood(mood);
-    } else {
-        let _ = ctx.local_cache.clear_current_mood();
+    if mood_ok {
+        if let Some(ref mood) = state.dashboard.current_mood {
+            let _ = ctx.local_cache.upsert_current_mood(mood);
+        } else {
+            let _ = ctx.local_cache.clear_current_mood();
+        }
     }
 
     ctx.event_bus.emit(CoreEvent::CoupleDashboardUpdated {

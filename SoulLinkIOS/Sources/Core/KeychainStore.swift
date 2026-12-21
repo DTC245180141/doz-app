@@ -793,7 +793,8 @@ final class KeychainStore: @unchecked Sendable {
         guard status == errSecSuccess, let item, CFGetTypeID(item) == SecKeyGetTypeID() else {
             return nil
         }
-        return (item as! SecKey)
+        let secKey: SecKey? = item as? SecKey
+        return secKey
     }
 
     private func normalizeUsername(_ raw: String) -> String {

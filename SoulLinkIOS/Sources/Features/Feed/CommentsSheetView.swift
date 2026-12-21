@@ -721,7 +721,7 @@ struct CommentsSheetView: View {
                     authorAvatarUrl: me?.avatarUrl,
                     authorIsVerifiedRealUser: me?.isVerifiedRealUser ?? false,
                     content: content,
-                    createdAt: ISO8601DateFormatter().string(from: Date())
+                    createdAt: EngineManager.currentIso8601String()
                 )
                 newItem = ThreadedCommentItem(record: rec, parentId: targetParentId)
             }

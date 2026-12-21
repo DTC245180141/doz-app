@@ -137,7 +137,6 @@ final class MessagesViewModel: ObservableObject {
         }
 
         guard !hasLoadedOnce else { return }
-        hasLoadedOnce = true
         await refreshAll(using: engineManager)
     }
 
@@ -175,6 +174,7 @@ final class MessagesViewModel: ObservableObject {
                     lastMessagePreview: g.lastMessagePreview
                 )
             }
+            self.hasLoadedOnce = true
         } catch {
             errorMessage = EngineManager.formatCoreError(error)
         }
@@ -445,6 +445,8 @@ struct MessagesView: View {
     @State private var searchQuery: String = ""
     @State private var activeTarget: ChatConversationTarget?
     @State private var pendingScrollMessageId: String?
+    @State private var pendingSheetChatTarget: ChatConversationTarget?
+    @State private var pendingSheetScrollMessageId: String?
 
     @State private var showArchiveSheet: Bool = false
     @State private var showCreateGroupSheet: Bool = false
@@ -651,16 +653,17 @@ struct MessagesView: View {
                 .environmentObject(engineManager)
                 .toolbar(.hidden, for: .tabBar)
         }
-        .sheet(isPresented: $showArchiveSheet) {
+        .sheet(isPresented: $showArchiveSheet, onDismiss: {
+            flushPendingSheetNavigation()
+        }) {
             ArchivedConversationsSheetView(
                 archived: vm.archivedConversations,
                 onUnarchive: { record in
                     Task { await vm.unarchiveConversation(record, using: engineManager) }
                 },
                 onOpenConversation: { convType, targetId, title, subtitle, avatarUrl, scrollMsgId in
-                    showArchiveSheet = false
-                    pendingScrollMessageId = scrollMsgId
-                    activeTarget = ChatConversationTarget(
+                    pendingSheetScrollMessageId = scrollMsgId
+                    pendingSheetChatTarget = ChatConversationTarget(
                         kind: convType.uppercased() == "GROUP" ? .group : .direct,
                         targetId: targetId,
                         title: title,
@@ -669,18 +672,22 @@ struct MessagesView: View {
                         isOnline: false,
                         isVerified: false
                     )
+                    showArchiveSheet = false
                 }
             )
             .environmentObject(engineManager)
         }
-        .sheet(isPresented: $showCreateGroupSheet) {
+        .sheet(isPresented: $showCreateGroupSheet, onDismiss: {
+            flushPendingSheetNavigation()
+        }) {
             CreateChatGroupSheet(friends: vm.friends) { name, memberIds in
                 let created = try await vm.createChatGroup(
                     name: name,
                     memberIds: memberIds,
                     using: engineManager
                 )
-                activeTarget = ChatConversationTarget(
+                pendingSheetScrollMessageId = nil
+                pendingSheetChatTarget = ChatConversationTarget(
                     kind: .group,
                     targetId: created.id,
                     title: created.name,
@@ -714,6 +721,14 @@ struct MessagesView: View {
                 activeTarget = queued
             }
         }
+    }
+
+    private func flushPendingSheetNavigation() {
+        guard let target = pendingSheetChatTarget else { return }
+        pendingScrollMessageId = pendingSheetScrollMessageId
+        pendingSheetScrollMessageId = nil
+        pendingSheetChatTarget = nil
+        activeTarget = target
     }
 
     private func inboxNotificationFolderRow(
@@ -1249,8 +1264,8 @@ private struct CreateChatGroupSheet: View {
                         Text(isCreating ? "Đang tạo nhóm..." : "Tạo nhóm chat (\(selectedMemberIds.count))")
                     }
                 }
-                .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isCreating || groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                .disabled(isCreating || groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(SolidPrimaryButtonStyle(isDisabled: !canCreateGroup))
+                .disabled(!canCreateGroup)
                 .padding(.horizontal, 16)
                 .padding(.bottom, 16)
             }
@@ -1266,8 +1281,18 @@ private struct CreateChatGroupSheet: View {
         }
     }
 
+    private var canCreateGroup: Bool {
+        !isCreating
+            && !groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !selectedMemberIds.isEmpty
+    }
+
     private func submit() async {
         guard !isCreating else { return }
+        guard !selectedMemberIds.isEmpty else {
+            errorMessage = "Vui lòng chọn ít nhất 1 thành viên để tạo nhóm."
+            return
+        }
         isCreating = true
         errorMessage = nil
         defer { isCreating = false }

@@ -4,15 +4,19 @@ use crate::error::AppError;
 
 pub const CURRENT_SCHEMA_VERSION: i32 = 9;
 
+type MigrationFn = fn(&Connection) -> Result<(), AppError>;
+
 /// Applies WAL pragmas and idempotent `PRAGMA user_version` schema migrations.
 pub fn configure_and_migrate(conn: &Connection) -> Result<(), AppError> {
+    // Set busy_timeout FIRST so concurrent connections wait instead of failing
+    // immediately with SQLITE_BUSY when switching journal_mode = WAL.
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA temp_store = MEMORY;
-         PRAGMA cache_size = -8000;
-         PRAGMA busy_timeout = 5000;",
+         PRAGMA cache_size = -8000;",
     )
     .map_err(|err| AppError::Storage {
         reason: format!("Failed to apply SQLite WAL pragmas: {err}"),
@@ -24,78 +28,45 @@ pub fn configure_and_migrate(conn: &Connection) -> Result<(), AppError> {
             reason: format!("Failed to read SQLite user_version: {err}"),
         })?;
 
-    if current_version < 1 {
-        migrate_to_v1(conn)?;
-        conn.pragma_update(None, "user_version", 1)
-            .map_err(|err| AppError::Storage {
-                reason: format!("Failed to set SQLite user_version=1: {err}"),
-            })?;
+    let migrations: &[(i32, MigrationFn)] = &[
+        (1, migrate_to_v1),
+        (2, migrate_to_v2),
+        (3, migrate_to_v3),
+        (4, migrate_to_v4),
+        (5, migrate_to_v5),
+        (6, migrate_to_v6),
+        (7, migrate_to_v7),
+        (8, migrate_to_v8),
+        (CURRENT_SCHEMA_VERSION, migrate_to_v9),
+    ];
+
+    for &(target_version, migrate_fn) in migrations {
+        if current_version < target_version {
+            run_migration_in_tx(conn, target_version, migrate_fn)?;
+        }
     }
 
-    if current_version < 2 {
-        migrate_to_v2(conn)?;
-        conn.pragma_update(None, "user_version", 2)
-            .map_err(|err| AppError::Storage {
-                reason: format!("Failed to set SQLite user_version=2: {err}"),
-            })?;
-    }
+    Ok(())
+}
 
-    if current_version < 3 {
-        migrate_to_v3(conn)?;
-        conn.pragma_update(None, "user_version", 3)
-            .map_err(|err| AppError::Storage {
-                reason: format!("Failed to set SQLite user_version=3: {err}"),
-            })?;
-    }
-
-    if current_version < 4 {
-        migrate_to_v4(conn)?;
-        conn.pragma_update(None, "user_version", 4)
-            .map_err(|err| AppError::Storage {
-                reason: format!("Failed to set SQLite user_version=4: {err}"),
-            })?;
-    }
-
-    if current_version < 5 {
-        migrate_to_v5(conn)?;
-        conn.pragma_update(None, "user_version", 5)
-            .map_err(|err| AppError::Storage {
-                reason: format!("Failed to set SQLite user_version=5: {err}"),
-            })?;
-    }
-
-    if current_version < 6 {
-        migrate_to_v6(conn)?;
-        conn.pragma_update(None, "user_version", 6)
-            .map_err(|err| AppError::Storage {
-                reason: format!("Failed to set SQLite user_version=6: {err}"),
-            })?;
-    }
-
-    if current_version < 7 {
-        migrate_to_v7(conn)?;
-        conn.pragma_update(None, "user_version", 7)
-            .map_err(|err| AppError::Storage {
-                reason: format!("Failed to set SQLite user_version=7: {err}"),
-            })?;
-    }
-
-    if current_version < 8 {
-        migrate_to_v8(conn)?;
-        conn.pragma_update(None, "user_version", 8)
-            .map_err(|err| AppError::Storage {
-                reason: format!("Failed to set SQLite user_version=8: {err}"),
-            })?;
-    }
-
-    if current_version < 9 {
-        migrate_to_v9(conn)?;
-        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
-            .map_err(|err| AppError::Storage {
-                reason: format!("Failed to set SQLite user_version=9: {err}"),
-            })?;
-    }
-
+fn run_migration_in_tx(
+    conn: &Connection,
+    target_version: i32,
+    migrate_fn: MigrationFn,
+) -> Result<(), AppError> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| AppError::Storage {
+            reason: format!("Failed to begin SQLite migration tx v{target_version}: {err}"),
+        })?;
+    migrate_fn(&tx)?;
+    tx.pragma_update(None, "user_version", target_version)
+        .map_err(|err| AppError::Storage {
+            reason: format!("Failed to set SQLite user_version={target_version}: {err}"),
+        })?;
+    tx.commit().map_err(|err| AppError::Storage {
+        reason: format!("Failed to commit SQLite migration tx v{target_version}: {err}"),
+    })?;
     Ok(())
 }
 

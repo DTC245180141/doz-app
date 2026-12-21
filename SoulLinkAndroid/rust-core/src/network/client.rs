@@ -249,6 +249,53 @@ pub struct DeviceTelemetrySubmitResult {
 
 pub type SessionCleanupHook = Arc<dyn Fn() + Send + Sync>;
 
+const MAX_JSON_BODY_BYTES: usize = 16 * 1024 * 1024; // 16 MiB cap for API JSON responses
+const MAX_MEDIA_BODY_BYTES: usize = 32 * 1024 * 1024; // 32 MiB cap for in-memory media fetches
+
+async fn read_body_limited(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    url: &str,
+) -> Result<Vec<u8>, SoulLinkError> {
+    if let Some(len) = resp.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(SoulLinkError::Network {
+            reason: format!(
+                "Phản hồi từ {url} vượt quá giới hạn dung lượng ({len} > {max_bytes} bytes)"
+            ),
+        });
+    }
+    let mut buf = Vec::with_capacity(
+        resp.content_length()
+            .and_then(|l| usize::try_from(l).ok())
+            .map(|l| l.min(64 * 1024))
+            .unwrap_or(0),
+    );
+    while let Some(chunk) = resp.chunk().await.map_err(|err| SoulLinkError::Network {
+        reason: format!("Không đọc được dữ liệu từ {url}: {err}"),
+    })? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(SoulLinkError::Network {
+                reason: format!("Phản hồi từ {url} vượt quá giới hạn {max_bytes} bytes"),
+            });
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+async fn read_text_limited(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    url: &str,
+) -> Result<String, SoulLinkError> {
+    let bytes = read_body_limited(resp, max_bytes, url).await?;
+    String::from_utf8(bytes).map_err(|err| SoulLinkError::Network {
+        reason: format!("Phản hồi UTF-8 không hợp lệ từ {url}: {err}"),
+    })
+}
+
 /// Thành phần mạng trung tâm (Reqwest + Zero-Trust HMAC + Token Refresh Single-Flight + Auto Retry + Diagnostic Push).
 pub struct CoreHttpContext {
     pub session_file_path: PathBuf,
@@ -531,7 +578,9 @@ impl CoreHttpContext {
                 .and_then(|v| v.to_str().ok())
                 .and_then(Self::parse_http_date_unix_secs);
 
-            let body_text = resp.text().await.unwrap_or_default();
+            let body_text = read_text_limited(resp, MAX_JSON_BODY_BYTES, &url)
+                .await
+                .unwrap_or_default();
             let health_ts = serde_json::from_str::<crate::ApiResponse<HealthData>>(&body_text)
                 .ok()
                 .and_then(|api| api.data)
@@ -653,9 +702,7 @@ impl CoreHttpContext {
 
             let status = resp.status();
             self.update_clock_offset_from_headers(resp.headers());
-            let raw_body = resp.text().await.map_err(|err| SoulLinkError::Network {
-                reason: format!("Không đọc được phản hồi từ {url}: {err}"),
-            })?;
+            let raw_body = read_text_limited(resp, MAX_JSON_BODY_BYTES, &url).await?;
 
             // Retry 5xx / 429 / 408 / Cloudflare Gateway (502, 503, 504) trên các request idempotent
             if is_idempotent
@@ -1384,9 +1431,7 @@ impl CoreHttpContext {
 
             let status = resp.status();
             self.update_clock_offset_from_headers(resp.headers());
-            let raw_body = resp.text().await.map_err(|err| SoulLinkError::Network {
-                reason: format!("Không đọc được phản hồi từ {url}: {err}"),
-            })?;
+            let raw_body = read_text_limited(resp, MAX_JSON_BODY_BYTES, &url).await?;
 
             let mut parsed = parse_api_json_response::<Res>(status, &raw_body, &url)?;
             trace.handle_invalid_signature(status, &url, &mut parsed);
@@ -1541,9 +1586,7 @@ impl CoreHttpContext {
 
             let status = resp.status();
             self.update_clock_offset_from_headers(resp.headers());
-            let raw_body = resp.text().await.map_err(|err| SoulLinkError::Network {
-                reason: format!("Không đọc được phản hồi chunk từ {url}: {err}"),
-            })?;
+            let raw_body = read_text_limited(resp, MAX_JSON_BODY_BYTES, &url).await?;
 
             if status == reqwest::StatusCode::UNAUTHORIZED {
                 if raw_body.contains("\"ERR_SESSION_KICKED_NEW_DEVICE\"") {
@@ -1764,7 +1807,9 @@ impl CoreHttpContext {
             let status = resp.status();
             self.update_clock_offset_from_headers(resp.headers());
             if status == reqwest::StatusCode::UNAUTHORIZED {
-                let err_body = resp.text().await.unwrap_or_default();
+                let err_body = read_text_limited(resp, MAX_JSON_BODY_BYTES, &target_url)
+                    .await
+                    .unwrap_or_default();
                 if err_body.contains("ERR_SESSION_KICKED_NEW_DEVICE") {
                     let detail = serde_json::from_str::<crate::ApiResponse<serde_json::Value>>(&err_body)
                         .ok()
@@ -1933,10 +1978,8 @@ impl CoreHttpContext {
         let (resp, target_url) = self
             .send_external_or_protected_get(url_or_path, Duration::from_secs(25))
             .await?;
-        let bytes = resp.bytes().await.map_err(|err| SoulLinkError::Network {
-            reason: format!("Không đọc được dữ liệu tại {target_url}: {err}"),
-        })?;
-        Ok(bytes.to_vec())
+        let bytes = read_body_limited(resp, MAX_MEDIA_BODY_BYTES, &target_url).await?;
+        Ok(bytes)
     }
 
     pub async fn submit_device_telemetry(

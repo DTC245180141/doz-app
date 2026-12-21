@@ -720,7 +720,7 @@ struct CreatePostSheetView: View {
                             thumbnailUrl: $0.mediaUrls.first
                         )
                     },
-                    createdAt: ISO8601DateFormatter().string(from: Date())
+                    createdAt: EngineManager.currentIso8601String()
                 )
             }
 

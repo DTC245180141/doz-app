@@ -147,11 +147,13 @@ struct ChatFileAttachmentInfo {
         let name = (obj["file_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let size = (obj["file_size"] as? NSNumber)?.int64Value ?? 0
         let mime = (obj["mime_type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeName = (name?.isEmpty == false ? name : nil) ?? "Tệp đính kèm"
+        let safeMime = (mime?.isEmpty == false ? mime : nil) ?? "application/octet-stream"
         return ChatFileAttachmentInfo(
             fileUrl: fileUrl,
-            fileName: (name?.isEmpty == false ? name! : "Tệp đính kèm"),
+            fileName: safeName,
             fileSize: max(0, size),
-            mimeType: (mime?.isEmpty == false ? mime! : "application/octet-stream")
+            mimeType: safeMime
         )
     }
 
@@ -817,7 +819,7 @@ final class ChatThreadViewModel: ObservableObject {
         let profile = engineManager.currentProfile
         let myId = profile?.id ?? ""
         let myName = (profile?.displayName.isEmpty == false ? profile?.displayName : profile?.username) ?? "Bạn"
-        let nowIso = ISO8601DateFormatter().string(from: Date())
+        let nowIso = EngineManager.currentIso8601String()
         return ChatMessageItem(
             id: localId,
             conversationType: target.kind.rawValue,
@@ -1563,7 +1565,8 @@ struct ChatLocationCardInfo {
             return nil
         }
         let label = (obj["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return ChatLocationCardInfo(lat: lat, lng: lng, label: label?.isEmpty == false ? label! : "Vị trí được chia sẻ")
+        let safeLabel = (label?.isEmpty == false ? label : nil) ?? "Vị trí được chia sẻ"
+        return ChatLocationCardInfo(lat: lat, lng: lng, label: safeLabel)
     }
 }
 

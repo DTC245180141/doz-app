@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import CryptoKit
+import ImageIO
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -91,6 +92,14 @@ enum VietnameseTimeFormatter {
         return f
     }()
 
+    private static let dateFormatterLock = NSLock()
+    private static let shortDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "dd/MM/yyyy"
+        df.locale = Locale(identifier: "vi_VN")
+        return df
+    }()
+
     static func parseDate(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -125,9 +134,9 @@ enum VietnameseTimeFormatter {
         if days < 7 {
             return "\(days) ngày trước"
         }
-        let df = DateFormatter()
-        df.dateFormat = "dd/MM/yyyy"
-        return df.string(from: date)
+        dateFormatterLock.lock()
+        defer { dateFormatterLock.unlock() }
+        return shortDateFormatter.string(from: date)
     }
 }
 
@@ -203,14 +212,32 @@ final class MediaDiskCache: @unchecked Sendable {
         try? mutableUrl.setResourceValues(values)
     }
 
-    /// Strips rotating query parameters / fragments (e.g. signed tokens, timestamps)
-    /// so subsequent playbacks of the same video/image hit the exact same disk cache key.
+    private static let ephemeralQueryParams: Set<String> = [
+        "sig", "signature", "token", "access_token", "auth", "hmac", "nonce",
+        "expires", "exp", "expire", "ts", "t", "_t", "cb", "policy", "key-pair-id",
+        "x-amz-signature", "x-amz-date", "x-amz-expires", "x-amz-credential",
+        "x-amz-security-token", "x-amz-algorithm", "x-amz-signedheaders",
+        "x-goog-signature", "x-goog-date", "x-goog-expires", "x-goog-credential",
+        "x-goog-algorithm", "x-goog-signedheaders",
+        "sv", "se", "st", "sp", "sr", "skoid", "sktid", "skt", "ske", "sks", "skv"
+    ]
+
+    /// Strips only temporary signature / expiry query parameters & fragments
+    /// while preserving functional query params (e.g. `?id=1` vs `?id=2`).
     func canonicalCacheKey(for rawKey: String) -> String {
         let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var components = URLComponents(string: trimmed) else {
             return trimmed
         }
-        components.query = nil
+        if let items = components.queryItems, !items.isEmpty {
+            let kept = items
+                .filter { !Self.ephemeralQueryParams.contains($0.name.lowercased()) }
+                .sorted { lhs, rhs in
+                    if lhs.name != rhs.name { return lhs.name < rhs.name }
+                    return (lhs.value ?? "") < (rhs.value ?? "")
+                }
+            components.queryItems = kept.isEmpty ? nil : kept
+        }
         components.fragment = nil
         return components.string ?? trimmed
     }
@@ -338,6 +365,25 @@ enum AuthenticatedImageFetcher {
         return URLSession(configuration: config)
     }()
 
+    private static let inFlightRequests = InFlightImageRequests()
+
+    private actor InFlightImageRequests {
+        private var tasks: [String: Task<UIImage?, Never>] = [:]
+
+        func value(for key: String, operation: @escaping @Sendable () async -> UIImage?) async -> UIImage? {
+            if let existing = tasks[key] {
+                return await existing.value
+            }
+            let task = Task<UIImage?, Never> {
+                await operation()
+            }
+            tasks[key] = task
+            let result = await task.value
+            tasks[key] = nil
+            return result
+        }
+    }
+
     /// Resolves server-relative paths (`/uploads/...`, `/api/v1/...`), decrypts E2EE cached media via Rust Core,
     /// or downloads with `Authorization: Bearer <token>` + `X-Device-Id` + Zero-Trust HMAC headers.
     static func loadImage(
@@ -356,72 +402,79 @@ enum AuthenticatedImageFetcher {
             return cached
         }
 
-        // 1. Local file:// URI
-        if trimmed.hasPrefix("file://"), let fileUrl = URL(string: trimmed) {
-            if let data = try? Data(contentsOf: fileUrl), let img = decodeImage(from: data) {
-                ImageMemoryCache.shared.store(img, for: cacheKey)
-                return img
+        let canonicalKey = MediaDiskCache.shared.canonicalCacheKey(for: cacheKey)
+        return await inFlightRequests.value(for: canonicalKey) {
+            if let cached = ImageMemoryCache.shared.image(for: cacheKey) {
+                return cached
             }
-        }
 
-        // 2. Local disk cache
-        if let diskData = MediaDiskCache.shared.loadImageData(for: cacheKey),
-           let diskImage = decodeImage(from: diskData) {
-            ImageMemoryCache.shared.store(diskImage, for: cacheKey)
-            return diskImage
-        }
-
-        let engine = await MainActor.run { engineManager.engine }
-
-        // 3. Rust Core local E2EE encrypted media cache (mirrors Android's EncryptedMediaFetcher)
-        if let engine, !trimmed.hasPrefix("http://"), !trimmed.hasPrefix("https://"), !trimmed.hasPrefix("/") {
-            if engine.hasCachedMedia(mediaId: trimmed) {
-                if let decrypted = try? await engine.decryptAndDownsampleImage(
-                    mediaId: trimmed,
-                    targetWidth: 1080,
-                    targetHeight: 1080
-                ), let img = decodeImage(from: decrypted) {
+            // 1. Local file:// URI
+            if trimmed.hasPrefix("file://"), let fileUrl = URL(string: trimmed) {
+                if let data = try? Data(contentsOf: fileUrl), let img = decodeImage(from: data) {
                     ImageMemoryCache.shared.store(img, for: cacheKey)
                     return img
                 }
             }
-        }
 
-        // 4. Authenticated URLSession fetch with Bearer token + X-Device-Id + Zero-Trust headers
-        if let data = await fetchViaAuthenticatedURLSession(trimmed: trimmed, engineManager: engineManager),
-           let img = decodeImage(from: data) {
-            MediaDiskCache.shared.storeImageData(data, for: cacheKey)
-            ImageMemoryCache.shared.store(img, for: cacheKey)
-            return img
-        }
+            // 2. Local disk cache
+            if let diskData = MediaDiskCache.shared.loadImageData(for: cacheKey),
+               let diskImage = decodeImage(from: diskData) {
+                ImageMemoryCache.shared.store(diskImage, for: cacheKey)
+                return diskImage
+            }
 
-        // 5. Fallback via Rust Core protected fetcher (handles E2EE/encrypted envelopes & Rust TLS/clock retry)
-        if let engine {
-            if let bytes = try? await engine.fetchProtectedMediaBytes(pathOrUrl: trimmed),
-               let img = decodeImage(from: bytes) {
-                MediaDiskCache.shared.storeImageData(bytes, for: cacheKey)
+            let engine = await MainActor.run { engineManager.engine }
+
+            // 3. Rust Core local E2EE encrypted media cache (mirrors Android's EncryptedMediaFetcher)
+            if let engine, !trimmed.hasPrefix("http://"), !trimmed.hasPrefix("https://"), !trimmed.hasPrefix("/") {
+                if engine.hasCachedMedia(mediaId: trimmed) {
+                    if let decrypted = try? await engine.decryptAndDownsampleImage(
+                        mediaId: trimmed,
+                        targetWidth: 1080,
+                        targetHeight: 1080
+                    ), let img = decodeImage(from: decrypted) {
+                        ImageMemoryCache.shared.store(img, for: cacheKey)
+                        return img
+                    }
+                }
+            }
+
+            // 4. Authenticated URLSession fetch with Bearer token + X-Device-Id + Zero-Trust headers
+            if let data = await fetchViaAuthenticatedURLSession(trimmed: trimmed, engineManager: engineManager),
+               let img = decodeImage(from: data) {
+                MediaDiskCache.shared.storeImageData(data, for: cacheKey)
                 ImageMemoryCache.shared.store(img, for: cacheKey)
                 return img
             }
-            if let bytes = try? await engine.fetchExternalOrProtectedBytes(urlOrPath: trimmed),
-               let img = decodeImage(from: bytes) {
-                MediaDiskCache.shared.storeImageData(bytes, for: cacheKey)
-                ImageMemoryCache.shared.store(img, for: cacheKey)
-                return img
-            }
-            // Final E2EE mediaId decryption attempt in case Rust Core populated encrypted cache
-            if engine.hasCachedMedia(mediaId: trimmed),
-               let decrypted = try? await engine.decryptAndDownsampleImage(
-                   mediaId: trimmed,
-                   targetWidth: 1080,
-                   targetHeight: 1080
-               ), let img = decodeImage(from: decrypted) {
-                ImageMemoryCache.shared.store(img, for: cacheKey)
-                return img
-            }
-        }
 
-        return nil
+            // 5. Fallback via Rust Core protected fetcher (handles E2EE/encrypted envelopes & Rust TLS/clock retry)
+            if let engine {
+                if let bytes = try? await engine.fetchProtectedMediaBytes(pathOrUrl: trimmed),
+                   let img = decodeImage(from: bytes) {
+                    MediaDiskCache.shared.storeImageData(bytes, for: cacheKey)
+                    ImageMemoryCache.shared.store(img, for: cacheKey)
+                    return img
+                }
+                if let bytes = try? await engine.fetchExternalOrProtectedBytes(urlOrPath: trimmed),
+                   let img = decodeImage(from: bytes) {
+                    MediaDiskCache.shared.storeImageData(bytes, for: cacheKey)
+                    ImageMemoryCache.shared.store(img, for: cacheKey)
+                    return img
+                }
+                // Final E2EE mediaId decryption attempt in case Rust Core populated encrypted cache
+                if engine.hasCachedMedia(mediaId: trimmed),
+                   let decrypted = try? await engine.decryptAndDownsampleImage(
+                       mediaId: trimmed,
+                       targetWidth: 1080,
+                       targetHeight: 1080
+                   ), let img = decodeImage(from: decrypted) {
+                    ImageMemoryCache.shared.store(img, for: cacheKey)
+                    return img
+                }
+            }
+
+            return nil
+        }
     }
 
     @MainActor
@@ -490,8 +543,20 @@ enum AuthenticatedImageFetcher {
         return nil
     }
 
-    private static func decodeImage(from data: Data) -> UIImage? {
+    private static func decodeImage(from data: Data, maxPixelSize: CGFloat = 1280) -> UIImage? {
         guard !data.isEmpty else { return nil }
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        if let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) {
+            let thumbnailOptions: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            ]
+            if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary) {
+                return UIImage(cgImage: cgImage)
+            }
+        }
         return UIImage(data: data)
     }
 }

@@ -26,6 +26,8 @@ const VIDEO_THUMB_MAX_DIMENSION: u32 = 480;
 const MAX_IMAGE_WIDTH: u32 = 8192;
 const MAX_IMAGE_HEIGHT: u32 = 8192;
 const MAX_IMAGE_ALLOC_BYTES: u64 = 128 * 1024 * 1024; // 128 MiB cap against decompression bombs
+pub const MAX_MEDIA_CACHE_BYTES: u64 = 128 * 1024 * 1024; // 128 MiB LRU ceiling for encrypted media_cache
+pub const TARGET_MEDIA_CACHE_BYTES: u64 = 96 * 1024 * 1024; // Prune down to 96 MiB (~75%)
 
 fn decode_image_with_limits(bytes: &[u8]) -> Result<DynamicImage, image::ImageError> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
@@ -103,7 +105,50 @@ pub fn store_encrypted_blob(
         });
     }
 
+    prune_cache_dir_lru(cache_dir, MAX_MEDIA_CACHE_BYTES, TARGET_MEDIA_CACHE_BYTES);
     Ok(target_path)
+}
+
+/// Evicts oldest encrypted media blobs (LRU by access/modification timestamp)
+/// when `cache_dir` exceeds `max_bytes`, shrinking down to `target_bytes`.
+pub fn prune_cache_dir_lru(cache_dir: &Path, max_bytes: u64, target_bytes: u64) {
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let size = meta.len();
+        let last_used = meta
+            .accessed()
+            .or_else(|_| meta.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        total_bytes = total_bytes.saturating_add(size);
+        files.push((path, size, last_used));
+    }
+
+    if total_bytes <= max_bytes {
+        return;
+    }
+
+    files.sort_by_key(|(_, _, ts)| *ts);
+    let floor = target_bytes.min(max_bytes);
+    for (path, size, _) in files {
+        if total_bytes <= floor {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total_bytes = total_bytes.saturating_sub(size);
+        }
+    }
 }
 
 /// Decrypts an E2EE cached media blob from disk and downsamples it in Rust
@@ -228,18 +273,8 @@ pub struct CacheRekeyStats {
     pub purged: usize,
 }
 
-fn sanitize_chat_media_stem(raw_id: &str) -> String {
-    let cleaned: String = raw_id
-        .trim()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(64)
-        .collect();
-    if cleaned.is_empty() {
-        hex::encode(&Sha256::digest(raw_id.as_bytes())[..16])
-    } else {
-        cleaned
-    }
+pub(crate) fn hashed_chat_media_stem(raw_id: &str) -> String {
+    hex::encode(&Sha256::digest(raw_id.trim().as_bytes())[..16])
 }
 
 fn path_to_file_uri(path: &Path) -> String {
@@ -281,7 +316,7 @@ pub fn save_data_uri_image_to_chat_cache(
     };
     let b64_raw = &trimmed[marker_pos + 8..];
 
-    let stem = sanitize_chat_media_stem(msg_id);
+    let stem = hashed_chat_media_stem(msg_id);
     let file_name = match suffix_idx {
         Some(idx) => format!("{stem}_{idx}.webp"),
         None => format!("{stem}.webp"),
@@ -514,10 +549,33 @@ mod tests {
             .expect("save data uri")
             .expect("file uri");
         assert!(uri.starts_with("file://"));
-        let disk_path = dir.join("msg-42.webp");
+        let expected_stem = hashed_chat_media_stem("msg-42");
+        let disk_path = dir.join(format!("{expected_stem}.webp"));
         assert!(disk_path.is_file());
+        assert!(!dir.join("msg-42.webp").exists());
         let saved = fs::read(&disk_path).expect("read webp");
         assert!(is_webp_bytes(&saved));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_cache_dir_lru_evicts_oldest_files_down_to_target() {
+        let dir = std::env::temp_dir().join(format!("meyin_lru_test_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create dir");
+        let p1 = dir.join("a.enc");
+        let p2 = dir.join("b.enc");
+        let p3 = dir.join("c.enc");
+        fs::write(&p1, vec![1_u8; 64]).expect("write p1");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        fs::write(&p2, vec![2_u8; 64]).expect("write p2");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        fs::write(&p3, vec![3_u8; 64]).expect("write p3");
+
+        prune_cache_dir_lru(&dir, 150, 128);
+        assert!(!p1.exists(), "oldest entry should be evicted");
+        assert!(p2.exists());
+        assert!(p3.exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

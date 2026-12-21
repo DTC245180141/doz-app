@@ -240,14 +240,42 @@ enum DispatchCommand {
 
 type ListenerEntry = (u64, Arc<dyn CoreEventListener>);
 
-/// Thread-safe, strictly FIFO event bus that invokes FFI callbacks on a dedicated
+const EVENT_BUS_CAPACITY: usize = 512;
+
+fn is_transient_event(event: &CoreEvent) -> bool {
+    matches!(
+        event,
+        CoreEvent::TypingChanged { .. }
+            | CoreEvent::PresenceUpdated { .. }
+            | CoreEvent::LiveHeartReceived { .. }
+            | CoreEvent::LiveRoomUpdated { .. }
+            | CoreEvent::LiveChatReceived { .. }
+            | CoreEvent::LiveViewerJoined { .. }
+    )
+}
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+fn read_unpoisoned<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(|err| err.into_inner())
+}
+
+fn write_unpoisoned<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(|err| err.into_inner())
+}
+
+/// Thread-safe, strictly FIFO bounded event bus that invokes FFI callbacks on a dedicated
 /// background thread while never holding any Rust locks across the FFI boundary.
 pub struct CoreEventBus {
     next_id: AtomicU64,
+    dropped_transient_count: AtomicU64,
     listeners: Arc<Mutex<Vec<ListenerEntry>>>,
     active_diagnostics: RwLock<HashMap<DiagnosticScope, CoreDiagnosticError>>,
-    tx: Mutex<Option<mpsc::Sender<DispatchCommand>>>,
+    tx: Mutex<Option<mpsc::SyncSender<DispatchCommand>>>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
+    worker_thread_id: Option<thread::ThreadId>,
 }
 
 impl Default for CoreEventBus {
@@ -259,26 +287,20 @@ impl Default for CoreEventBus {
 impl CoreEventBus {
     pub fn new() -> Self {
         let listeners: Arc<Mutex<Vec<ListenerEntry>>> = Arc::new(Mutex::new(Vec::new()));
-        let (tx, rx) = mpsc::channel::<DispatchCommand>();
+        let (tx, rx) = mpsc::sync_channel::<DispatchCommand>(EVENT_BUS_CAPACITY);
         let worker_listeners = Arc::clone(&listeners);
 
         let worker = thread::Builder::new()
-            .name("soullink-evt".to_string())
+            .name("meyin-evt".to_string())
             .spawn(move || {
                 while let Ok(cmd) = rx.recv() {
                     match cmd {
                         DispatchCommand::Event(event) => {
                             let snapshot: Vec<Arc<dyn CoreEventListener>> =
-                                match worker_listeners.lock() {
-                                    Ok(guard) => {
-                                        guard.iter().map(|(_, cb)| Arc::clone(cb)).collect()
-                                    }
-                                    Err(poisoned) => poisoned
-                                        .into_inner()
-                                        .iter()
-                                        .map(|(_, cb)| Arc::clone(cb))
-                                        .collect(),
-                                };
+                                lock_unpoisoned(&worker_listeners)
+                                    .iter()
+                                    .map(|(_, cb)| Arc::clone(cb))
+                                    .collect();
                             for cb in snapshot {
                                 cb.on_core_event((*event).clone());
                             }
@@ -293,42 +315,60 @@ impl CoreEventBus {
             })
             .ok();
 
+        let worker_thread_id = worker.as_ref().map(|h| h.thread().id());
+
         Self {
             next_id: AtomicU64::new(1),
+            dropped_transient_count: AtomicU64::new(0),
             listeners,
             active_diagnostics: RwLock::new(HashMap::new()),
             tx: Mutex::new(Some(tx)),
             worker: Mutex::new(worker),
+            worker_thread_id,
         }
     }
 
     pub fn register_listener(&self, listener: Box<dyn CoreEventListener>) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let shared: Arc<dyn CoreEventListener> = Arc::from(listener);
-        if let Ok(mut guard) = self.listeners.lock() {
-            guard.push((id, shared));
-        }
+        lock_unpoisoned(&self.listeners).push((id, shared));
         id
     }
 
     pub fn unregister_listener(&self, listener_id: u64) {
-        if let Ok(mut guard) = self.listeners.lock() {
-            guard.retain(|(id, _)| *id != listener_id);
-        }
+        lock_unpoisoned(&self.listeners).retain(|(id, _)| *id != listener_id);
     }
 
     pub fn emit(&self, event: CoreEvent) {
-        if let Ok(guard) = self.tx.lock()
-            && let Some(sender) = guard.as_ref()
-        {
-            let _ = sender.send(DispatchCommand::Event(Box::new(event)));
+        let transient = is_transient_event(&event);
+        let sender = lock_unpoisoned(&self.tx).clone();
+        let Some(sender) = sender else {
+            return;
+        };
+        match sender.try_send(DispatchCommand::Event(Box::new(event))) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(cmd)) => {
+                if transient {
+                    let total = self.dropped_transient_count.fetch_add(1, Ordering::Relaxed) + 1;
+                    if total == 1 || total.is_multiple_of(50) {
+                        tracing::debug!(
+                            dropped_total = total,
+                            "Meyin event bus full; dropped transient event"
+                        );
+                    }
+                } else if self.worker_thread_id == Some(thread::current().id()) {
+                    tracing::warn!("Meyin event bus full on worker thread; dropping re-entrant event to avoid deadlock");
+                } else {
+                    tracing::warn!("Meyin event bus full; applying backpressure for critical event");
+                    let _ = sender.send(cmd);
+                }
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {}
         }
     }
 
     pub fn raise_diagnostic(&self, error: CoreDiagnosticError) {
-        if let Ok(mut guard) = self.active_diagnostics.write() {
-            guard.insert(error.scope, error.clone());
-        }
+        write_unpoisoned(&self.active_diagnostics).insert(error.scope, error.clone());
         tracing::warn!(
             scope = ?error.scope,
             status = ?error.http_status,
@@ -341,11 +381,8 @@ impl CoreEventBus {
     }
 
     pub fn clear_diagnostic(&self, scope: DiagnosticScope) {
-        let removed = self
-            .active_diagnostics
-            .write()
-            .ok()
-            .and_then(|mut guard| guard.remove(&scope))
+        let removed = write_unpoisoned(&self.active_diagnostics)
+            .remove(&scope)
             .is_some();
         if removed {
             self.emit(CoreEvent::DiagnosticErrorCleared { scope });
@@ -353,31 +390,26 @@ impl CoreEventBus {
     }
 
     pub fn clear_all_diagnostics(&self) {
-        let scopes: Vec<DiagnosticScope> = self
-            .active_diagnostics
-            .write()
-            .ok()
-            .map(|mut guard| guard.drain().map(|(k, _)| k).collect())
-            .unwrap_or_default();
+        let scopes: Vec<DiagnosticScope> = write_unpoisoned(&self.active_diagnostics)
+            .drain()
+            .map(|(k, _)| k)
+            .collect();
         for scope in scopes {
             self.emit(CoreEvent::DiagnosticErrorCleared { scope });
         }
     }
 
     pub fn active_diagnostic(&self, scope: DiagnosticScope) -> Option<CoreDiagnosticError> {
-        self.active_diagnostics
-            .read()
-            .ok()
-            .and_then(|guard| guard.get(&scope).cloned())
+        read_unpoisoned(&self.active_diagnostics)
+            .get(&scope)
+            .cloned()
     }
 
     pub fn active_diagnostics(&self) -> Vec<CoreDiagnosticError> {
-        let mut items: Vec<CoreDiagnosticError> = self
-            .active_diagnostics
-            .read()
-            .ok()
-            .map(|guard| guard.values().cloned().collect())
-            .unwrap_or_default();
+        let mut items: Vec<CoreDiagnosticError> = read_unpoisoned(&self.active_diagnostics)
+            .values()
+            .cloned()
+            .collect();
         items.sort_by_key(|item| item.timestamp_ms);
         items
     }
@@ -385,9 +417,7 @@ impl CoreEventBus {
     #[cfg(test)]
     pub fn flush(&self) {
         let (done_tx, done_rx) = mpsc::channel();
-        if let Ok(guard) = self.tx.lock()
-            && let Some(sender) = guard.as_ref()
-        {
+        if let Some(sender) = lock_unpoisoned(&self.tx).clone() {
             let _ = sender.send(DispatchCommand::Flush(done_tx));
         }
         let _ = done_rx.recv();
@@ -396,15 +426,15 @@ impl CoreEventBus {
 
 impl Drop for CoreEventBus {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.tx.lock()
-            && let Some(sender) = guard.take()
-        {
-            let _ = sender.send(DispatchCommand::Shutdown);
+        if let Some(sender) = lock_unpoisoned(&self.tx).take() {
+            let _ = sender.try_send(DispatchCommand::Shutdown);
         }
-        if let Ok(mut guard) = self.worker.lock()
-            && let Some(handle) = guard.take()
-        {
-            let _ = handle.join();
+        if let Some(handle) = lock_unpoisoned(&self.worker).take() {
+            if handle.thread().id() == thread::current().id() {
+                tracing::warn!("Prevented self-join in CoreEventBus::drop");
+            } else {
+                let _ = handle.join();
+            }
         }
     }
 }

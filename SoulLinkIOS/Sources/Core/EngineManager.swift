@@ -2315,35 +2315,58 @@ final class EngineManager: ObservableObject {
             .lowercased()
     }
 
+    private static let formatterLock = NSLock()
+    private static let isoFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoPlainFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let localDateTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "vi_VN")
+        formatter.dateFormat = "HH:mm dd/MM/yyyy"
+        return formatter
+    }()
+    private static let vietnamHandleCooldownFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "vi_VN")
+        formatter.timeZone = TimeZone(identifier: "Asia/Ho_Chi_Minh")
+        formatter.dateFormat = "HH:mm 'ngày' dd/MM/yyyy"
+        return formatter
+    }()
+
+    static func currentIso8601String() -> String {
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return isoPlainFormatter.string(from: Date())
+    }
+
     static func parseIso8601Date(_ raw: String?) -> Date? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty else {
             return nil
         }
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = isoFrac.date(from: trimmed) {
-            return d
-        }
-        let isoPlain = ISO8601DateFormatter()
-        isoPlain.formatOptions = [.withInternetDateTime]
-        return isoPlain.date(from: trimmed)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return isoFractionalFormatter.date(from: trimmed) ?? isoPlainFormatter.date(from: trimmed)
     }
 
     static func formatLocalDateTime(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "vi_VN")
-        formatter.dateFormat = "HH:mm dd/MM/yyyy"
-        return formatter.string(from: date)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return localDateTimeFormatter.string(from: date)
     }
 
     static func formatHandleCooldownVietnamTime(_ isoRaw: String?) -> String? {
         guard let date = parseIso8601Date(isoRaw) else { return nil }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "vi_VN")
-        formatter.timeZone = TimeZone(identifier: "Asia/Ho_Chi_Minh")
-        formatter.dateFormat = "HH:mm 'ngày' dd/MM/yyyy"
-        return formatter.string(from: date)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return vietnamHandleCooldownFormatter.string(from: date)
     }
 
     static func parseHandleUpdateError(_ error: Error) -> (message: String, unlockAt: Date?) {

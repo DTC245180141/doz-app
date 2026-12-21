@@ -719,9 +719,11 @@ fn schedule_single_post_refresh(
     }
 
     let should_spawn = {
-        let Ok(mut guard) = deps.post_debouncer.pending.lock() else {
-            return;
-        };
+        let mut guard = deps
+            .post_debouncer
+            .pending
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let is_new = !guard.contains_key(&post_id);
         guard.insert(post_id.clone(), action);
         is_new
@@ -738,8 +740,8 @@ fn schedule_single_post_refresh(
             .post_debouncer
             .pending
             .lock()
-            .ok()
-            .and_then(|mut g| g.remove(&post_id));
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(&post_id);
         let Some(latest_action) = latest_action else {
             return;
         };

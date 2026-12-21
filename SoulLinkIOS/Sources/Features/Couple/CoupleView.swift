@@ -88,7 +88,6 @@ final class CoupleViewModel: ObservableObject {
             cachedMemories = engine.getCachedJournalMemories()
         }
         guard !hasLoadedOnce else { return }
-        hasLoadedOnce = true
         await refreshDashboard(using: engineManager)
     }
 
@@ -109,6 +108,7 @@ final class CoupleViewModel: ObservableObject {
             }
             self.cachedAnniversaries = engine.getCachedAnniversaries()
             self.cachedMemories = engine.getCachedJournalMemories()
+            self.hasLoadedOnce = true
         } catch {
             self.errorMessage = EngineManager.formatCoreError(error)
         }
@@ -1131,10 +1131,13 @@ struct CoupleView: View {
 
     private func openPartnerChat() {
         if let dash = vm.dashboard, let pid = dash.partnerId, !pid.isEmpty {
+            let partnerTitle = (dash.partnerName?.isEmpty == false ? dash.partnerName : nil)
+                ?? dash.partnerUsername
+                ?? "Người thương"
             activePartnerChatTarget = ChatConversationTarget(
                 kind: .direct,
                 targetId: pid,
-                title: (dash.partnerName?.isEmpty == false ? dash.partnerName! : (dash.partnerUsername ?? "Người thương")),
+                title: partnerTitle,
                 subtitle: dash.partnerUsername.map { "@\($0)" } ?? "Couple",
                 avatarUrl: dash.partnerAvatarUrl,
                 isOnline: true,

@@ -93,7 +93,12 @@ impl LocalCacheDb {
 
         if is_full_snapshot {
             tx.execute(
-                "UPDATE cached_friends SET is_sharing_enabled = 0, distance_km = NULL",
+                "UPDATE cached_friends
+                 SET is_sharing_enabled = 0,
+                     distance_km = NULL,
+                     latitude = NULL,
+                     longitude = NULL,
+                     city_district = ''",
                 [],
             )
             .map_err(|err| AppError::Storage {
@@ -102,6 +107,26 @@ impl LocalCacheDb {
         }
 
         for item in locations {
+            let eff_lat = if item.is_sharing_enabled {
+                Some(item.latitude)
+            } else {
+                None
+            };
+            let eff_lng = if item.is_sharing_enabled {
+                Some(item.longitude)
+            } else {
+                None
+            };
+            let eff_city = if item.is_sharing_enabled {
+                item.city_district.as_str()
+            } else {
+                ""
+            };
+            let eff_distance = if item.is_sharing_enabled {
+                item.distance_km
+            } else {
+                None
+            };
             tx.execute(
                 "INSERT INTO cached_friends (
                      user_id, friendship_id, username, display_name, avatar_url,
@@ -137,10 +162,10 @@ impl LocalCacheDb {
                     i32::from(item.is_verified_real_user),
                     item.mood_emoji,
                     item.mood_text,
-                    item.latitude,
-                    item.longitude,
-                    item.city_district,
-                    item.distance_km,
+                    eff_lat,
+                    eff_lng,
+                    eff_city,
+                    eff_distance,
                     i32::from(item.is_sharing_enabled),
                     item.updated_at.to_rfc3339(),
                     now,
@@ -475,6 +500,11 @@ impl LocalCacheDb {
         };
         let eff_lat = if is_sharing_enabled { latitude } else { None };
         let eff_lng = if is_sharing_enabled { longitude } else { None };
+        let eff_city = if is_sharing_enabled {
+            city_district
+        } else {
+            ""
+        };
         conn.execute(
             "UPDATE cached_friends
              SET latitude = ?1,
@@ -488,7 +518,7 @@ impl LocalCacheDb {
             params![
                 eff_lat,
                 eff_lng,
-                city_district,
+                eff_city,
                 distance_km,
                 i32::from(is_sharing_enabled),
                 updated_at.to_rfc3339(),
