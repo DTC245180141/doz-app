@@ -522,7 +522,7 @@ final class FeedViewModel: ObservableObject {
     }
 }
 
-private enum FeedTabMode: String, CaseIterable, Identifiable {
+enum FeedTabMode: String, CaseIterable, Identifiable {
     case recommended = "Đề xuất"
     case nearby = "Khu vực"
     case friendsOnly = "Bạn bè"
@@ -585,211 +585,11 @@ struct FeedTabView: View {
             feedModeSwitcherBar
 
             if activeTabMode == .live {
-                ScrollView {
-                    FeedLiveRoomsSection(
-                        rooms: engineManager.activeLiveRooms.filter { $0.isActive },
-                        onRefresh: {
-                            Task { await engineManager.refreshActiveLiveRooms() }
-                        },
-                        onStartLive: {
-                            showStartLiveSheet = true
-                        },
-                        onJoinRoom: { room in
-                            engineManager.openLiveRoom(room, isHost: false)
-                        }
-                    )
-                    .padding(.horizontal, layoutMetrics.horizontalPadding)
-                    .padding(.vertical, 14)
-                    .padding(.bottom, layoutMetrics.bottomTabBarClearance)
-                }
-                .background(AppPalette.canvas)
-                .refreshable {
-                    await engineManager.refreshActiveLiveRooms()
-                }
+                FeedTabLiveSectionView(
+                    onStartLive: { showStartLiveSheet = true }
+                )
             } else {
-                ScrollViewReader { scrollProxy in
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            StoryBarView(
-                                buckets: vm.storyBuckets,
-                                isLoading: vm.isLoadingStories,
-                                onSelectBucket: { idx in
-                                    activeStoryBucketIndex = idx
-                                },
-                                onCreateStoryTap: {
-                                    showCreateStorySheet = true
-                                },
-                                onOpenArchiveTap: {
-                                    showStoryArchiveSheet = true
-                                }
-                            )
-                            .id("feed-top-anchor")
-
-                        xHairlineDivider
-
-                        feedQuickBar
-
-                        xHairlineDivider
-
-                        if let leadLive = engineManager.activeLiveRooms.first(where: { $0.isActive }) {
-                            FeedLivePromoBanner(room: leadLive) {
-                                engineManager.openLiveRoom(leadLive, isHost: false)
-                            }
-                            xHairlineDivider
-                        }
-
-                        if let errorMsg = vm.errorMessage, !errorMsg.isEmpty {
-                            HStack(spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundColor(AppPalette.warning)
-                                Text(errorMsg)
-                                    .font(.caption)
-                                    .foregroundColor(AppPalette.textPrimary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Button("Thử lại") {
-                                    Task { await reloadActiveFeed() }
-                                }
-                                .font(.caption.weight(.bold))
-                                .foregroundColor(AppPalette.primary)
-                            }
-                            .padding(.horizontal, layoutMetrics.horizontalPadding)
-                            .padding(.vertical, 10)
-                            .background(AppPalette.warningSoft)
-
-                            xHairlineDivider
-                        }
-
-                        if vm.isLoadingFeed && displayedPosts.isEmpty {
-                            VStack(spacing: 10) {
-                                MeyinRefreshIndicator(size: 34, isRefreshing: true)
-                                Text("Đang tải bảng tin Meyin...")
-                                    .font(.footnote)
-                                    .foregroundColor(AppPalette.textSecondary)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 48)
-                            .background(AppPalette.canvas)
-                        } else if displayedPosts.isEmpty {
-                            VStack(spacing: 12) {
-                                Image(systemName: activeTabMode == .friendsOnly ? "person.2.fill" : "newspaper.fill")
-                                    .font(.system(size: 34))
-                                    .foregroundColor(AppPalette.primary)
-                                Text(activeTabMode == .friendsOnly ? "Chưa có bài viết nào từ bạn bè" : "Chưa có bài viết nào")
-                                    .font(layoutMetrics.headlineFont)
-                                    .foregroundColor(AppPalette.textPrimary)
-                                Text(
-                                    activeTabMode == .friendsOnly
-                                        ? "Khi bạn bè đăng bài mới hoặc chia sẻ khoảnh khắc, bài viết sẽ xuất hiện tại đây."
-                                        : "Hãy chia sẻ khoảnh khắc, hình ảnh hoặc video đầu tiên lên bảng tin Meyin."
-                                )
-                                .font(.footnote)
-                                .foregroundColor(AppPalette.textSecondary)
-                                .multilineTextAlignment(.center)
-                                Button("Tạo bài viết mới") {
-                                    HapticFeedback.light()
-                                    showCreatePostSheet = true
-                                }
-                                .buttonStyle(SolidPrimaryButtonStyle())
-                                .padding(.top, 4)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.horizontal, 24)
-                            .padding(.vertical, 32)
-                            .background(AppPalette.canvas)
-                        } else {
-                            let feedItems = displayedPosts
-                            ForEach(Array(feedItems.enumerated()), id: \.element.id) { index, post in
-                                FeedPostCardView(
-                                    post: post,
-                                    selectedReaction: vm.userReactions[post.id],
-                                    isOwnPost: isOwnPost(post),
-                                    isReactionTrayOpen: expandedReactionPostId == post.id,
-                                    onToggleReactionTray: {
-                                        withAnimation(.easeInOut(duration: 0.16)) {
-                                            expandedReactionPostId = expandedReactionPostId == post.id ? nil : post.id
-                                        }
-                                    },
-                                    onQuickLike: {
-                                        expandedReactionPostId = nil
-                                        Task { await vm.toggleQuickLike(post: post, using: engineManager) }
-                                    },
-                                    onSelectReaction: { rx in
-                                        expandedReactionPostId = nil
-                                        Task { await vm.selectReaction(post: post, reaction: rx, using: engineManager) }
-                                    },
-                                    onOpenComments: {
-                                        HapticFeedback.light()
-                                        commentingPost = post
-                                    },
-                                    onSharePost: {
-                                        HapticFeedback.light()
-                                        FeedEventTracker.shared.trackShare(post: post)
-                                        sharingPostTarget = post
-                                    },
-                                    onToggleBookmark: {
-                                        Task { await vm.toggleBookmark(post: post, using: engineManager) }
-                                    },
-                                    onDeletePost: {
-                                        Task { await vm.deletePost(post, using: engineManager) }
-                                    },
-                                    onReportPost: {
-                                        reportingPostTarget = post
-                                    },
-                                    onOpenAuthorProfile: {
-                                        inspectingProfileUserId = post.authorId
-                                    },
-                                    onInquireAttachedProduct: { prod in
-                                        Task { await inquireProductFromPost(post: post, product: prod) }
-                                    }
-                                )
-                                .onAppear {
-                                    FeedEventTracker.shared.beginImpression(post: post)
-                                    vm.prefetchNextBatchIfNeeded(
-                                        currentIndex: index,
-                                        totalCount: feedItems.count,
-                                        mode: activeTabMode,
-                                        using: engineManager
-                                    )
-                                }
-                                .onDisappear {
-                                    FeedEventTracker.shared.endImpression(postId: post.id)
-                                }
-
-                                if index < feedItems.count - 1 {
-                                    xHairlineDivider
-                                }
-                            }
-
-                            if vm.isLoadingMore {
-                                HStack(spacing: 8) {
-                                    MeyinLoadingView()
-                                        .scaleEffect(0.85)
-                                    Text("Đang tải thêm bài viết...")
-                                        .font(.caption)
-                                        .foregroundColor(AppPalette.textSecondary)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 16)
-                                .background(AppPalette.canvas)
-                            }
-                        }
-                    }
-                    .padding(.bottom, layoutMetrics.bottomTabBarClearance)
-                    .frame(maxWidth: .infinity)
-                }
-                .background(AppPalette.canvas)
-                .refreshable {
-                    await reloadActiveFeed()
-                }
-                .onChange(of: refreshTrigger) { _ in
-                    withAnimation(.easeOut(duration: 0.35)) {
-                        scrollProxy.scrollTo("feed-top-anchor", anchor: .top)
-                    }
-                    Task {
-                        await reloadActiveFeed()
-                    }
-                }
-                }
+                feedScrollContent
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -823,118 +623,139 @@ struct FeedTabView: View {
                 vm.prependCreatedPost(created)
             }
         }
-        .sheet(isPresented: $showCreatePostSheet) {
-            CreatePostSheetView { created in
-                vm.prependCreatedPost(created)
-            }
-            .environmentObject(engineManager)
-            .environmentObject(layoutMetrics)
-        }
-        .sheet(isPresented: $showSearchSheet) {
-            PostSearchSheetView(
-                initialTab: .post,
-                localPosts: vm.posts,
-                onOpenPeopleSearch: onOpenFriends
-            )
-            .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showMenuSheet) {
-            FeedHomeMenuSheet(
-                activeMode: activeTabMode,
+        .modifier(
+            FeedTabModalsModifier(
+                vm: vm,
+                activeTabMode: activeTabMode,
+                isStartingLive: isStartingLive,
+                onSelectMode: { mode in activeTabMode = mode },
+                onOpenMessages: onOpenMessages,
                 onOpenMusicPlayer: onOpenMusicPlayer,
-                onSelectMode: { mode in
-                    activeTabMode = mode
-                },
                 onOpenSavedPosts: onOpenSavedPosts,
-                onOpenNearbyFriends: onOpenFriends,
-                onClearCache: {
-                    ImageMemoryCache.shared.clearAll()
-                    URLCache.shared.removeAllCachedResponses()
-                }
-            )
-        }
-        .sheet(isPresented: $showStartLiveSheet) {
-            StartLiveTitleSheet(isStarting: isStartingLive) { title in
-                Task { await startNewLiveStream(title: title) }
-            }
-        }
-        .sheet(isPresented: $showCreateStorySheet) {
-            CreateStorySheetView { _ in
-                Task { await vm.refreshStoriesOnly(using: engineManager) }
-            }
-            .environmentObject(engineManager)
-            .environmentObject(layoutMetrics)
-        }
-        .sheet(isPresented: $showStoryArchiveSheet) {
-            StoryArchiveSheetView {
-                Task { await vm.refreshStoriesOnly(using: engineManager) }
-            }
-            .environmentObject(engineManager)
-            .environmentObject(layoutMetrics)
-        }
-        .sheet(item: $commentingPost) { activePost in
-            CommentsSheetView(
-                post: activePost,
-                onCommentAdded: {
-                    vm.incrementCommentCount(postId: activePost.id)
-                    FeedEventTracker.shared.trackComment(post: activePost)
+                onOpenFriends: onOpenFriends,
+                onStartLiveStream: { title in
+                    Task { await startNewLiveStream(title: title) }
                 },
-                onCommentsCountSynced: { syncedCount in
-                    vm.setCommentCount(postId: activePost.id, count: syncedCount)
-                }
+                showCreatePostSheet: $showCreatePostSheet,
+                showSearchSheet: $showSearchSheet,
+                showMenuSheet: $showMenuSheet,
+                showStartLiveSheet: $showStartLiveSheet,
+                showCreateStorySheet: $showCreateStorySheet,
+                showStoryArchiveSheet: $showStoryArchiveSheet,
+                commentingPost: $commentingPost,
+                sharingPostTarget: $sharingPostTarget,
+                reportingPostTarget: $reportingPostTarget,
+                inspectingProfileUserId: $inspectingProfileUserId,
+                activeStoryBucketIndex: $activeStoryBucketIndex
             )
-            .environmentObject(engineManager)
-            .environmentObject(layoutMetrics)
-        }
-        .sheet(item: $sharingPostTarget) { target in
-            SharePostToFriendsSheet(post: target) {
-                reportingPostTarget = target
-            }
-            .environmentObject(engineManager)
-        }
-        .sheet(item: $reportingPostTarget) { target in
-            ReportSheetView(
-                reportedUserId: target.authorId,
-                reportedDisplayName: target.authorDisplayName.isEmpty ? target.authorUsername : target.authorDisplayName,
-                targetType: "public_post"
-            )
-            .environmentObject(engineManager)
-        }
-        .sheet(isPresented: Binding(
-            get: { inspectingProfileUserId != nil },
-            set: { if !$0 { inspectingProfileUserId = nil } }
-        )) {
-            if let uid = inspectingProfileUserId {
-                NavigationStack {
-                    PublicUserProfileView(userId: uid) { target in
-                        inspectingProfileUserId = nil
-                        engineManager.activeChatSwitchTarget = target
-                        onOpenMessages()
-                    }
-                    .environmentObject(engineManager)
-                    .environmentObject(layoutMetrics)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Đóng") { inspectingProfileUserId = nil }
+        )
+    }
+
+    private var feedScrollContent: some View {
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    StoryBarView(
+                        buckets: vm.storyBuckets,
+                        isLoading: vm.isLoadingStories,
+                        onSelectBucket: { idx in
+                            activeStoryBucketIndex = idx
+                        },
+                        onCreateStoryTap: {
+                            showCreateStorySheet = true
+                        },
+                        onOpenArchiveTap: {
+                            showStoryArchiveSheet = true
                         }
+                    )
+                    .id("feed-top-anchor")
+
+                    xHairlineDivider
+                    feedQuickBar
+                    xHairlineDivider
+
+                    if let leadLive = engineManager.activeLiveRooms.first(where: { $0.isActive }) {
+                        FeedLivePromoBanner(room: leadLive) {
+                            engineManager.openLiveRoom(leadLive, isHost: false)
+                        }
+                        xHairlineDivider
                     }
+
+                    if let errorMsg = vm.errorMessage, !errorMsg.isEmpty {
+                        FeedTabErrorBannerView(errorMsg: errorMsg) {
+                            Task { await reloadActiveFeed() }
+                        }
+                        xHairlineDivider
+                    }
+
+                    feedMainStateContent
+                }
+                .padding(.bottom, layoutMetrics.bottomTabBarClearance)
+                .frame(maxWidth: .infinity)
+            }
+            .background(AppPalette.canvas)
+            .refreshable {
+                await reloadActiveFeed()
+            }
+            .onChange(of: refreshTrigger) { _ in
+                withAnimation(.easeOut(duration: 0.35)) {
+                    scrollProxy.scrollTo("feed-top-anchor", anchor: .top)
+                }
+                Task {
+                    await reloadActiveFeed()
                 }
             }
         }
-        .fullScreenCover(
-            isPresented: Binding(
-                get: { activeStoryBucketIndex != nil },
-                set: { if !$0 { activeStoryBucketIndex = nil } }
-            )
-        ) {
-            StoryViewerView(
-                buckets: vm.storyBuckets,
-                initialBucketIndex: activeStoryBucketIndex ?? 0
-            ) { viewedStoryId in
-                vm.markStoryViewedLocally(storyId: viewedStoryId)
+    }
+
+    @ViewBuilder
+    private var feedMainStateContent: some View {
+        if vm.isLoadingFeed && displayedPosts.isEmpty {
+            VStack(spacing: 10) {
+                MeyinRefreshIndicator(size: 34, isRefreshing: true)
+                Text("Đang tải bảng tin Meyin...")
+                    .font(.footnote)
+                    .foregroundColor(AppPalette.textSecondary)
             }
-            .environmentObject(engineManager)
-            .environmentObject(layoutMetrics)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 48)
+            .background(AppPalette.canvas)
+        } else if displayedPosts.isEmpty {
+            FeedTabEmptyStateView(
+                isFriendsOnly: activeTabMode == .friendsOnly,
+                onCreatePost: {
+                    HapticFeedback.light()
+                    showCreatePostSheet = true
+                }
+            )
+        } else {
+            FeedTabPostsListView(
+                feedItems: displayedPosts,
+                vm: vm,
+                activeTabMode: activeTabMode,
+                expandedReactionPostId: $expandedReactionPostId,
+                commentingPost: $commentingPost,
+                sharingPostTarget: $sharingPostTarget,
+                reportingPostTarget: $reportingPostTarget,
+                inspectingProfileUserId: $inspectingProfileUserId,
+                isOwnPost: isOwnPost,
+                onInquireProduct: { post, prod in
+                    Task { await inquireProductFromPost(post: post, product: prod) }
+                }
+            )
+
+            if vm.isLoadingMore {
+                HStack(spacing: 8) {
+                    MeyinLoadingView()
+                        .scaleEffect(0.85)
+                    Text("Đang tải thêm bài viết...")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+                .background(AppPalette.canvas)
+            }
         }
     }
 
@@ -1281,7 +1102,7 @@ struct FeedTabView: View {
 
 // MARK: - Feed Home Menu Sheet
 
-private struct FeedHomeMenuSheet: View {
+struct FeedHomeMenuSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var mediaPlayer = DozMediaPlayerManager.shared
 
@@ -1914,6 +1735,168 @@ private struct FeedPostCardView: View {
     }
 }
 
+private struct FeedTabLiveSectionView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
+    let onStartLive: () -> Void
+
+    var body: some View {
+        ScrollView {
+            FeedLiveRoomsSection(
+                rooms: engineManager.activeLiveRooms.filter { $0.isActive },
+                onRefresh: {
+                    Task { await engineManager.refreshActiveLiveRooms() }
+                },
+                onStartLive: onStartLive,
+                onJoinRoom: { room in
+                    engineManager.openLiveRoom(room, isHost: false)
+                }
+            )
+            .padding(.horizontal, layoutMetrics.horizontalPadding)
+            .padding(.vertical, 14)
+            .padding(.bottom, layoutMetrics.bottomTabBarClearance)
+        }
+        .background(AppPalette.canvas)
+        .refreshable {
+            await engineManager.refreshActiveLiveRooms()
+        }
+    }
+}
+
+private struct FeedTabErrorBannerView: View {
+    @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
+    let errorMsg: String
+    let onRetry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(AppPalette.warning)
+            Text(errorMsg)
+                .font(.caption)
+                .foregroundColor(AppPalette.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Thử lại", action: onRetry)
+                .font(.caption.weight(.bold))
+                .foregroundColor(AppPalette.primary)
+        }
+        .padding(.horizontal, layoutMetrics.horizontalPadding)
+        .padding(.vertical, 10)
+        .background(AppPalette.warningSoft)
+    }
+}
+
+private struct FeedTabEmptyStateView: View {
+    @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
+    let isFriendsOnly: Bool
+    let onCreatePost: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: isFriendsOnly ? "person.2.fill" : "newspaper.fill")
+                .font(.system(size: 34))
+                .foregroundColor(AppPalette.primary)
+            Text(isFriendsOnly ? "Chưa có bài viết nào từ bạn bè" : "Chưa có bài viết nào")
+                .font(layoutMetrics.headlineFont)
+                .foregroundColor(AppPalette.textPrimary)
+            Text(
+                isFriendsOnly
+                    ? "Khi bạn bè đăng bài mới hoặc chia sẻ khoảnh khắc, bài viết sẽ xuất hiện tại đây."
+                    : "Hãy chia sẻ khoảnh khắc, hình ảnh hoặc video đầu tiên lên bảng tin Meyin."
+            )
+            .font(.footnote)
+            .foregroundColor(AppPalette.textSecondary)
+            .multilineTextAlignment(.center)
+            Button("Tạo bài viết mới", action: onCreatePost)
+                .buttonStyle(SolidPrimaryButtonStyle())
+                .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 32)
+        .background(AppPalette.canvas)
+    }
+}
+
+private struct FeedTabPostsListView: View {
+    @EnvironmentObject private var engineManager: EngineManager
+    let feedItems: [FeedPostRecord]
+    @ObservedObject var vm: FeedViewModel
+    let activeTabMode: FeedTabMode
+    @Binding var expandedReactionPostId: String?
+    @Binding var commentingPost: FeedPostRecord?
+    @Binding var sharingPostTarget: FeedPostRecord?
+    @Binding var reportingPostTarget: FeedPostRecord?
+    @Binding var inspectingProfileUserId: String?
+    let isOwnPost: (FeedPostRecord) -> Bool
+    let onInquireProduct: (FeedPostRecord, AttachedProductSummaryRecord) -> Void
+
+    var body: some View {
+        ForEach(Array(feedItems.enumerated()), id: \.element.id) { index, post in
+            FeedPostCardView(
+                post: post,
+                selectedReaction: vm.userReactions[post.id],
+                isOwnPost: isOwnPost(post),
+                isReactionTrayOpen: expandedReactionPostId == post.id,
+                onToggleReactionTray: {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        expandedReactionPostId = expandedReactionPostId == post.id ? nil : post.id
+                    }
+                },
+                onQuickLike: {
+                    expandedReactionPostId = nil
+                    Task { await vm.toggleQuickLike(post: post, using: engineManager) }
+                },
+                onSelectReaction: { rx in
+                    expandedReactionPostId = nil
+                    Task { await vm.selectReaction(post: post, reaction: rx, using: engineManager) }
+                },
+                onOpenComments: {
+                    HapticFeedback.light()
+                    commentingPost = post
+                },
+                onSharePost: {
+                    HapticFeedback.light()
+                    FeedEventTracker.shared.trackShare(post: post)
+                    sharingPostTarget = post
+                },
+                onToggleBookmark: {
+                    Task { await vm.toggleBookmark(post: post, using: engineManager) }
+                },
+                onDeletePost: {
+                    Task { await vm.deletePost(post, using: engineManager) }
+                },
+                onReportPost: {
+                    reportingPostTarget = post
+                },
+                onOpenAuthorProfile: {
+                    inspectingProfileUserId = post.authorId
+                },
+                onInquireAttachedProduct: { prod in
+                    onInquireProduct(post, prod)
+                }
+            )
+            .onAppear {
+                FeedEventTracker.shared.beginImpression(post: post)
+                vm.prefetchNextBatchIfNeeded(
+                    currentIndex: index,
+                    totalCount: feedItems.count,
+                    mode: activeTabMode,
+                    using: engineManager
+                )
+            }
+            .onDisappear {
+                FeedEventTracker.shared.endImpression(postId: post.id)
+            }
+
+            if index < feedItems.count - 1 {
+                Rectangle()
+                    .fill(AppPalette.border.opacity(0.45))
+                    .frame(height: 0.75)
+            }
+        }
+    }
+}
 private struct FeedActivityShareSheet: UIViewControllerRepresentable {
     let items: [Any]
 
