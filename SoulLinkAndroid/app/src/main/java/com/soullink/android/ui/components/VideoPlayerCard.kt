@@ -642,7 +642,7 @@ fun SoulLinkVideoPlayerCard(
                 if (!preferSoftwareDecoder && VideoProcessor.isVideoDecodingError(error)) {
                     Log.w(
                         VIDEO_LOG_TAG,
-                        "Hardware video decoder failed (${error.errorCodeName}) for [$targetUrl]; falling back to standard Android software decoder",
+                        "Hardware video decoder failed (${error.errorCodeName}) for [${targetUrl.substringBefore('?')}]; falling back to standard Android software decoder",
                         error,
                     )
                     savedPositionMs = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(savedPositionMs)

@@ -1353,7 +1353,7 @@ fun StoryCreatorDialog(
             volume = 1.0f
             addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
-                    Log.e("StoryCreatorMusic", "Lỗi phát nhạc Story [$musicUri] (${error.errorCodeName}): ${error.message}", error)
+                    Log.e("StoryCreatorMusic", "Lỗi phát nhạc Story [${musicUri.toString().substringBefore('?')}] (${error.errorCodeName}): ${error.message}", error)
                 }
             })
             setMediaItem(MediaItem.fromUri(musicUri))
@@ -2866,9 +2866,6 @@ fun StoryViewerDialog(
         res.onSuccess { loaded ->
             viewersStateByStoryId[storyId] = loaded
         }.onFailure { err ->
-            if (err.isSessionExpiredError() || err.cause?.isSessionExpiredError() == true) {
-                SoulLinkRealtimeHub.notifySessionExpired(context, err.message)
-            }
             val baseUrl = withContext(Dispatchers.IO) {
                 runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
             }
@@ -3163,10 +3160,6 @@ fun StoryViewerDialog(
                                 storyVideoErrorMessage = "Liên kết video Story đã hết hạn"
                             },
                         )
-                        return
-                    }
-                    if (error.isSessionExpiredError() || error.cause?.isSessionExpiredError() == true) {
-                        SoulLinkRealtimeHub.notifySessionExpired(context, error.message)
                         return
                     }
                     if (VideoProcessor.isVideoNotFoundError(error)) {

@@ -20,27 +20,35 @@ pub struct DevMockVault;
 impl VaultProvider for DevMockVault {
     fn hmac_secret(&self) -> String {
         #[cfg(debug_assertions)]
-        if let Ok(runtime_secret) = std::env::var("SOULLINK_HMAC_SECRET") {
-            let trimmed = runtime_secret.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
-        }
-        if let Some(compile_secret) = option_env!("SOULLINK_HMAC_SECRET") {
-            let trimmed = compile_secret.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
-        }
-        #[cfg(debug_assertions)]
         {
+            if let Ok(runtime_secret) = std::env::var("SOULLINK_HMAC_SECRET") {
+                let trimmed = runtime_secret.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+            if let Some(compile_secret) = option_env!("SOULLINK_HMAC_SECRET") {
+                let trimmed = compile_secret.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
             // Synchronized 1:1 with backend-rust::config::DEFAULT_DEV_HMAC_SECRET
             obfstr!("dev-mock-hmac-secret-do-not-use-in-prod").to_string()
         }
         #[cfg(not(debug_assertions))]
         {
-            tracing::error!("SOULLINK_HMAC_SECRET missing in release build");
-            String::new()
+            let compile_secret = env!(
+                "SOULLINK_HMAC_SECRET",
+                "Meyin: SOULLINK_HMAC_SECRET must be set at compile time for release builds"
+            )
+            .trim();
+            if compile_secret.is_empty() {
+                tracing::error!(
+                    "Meyin: SOULLINK_HMAC_SECRET is empty in release build; signing will fail closed"
+                );
+            }
+            compile_secret.to_string()
         }
     }
 

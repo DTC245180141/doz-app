@@ -189,12 +189,21 @@ object SoulLinkPreferences {
         }
 
         val ds = pinDataStore(context)
-        val snapshot = runCatching { ds.data.first() }.getOrNull()
+        val snapshotResult = runCatching { ds.data.first() }
+        if (snapshotResult.isFailure) {
+            return@withContext current
+        }
+        val snapshot = snapshotResult.getOrNull()
         val sp = prefs(context)
 
         val hasLegacyPin = snapshot?.get(DS_KEY_HAS_PIN) ?: sp.getBoolean(KEY_HAS_CUSTOM_PIN, false)
         val legacyHex = unsealLegacyHash(snapshot?.get(DS_KEY_SEALED_PIN_SHA256))
             ?: sp.getString(KEY_PIN_SHA256, null)?.takeIf { it.length == 64 }
+
+        // Nếu có cờ PIN cũ nhưng chưa giải mã/đọc được hash (lỗi Keystore tạm thời), giữ nguyên dữ liệu legacy
+        if (hasLegacyPin && legacyHex.isNullOrBlank()) {
+            return@withContext current
+        }
 
         val pinEnabled = hasLegacyPin && !legacyHex.isNullOrBlank()
         val biometricEnabled = pinEnabled && (
@@ -216,36 +225,41 @@ object SoulLinkPreferences {
         }
         val wasLockedOnExit = pinEnabled && sp.getBoolean(KEY_WAS_LOCKED_ON_EXIT, false)
 
-        var migrated = engine.migrateLegacyPinSettings(
-            legacyPinSha256Hex = legacyHex,
-            pinEnabled = pinEnabled,
-            biometricEnabled = biometricEnabled,
-            autoLockEnabled = autoLockEnabled,
-            timeoutSecs = timeoutSecs,
-            lastUnlockedBackgroundMs = 0L,
-        )
+        val migrateResult = runCatching {
+            engine.migrateLegacyPinSettings(
+                legacyPinSha256Hex = legacyHex,
+                pinEnabled = pinEnabled,
+                biometricEnabled = biometricEnabled,
+                autoLockEnabled = autoLockEnabled,
+                timeoutSecs = timeoutSecs,
+                lastUnlockedBackgroundMs = 0L,
+            )
+        }
+        var migrated = migrateResult.getOrNull() ?: return@withContext current
         if (wasLockedOnExit) {
             migrated = runCatching { engine.markAppLocked() }.getOrDefault(migrated)
         }
 
-        runCatching {
-            ds.edit { mutable ->
-                mutable.remove(DS_KEY_SEALED_PIN_SHA256)
-                mutable.remove(DS_KEY_HAS_PIN)
-                mutable.remove(DS_KEY_AUTO_LOCK)
-                mutable.remove(DS_KEY_AUTO_LOCK_TIMEOUT)
-                mutable.remove(DS_KEY_BIOMETRIC_UNLOCK)
+        if (migrateResult.isSuccess) {
+            runCatching {
+                ds.edit { mutable ->
+                    mutable.remove(DS_KEY_SEALED_PIN_SHA256)
+                    mutable.remove(DS_KEY_HAS_PIN)
+                    mutable.remove(DS_KEY_AUTO_LOCK)
+                    mutable.remove(DS_KEY_AUTO_LOCK_TIMEOUT)
+                    mutable.remove(DS_KEY_BIOMETRIC_UNLOCK)
+                }
             }
+            sp.edit()
+                .remove(KEY_PIN_SHA256)
+                .remove(KEY_HAS_CUSTOM_PIN)
+                .remove(KEY_AUTO_LOCK_ENABLED)
+                .remove(KEY_AUTO_LOCK_TIMEOUT)
+                .remove(KEY_BIOMETRIC_UNLOCK_ENABLED)
+                .remove(KEY_LAST_UNLOCKED_BG_ELAPSED_MS)
+                .remove(KEY_WAS_LOCKED_ON_EXIT)
+                .apply()
         }
-        sp.edit()
-            .remove(KEY_PIN_SHA256)
-            .remove(KEY_HAS_CUSTOM_PIN)
-            .remove(KEY_AUTO_LOCK_ENABLED)
-            .remove(KEY_AUTO_LOCK_TIMEOUT)
-            .remove(KEY_BIOMETRIC_UNLOCK_ENABLED)
-            .remove(KEY_LAST_UNLOCKED_BG_ELAPSED_MS)
-            .remove(KEY_WAS_LOCKED_ON_EXIT)
-            .apply()
 
         migrated
     }
@@ -284,28 +298,33 @@ object SoulLinkPreferences {
         userKey: String,
     ): UserContactMetadataRecord {
         val normalizedKey = userKey.ifBlank { "default" }
-        val current = runCatching { engine.getUserContactMetadata(normalizedKey) }
-            .getOrElse { UserContactMetadataRecord(phoneNumber = "", email = "") }
+        val currentResult = runCatching { engine.getUserContactMetadata(normalizedKey) }
         val sp = prefs(context)
         val phonePrefKey = "user_phone_$normalizedKey"
         val emailPrefKey = "user_email_$normalizedKey"
         val legacyPhone = sp.getString(phonePrefKey, null)?.trim().orEmpty()
         val legacyEmail = sp.getString(emailPrefKey, null)?.trim().orEmpty()
+        val current = currentResult.getOrNull() ?: return UserContactMetadataRecord(
+            phoneNumber = legacyPhone,
+            email = legacyEmail,
+        )
         if (legacyPhone.isEmpty() && legacyEmail.isEmpty()) {
             return current
         }
         val mergedPhone = current.phoneNumber.ifBlank { legacyPhone }
         val mergedEmail = current.email.ifBlank { legacyEmail }
-        val persisted = runCatching {
+        val persistResult = runCatching {
             engine.setUserContactMetadata(normalizedKey, mergedPhone, mergedEmail)
-        }.getOrElse {
-            UserContactMetadataRecord(phoneNumber = mergedPhone, email = mergedEmail)
         }
-        sp.edit()
-            .remove(phonePrefKey)
-            .remove(emailPrefKey)
-            .apply()
-        return persisted
+        val persisted = persistResult.getOrNull()
+        if (persisted != null) {
+            sp.edit()
+                .remove(phonePrefKey)
+                .remove(emailPrefKey)
+                .apply()
+            return persisted
+        }
+        return UserContactMetadataRecord(phoneNumber = mergedPhone, email = mergedEmail)
     }
 
     fun isBatteryOptPromptDismissed(context: Context): Boolean =

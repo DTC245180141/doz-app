@@ -304,7 +304,7 @@ fun FullScreenVideoViewer(
                 if (!preferSoftwareDecoder && VideoProcessor.isVideoDecodingError(error)) {
                     Log.w(
                         FULLSCREEN_VIDEO_TAG,
-                        "Hardware video decoder failed (${error.errorCodeName}) in full-screen [$videoUrl]; falling back to standard Android software decoder",
+                        "Hardware video decoder failed (${error.errorCodeName}) in full-screen [${videoUrl.substringBefore('?')}]; falling back to standard Android software decoder",
                         error,
                     )
                     currentPositionMs = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentPositionMs)
@@ -956,11 +956,7 @@ fun FullScreenVideoViewer(
                                     res.onSuccess {
                                         showDeleteConfirm = false
                                     }.onFailure { err ->
-                                        if (err.isSessionExpiredError()) {
-                                            SoulLinkRealtimeHub.notifySessionExpired(context, err.message)
-                                        } else {
-                                            deleteErrorMessage = err.message ?: "Không thể xóa bài viết"
-                                        }
+                                        deleteErrorMessage = err.message ?: "Không thể xóa bài viết"
                                     }
                                 }
                             },
@@ -2175,11 +2171,7 @@ fun VerticalVideoFeedScreen(
                                         res.onSuccess {
                                             showDeleteConfirmForPost = null
                                         }.onFailure { err ->
-                                            if (err.isSessionExpiredError()) {
-                                                SoulLinkRealtimeHub.notifySessionExpired(context, err.message)
-                                            } else {
-                                                deleteErrorMessage = err.message ?: "Không thể xóa bài viết"
-                                            }
+                                            deleteErrorMessage = err.message ?: "Không thể xóa bài viết"
                                         }
                                     }
                                 },

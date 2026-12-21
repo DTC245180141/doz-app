@@ -793,7 +793,7 @@ fun FeedTabContent(
                     if (!preferSoftware && VideoProcessor.isVideoDecodingError(error)) {
                         Log.w(
                             "SoulLinkFeedVideo",
-                            "Hardware video decoder failed (${error.errorCodeName}) on Feed [$targetUrl]; falling back to standard Android software decoder",
+                            "Hardware video decoder failed (${error.errorCodeName}) on Feed [${targetUrl.substringBefore('?')}]; falling back to standard Android software decoder",
                             error,
                         )
                         val resumePos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)

@@ -1,6 +1,7 @@
 package com.soullink.android.ui.components
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
@@ -10,6 +11,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.PersistableBundle
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.soullink.android.BuildConfig
@@ -475,11 +477,11 @@ internal object SavedAccountSlotsStore {
 
     fun markPendingSwitch(context: Context, slot: SavedAccountSlot?) {
         val editor = getPrefs(context).edit()
+            .remove(KEY_PENDING_SWITCH_TOKEN)
         if (slot == null) {
-            editor.remove(KEY_PENDING_SWITCH_HANDLE).remove(KEY_PENDING_SWITCH_TOKEN)
+            editor.remove(KEY_PENDING_SWITCH_HANDLE)
         } else {
             editor.putString(KEY_PENDING_SWITCH_HANDLE, slot.handle)
-            editor.putString(KEY_PENDING_SWITCH_TOKEN, slot.token)
         }
         editor.apply()
     }
@@ -6738,6 +6740,7 @@ private fun E2eeKeyManagementDialog(
     var diagnosticError by remember { mutableStateOf<AppDiagnosticError?>(null) }
     var showCreatePinSheet by remember { mutableStateOf(false) }
     var showRestorePinDialog by remember { mutableStateOf(false) }
+    var isExportingBackup by remember { mutableStateOf(false) }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -6841,28 +6844,49 @@ private fun E2eeKeyManagementDialog(
                         Text("Copy Fingerprint", style = MaterialTheme.typography.labelSmall)
                     }
                     Button(
+                        enabled = !isExportingBackup,
                         onClick = {
-                            runCatching { engine.exportE2eeKeyBackup() }
-                                .onSuccess { exported ->
-                                    backupBase64 = exported
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("Meyin E2EE Backup", exported))
-                                    haptics.onPinUnlockSuccess()
-                                    diagnosticError = null
-                                    feedback = "Đã xuất & sao chép bản sao lưu khóa Base64 vào Clipboard"
+                            if (isExportingBackup) return@Button
+                            isExportingBackup = true
+                            scope.launch {
+                                try {
+                                    val result = withContext(Dispatchers.IO) {
+                                        runCatching { engine.exportE2eeKeyBackup() }
+                                    }
+                                    result
+                                        .onSuccess { exported ->
+                                            backupBase64 = exported
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            val clip = ClipData.newPlainText("Meyin E2EE Backup", exported)
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                clip.description.extras = PersistableBundle().apply {
+                                                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                                }
+                                            }
+                                            cm.setPrimaryClip(clip)
+                                            haptics.onPinUnlockSuccess()
+                                            diagnosticError = null
+                                            feedback = "Đã xuất & sao chép bản sao lưu khóa Base64 vào Clipboard"
+                                        }
+                                        .onFailure { err ->
+                                            haptics.onPinUnlockError()
+                                            feedback = null
+                                            diagnosticError = err.toDiagnosticError(
+                                                featureName = "Profile_E2EE_Backup",
+                                                endpointOrSource = "engine.exportE2eeKeyBackup",
+                                            )
+                                        }
+                                } finally {
+                                    isExportingBackup = false
                                 }
-                                .onFailure { err ->
-                                    haptics.onPinUnlockError()
-                                    feedback = null
-                                    diagnosticError = err.toDiagnosticError(
-                                        featureName = "Profile_E2EE_Backup",
-                                        endpointOrSource = "engine.exportE2eeKeyBackup",
-                                    )
-                                }
+                            }
                         },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Sao lưu Base64", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            if (isExportingBackup) "Đang xuất..." else "Sao lưu Base64",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                 }
 

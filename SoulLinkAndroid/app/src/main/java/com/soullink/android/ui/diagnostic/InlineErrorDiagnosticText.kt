@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Warning
@@ -153,23 +154,56 @@ fun SystemErrorPopupDialog(
                     )
 
                     if (showTechnicalDetail && !technicalDetail.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 140.dp),
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                text = technicalDetail,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                lineHeight = 15.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
                                 modifier = Modifier
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(10.dp),
-                            )
+                                    .fillMaxWidth()
+                                    .heightIn(max = 140.dp),
+                            ) {
+                                Text(
+                                    text = technicalDetail,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(10.dp),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.End)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(
+                                            ClipData.newPlainText("Meyin Error", technicalDetail),
+                                        )
+                                        Toast.makeText(context, "Đã sao chép chi tiết lỗi", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = "Sao chép chi tiết lỗi",
+                                    tint = accentColor,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "Sao chép",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = accentColor,
+                                )
+                            }
                         }
                     }
                 }
@@ -243,11 +277,6 @@ fun SystemErrorPopupDialog(
                                 .clickable {
                                     if (!technicalDetail.isNullOrBlank()) {
                                         showTechnicalDetail = !showTechnicalDetail
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        cm?.setPrimaryClip(
-                                            ClipData.newPlainText("Meyin Error", technicalDetail),
-                                        )
-                                        Toast.makeText(context, "Đã sao chép chi tiết lỗi", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                                 .padding(vertical = 14.dp, horizontal = 8.dp),

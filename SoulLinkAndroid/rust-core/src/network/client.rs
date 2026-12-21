@@ -766,15 +766,9 @@ impl CoreHttpContext {
                     .unwrap_or_else(|| {
                         "Thiết bị này đã bị khóa vĩnh viễn do vi phạm nghiêm trọng chính sách của DoffZuck.".to_string()
                     });
-                self.bump_session_generation();
-                let _ = self.update_session(|s| {
-                    s.access_token = None;
-                    s.refresh_token = None;
-                    s.user_id = None;
-                    s.username = None;
-                    s.display_name = None;
-                    s.sensitive_change_locked_until = None;
-                });
+                self.reset_login_grace_window();
+                self.clear_session_and_run_cleanup();
+                let _ = self.local_cache.remove_app_setting("e2ee.needs_key_backup");
                 self.event_bus.emit(CoreEvent::DeviceBanned {
                     reason: ban_reason.clone(),
                 });
@@ -902,28 +896,10 @@ impl CoreHttpContext {
         }
     }
 
-    pub fn clear_auth_tokens_and_emit_session_expired(&self, reason: &str) {
-        if self.is_within_login_grace_window() {
-            tracing::warn!(
-                reason,
-                "Ignoring SessionExpired inside 5s post-login grace window"
-            );
-            return;
-        }
+    /// Dọn sạch phiên đăng nhập, cache nội bộ, ngắt WebSocket/reset store qua `session_cleanup_hook`
+    /// và xóa toàn bộ diagnostics. Dùng chung cho các luồng hủy phiên (SessionExpired, kicked, DEVICE_BANNED).
+    fn clear_session_and_run_cleanup(&self) {
         self.bump_session_generation();
-        let had_tokens = self
-            .session
-            .read()
-            .map(|s| {
-                s.access_token
-                    .as_deref()
-                    .is_some_and(|t| !t.trim().is_empty())
-                    || s.refresh_token
-                        .as_deref()
-                        .is_some_and(|t| !t.trim().is_empty())
-            })
-            .unwrap_or(true);
-
         let _ = self.update_session(|s| {
             s.access_token = None;
             s.refresh_token = None;
@@ -944,6 +920,30 @@ impl CoreHttpContext {
         }
 
         self.event_bus.clear_all_diagnostics();
+    }
+
+    pub fn clear_auth_tokens_and_emit_session_expired(&self, reason: &str) {
+        if self.is_within_login_grace_window() {
+            tracing::warn!(
+                reason,
+                "Ignoring SessionExpired inside 5s post-login grace window"
+            );
+            return;
+        }
+        let had_tokens = self
+            .session
+            .read()
+            .map(|s| {
+                s.access_token
+                    .as_deref()
+                    .is_some_and(|t| !t.trim().is_empty())
+                    || s.refresh_token
+                        .as_deref()
+                        .is_some_and(|t| !t.trim().is_empty())
+            })
+            .unwrap_or(true);
+
+        self.clear_session_and_run_cleanup();
 
         if had_tokens {
             let clean_reason = reason.trim();
@@ -999,27 +999,7 @@ impl CoreHttpContext {
                 return false;
             }
         }
-        self.bump_session_generation();
-        let _ = self.update_session(|s| {
-            s.access_token = None;
-            s.refresh_token = None;
-            s.user_id = None;
-            s.username = None;
-            s.display_name = None;
-            s.sensitive_change_locked_until = None;
-        });
-        let _ = self.local_cache.clear_user_cache_on_logout();
-
-        let hook = self
-            .session_cleanup_hook
-            .read()
-            .ok()
-            .and_then(|g| g.clone());
-        if let Some(cleanup) = hook {
-            cleanup();
-        }
-
-        self.event_bus.clear_all_diagnostics();
+        self.clear_session_and_run_cleanup();
 
         let clean_reason = reason.trim();
         let final_reason = if clean_reason.is_empty() {
@@ -1168,6 +1148,25 @@ impl CoreHttpContext {
             return Err(SoulLinkError::Api { code, detail });
         }
 
+        if matches!(
+            outcome.response.error_code.as_deref(),
+            Some("ERR_INVALID_SIGNATURE" | "ERR_TIMESTAMP_EXPIRED" | "ERR_REQUEST_EXPIRED")
+        ) {
+            let code = outcome
+                .response
+                .error_code
+                .unwrap_or_else(|| "ERR_INVALID_SIGNATURE".to_string());
+            let detail = outcome
+                .response
+                .message
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .unwrap_or("Chữ ký hoặc dấu thời gian yêu cầu làm mới phiên không hợp lệ")
+                .to_string();
+            return Err(SoulLinkError::Api { code, detail });
+        }
+
         if outcome.status == reqwest::StatusCode::UNAUTHORIZED
             || matches!(
                 outcome.response.error_code.as_deref(),
@@ -1270,9 +1269,14 @@ impl CoreHttpContext {
             }
         };
 
-        let final_outcome = if outcome.status == reqwest::StatusCode::UNAUTHORIZED
-            || (outcome.response.data.is_none()
-                && outcome.response.error_code.as_deref() == Some("ERR_TOKEN_EXPIRED"))
+        let is_sig_or_clock_error = matches!(
+            outcome.response.error_code.as_deref(),
+            Some("ERR_INVALID_SIGNATURE" | "ERR_TIMESTAMP_EXPIRED" | "ERR_REQUEST_EXPIRED")
+        );
+        let final_outcome = if !is_sig_or_clock_error
+            && (outcome.status == reqwest::StatusCode::UNAUTHORIZED
+                || (outcome.response.data.is_none()
+                    && outcome.response.error_code.as_deref() == Some("ERR_TOKEN_EXPIRED")))
         {
             match self.try_refresh_access_token(Some(&token)).await {
                 Ok(new_token) => {
@@ -1324,9 +1328,14 @@ impl CoreHttpContext {
             )
             .await?;
 
-        let final_outcome = if outcome.status == reqwest::StatusCode::UNAUTHORIZED
-            || (outcome.response.data.is_none()
-                && outcome.response.error_code.as_deref() == Some("ERR_TOKEN_EXPIRED"))
+        let is_sig_or_clock_error = matches!(
+            outcome.response.error_code.as_deref(),
+            Some("ERR_INVALID_SIGNATURE" | "ERR_TIMESTAMP_EXPIRED" | "ERR_REQUEST_EXPIRED")
+        );
+        let final_outcome = if !is_sig_or_clock_error
+            && (outcome.status == reqwest::StatusCode::UNAUTHORIZED
+                || (outcome.response.data.is_none()
+                    && outcome.response.error_code.as_deref() == Some("ERR_TOKEN_EXPIRED")))
         {
             let new_token = self.try_refresh_access_token(Some(&token)).await?;
             self.send_signed_raw::<Res>(
@@ -1504,9 +1513,14 @@ impl CoreHttpContext {
             )
             .await?;
 
-        let final_outcome = if outcome.status == reqwest::StatusCode::UNAUTHORIZED
-            || (outcome.response.data.is_none()
-                && outcome.response.error_code.as_deref() == Some("ERR_TOKEN_EXPIRED"))
+        let is_sig_or_clock_error = matches!(
+            outcome.response.error_code.as_deref(),
+            Some("ERR_INVALID_SIGNATURE" | "ERR_TIMESTAMP_EXPIRED" | "ERR_REQUEST_EXPIRED")
+        );
+        let final_outcome = if !is_sig_or_clock_error
+            && (outcome.status == reqwest::StatusCode::UNAUTHORIZED
+                || (outcome.response.data.is_none()
+                    && outcome.response.error_code.as_deref() == Some("ERR_TOKEN_EXPIRED")))
         {
             let new_token = self.try_refresh_access_token(Some(&token)).await?;
             self.send_signed_file_raw::<Res>(

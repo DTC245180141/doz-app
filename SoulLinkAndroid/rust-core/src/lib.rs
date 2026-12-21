@@ -1586,6 +1586,22 @@ impl SoulLinkEngine {
             self.post_signed(&path, &payload, None).await?;
         let auth = extract_api_data(outcome, "ERR_REGISTER", "Đăng ký thất bại")?;
 
+        let (old_secret, new_secret) = self
+            .identity
+            .install_registered_key_for_user(
+                &self.data_dir,
+                &auth.user.id.to_string(),
+                pending_secret,
+            )
+            .map_err(|err| {
+                tracing::error!(
+                    user_id = %auth.user.id,
+                    error = ?err,
+                    "Meyin: không thể lưu khóa E2EE mới khi đăng ký tài khoản"
+                );
+                err
+            })?;
+
         let sensitive_lock_iso = auth.sensitive_change_locked_until.map(|ts| ts.to_rfc3339());
         self.http_ctx.mark_login_grace_window();
         self.update_session(|s| {
@@ -1596,14 +1612,7 @@ impl SoulLinkEngine {
             s.display_name = Some(auth.user.display_name.clone());
             s.sensitive_change_locked_until = sensitive_lock_iso.clone();
         })?;
-
-        if let Ok((old_secret, new_secret)) = self.identity.install_registered_key_for_user(
-            &self.data_dir,
-            &auth.user.id.to_string(),
-            pending_secret,
-        ) {
-            self.rekey_media_cache_if_needed(old_secret, new_secret);
-        }
+        self.rekey_media_cache_if_needed(old_secret, new_secret);
         let _ = self.local_cache.remove_app_setting("e2ee.needs_key_backup");
         self.reconcile_identity_after_auth(&auth.user.id.to_string(), &auth.user.public_key_x25519)
             .await;

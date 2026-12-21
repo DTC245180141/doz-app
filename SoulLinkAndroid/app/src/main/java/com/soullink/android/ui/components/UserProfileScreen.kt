@@ -182,10 +182,6 @@ fun UserProfileScreen(
             isLoading = false
         }.onFailure { err ->
             isLoading = false
-            if (err.isSessionExpiredError()) {
-                SoulLinkRealtimeHub.notifySessionExpired(context, err.message)
-                return@onFailure
-            }
             errorMessage = err.message?.takeIf { it.isNotBlank() }
                 ?: "Không thể tải trang cá nhân lúc này"
         }

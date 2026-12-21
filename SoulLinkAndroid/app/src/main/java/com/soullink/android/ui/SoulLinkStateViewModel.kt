@@ -32,6 +32,7 @@ import com.soullink.android.ui.media.BackgroundMediaJobKind
 import com.soullink.android.ui.media.BackgroundMediaUploadRequest
 import com.soullink.android.ui.media.GlobalVideoUploadState
 import com.soullink.android.ui.media.ImageFilterProcessor
+import com.soullink.android.ui.media.MediaDownloadManager
 import com.soullink.android.ui.components.InAppBannerCategory
 import com.soullink.android.ui.components.InAppBannerNotification
 import com.soullink.android.ui.media.MediaTaskCoordinator
@@ -4042,15 +4043,38 @@ class SoulLinkStateViewModel(
         feedDraftContent = ""
         savedStateHandle[KEY_FEED_DRAFT] = ""
         clearFeedMediaDraft(deleteCachedTempFile = true)
+        clearFeedImages()
+        feedDraftPostKind = "post"
+        updateFeedDraftVisibility("public")
         updateFeedShowStoryCreator(false)
         updateFeedShowInAppCamera(false)
         feedPublishStatusMessage = null
+        feedScrollIndex = 0
+        feedScrollOffset = 0
+        pickerScrollIndex = 0
+        pickerScrollOffset = 0
+        coupleScrollIndex = 0
+        coupleScrollOffset = 0
+        friendsScrollIndex = 0
+        friendsScrollOffset = 0
+        profileScrollOffset = 0
         chatDraftBundle.clear()
         savedStateHandle[KEY_CHAT_DRAFTS_BUNDLE] = Bundle()
         chatScrollBundle.clear()
         savedStateHandle[KEY_CHAT_SCROLL_BUNDLE] = Bundle()
+        profile = emptyUserProfileSnapshot()
+        coupleState = CoupleDashboardUiState()
+        albumMemories = persistentListOf()
+        myLocationState = MyLocationUiModel()
+        homeLocationCoords = null
+        homeLocationAreaLabel = null
+        homeFeedMode = HomeFeedMode.RECOMMENDED
+        replyingTo = null
         feedPosts = persistentListOf()
         clipPosts = persistentListOf()
+        hasMoreFeedPosts = true
+        isLoadingMoreFeed = false
+        feedLoadMoreError = null
         isLoadingClips = false
         hasLoadedClipsOnce = false
         savedPosts = persistentListOf()
@@ -4059,7 +4083,16 @@ class SoulLinkStateViewModel(
         archivedStories = persistentListOf()
         notifications = persistentListOf()
         unreadNotificationsCount = 0
+        systemNotifications = persistentListOf()
+        unreadSystemNotificationsCount = 0
+        activeInAppBanner = null
+        activeLiveRooms = persistentListOf()
+        activeLiveRoom = null
+        liveChatMessages = persistentListOf()
+        liveHeartBurstCount = 0
+        friendsMoods = persistentListOf()
         unreadMessagesCount = 0
+        MediaDownloadManager.clearOnLogout()
         homeReselectTrigger = 0
         videoReselectTrigger = 0
         lastVideoReselectAtMs = 0L

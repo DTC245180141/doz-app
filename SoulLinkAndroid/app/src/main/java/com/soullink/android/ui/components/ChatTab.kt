@@ -4137,12 +4137,8 @@ private fun CreateGroupChatDialog(
                                     haptics.onPinUnlockSuccess()
                                     onCreated(created)
                                 }.onFailure { err ->
-                                    if (err.isSessionExpiredError()) {
-                                        SoulLinkRealtimeHub.notifySessionExpired(context, err.message)
-                                    } else {
-                                        haptics.onPinUnlockError()
-                                        errorMsg = err.message ?: "Không thể tạo nhóm chat"
-                                    }
+                                    haptics.onPinUnlockError()
+                                    errorMsg = err.message ?: "Không thể tạo nhóm chat"
                                 }
                             }
                         },

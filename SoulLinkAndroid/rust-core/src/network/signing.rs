@@ -52,11 +52,19 @@ pub fn sign_zero_trust_digest(
     path: &str,
     body_sha256_hex: &str,
 ) -> Result<SignedHeadersDto, SoulLinkError> {
+    let secret = hmac_secret.trim();
+    if secret.is_empty() {
+        return Err(SoulLinkError::Crypto {
+            reason: "Meyin: thiếu SOULLINK_HMAC_SECRET hợp lệ để ký yêu cầu Zero-Trust"
+                .to_string(),
+        });
+    }
+
     let timestamp = (Utc::now().timestamp() + server_time_offset_secs).to_string();
     let nonce = Uuid::new_v4().simple().to_string();
     let canonical = build_canonical_string(method, path, &timestamp, &nonce, body_sha256_hex);
 
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(hmac_secret.as_bytes()).map_err(|err| {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(secret.as_bytes()).map_err(|err| {
         SoulLinkError::Crypto {
             reason: format!("HMAC key init failed: {err}"),
         }

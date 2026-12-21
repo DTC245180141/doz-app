@@ -615,7 +615,7 @@ fun MediaEditorOverlay(
             volume = 1.0f
             addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
-                    Log.e("MediaEditorMusic", "Lỗi phát nhạc nền [$uri] (${error.errorCodeName}): ${error.message}", error)
+                    Log.e("MediaEditorMusic", "Lỗi phát nhạc nền [${uri.toString().substringBefore('?')}] (${error.errorCodeName}): ${error.message}", error)
                 }
             })
             setMediaItem(MediaItem.fromUri(uri))
