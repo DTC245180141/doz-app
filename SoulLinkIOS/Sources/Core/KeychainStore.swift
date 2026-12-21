@@ -403,6 +403,30 @@ final class KeychainStore: @unchecked Sendable {
     }
 
     @discardableResult
+    func clearAllSavedAccountSlotTokens() -> [SavedAccountSlot] {
+        lock.lock()
+        defer { lock.unlock() }
+        let slots = loadRawSavedSlotsUnlocked().map { item in
+            SavedAccountSlot(
+                userId: item.userId,
+                username: item.username,
+                loginUsername: item.loginUsername,
+                displayName: item.displayName,
+                avatarUrl: item.avatarUrl,
+                isVerifiedRealUser: item.isVerifiedRealUser,
+                accessToken: "",
+                refreshToken: "",
+                updatedAtMs: item.updatedAtMs
+            )
+        }
+        let normalized = normalizeSavedSlots(slots)
+        if let encoded = try? JSONEncoder().encode(normalized) {
+            saveDataUnlocked(encoded, for: AccountKey.savedAccounts)
+        }
+        return normalized
+    }
+
+    @discardableResult
     func removeSavedAccountSlot(userId: String, username: String) -> [SavedAccountSlot] {
         lock.lock()
         defer { lock.unlock() }

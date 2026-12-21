@@ -64,4 +64,11 @@ enum CoupleWidgetSharedStore {
         }
         return decoded
     }
+
+    static func clear() {
+        guard let defaults = UserDefaults(suiteName: appGroupId) else {
+            return
+        }
+        defaults.removeObject(forKey: snapshotDefaultsKey)
+    }
 }

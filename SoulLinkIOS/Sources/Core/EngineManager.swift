@@ -97,6 +97,7 @@ final class EngineManager: ObservableObject {
     private var inFlightClockSyncTask: Task<Int64, Error>?
     private var lastFullSyncAt: Date = .distantPast
     private var wasPreviouslyDisconnected: Bool = false
+    private var isInitializingEngine: Bool = false
     private let networkMonitor = NWPathMonitor()
     private let networkMonitorQueue = DispatchQueue(label: "com.doffzuck.ios.network-monitor")
     private var hasStartedNetworkMonitor = false
@@ -454,61 +455,139 @@ final class EngineManager: ObservableObject {
         }
     }
 
-    // MARK: - Initialization
+    // MARK: - Initialization (Off-MainActor Cold Launch)
+
+    private struct EngineInitSnapshot: @unchecked Sendable {
+        let engine: SoulLinkEngine
+        let listenerId: UInt64
+        let targetUrl: String
+        let status: CoreStatusDto
+        let wsState: WsConnectionState
+        let pinState: PinSecurityStateRecord
+        let diagnostics: [CoreDiagnosticError]
+        let sensitiveLock: String?
+        let profileSnapshot: UserProfileRecord?
+    }
 
     func initializeEngine() {
-        do {
-            if let existing = engine, let existingListenerId = listenerId {
-                existing.unregisterEventListener(listenerId: existingListenerId)
-                listenerId = nil
+        guard !isInitializingEngine else { return }
+        isInitializingEngine = true
+        self.initError = nil
+        self.stage = .loading
+
+        let existingEngine = self.engine
+        let existingListenerId = self.listenerId
+        self.listenerId = nil
+
+        let targetUrl = Self.normalizeServerUrlOrDefault(self.apiBaseUrl)
+        let vendorId = UIDevice.current.identifierForVendor?.uuidString
+        let deviceModel = UIDevice.current.model
+        let versionName = Self.resolvedAppVersionName()
+        let versionCode = Self.resolvedAppVersionCode()
+        let bridge = self.eventBridge
+        let kc = self.keychain
+
+        Task.detached(priority: .userInitiated) { [weak self] in
+            if let existingEngine, let existingListenerId {
+                existingEngine.unregisterEventListener(listenerId: existingListenerId)
             }
 
-            let appSupport = try FileManager.default.url(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            )
-            let dataDir = appSupport.appendingPathComponent("SoulLinkCore", isDirectory: true)
-            try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            do {
+                let appSupport = try FileManager.default.url(
+                    for: .applicationSupportDirectory,
+                    in: .userDomainMask,
+                    appropriateFor: nil,
+                    create: true
+                )
+                let dataDir = appSupport.appendingPathComponent("SoulLinkCore", isDirectory: true)
+                try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
 
-            let targetUrl = Self.normalizeServerUrlOrDefault(apiBaseUrl)
-            let created = try SoulLinkEngine(dataDir: dataDir.path, apiBaseUrl: targetUrl)
+                let created = try SoulLinkEngine(dataDir: dataDir.path, apiBaseUrl: targetUrl)
 
-            let fixedFingerprint = keychain.loadOrCreateDeviceFingerprint(
-                vendorIdentifier: UIDevice.current.identifierForVendor?.uuidString
-            )
-            created.setDeviceFingerprint(fingerprint: fixedFingerprint)
-            created.setDeviceModel(deviceModel: UIDevice.current.model)
+                let fixedFingerprint = kc.loadOrCreateDeviceFingerprint(vendorIdentifier: vendorId)
+                created.setDeviceFingerprint(fingerprint: fixedFingerprint)
+                created.setDeviceModel(deviceModel: deviceModel)
+                created.setAppVersion(versionCode: versionCode, versionName: versionName)
 
-            let versionName = Self.resolvedAppVersionName()
-            let versionCode = Self.resolvedAppVersionCode()
-            created.setAppVersion(versionCode: versionCode, versionName: versionName)
+                let registeredId = created.registerEventListener(listener: bridge)
+                let status = created.getCoreStatus()
+                let wsState = created.getWsConnectionState()
+                let pinState = created.getPinSecurityState()
+                let diagnostics = created.getActiveDiagnosticErrors()
+                let sensitiveLock = created.getSensitiveChangeLockedUntil()
+                let profileSnapshot: UserProfileRecord? = status.stage.uppercased() == "MAIN"
+                    ? created.getProfileSnapshot()
+                    : nil
 
-            let registeredId = created.registerEventListener(listener: eventBridge)
+                let snapshot = EngineInitSnapshot(
+                    engine: created,
+                    listenerId: registeredId,
+                    targetUrl: targetUrl,
+                    status: status,
+                    wsState: wsState,
+                    pinState: pinState,
+                    diagnostics: diagnostics,
+                    sensitiveLock: sensitiveLock,
+                    profileSnapshot: profileSnapshot
+                )
 
-            self.engine = created
-            self.listenerId = registeredId
-            self.initError = nil
-            self.forceUpdateNotice = nil
-            self.apiBaseUrl = targetUrl
-
-            refreshLocalCoreState()
-            evaluateColdStartPinLock()
-
-            if stage == .main {
-                created.connectRealtimeWs()
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.isInitializingEngine = false
+                    self.applyInitializedEngine(snapshot)
+                }
+            } catch {
+                let formatted = EngineManager.formatCoreError(error)
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.isInitializingEngine = false
+                    self.engine = nil
+                    self.coreStatus = nil
+                    self.initError = formatted
+                    self.stage = .error(formatted)
+                }
             }
+        }
+    }
 
-            Task {
-                await performBackgroundStartupSync()
+    private func applyInitializedEngine(_ snapshot: EngineInitSnapshot) {
+        self.engine = snapshot.engine
+        self.listenerId = snapshot.listenerId
+        self.initError = nil
+        self.forceUpdateNotice = nil
+        self.apiBaseUrl = snapshot.targetUrl
+
+        self.coreStatus = snapshot.status
+        self.wsState = snapshot.wsState
+        self.pinSecurityState = snapshot.pinState
+        self.activeDiagnostics = snapshot.diagnostics
+        self.sensitiveChangeLockedUntil = snapshot.sensitiveLock
+        self.savedQuickAccounts = keychain.loadSavedAccountSlots()
+        self.savedBiometricAccounts = keychain.loadBiometricAccounts()
+
+        switch snapshot.status.stage.uppercased() {
+        case "MAIN":
+            self.stage = .main
+            if currentProfile == nil {
+                self.currentProfile = snapshot.profileSnapshot ?? snapshot.engine.getProfileSnapshot()
             }
-        } catch {
-            let formatted = Self.formatCoreError(error)
-            self.engine = nil
-            self.coreStatus = nil
-            self.initError = formatted
-            self.stage = .error(formatted)
+            if publicHandle.isEmpty, let uname = currentProfile?.username, !uname.isEmpty {
+                self.publicHandle = uname
+            }
+        case "GATE":
+            self.stage = .gate
+        default:
+            self.stage = .auth
+        }
+
+        evaluateColdStartPinLock()
+
+        if stage == .main {
+            snapshot.engine.connectRealtimeWs()
+        }
+
+        Task {
+            await performBackgroundStartupSync()
         }
     }
 
@@ -870,6 +949,9 @@ final class EngineManager: ObservableObject {
             logout(notice: notice)
 
         case .sessionKickedNewDevice(let reason, let newDeviceModel, let kickedAt):
+            guard !isWithinPostLoginGraceWindow else {
+                return
+            }
             guard stage == .main && !sessionKickedHandled else {
                 return
             }
@@ -1009,7 +1091,36 @@ final class EngineManager: ObservableObject {
             return
         }
         let task = Task<Void, Error> {
-            _ = try await engine.refreshSessionToken()
+            let newAccessToken = try await engine.refreshSessionToken()
+            try Task.checkCancellation()
+            let newRefreshToken = engine.getCurrentRefreshToken() ?? ""
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                let cleanAccess = newAccessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanRefresh = newRefreshToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.keychain.saveSessionTokens(
+                    accessToken: cleanAccess.isEmpty ? nil : cleanAccess,
+                    refreshToken: cleanRefresh.isEmpty ? nil : cleanRefresh
+                )
+                if let profile = self.currentProfile {
+                    let existingSlot = self.savedQuickAccounts.first(where: {
+                        (!profile.id.isEmpty && $0.userId.caseInsensitiveCompare(profile.id) == .orderedSame) ||
+                            $0.username.caseInsensitiveCompare(profile.username) == .orderedSame
+                    })
+                    let updated = SavedAccountSlot(
+                        userId: profile.id,
+                        username: self.publicHandle.isEmpty ? profile.username : self.publicHandle,
+                        loginUsername: existingSlot?.loginUsername,
+                        displayName: profile.displayName.isEmpty ? (existingSlot?.displayName ?? profile.username) : profile.displayName,
+                        avatarUrl: profile.avatarUrl ?? existingSlot?.avatarUrl,
+                        isVerifiedRealUser: profile.isVerifiedRealUser,
+                        accessToken: cleanAccess.isEmpty ? (existingSlot?.accessToken ?? "") : cleanAccess,
+                        refreshToken: cleanRefresh.isEmpty ? (existingSlot?.refreshToken ?? "") : cleanRefresh,
+                        updatedAtMs: existingSlot?.updatedAtMs ?? Self.currentEpochMs()
+                    )
+                    self.savedQuickAccounts = self.keychain.upsertSavedAccountSlot(updated)
+                }
+            }
         }
         inFlightRefreshTask = task
         defer { inFlightRefreshTask = nil }
@@ -1411,16 +1522,46 @@ final class EngineManager: ObservableObject {
         autoReconnectTask = nil
         fullSyncTask?.cancel()
         fullSyncTask = nil
+        inFlightRefreshTask?.cancel()
+        inFlightRefreshTask = nil
+        inFlightClockSyncTask?.cancel()
+        inFlightClockSyncTask = nil
         autoReconnectAttempt = 0
         wasPreviouslyDisconnected = false
+        wasBackgrounded = false
+
+        let prevUserId = currentProfile?.id ?? ""
+        let prevUsername = !publicHandle.isEmpty ? publicHandle : (currentProfile?.username ?? "")
+
         CallSessionManager.shared.forceEndActiveCallForLogout()
         ChatDraftAndScrollStore.shared.clearInMemoryCache()
+        FeedEventTracker.shared.resetOnLogout()
+        LocationTrackerService.shared.resetOnLogout()
+        CoupleViewModel.clearAppGroupSnapshot()
+        PushNotificationManager.shared.activeDirectPeerId = nil
+        PushNotificationManager.shared.activeGroupId = nil
+        self.activeInAppBanner = nil
+
         if let engine {
             engine.disconnectRealtimeWs()
-            try? engine.logout()
+            do {
+                try engine.logout()
+            } catch {
+                print("[Meyin iOS] engine.logout() error ignored to enforce .auth state: \(Self.formatCoreError(error))")
+            }
         }
+
         keychain.clearAuthTokens()
+        if !prevUserId.isEmpty || !prevUsername.isEmpty {
+            self.savedQuickAccounts = keychain.clearSavedAccountSlotTokens(
+                userId: prevUserId,
+                username: prevUsername
+            )
+        } else {
+            self.savedQuickAccounts = keychain.clearAllSavedAccountSlotTokens()
+        }
         ImageMemoryCache.shared.clearAll()
+
         self.lastAuthenticatedAt = nil
         self.currentProfile = nil
         self.publicHandle = ""
@@ -1434,6 +1575,7 @@ final class EngineManager: ObservableObject {
         self.unreadMessagesCount = 0
         self.unreadNotificationsCount = 0
         self.unreadSystemNotificationsCount = 0
+        self.syncAppBadgeCount()
         self.systemNotifications = []
         self.activeLiveRooms = []
         self.activeLiveRoom = nil
@@ -1442,10 +1584,22 @@ final class EngineManager: ObservableObject {
         self.showRestorePinKeyBackupSheet = false
         self.hasDismissedE2eeBackupPromptInSession = false
         self.activeChatSwitchTarget = nil
+        self.pendingDeepLink = nil
+        self.activeDiagnostics = []
         self.lastSyncErrorMessage = nil
         self.sessionExpiredNotice = notice
+        self.sessionExpiryHandled = false
+        self.sessionKickedHandled = false
         self.wsState = .disconnected(endpoint: "/api/v1/ws/chat", reason: notice ?? "Đã đăng xuất")
-        refreshLocalCoreState()
+
+        if let engine {
+            self.coreStatus = engine.getCoreStatus()
+            self.pinSecurityState = engine.getPinSecurityState()
+        }
+        self.savedQuickAccounts = keychain.loadSavedAccountSlots()
+        self.savedBiometricAccounts = keychain.loadBiometricAccounts()
+        // Always force .auth regardless of any FFI error during logout to prevent stuck/looping sessions.
+        self.stage = .auth
     }
 
     // MARK: - PIN Lock Security
@@ -2291,7 +2445,6 @@ final class EngineManager: ObservableObject {
             text.contains("err_token_expired") ||
             text.contains("err_unauthorized") ||
             text.contains("http_401") ||
-            text.contains("http_403") ||
             text.contains("token expired") ||
             text.contains("session expired") ||
             text.contains("revoked")

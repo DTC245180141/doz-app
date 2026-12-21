@@ -28,6 +28,7 @@ final class FeedEventTracker {
     private var activeImpressions: [String: ImpressionRecord] = [:]
     private var flushTask: Task<Void, Never>?
     private var isFlushing: Bool = false
+    private var sessionGeneration: UInt64 = 0
     private var lifecycleObserver: NSObjectProtocol?
 
     private init() {
@@ -52,6 +53,15 @@ final class FeedEventTracker {
                 await self?.flushNow()
             }
         }
+    }
+
+    func resetOnLogout() {
+        sessionGeneration &+= 1
+        flushTask?.cancel()
+        flushTask = nil
+        queue.removeAll()
+        activeImpressions.removeAll()
+        isFlushing = false
     }
 
     func beginImpression(post: FeedPostRecord) {
@@ -129,7 +139,12 @@ final class FeedEventTracker {
         }
 
         isFlushing = true
-        defer { isFlushing = false }
+        let flushGen = sessionGeneration
+        defer {
+            if sessionGeneration == flushGen {
+                isFlushing = false
+            }
+        }
 
         let batchCount = min(queue.count, Self.maxBatchSize)
         let batch = Array(queue.prefix(batchCount))
@@ -157,7 +172,8 @@ final class FeedEventTracker {
                 )
             }
         } catch {
-            // Re-queue failed batch up to maxBatchSize so transient offline drops don't lose telemetry
+            // Re-queue failed batch only if the session has not changed (avoid leaking across logout)
+            guard sessionGeneration == flushGen else { return }
             let combined = batch + queue
             queue = Array(combined.prefix(Self.maxBatchSize))
         }

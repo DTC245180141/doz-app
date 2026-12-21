@@ -483,12 +483,16 @@ pub async fn process_ws_event(deps: Arc<EventPipelineDeps>, event: WsEvent) {
             ..
         } => {
             if new_device_id != deps.http_ctx.effective_device_id() {
-                deps.ws_client.stop();
-                deps.http_ctx.handle_session_kicked_new_device(
-                    &reason,
-                    new_device_model,
-                    Some(kicked_at.to_rfc3339()),
-                );
+                if deps.http_ctx.is_within_login_grace_window() {
+                    tracing::warn!("Ignoring WS SessionKickedNewDevice inside 5s post-login grace window");
+                } else {
+                    deps.ws_client.stop();
+                    deps.http_ctx.handle_session_kicked_new_device(
+                        &reason,
+                        new_device_model,
+                        Some(kicked_at.to_rfc3339()),
+                    );
+                }
             }
         }
         WsEvent::MessageDelivered {
@@ -847,6 +851,7 @@ mod tests {
             app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         });
         let chat_service = Arc::new(ChatDomainService::new(
@@ -1070,6 +1075,7 @@ mod tests {
             app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         });
         let chat_service = Arc::new(ChatDomainService::new(
@@ -1166,6 +1172,7 @@ mod tests {
             app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         });
 
@@ -1500,6 +1507,7 @@ mod tests {
             app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         });
 

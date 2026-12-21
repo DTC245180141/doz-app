@@ -250,7 +250,29 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler([.banner, .badge, .sound])
+        let userInfo = notification.request.content.userInfo
+        let peerId = ((userInfo["peer_id"] as? String) ?? (userInfo["sender_id"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let groupId = ((userInfo["group_id"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        Task { @MainActor in
+            let activePeer = PushNotificationManager.shared.activeDirectPeerId?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let activeGroup = PushNotificationManager.shared.activeGroupId?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let isSameDirect = !peerId.isEmpty
+                && (activePeer?.caseInsensitiveCompare(peerId) == .orderedSame)
+            let isSameGroup = !groupId.isEmpty
+                && (activeGroup?.caseInsensitiveCompare(groupId) == .orderedSame)
+
+            if isSameDirect || isSameGroup {
+                completionHandler([])
+            } else {
+                completionHandler([.banner, .badge, .sound])
+            }
+        }
     }
 
     nonisolated func userNotificationCenter(
@@ -264,6 +286,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         Task { @MainActor in
+            defer { completionHandler() }
             let peerId = (userInfo["peer_id"] as? String) ?? (userInfo["sender_id"] as? String) ?? ""
             let groupId = (userInfo["group_id"] as? String) ?? ""
 
@@ -306,7 +329,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 EngineManager.shared.handlePushNotificationTap(userInfo: userInfo)
             }
         }
-        completionHandler()
     }
 
     // MARK: - PKPushRegistryDelegate (VoIP PushKit -> CallKit)

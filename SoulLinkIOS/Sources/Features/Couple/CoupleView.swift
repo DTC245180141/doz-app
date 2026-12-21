@@ -294,6 +294,13 @@ final class CoupleViewModel: ObservableObject {
         WidgetCenter.shared.reloadAllTimelines()
 #endif
     }
+
+    static func clearAppGroupSnapshot() {
+        CoupleWidgetSharedStore.clear()
+#if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+#endif
+    }
 }
 
 // MARK: - CoupleView

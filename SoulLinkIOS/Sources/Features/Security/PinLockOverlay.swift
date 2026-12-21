@@ -290,8 +290,11 @@ struct PinSecuritySettingsSheet: View {
     @EnvironmentObject private var engineManager: EngineManager
     @Environment(\.dismiss) private var dismiss
 
+    @State private var currentPinInput: String = ""
     @State private var newPinInput: String = ""
     @State private var confirmPinInput: String = ""
+    @State private var isReauthVerified: Bool = false
+    @State private var isVerifyingReauth: Bool = false
     @State private var feedbackText: String?
     @State private var isError: Bool = false
     @State private var showForgotPinSheet: Bool = false
@@ -300,44 +303,32 @@ struct PinSecuritySettingsSheet: View {
         engineManager.pinSecurityState
     }
 
+    private var requiresCurrentAuth: Bool {
+        pinState?.pinEnabled == true
+    }
+
+    private var canUseBiometricReauth: Bool {
+        (pinState?.biometricEnabled ?? false) && engineManager.keychain.availableBiometricKind() != .none
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
                     statusCard
+                    if requiresCurrentAuth {
+                        currentAuthCard
+                    }
                     setPinCard
 
                     if pinState?.pinEnabled == true {
                         optionsCard
-                        Button {
-                            HapticFeedback.light()
-                            showForgotPinSheet = true
-                        } label: {
-                            Text("Quên mã PIN cũ? Xác minh chủ tài khoản")
-                        }
-                        .buttonStyle(SolidSecondaryButtonStyle())
-
-                        Button(role: .destructive) {
-                            clearPinAction()
-                        } label: {
-                            Text("Tắt & Xóa mã PIN khóa ứng dụng")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundColor(AppPalette.danger)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 46)
-                                .background(AppPalette.dangerSoft)
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
+                        forgotPinButton
+                        deletePinButton
                     }
 
                     if let feedbackText, !feedbackText.isEmpty {
-                        Text(feedbackText)
-                            .font(.footnote)
-                            .foregroundColor(isError ? AppPalette.danger : AppPalette.success)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(isError ? AppPalette.dangerSoft : AppPalette.successSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        feedbackBanner(feedbackText)
                     }
                 }
                 .padding(20)
@@ -352,12 +343,99 @@ struct PinSecuritySettingsSheet: View {
             }
             .sheet(isPresented: $showForgotPinSheet) {
                 VerifyOwnerResetPinSheet {
+                    currentPinInput = ""
+                    newPinInput = ""
+                    confirmPinInput = ""
+                    isReauthVerified = false
                     isError = false
                     feedbackText = "Đã xác minh chủ tài khoản và xóa mã PIN cũ. Bạn có thể tạo mã PIN mới ngay."
                 }
                 .environmentObject(engineManager)
             }
         }
+    }
+
+    @ViewBuilder
+    private var currentAuthCard: some View {
+        let bioKind = engineManager.keychain.availableBiometricKind()
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Xác thực hiện tại (bắt buộc để đổi / tắt / xóa PIN)")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(AppPalette.textSecondary)
+
+            if isReauthVerified {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .foregroundColor(AppPalette.success)
+                    Text("Đã xác thực sinh trắc học thành công")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(AppPalette.success)
+                    Spacer()
+                }
+                .padding(10)
+                .background(AppPalette.successSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else {
+                SecureField("Nhập mã PIN hiện tại", text: $currentPinInput)
+                    .keyboardType(.numberPad)
+                    .padding(12)
+                    .background(AppPalette.surfaceElevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                if canUseBiometricReauth {
+                    Button {
+                        Task { await authenticateReauthWithBiometrics() }
+                    } label: {
+                        Label("Xác thực bằng \(bioKind.displayName)", systemImage: bioKind.systemImageName)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundColor(AppPalette.primary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 40)
+                            .background(AppPalette.primarySoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .disabled(isVerifyingReauth)
+                }
+            }
+        }
+        .solidCard()
+    }
+
+    @ViewBuilder
+    private var forgotPinButton: some View {
+        Button {
+            HapticFeedback.light()
+            showForgotPinSheet = true
+        } label: {
+            Text("Quên mã PIN cũ? Xác minh chủ tài khoản")
+        }
+        .buttonStyle(SolidSecondaryButtonStyle())
+    }
+
+    @ViewBuilder
+    private var deletePinButton: some View {
+        Button(role: .destructive) {
+            clearPinAction()
+        } label: {
+            Text("Tắt & Xóa mã PIN khóa ứng dụng")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(AppPalette.danger)
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .background(AppPalette.dangerSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+    }
+
+    @ViewBuilder
+    private func feedbackBanner(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.footnote)
+            .foregroundColor(isError ? AppPalette.danger : AppPalette.success)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(isError ? AppPalette.dangerSoft : AppPalette.successSoft)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var statusCard: some View {
@@ -407,6 +485,9 @@ struct PinSecuritySettingsSheet: View {
                 Toggle(isOn: Binding(
                     get: { pinState?.biometricEnabled ?? false },
                     set: { enabled in
+                        if !enabled && !verifyCurrentAuthOrReport(actionLabel: "tắt sinh trắc học") {
+                            return
+                        }
                         do {
                             try engineManager.setBiometricUnlockEnabled(enabled)
                             isError = false
@@ -428,6 +509,9 @@ struct PinSecuritySettingsSheet: View {
             Toggle(isOn: Binding(
                 get: { pinState?.autoLockEnabled ?? true },
                 set: { enabled in
+                    if !enabled && !verifyCurrentAuthOrReport(actionLabel: "tắt tự động khóa") {
+                        return
+                    }
                     do {
                         try engineManager.setAutoLockEnabled(enabled)
                         isError = false
@@ -469,7 +553,65 @@ struct PinSecuritySettingsSheet: View {
         .solidCard()
     }
 
+    private func authenticateReauthWithBiometrics() async {
+        guard !isVerifyingReauth, canUseBiometricReauth else { return }
+        isVerifyingReauth = true
+        defer { isVerifyingReauth = false }
+        do {
+            let bioKind = engineManager.keychain.availableBiometricKind()
+            try await engineManager.keychain.evaluateBiometrics(
+                reason: "Xác thực \(bioKind.displayName) để thay đổi khóa PIN Meyin"
+            )
+            isReauthVerified = true
+            currentPinInput = ""
+            isError = false
+            feedbackText = "Đã xác thực bằng \(bioKind.displayName). Bạn có thể đổi hoặc tắt mã PIN."
+            HapticFeedback.success()
+        } catch KeychainStoreError.biometricCancelled {
+            // User cancelled
+        } catch {
+            isError = true
+            feedbackText = EngineManager.formatCoreError(error)
+            HapticFeedback.error()
+        }
+    }
+
+    private func verifyCurrentAuthOrReport(actionLabel: String) -> Bool {
+        guard requiresCurrentAuth else { return true }
+        if isReauthVerified {
+            return true
+        }
+        let currentDigits = currentPinInput.filter { $0.isNumber }
+        guard currentDigits.count >= 4 else {
+            isError = true
+            feedbackText = "Vui lòng nhập mã PIN hiện tại hoặc xác thực sinh trắc học trước khi \(actionLabel)."
+            HapticFeedback.error()
+            return false
+        }
+        do {
+            let matched = try engineManager.verifyPin(currentDigits)
+            if !matched {
+                currentPinInput = ""
+                let attempts = engineManager.pinSecurityState?.failedAttempts ?? 0
+                isError = true
+                feedbackText = "Mã PIN hiện tại không chính xác (lần sai \(attempts)/5)."
+                HapticFeedback.error()
+                return false
+            }
+            return true
+        } catch {
+            currentPinInput = ""
+            isError = true
+            feedbackText = EngineManager.formatCoreError(error)
+            HapticFeedback.error()
+            return false
+        }
+    }
+
     private func savePinAction() {
+        if requiresCurrentAuth && !verifyCurrentAuthOrReport(actionLabel: "đổi mã PIN") {
+            return
+        }
         let digitsOnly = newPinInput.filter { $0.isNumber }
         guard digitsOnly.count >= 4, digitsOnly.count <= 8 else {
             isError = true
@@ -485,8 +627,10 @@ struct PinSecuritySettingsSheet: View {
         }
         do {
             try engineManager.saveNewPin(digitsOnly)
+            currentPinInput = ""
             newPinInput = ""
             confirmPinInput = ""
+            isReauthVerified = false
             isError = false
             feedbackText = "Đã lưu mã PIN khóa ứng dụng vào Rust Core & iOS Keychain."
             HapticFeedback.success()
@@ -498,8 +642,15 @@ struct PinSecuritySettingsSheet: View {
     }
 
     private func clearPinAction() {
+        if requiresCurrentAuth && !verifyCurrentAuthOrReport(actionLabel: "tắt & xóa mã PIN") {
+            return
+        }
         do {
             try engineManager.clearPin()
+            currentPinInput = ""
+            newPinInput = ""
+            confirmPinInput = ""
+            isReauthVerified = false
             isError = false
             feedbackText = "Đã tắt khóa PIN ứng dụng."
             HapticFeedback.success()

@@ -48,6 +48,29 @@ final class LocationTrackerService: NSObject, ObservableObject, CLLocationManage
         refreshBackgroundMonitoringState()
     }
 
+    func resetOnLogout() {
+        isBackgroundTrackingEnabled = false
+        UserDefaults.standard.set(false, forKey: Self.bgEnabledDefaultsKey)
+        inFlightAuthTask?.cancel()
+        inFlightAuthTask = nil
+        inFlightLocationTask?.cancel()
+        inFlightLocationTask = nil
+        lastBackgroundSyncAt = .distantPast
+        isSyncingBackgroundUpdate = false
+        isLocating = false
+        if let cont = pendingAuthContinuation {
+            pendingAuthContinuation = nil
+            cont.resume(returning: manager.authorizationStatus)
+        }
+        if let cont = pendingLocationContinuation {
+            pendingLocationContinuation = nil
+            cont.resume(throwing: CancellationError())
+        }
+        manager.allowsBackgroundLocationUpdates = false
+        manager.stopMonitoringSignificantLocationChanges()
+        manager.stopUpdatingLocation()
+    }
+
     func setBackgroundTrackingEnabled(_ enabled: Bool) async -> Bool {
         if enabled {
             let whenInUse = await requestWhenInUseAuthorizationIfNeeded()

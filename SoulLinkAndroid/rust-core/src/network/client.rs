@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -267,6 +267,7 @@ pub struct CoreHttpContext {
     pub app_version_code: Arc<AtomicI32>,
     pub app_version_name: Arc<RwLock<String>>,
     pub last_login_epoch_ms: Arc<AtomicI64>,
+    pub session_generation: Arc<AtomicU64>,
     pub(crate) session_cleanup_hook: Arc<RwLock<Option<SessionCleanupHook>>>,
 }
 
@@ -363,6 +364,7 @@ impl CoreHttpContext {
             auth_mismatch,
             "Detected persisted token bound to a different device_id; clearing mismatched tokens"
         );
+        self.bump_session_generation();
         let _ = self.local_cache.remove_app_setting("auth.access_token");
         let _ = self.local_cache.remove_app_setting("auth.refresh_token");
         let _ = self.update_session(|s| {
@@ -717,6 +719,7 @@ impl CoreHttpContext {
                     .unwrap_or_else(|| {
                         "Thiết bị này đã bị khóa vĩnh viễn do vi phạm nghiêm trọng chính sách của DoffZuck.".to_string()
                     });
+                self.bump_session_generation();
                 let _ = self.update_session(|s| {
                     s.access_token = None;
                     s.refresh_token = None;
@@ -745,7 +748,14 @@ impl CoreHttpContext {
                         "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác. Phiên trên thiết bị này đã bị đăng xuất."
                             .to_string()
                     });
-                self.handle_session_kicked_new_device(&detail_msg, None, None);
+                if let Some(req_token) = bearer {
+                    self.handle_session_kicked_new_device_for_token(
+                        &detail_msg,
+                        Some(req_token),
+                        None,
+                        None,
+                    );
+                }
                 return Err(SoulLinkError::Api {
                     code: "ERR_SESSION_KICKED_NEW_DEVICE".to_string(),
                     detail: detail_msg,
@@ -804,7 +814,14 @@ impl CoreHttpContext {
         }
     }
 
+    pub fn bump_session_generation(&self) -> u64 {
+        self.session_generation
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+    }
+
     pub fn mark_login_grace_window(&self) {
+        self.bump_session_generation();
         self.last_login_epoch_ms
             .store(Utc::now().timestamp_millis(), Ordering::Relaxed);
     }
@@ -846,6 +863,7 @@ impl CoreHttpContext {
             );
             return;
         }
+        self.bump_session_generation();
         let had_tokens = self
             .session
             .read()
@@ -893,14 +911,48 @@ impl CoreHttpContext {
         }
     }
 
-    /// Xử lý ngay lập tức khi tài khoản bị đăng xuất do thiết bị mới đăng nhập (`ERR_SESSION_KICKED_NEW_DEVICE`):
-    /// không kiểm tra grace window, không gọi refresh token, xóa sạch session hiện tại và phát sự kiện riêng.
+    /// Xử lý đăng xuất khi tài khoản bị đăng nhập trên thiết bị mới (`ERR_SESSION_KICKED_NEW_DEVICE`):
+    /// áp grace window sau login và kiểm tra `request_token == current_bearer_token()` để request cũ
+    /// không đá văng phiên mới.
     pub fn handle_session_kicked_new_device(
         &self,
         reason: &str,
         new_device_model: Option<String>,
         kicked_at: Option<String>,
     ) {
+        let _ = self.handle_session_kicked_new_device_for_token(
+            reason,
+            None,
+            new_device_model,
+            kicked_at,
+        );
+    }
+
+    pub fn handle_session_kicked_new_device_for_token(
+        &self,
+        reason: &str,
+        request_token: Option<&str>,
+        new_device_model: Option<String>,
+        kicked_at: Option<String>,
+    ) -> bool {
+        if self.is_within_login_grace_window() {
+            tracing::warn!(
+                reason,
+                "Ignoring ERR_SESSION_KICKED_NEW_DEVICE inside 5s post-login grace window"
+            );
+            return false;
+        }
+        if let Some(req_tok) = request_token.map(str::trim).filter(|t| !t.is_empty()) {
+            let current = self.current_bearer_token();
+            if current.as_deref() != Some(req_tok) {
+                tracing::warn!(
+                    reason,
+                    "Ignoring stale ERR_SESSION_KICKED_NEW_DEVICE from superseded bearer token"
+                );
+                return false;
+            }
+        }
+        self.bump_session_generation();
         let _ = self.update_session(|s| {
             s.access_token = None;
             s.refresh_token = None;
@@ -933,9 +985,11 @@ impl CoreHttpContext {
             new_device_model,
             kicked_at,
         });
+        true
     }
 
     /// Refresh JWT theo cơ chế single-flight (chỉ gọi `/api/v1/auth/refresh` 1 lần dù nhiều API cùng gặp 401).
+    /// Kiểm tra `session_generation` và `sent_refresh_token` trước khi ghi đè token để tránh race với `login()`/`logout()`.
     pub async fn try_refresh_access_token(&self, stale_token: Option<&str>) -> Result<String, SoulLinkError> {
         let _guard = self.refresh_lock.lock().await;
 
@@ -946,6 +1000,7 @@ impl CoreHttpContext {
             return Ok(current);
         }
 
+        let gen_at_start = self.session_generation.load(Ordering::Acquire);
         let refresh_token = self
             .session
             .read()
@@ -954,19 +1009,31 @@ impl CoreHttpContext {
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty());
 
-        let Some(refresh_token) = refresh_token else {
+        let Some(sent_refresh_token) = refresh_token else {
             if self.is_within_login_grace_window() {
                 return Err(SoulLinkError::Api {
                     code: "ERR_AUTH_RETRY_GRACE".to_string(),
                     detail: "Phiên đăng nhập vừa được cập nhật, vui lòng thử lại.".to_string(),
                 });
             }
-            let msg = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.";
-            self.clear_auth_tokens_and_emit_session_expired(msg);
             return Err(SoulLinkError::Api {
-                code: "ERR_SESSION_EXPIRED".to_string(),
-                detail: msg.to_string(),
+                code: "ERR_NOT_AUTHENTICATED".to_string(),
+                detail: "Chưa đăng nhập phiên tài khoản hợp lệ.".to_string(),
             });
+        };
+
+        let is_session_superseded = || -> bool {
+            if self.session_generation.load(Ordering::Acquire) != gen_at_start {
+                return true;
+            }
+            let current_refresh = self
+                .session
+                .read()
+                .ok()
+                .and_then(|s| s.refresh_token.clone())
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty());
+            current_refresh.as_deref() != Some(sent_refresh_token.as_str())
         };
 
         let path = obfstr!("/api/v1/auth/refresh").to_string();
@@ -975,7 +1042,7 @@ impl CoreHttpContext {
                 reqwest::Method::POST,
                 &path,
                 Some(&RefreshTokenRequest {
-                    refresh_token,
+                    refresh_token: sent_refresh_token.clone(),
                     device_id: Some(self.effective_device_id()),
                     device_model: self.effective_device_model(),
                 }),
@@ -987,21 +1054,25 @@ impl CoreHttpContext {
             Err(SoulLinkError::Api { code, detail })
                 if code == "ERR_SESSION_KICKED_NEW_DEVICE" =>
             {
-                self.handle_session_kicked_new_device(&detail, None, None);
+                if is_session_superseded() {
+                    if let Some(current) = self.current_bearer_token() {
+                        return Ok(current);
+                    }
+                    return Err(SoulLinkError::Api {
+                        code: "ERR_AUTH_RETRY_GRACE".to_string(),
+                        detail: "Phiên đăng nhập đã thay đổi, bỏ qua phản hồi làm mới cũ.".to_string(),
+                    });
+                }
+                self.handle_session_kicked_new_device_for_token(&detail, None, None, None);
                 return Err(SoulLinkError::Api { code, detail });
             }
             Err(SoulLinkError::Api { code, detail })
                 if matches!(
                     code.as_str(),
-                    "HTTP_401"
-                        | "HTTP_403"
-                        | "ERR_UNAUTHORIZED"
-                        | "ERR_FORBIDDEN"
-                        | "ERR_TOKEN_EXPIRED"
-                        | "ERR_DEVICE_MISMATCH"
+                    "HTTP_401" | "ERR_UNAUTHORIZED" | "ERR_TOKEN_EXPIRED" | "ERR_DEVICE_MISMATCH"
                 ) =>
             {
-                if self.is_within_login_grace_window() {
+                if is_session_superseded() || self.is_within_login_grace_window() {
                     if let Some(current) = self.current_bearer_token()
                         && stale_token.is_none_or(|old| old != current)
                     {
@@ -1021,11 +1092,39 @@ impl CoreHttpContext {
             Err(err) => return Err(err),
         };
 
+        if is_session_superseded() {
+            tracing::warn!("Ignoring refresh response because session generation or refresh token changed in-flight");
+            if let Some(current) = self.current_bearer_token() {
+                return Ok(current);
+            }
+            return Err(SoulLinkError::Api {
+                code: "ERR_AUTH_RETRY_GRACE".to_string(),
+                detail: "Phiên đăng nhập đã thay đổi trong lúc làm mới token.".to_string(),
+            });
+        }
+
+        if outcome.status == reqwest::StatusCode::FORBIDDEN
+            && !matches!(outcome.response.error_code.as_deref(), Some("ERR_DEVICE_MISMATCH"))
+        {
+            let code = outcome
+                .response
+                .error_code
+                .unwrap_or_else(|| "ERR_FORBIDDEN".to_string());
+            let detail = outcome
+                .response
+                .message
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .unwrap_or("Yêu cầu làm mới phiên bị từ chối (403)")
+                .to_string();
+            return Err(SoulLinkError::Api { code, detail });
+        }
+
         if outcome.status == reqwest::StatusCode::UNAUTHORIZED
-            || outcome.status == reqwest::StatusCode::FORBIDDEN
             || matches!(
                 outcome.response.error_code.as_deref(),
-                Some("ERR_UNAUTHORIZED" | "ERR_FORBIDDEN" | "ERR_TOKEN_EXPIRED" | "ERR_DEVICE_MISMATCH")
+                Some("ERR_UNAUTHORIZED" | "ERR_TOKEN_EXPIRED" | "ERR_DEVICE_MISMATCH")
             )
         {
             if self.is_within_login_grace_window() {
@@ -1059,6 +1158,17 @@ impl CoreHttpContext {
             "ERR_TOKEN_EXPIRED",
             "Không thể làm mới phiên đăng nhập",
         )?;
+
+        if is_session_superseded() {
+            tracing::warn!("Refusing to overwrite session with stale refresh token result");
+            if let Some(current) = self.current_bearer_token() {
+                return Ok(current);
+            }
+            return Err(SoulLinkError::Api {
+                code: "ERR_AUTH_RETRY_GRACE".to_string(),
+                detail: "Phiên đăng nhập đã thay đổi trong lúc làm mới token.".to_string(),
+            });
+        }
 
         let _ = self.update_session(|s| {
             s.access_token = Some(auth.access_token.clone());
@@ -1292,7 +1402,12 @@ impl CoreHttpContext {
                         "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác. Phiên trên thiết bị này đã bị đăng xuất."
                             .to_string()
                     });
-                self.handle_session_kicked_new_device(&detail_msg, None, None);
+                self.handle_session_kicked_new_device_for_token(
+                    &detail_msg,
+                    Some(bearer),
+                    None,
+                    None,
+                );
                 return Err(SoulLinkError::Api {
                     code: "ERR_SESSION_KICKED_NEW_DEVICE".to_string(),
                     detail: detail_msg,
@@ -1440,7 +1555,12 @@ impl CoreHttpContext {
                             "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác. Phiên trên thiết bị này đã bị đăng xuất."
                                 .to_string()
                         });
-                    self.handle_session_kicked_new_device(&detail, None, None);
+                    self.handle_session_kicked_new_device_for_token(
+                        &detail,
+                        Some(&token),
+                        None,
+                        None,
+                    );
                     return Err(SoulLinkError::Api {
                         code: "ERR_SESSION_KICKED_NEW_DEVICE".to_string(),
                         detail,
@@ -1654,7 +1774,12 @@ impl CoreHttpContext {
                             "Tài khoản của bạn vừa được đăng nhập trên thiết bị khác. Phiên trên thiết bị này đã bị đăng xuất."
                                 .to_string()
                         });
-                    self.handle_session_kicked_new_device(&detail, None, None);
+                    self.handle_session_kicked_new_device_for_token(
+                        &detail,
+                        Some(&token),
+                        None,
+                        None,
+                    );
                     return Err(SoulLinkError::Api {
                         code: "ERR_SESSION_KICKED_NEW_DEVICE".to_string(),
                         detail,
@@ -2032,6 +2157,7 @@ mod tests {
             app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_generation: Arc::new(AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         };
 
@@ -2112,6 +2238,7 @@ mod tests {
             app_version_code: Arc::new(AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_generation: Arc::new(AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         };
 
@@ -2206,6 +2333,7 @@ mod tests {
             app_version_code: Arc::new(AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_generation: Arc::new(AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         };
 
@@ -2290,6 +2418,7 @@ mod tests {
             app_version_code: Arc::new(AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_generation: Arc::new(AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         };
 
@@ -2359,6 +2488,7 @@ mod tests {
             app_version_code: Arc::new(AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_generation: Arc::new(AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         };
 
@@ -2399,6 +2529,102 @@ mod tests {
             db.get_app_setting("auth.access_key").expect("get").as_deref(),
             Some("SL-KEEP-KEY")
         );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn refresh_skips_overwrite_on_generation_change_and_ignores_403_session_expired() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("soullink_refresh_gen_{}", uuid::Uuid::new_v4()));
+        let db = LocalCacheDb::open(&tmp_dir).expect("open sqlite");
+        let bus = Arc::new(CoreEventBus::new());
+
+        // Server returns 403 ERR_FORBIDDEN -> must NOT emit SessionExpired or wipe session
+        let listener_403 = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind 403");
+        let addr_403 = listener_403.local_addr().expect("addr 403");
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener_403.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"success":false,"data":null,"error_code":"ERR_FORBIDDEN","message":"Forbidden"}"#;
+                let resp = format!(
+                    "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let ctx = CoreHttpContext {
+            session_file_path: tmp_dir.join("session.json"),
+            http: reqwest::Client::new(),
+            vault: crate::core_vault::build_vault(),
+            local_cache: db.clone(),
+            event_bus: Arc::clone(&bus),
+            device_id: "dev-gen-1".to_string(),
+            device_fingerprint: Arc::new(RwLock::new(None)),
+            device_model: Arc::new(RwLock::new(String::new())),
+            api_base_url: Arc::new(RwLock::new(format!("http://{addr_403}"))),
+            session: Arc::new(RwLock::new(PersistedSession {
+                access_token: Some("tok-current".to_string()),
+                refresh_token: Some("ref-current".to_string()),
+                user_id: Some("user-1".to_string()),
+                ..PersistedSession::default()
+            })),
+            server_time_offset_secs: Arc::new(AtomicI64::new(0)),
+            clock_synced: Arc::new(AtomicBool::new(true)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            app_version_code: Arc::new(AtomicI32::new(1)),
+            app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
+            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_generation: Arc::new(AtomicU64::new(0)),
+            session_cleanup_hook: Arc::new(RwLock::new(None)),
+        };
+
+        let err_403 = ctx
+            .try_refresh_access_token(Some("tok-current"))
+            .await
+            .expect_err("403 returns error");
+        assert!(!is_session_expired_error(&err_403));
+        assert_eq!(ctx.current_bearer_token().as_deref(), Some("tok-current"));
+
+        // Stale kicked token must NOT wipe the active session
+        let kicked_stale = ctx.handle_session_kicked_new_device_for_token(
+            "kicked old",
+            Some("tok-old-stale"),
+            None,
+            None,
+        );
+        assert!(!kicked_stale);
+        assert_eq!(ctx.current_bearer_token().as_deref(), Some("tok-current"));
+
+        // Inside grace window, even matching kicked token must be suppressed
+        ctx.mark_login_grace_window();
+        let kicked_grace = ctx.handle_session_kicked_new_device_for_token(
+            "kicked grace",
+            Some("tok-current"),
+            None,
+            None,
+        );
+        assert!(!kicked_grace);
+        assert_eq!(ctx.current_bearer_token().as_deref(), Some("tok-current"));
+
+        // Outside grace window, matching token DOES kick
+        ctx.reset_login_grace_window();
+        let kicked_real = ctx.handle_session_kicked_new_device_for_token(
+            "kicked real",
+            Some("tok-current"),
+            None,
+            None,
+        );
+        assert!(kicked_real);
+        assert!(ctx.current_bearer_token().is_none());
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

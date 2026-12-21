@@ -32,6 +32,8 @@ use crate::{
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
 const HEARTBEAT_RX_TIMEOUT: Duration = Duration::from_secs(60);
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const WS_IO_TIMEOUT: Duration = Duration::from_secs(10);
 const INITIAL_BACKOFF_MS: u64 = 2_000;
 const MAX_BACKOFF_MS: u64 = 30_000;
 const MAX_JITTER_MS: u64 = 450;
@@ -78,6 +80,7 @@ pub type RefreshAuthFn = Arc<
 pub type SyncClockFn =
     Arc<dyn Fn(bool) -> Pin<Box<dyn Future<Output = Result<i64, AppError>> + Send>> + Send + Sync>;
 pub type InvalidateSessionFn = Arc<dyn Fn(&str) + Send + Sync>;
+pub type InvalidateKickedSessionFn = Arc<dyn Fn(&str, Option<&str>) + Send + Sync>;
 pub type EventDispatchFn = Arc<dyn Fn(WsEvent) + Send + Sync>;
 
 #[derive(Default, Clone)]
@@ -85,7 +88,7 @@ pub struct WsRecoveryHooks {
     pub refresh_auth: Option<RefreshAuthFn>,
     pub sync_clock: Option<SyncClockFn>,
     pub invalidate_session: Option<InvalidateSessionFn>,
-    pub invalidate_kicked_session: Option<InvalidateSessionFn>,
+    pub invalidate_kicked_session: Option<InvalidateKickedSessionFn>,
     pub app_version_code: Option<Arc<std::sync::atomic::AtomicI32>>,
 }
 
@@ -525,17 +528,15 @@ impl WsClient {
                 };
 
                 let tls_connector = tls_config.as_ref().map(|cfg| Connector::Rustls(Arc::clone(cfg)));
-                let ws_stream = match connect_async_tls_with_config(
-                    ws_req,
-                    None,
-                    false,
-                    tls_connector,
+                let connect_result = tokio::time::timeout(
+                    WS_CONNECT_TIMEOUT,
+                    connect_async_tls_with_config(ws_req, None, false, tls_connector),
                 )
-                .await
-                {
-                    Ok((mut stream, _)) => {
+                .await;
+                let ws_stream = match connect_result {
+                    Ok(Ok((mut stream, _))) => {
                         if force_reconnect_epoch.load(Ordering::Acquire) != connect_epoch {
-                            let _ = stream.close(None).await;
+                            let _ = tokio::time::timeout(WS_IO_TIMEOUT, stream.close(None)).await;
                             attempt = 0;
                             continue;
                         }
@@ -564,7 +565,51 @@ impl WsClient {
                         }
                         stream
                     }
-                    Err(err) => {
+                    Err(_elapsed) => {
+                        attempt = attempt.saturating_add(1);
+                        let backoff_ms = compute_reconnect_backoff_ms(attempt);
+                        let raw_detail = format!(
+                            "Handshake WebSocket quá thời gian chờ ({}s) tại {endpoint_guess}",
+                            WS_CONNECT_TIMEOUT.as_secs()
+                        );
+                        let reason = format!(
+                            "Kết nối WebSocket thất bại (lần {attempt}, thử lại sau {backoff_ms}ms): {raw_detail}"
+                        );
+                        tracing::warn!("{reason}");
+                        let diag = CoreDiagnosticError::new(
+                            DiagnosticScope::WebSocket,
+                            None,
+                            "ERR_TIMEOUT",
+                            endpoint_guess.clone(),
+                            "Kết nối WebSocket quá thời gian chờ",
+                            raw_detail,
+                        );
+                        Self::transition_state(
+                            &connected_flag,
+                            &connected_watch_tx,
+                            &state_ref,
+                            &last_diag_ref,
+                            &event_bus,
+                            WsConnectionState::Reconnecting {
+                                endpoint: endpoint_guess,
+                                attempt,
+                                backoff_ms,
+                                reason,
+                            },
+                            Some(diag),
+                        );
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {}
+                            _ = wake_backoff_notify.notified() => {
+                                attempt = 0;
+                            }
+                            _ = force_reconnect_notify.notified() => {
+                                attempt = 0;
+                            }
+                        }
+                        continue;
+                    }
+                    Ok(Err(err)) => {
                         let failure = inspect_ws_connect_error(&err, &endpoint_guess);
                         if failure.http_status == Some(426) {
                             let outdated = match &err {
@@ -669,14 +714,22 @@ impl WsClient {
 
                         if failure.is_session_kicked {
                             tracing::warn!(
-                                "WebSocket bị từ chối do tài khoản đăng nhập trên thiết bị khác ({}); ngắt kết nối ngay",
+                                "WebSocket bị từ chối do tài khoản đăng nhập trên thiết bị khác ({}); kiểm tra grace/token",
                                 failure.raw_detail
                             );
                             if let Some(ref kicked_fn) = hooks.invalidate_kicked_session {
-                                kicked_fn(&failure.raw_detail);
-                            } else if let Some(ref invalidate_fn) = invalidate_session {
-                                invalidate_fn(&failure.raw_detail);
+                                kicked_fn(&failure.raw_detail, Some(&access_token));
                             }
+                            attempt = attempt.saturating_add(1);
+                            let backoff_ms = compute_reconnect_backoff_ms(attempt);
+                            let diag = CoreDiagnosticError::new(
+                                DiagnosticScope::WebSocket,
+                                failure.http_status,
+                                failure.error_code,
+                                endpoint_guess.clone(),
+                                "Kết nối WebSocket bị từ chối",
+                                failure.raw_detail.clone(),
+                            );
                             Self::transition_state(
                                 &connected_flag,
                                 &connected_watch_tx,
@@ -687,9 +740,21 @@ impl WsClient {
                                     endpoint: endpoint_guess,
                                     reason: failure.raw_detail,
                                 },
-                                None,
+                                Some(diag),
                             );
-                            return;
+                            if snapshot_auth().1.is_none() {
+                                return;
+                            }
+                            tokio::select! {
+                                _ = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {}
+                                _ = wake_backoff_notify.notified() => {
+                                    attempt = 0;
+                                }
+                                _ = force_reconnect_notify.notified() => {
+                                    attempt = 0;
+                                }
+                            }
+                            continue;
                         }
 
                         if failure.http_status == Some(403)
@@ -697,14 +762,9 @@ impl WsClient {
                                 || (failure.is_timestamp_expired && retried_clock_sync))
                         {
                             tracing::warn!(
-                                "WebSocket nhận HTTP 403 không thể phục hồi ({}); dừng retry",
+                                "WebSocket nhận HTTP 403 không thể phục hồi ({}); dừng retry (không emit SessionExpired)",
                                 failure.raw_detail
                             );
-                            if failure.error_code.eq_ignore_ascii_case("ERR_DEVICE_MISMATCH")
-                                && let Some(ref invalidate_fn) = invalidate_session
-                            {
-                                invalidate_fn(&failure.raw_detail);
-                            }
                             let diag = CoreDiagnosticError::new(
                                 DiagnosticScope::WebSocket,
                                 Some(403),
@@ -792,26 +852,16 @@ impl WsClient {
                                     "ERR_UNAUTHORIZED" | "ERR_TOKEN_EXPIRED" | "ERR_DEVICE_MISMATCH"
                                 )
                             {
+                                // Only /api/v1/auth/refresh may emit SessionExpired. Log and back off instead of wiping session.
                                 tracing::warn!(
-                                    "WebSocket vẫn bị từ chối sau khi đã làm mới token ({}); hủy phiên đăng nhập",
+                                    "WebSocket vẫn bị từ chối ({}) sau khi vừa làm mới token; KHÔNG hủy phiên mà thử lại theo backoff",
                                     failure.raw_detail
                                 );
-                                if let Some(ref invalidate_fn) = invalidate_session {
-                                    invalidate_fn(&failure.raw_detail);
-                                }
-                                Self::transition_state(
-                                    &connected_flag,
-                                    &connected_watch_tx,
-                                    &state_ref,
-                                    &last_diag_ref,
-                                    &event_bus,
-                                    WsConnectionState::Disconnected {
-                                        endpoint: endpoint_guess,
-                                        reason: failure.raw_detail,
-                                    },
-                                    None,
-                                );
-                                return;
+                                let _ = &invalidate_session;
+                                detail_override = Some(format!(
+                                    "{} (giữ phiên, chờ kết nối lại)",
+                                    failure.raw_detail
+                                ));
                             }
                         }
 
@@ -887,10 +937,26 @@ impl WsClient {
                             if already_queued {
                                 continue;
                             }
-                            if let Err(err) = ws_sink.send(WsMessage::Text(item.payload_json.into())).await {
-                                disconnect_reason = format!("Lỗi gửi lại khung Outbox WebSocket: {err}");
-                                outbox_flush_failed = true;
-                                break;
+                            match tokio::time::timeout(
+                                WS_IO_TIMEOUT,
+                                ws_sink.send(WsMessage::Text(item.payload_json.into())),
+                            )
+                            .await
+                            {
+                                Ok(Ok(())) => {}
+                                Ok(Err(err)) => {
+                                    disconnect_reason = format!("Lỗi gửi lại khung Outbox WebSocket: {err}");
+                                    outbox_flush_failed = true;
+                                    break;
+                                }
+                                Err(_) => {
+                                    disconnect_reason = format!(
+                                        "Quá thời gian gửi lại khung Outbox WebSocket ({}s)",
+                                        WS_IO_TIMEOUT.as_secs()
+                                    );
+                                    outbox_flush_failed = true;
+                                    break;
+                                }
                             }
                             let _ = cache_db.mark_ws_outbox_sent_attempt(&item.outbox_id);
                         }
@@ -904,7 +970,7 @@ impl WsClient {
                             if force_reconnect_epoch.load(Ordering::Acquire) != connect_epoch {
                                 immediate_reconnect = true;
                                 disconnect_reason = "Mạng thay đổi, đang kết nối lại WebSocket...".to_string();
-                                let _ = ws_sink.close().await;
+                                let _ = tokio::time::timeout(WS_IO_TIMEOUT, ws_sink.close()).await;
                                 break;
                             }
                         }
@@ -916,9 +982,24 @@ impl WsClient {
                                     {
                                         qguard.remove(&outbox_id);
                                     }
-                                    if let Err(err) = ws_sink.send(WsMessage::Text(json_text.into())).await {
-                                        disconnect_reason = format!("Lỗi gửi khung WebSocket: {err}");
-                                        break;
+                                    match tokio::time::timeout(
+                                        WS_IO_TIMEOUT,
+                                        ws_sink.send(WsMessage::Text(json_text.into())),
+                                    )
+                                    .await
+                                    {
+                                        Ok(Ok(())) => {}
+                                        Ok(Err(err)) => {
+                                            disconnect_reason = format!("Lỗi gửi khung WebSocket: {err}");
+                                            break;
+                                        }
+                                        Err(_) => {
+                                            disconnect_reason = format!(
+                                                "Quá thời gian gửi khung WebSocket ({}s)",
+                                                WS_IO_TIMEOUT.as_secs()
+                                            );
+                                            break;
+                                        }
                                     }
                                 }
                                 None => {
@@ -943,9 +1024,24 @@ impl WsClient {
                                 disconnect_reason = "WebSocket heartbeat pong timeout (60s)".to_string();
                                 break;
                             }
-                            if let Err(err) = ws_sink.send(WsMessage::Ping(b"sl".to_vec().into())).await {
-                                disconnect_reason = format!("WebSocket heartbeat ping lỗi: {err}");
-                                break;
+                            match tokio::time::timeout(
+                                WS_IO_TIMEOUT,
+                                ws_sink.send(WsMessage::Ping(b"sl".to_vec().into())),
+                            )
+                            .await
+                            {
+                                Ok(Ok(())) => {}
+                                Ok(Err(err)) => {
+                                    disconnect_reason = format!("WebSocket heartbeat ping lỗi: {err}");
+                                    break;
+                                }
+                                Err(_) => {
+                                    disconnect_reason = format!(
+                                        "WebSocket heartbeat ping quá thời gian ({}s)",
+                                        WS_IO_TIMEOUT.as_secs()
+                                    );
+                                    break;
+                                }
                             }
                         }
                         maybe_frame = ws_reader.next() => {
@@ -977,9 +1073,24 @@ impl WsClient {
                                 }
                                 Some(Ok(WsMessage::Ping(payload))) => {
                                     last_rx_at = tokio::time::Instant::now();
-                                    if let Err(err) = ws_sink.send(WsMessage::Pong(payload)).await {
-                                        disconnect_reason = format!("WebSocket pong lỗi: {err}");
-                                        break;
+                                    match tokio::time::timeout(
+                                        WS_IO_TIMEOUT,
+                                        ws_sink.send(WsMessage::Pong(payload)),
+                                    )
+                                    .await
+                                    {
+                                        Ok(Ok(())) => {}
+                                        Ok(Err(err)) => {
+                                            disconnect_reason = format!("WebSocket pong lỗi: {err}");
+                                            break;
+                                        }
+                                        Err(_) => {
+                                            disconnect_reason = format!(
+                                                "WebSocket pong quá thời gian ({}s)",
+                                                WS_IO_TIMEOUT.as_secs()
+                                            );
+                                            break;
+                                        }
                                     }
                                 }
                                 Some(Ok(WsMessage::Pong(_))) => {

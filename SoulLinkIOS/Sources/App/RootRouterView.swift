@@ -39,16 +39,16 @@ struct RootRouterView: View {
                         .zIndex(15)
                 }
 
-                if engineManager.stage == .main && engineManager.isAppLocked {
-                    PinLockOverlay()
+                if engineManager.stage == .main && engineManager.isLockedGracePeriod {
+                    GracePeriodView()
                         .frame(width: boundedWidth)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .transition(.opacity)
                         .zIndex(20)
                 }
 
-                if engineManager.stage == .main && engineManager.isLockedGracePeriod {
-                    GracePeriodView()
+                if engineManager.stage == .main && engineManager.isAppLocked {
+                    PinLockOverlay()
                         .frame(width: boundedWidth)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .transition(.opacity)
@@ -59,6 +59,11 @@ struct RootRouterView: View {
                    forceUpdate.minSupportedVersionCode > EngineManager.resolvedAppVersionCode() {
                     forceUpdateBlockingView(notice: forceUpdate, maxWidth: boundedWidth, minHeight: minHeight)
                         .zIndex(30)
+                }
+
+                if engineManager.stage == .main && scenePhase == .inactive {
+                    privacyShieldView(maxWidth: boundedWidth, minHeight: minHeight)
+                        .zIndex(35)
                 }
 
                 if let banReason = engineManager.deviceBannedReason {
@@ -193,6 +198,26 @@ struct RootRouterView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
         }
+    }
+
+    @ViewBuilder
+    private func privacyShieldView(maxWidth: CGFloat?, minHeight: CGFloat) -> some View {
+        ZStack {
+            MeyinLuminousBackground(darkScrimOpacity: 0.35, lightScrimOpacity: 0.12)
+            VStack(spacing: 12) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 46, weight: .semibold))
+                    .foregroundColor(.white)
+                Text("Meyin")
+                    .font(.title2.bold())
+                    .foregroundColor(.white)
+            }
+            .frame(maxWidth: maxWidth ?? .infinity)
+            .frame(minHeight: minHeight)
+        }
+        .frame(width: maxWidth)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
     }
 
     private func deviceBannedBlockingView(reason: String, maxWidth: CGFloat?, minHeight: CGFloat) -> some View {

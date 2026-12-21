@@ -872,6 +872,7 @@ impl SoulLinkEngine {
             app_version_code: Arc::new(AtomicI32::new(0)),
             app_version_name: Arc::new(RwLock::new(String::new())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         });
         http_ctx.reconcile_session_device_mismatch();
@@ -895,6 +896,7 @@ impl SoulLinkEngine {
         let weak_realtime = Arc::downgrade(&realtime);
         let weak_chat = Arc::downgrade(&chat_service);
         let weak_feed = Arc::downgrade(&feed_store);
+        let media_cache_root = media_cache_dir.clone();
         http_ctx.set_session_cleanup_hook(Arc::new(move || {
             if let Some(rt) = weak_realtime.upgrade() {
                 rt.disconnect();
@@ -904,6 +906,9 @@ impl SoulLinkEngine {
             }
             if let Some(feed) = weak_feed.upgrade() {
                 feed.reset_on_logout();
+            }
+            if media_cache_root.is_dir() {
+                let _ = fs::remove_dir_all(&media_cache_root);
             }
         }));
 
@@ -1174,7 +1179,7 @@ impl SoulLinkEngine {
     ) -> Result<UploadedVideoRecord, SoulLinkError> {
         domain::video_chunker::upload_video_from_stream_chunked(
             &self.http_ctx,
-            &self.media_cache_dir,
+            &self.active_media_cache_dir(),
             &self.current_disk_cache_key(),
             resume_key,
             file_name,
@@ -1513,10 +1518,9 @@ impl SoulLinkEngine {
             s.display_name = Some(auth.user.display_name.clone());
             s.sensitive_change_locked_until = sensitive_lock_iso.clone();
         })?;
-        self.realtime.notify_network_changed();
-
         self.reconcile_identity_after_auth(&auth.user.id.to_string(), &auth.user.public_key_x25519)
             .await;
+        self.realtime.notify_network_changed();
 
         Ok(AuthSessionDto {
             user_id: auth.user.id.to_string(),
@@ -1594,7 +1598,6 @@ impl SoulLinkEngine {
             s.display_name = Some(auth.user.display_name.clone());
             s.sensitive_change_locked_until = sensitive_lock_iso.clone();
         })?;
-        self.realtime.notify_network_changed();
 
         if let Ok((old_secret, new_secret)) = self.identity.install_registered_key_for_user(
             &self.data_dir,
@@ -1604,6 +1607,9 @@ impl SoulLinkEngine {
             self.rekey_media_cache_if_needed(old_secret, new_secret);
         }
         let _ = self.local_cache.remove_app_setting("e2ee.needs_key_backup");
+        self.reconcile_identity_after_auth(&auth.user.id.to_string(), &auth.user.public_key_x25519)
+            .await;
+        self.realtime.notify_network_changed();
 
         Ok(AuthSessionDto {
             user_id: auth.user.id.to_string(),
@@ -1656,10 +1662,9 @@ impl SoulLinkEngine {
             s.display_name = Some(auth.user.display_name.clone());
             s.sensitive_change_locked_until = sensitive_lock_iso.clone();
         })?;
-        self.realtime.notify_network_changed();
-
         self.reconcile_identity_after_auth(&auth.user.id.to_string(), &auth.user.public_key_x25519)
             .await;
+        self.realtime.notify_network_changed();
 
         Ok(AuthSessionDto {
             user_id: auth.user.id.to_string(),
@@ -1673,22 +1678,28 @@ impl SoulLinkEngine {
     }
 
     pub fn logout(&self) -> Result<(), AppError> {
+        let previous_user_id = self.session.read().ok().and_then(|s| s.user_id.clone());
+        // Clear in-memory + persisted session and bump generation FIRST so concurrent tasks
+        // immediately observe the logged-out state and cannot overwrite or emit stale events.
+        self.http_ctx.bump_session_generation();
         self.http_ctx.reset_login_grace_window();
-        self.realtime.disconnect();
-        self.chat_service.reset_on_logout();
-        self.feed_store.reset_on_logout();
-        let _ = self.local_cache.clear_user_cache_on_logout();
-        let _ = self.local_cache.remove_app_setting("e2ee.needs_key_backup");
-        self.identity.reset_to_device_identity(&self.data_dir);
-        self.event_bus.clear_all_diagnostics();
-        self.update_session(|s| {
+        let clear_session_res = self.update_session(|s| {
             s.access_token = None;
             s.refresh_token = None;
             s.user_id = None;
             s.username = None;
             s.display_name = None;
             s.sensitive_change_locked_until = None;
-        })
+        });
+        self.realtime.disconnect();
+        self.chat_service.reset_on_logout();
+        self.feed_store.reset_on_logout();
+        let _ = self.local_cache.clear_user_cache_on_logout();
+        let _ = self.local_cache.remove_app_setting("e2ee.needs_key_backup");
+        self.clear_media_cache_for_user(previous_user_id.as_deref());
+        self.identity.reset_to_device_identity(&self.data_dir);
+        self.event_bus.clear_all_diagnostics();
+        clear_session_res
     }
 
     pub async fn register_biometric_key(
@@ -1815,10 +1826,9 @@ impl SoulLinkEngine {
             s.display_name = Some(auth.user.display_name.clone());
             s.sensitive_change_locked_until = sensitive_lock_iso.clone();
         })?;
-        self.realtime.notify_network_changed();
-
         self.reconcile_identity_after_auth(&auth.user.id.to_string(), &auth.user.public_key_x25519)
             .await;
+        self.realtime.notify_network_changed();
 
         Ok(AuthSessionDto {
             user_id: auth.user.id.to_string(),
@@ -1896,10 +1906,24 @@ impl SoulLinkEngine {
             });
         }
 
-        let token = self.http_ctx.current_bearer_token().ok_or_else(|| {
-            self.http_ctx
-                .missing_token_error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.")
-        })?;
+        let token = match self.http_ctx.current_bearer_token() {
+            Some(t) => t,
+            None => {
+                let has_refresh = self
+                    .session
+                    .read()
+                    .ok()
+                    .and_then(|s| s.refresh_token.clone())
+                    .is_some_and(|t| !t.trim().is_empty());
+                if !has_refresh {
+                    return Err(AppError::Api {
+                        code: "ERR_NOT_AUTHENTICATED".to_string(),
+                        detail: "Chưa đăng nhập phiên tài khoản hợp lệ.".to_string(),
+                    });
+                }
+                self.http_ctx.try_refresh_access_token(None).await?
+            }
+        };
 
         let path = obfstr!("/api/v1/auth/verify-owner").to_string();
         let payload = VerifyOwnerRequest {
@@ -2300,8 +2324,9 @@ impl SoulLinkEngine {
         let old_cache_key = media_cache::derive_disk_cache_key(&imported.previous_secret)?;
         let new_cache_key = media_cache::derive_disk_cache_key(&imported.new_secret)?;
         if old_cache_key != new_cache_key {
+            let active_dir = self.active_media_cache_dir();
             let stats =
-                media_cache::reencrypt_cache_dir(&self.media_cache_dir, &old_cache_key, &new_cache_key);
+                media_cache::reencrypt_cache_dir(&active_dir, &old_cache_key, &new_cache_key);
             tracing::info!(
                 reencrypted = stats.reencrypted,
                 already_current = stats.already_current,
@@ -2907,7 +2932,7 @@ impl SoulLinkEngine {
         media_id: String,
         plaintext_image_bytes: Vec<u8>,
     ) -> Result<(), AppError> {
-        let cache_dir = self.media_cache_dir.clone();
+        let cache_dir = self.active_media_cache_dir();
         let key_lock = Arc::clone(&self.disk_cache_key);
         tokio::task::spawn_blocking(move || {
             // Read lock held for the whole IO so an E2EE key import cannot re-key the cache mid-write.
@@ -2927,7 +2952,7 @@ impl SoulLinkEngine {
         target_width: u32,
         target_height: u32,
     ) -> Result<Vec<u8>, AppError> {
-        let cache_dir = self.media_cache_dir.clone();
+        let cache_dir = self.active_media_cache_dir();
         let key_lock = Arc::clone(&self.disk_cache_key);
         tokio::task::spawn_blocking(move || {
             let key = key_lock.read().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3106,7 +3131,7 @@ impl SoulLinkEngine {
     }
 
     pub fn has_cached_media(&self, media_id: String) -> bool {
-        media_cache::cache_blob_path(&self.media_cache_dir, &media_id)
+        media_cache::cache_blob_path(&self.active_media_cache_dir(), &media_id)
             .map(|p| p.exists())
             .unwrap_or(false)
     }
@@ -3210,9 +3235,9 @@ impl SoulLinkEngine {
             .ok()
             .and_then(|s| s.access_token.clone())
             .filter(|t| !t.trim().is_empty())
-            .ok_or_else(|| {
-                self.http_ctx
-                    .missing_token_error("Cần đăng nhập để phát media")
+            .ok_or_else(|| AppError::Api {
+                code: "ERR_NOT_AUTHENTICATED".to_string(),
+                detail: "Cần đăng nhập để phát media".to_string(),
             })?;
 
         let sign_path =
@@ -3296,7 +3321,7 @@ impl SoulLinkEngine {
         };
 
         let src_path = PathBuf::from(clean_path);
-        let tmp_dir = self.media_cache_dir.clone();
+        let tmp_dir = self.active_media_cache_dir();
         let tmp_enc_path = tmp_dir.join(format!("upload_enc_{}.tmp", Uuid::new_v4().simple()));
         let tmp_write_path = tmp_enc_path.clone();
         let identity_ref = Arc::clone(&self.identity);
@@ -3610,7 +3635,7 @@ impl SoulLinkEngine {
                 .await;
         }
 
-        let tmp_dir = self.media_cache_dir.clone();
+        let tmp_dir = self.active_media_cache_dir();
         let tmp_enc_path = tmp_dir.join(format!("dl_enc_{}.tmp", Uuid::new_v4().simple()));
         let downloaded = self
             .http_ctx
@@ -5249,6 +5274,46 @@ fn user_search_dto_to_record(u: UserSearchResultDto) -> UserSearchRecord {
 }
 
 impl SoulLinkEngine {
+    fn sanitize_media_user_segment(user_id: &str) -> Option<String> {
+        let cleaned: String = user_id
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(64)
+            .collect();
+        if cleaned.is_empty() {
+            None
+        } else {
+            Some(cleaned)
+        }
+    }
+
+    fn active_media_cache_dir(&self) -> PathBuf {
+        let user_segment = self
+            .session
+            .read()
+            .ok()
+            .and_then(|s| s.user_id.clone())
+            .and_then(|uid| Self::sanitize_media_user_segment(&uid));
+        match user_segment {
+            Some(seg) => self.media_cache_dir.join(seg),
+            None => self.media_cache_dir.clone(),
+        }
+    }
+
+    fn clear_media_cache_for_user(&self, user_id: Option<&str>) {
+        if let Some(seg) = user_id.and_then(Self::sanitize_media_user_segment) {
+            let user_dir = self.media_cache_dir.join(seg);
+            if user_dir.is_dir() {
+                let _ = fs::remove_dir_all(&user_dir);
+            }
+        }
+        // Also wipe any legacy/unscoped cache directory contents on logout.
+        if self.media_cache_dir.is_dir() {
+            let _ = fs::remove_dir_all(&self.media_cache_dir);
+        }
+    }
+
     fn rekey_media_cache_if_needed(&self, old_secret: [u8; 32], new_secret: [u8; 32]) {
         if old_secret == new_secret {
             return;
@@ -5264,8 +5329,9 @@ impl SoulLinkEngine {
                 .disk_cache_key
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let active_dir = self.active_media_cache_dir();
             let _ = media_cache::reencrypt_cache_dir(
-                &self.media_cache_dir,
+                &active_dir,
                 &old_cache_key,
                 &new_cache_key,
             );
@@ -5536,7 +5602,7 @@ impl SoulLinkEngine {
     ) -> Result<UploadedVideoRecord, AppError> {
         domain::video_chunker::upload_video_file_chunked(
             &self.http_ctx,
-            &self.media_cache_dir,
+            &self.active_media_cache_dir(),
             &self.current_disk_cache_key(),
             file_path,
             thumbnail_bytes,

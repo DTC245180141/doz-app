@@ -2387,6 +2387,7 @@ mod tests {
             app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         });
         let svc = Arc::new(ChatDomainService::new(
@@ -2691,6 +2692,7 @@ mod tests {
             app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
             last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            session_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         });
         let chat = ChatDomainService::new(alice_keys, http_ctx, db.clone(), bus);

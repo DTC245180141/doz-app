@@ -23,8 +23,8 @@ use crate::{
             EventPipelineDeps, PostUpdateDebouncer, process_ws_event, serialize_ws_client_message,
         },
         ws_client::{
-            EventDispatchFn, InvalidateSessionFn, RefreshAuthFn, SignHeadersFn, SnapshotAuthFn,
-            SyncClockFn, WsClient, WsRecoveryHooks,
+            EventDispatchFn, InvalidateKickedSessionFn, InvalidateSessionFn, RefreshAuthFn,
+            SignHeadersFn, SnapshotAuthFn, SyncClockFn, WsClient, WsRecoveryHooks,
         },
     },
     storage::LocalCacheDb,
@@ -193,8 +193,8 @@ impl RealtimeCoordinator {
         });
 
         let http_ctx_kicked = Arc::clone(&self.pipeline_deps.http_ctx);
-        let invalidate_kicked_session: InvalidateSessionFn = Arc::new(move |reason| {
-            http_ctx_kicked.handle_session_kicked_new_device(reason, None, None);
+        let invalidate_kicked_session: InvalidateKickedSessionFn = Arc::new(move |reason, req_token| {
+            http_ctx_kicked.handle_session_kicked_new_device_for_token(reason, req_token, None, None);
         });
 
         let deps = Arc::clone(&self.pipeline_deps);

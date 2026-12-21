@@ -77,6 +77,7 @@ impl LocalCacheDb {
              DELETE FROM conversations;
              DELETE FROM deleted_message_tombstones;
              DELETE FROM cached_friends;
+             DELETE FROM cached_friends_moods;
              DELETE FROM my_location_state;
              DELETE FROM cached_couple_widget;
              DELETE FROM cached_couple_dashboard;
@@ -86,7 +87,10 @@ impl LocalCacheDb {
              DELETE FROM notifications_cache;
              DELETE FROM pending_video_uploads;
              DELETE FROM pending_ws_outbox;
-             DELETE FROM app_settings WHERE key IN ('auth.access_token', 'auth.refresh_token', 'cache.current_mood');",
+             DELETE FROM app_settings
+             WHERE key IN ('auth.access_token', 'auth.refresh_token', 'cache.current_mood', 'e2ee.needs_key_backup')
+                OR key LIKE 'user_phone_%'
+                OR key LIKE 'user_email_%';",
         )
         .map_err(|err| SoulLinkError::Storage {
             reason: format!("Failed to clear user cache tables on logout: {err}"),
@@ -94,6 +98,8 @@ impl LocalCacheDb {
         tx.commit().map_err(|err| SoulLinkError::Storage {
             reason: format!("Failed to commit SQLite logout cleanup: {err}"),
         })?;
+        // Best-effort WAL truncate so deleted plaintext/cache pages do not linger on disk.
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(())
     }
 }
@@ -545,6 +551,61 @@ mod tests {
         db.mark_message_redecrypted(&recovered_msg)
             .expect("mark redecrypted");
         assert!(db.list_undecryptable_messages().expect("after recover").is_empty());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn clear_user_cache_on_logout_wipes_moods_backup_flag_and_contact_metadata() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("soullink_logout_cleanup_{}", Uuid::new_v4()));
+        let db = LocalCacheDb::open(&tmp_dir).expect("open local sqlite");
+
+        db.set_app_setting("auth.access_key", "SL-DEVICE-KEEP")
+            .expect("keep access key");
+        db.set_app_setting("device.fingerprint", "fp-keep")
+            .expect("keep fp");
+        db.set_app_setting("auth.access_token", "tok")
+            .expect("set access");
+        db.set_app_setting("auth.refresh_token", "ref")
+            .expect("set refresh");
+        db.set_app_setting("e2ee.needs_key_backup", "1")
+            .expect("set backup flag");
+        db.set_app_setting("user_phone_u1", "0901234567")
+            .expect("set phone");
+        db.set_app_setting("user_email_u1", "a@b.com")
+            .expect("set email");
+
+        db.replace_friends_moods(&[crate::FriendMoodStatusRecord {
+            user_id: Uuid::new_v4().to_string(),
+            username: "lan".to_string(),
+            display_name: "Lan".to_string(),
+            avatar_url: None,
+            emoji: "😊".to_string(),
+            status_text: "Vui".to_string(),
+            updated_at: Some(Utc::now().to_rfc3339()),
+            is_couple: true,
+            is_online: true,
+        }])
+        .expect("seed friend moods");
+        assert_eq!(db.get_cached_friends_moods().expect("moods").len(), 1);
+
+        db.clear_user_cache_on_logout().expect("logout cleanup");
+
+        assert!(db.get_cached_friends_moods().expect("moods cleared").is_empty());
+        assert!(db.get_app_setting("auth.access_token").expect("get").is_none());
+        assert!(db.get_app_setting("auth.refresh_token").expect("get").is_none());
+        assert!(db.get_app_setting("e2ee.needs_key_backup").expect("get").is_none());
+        assert!(db.get_app_setting("user_phone_u1").expect("get").is_none());
+        assert!(db.get_app_setting("user_email_u1").expect("get").is_none());
+        assert_eq!(
+            db.get_app_setting("auth.access_key").expect("get").as_deref(),
+            Some("SL-DEVICE-KEEP")
+        );
+        assert_eq!(
+            db.get_app_setting("device.fingerprint").expect("get").as_deref(),
+            Some("fp-keep")
+        );
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
