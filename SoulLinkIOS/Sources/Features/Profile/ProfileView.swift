@@ -487,9 +487,15 @@ struct ProfileView: View {
             Text(verbatim: sensitiveChangeLockText)
         }
         .sheet(item: selectedProfilePostBinding) { box in
-            CommentsSheetView(post: box.record) { newCount in
-                updateProfilePostCommentCount(postId: box.record.id, newCount: newCount)
-            }
+            CommentsSheetView(
+                post: box.record,
+                onCommentAdded: {
+                    updateProfilePostCommentCount(postId: box.record.id, newCount: Int(box.record.commentsCount) + 1)
+                },
+                onCommentsCountSynced: { syncedCount in
+                    updateProfilePostCommentCount(postId: box.record.id, newCount: Int(syncedCount))
+                }
+            )
             .environmentObject(engineManager)
         }
     }
