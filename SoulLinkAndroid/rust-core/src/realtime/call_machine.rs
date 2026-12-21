@@ -1,9 +1,53 @@
-use std::sync::RwLock;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use shared_types::WsClientMessage;
 use uuid::Uuid;
 
 use crate::CallSignalRecord;
+
+const CALL_RINGING_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallPhase {
+    Idle,
+    OutgoingRinging,
+    IncomingRinging,
+    Active,
+}
+
+#[derive(Debug)]
+struct CallState {
+    phase: CallPhase,
+    active_call_id: Option<String>,
+    pending_offer: Option<(String, String)>,
+    updated_at: Option<Instant>,
+}
+
+impl Default for CallState {
+    fn default() -> Self {
+        Self {
+            phase: CallPhase::Idle,
+            active_call_id: None,
+            pending_offer: None,
+            updated_at: None,
+        }
+    }
+}
+
+impl CallState {
+    fn expire_if_stale(&mut self) {
+        let should_expire = matches!(
+            self.phase,
+            CallPhase::OutgoingRinging | CallPhase::IncomingRinging
+        ) && self
+            .updated_at
+            .is_some_and(|ts| ts.elapsed() >= CALL_RINGING_TIMEOUT);
+        if should_expire {
+            *self = Self::default();
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum IncomingCallDecision {
@@ -17,11 +61,11 @@ pub enum IncomingCallDecision {
 }
 
 /// Authoritative WebRTC Call Signaling State Machine inside Rust Core.
-/// Owns `active_call_id`, automatic busy rejection, and buffered incoming SDP offers.
+/// Owns `active_call_id`, phase, 60s ringing timeout, automatic busy rejection,
+/// and buffered incoming SDP offers under a single lock.
 #[derive(Default)]
 pub struct CallStateMachine {
-    active_call_id: RwLock<Option<String>>,
-    pending_offer: RwLock<Option<(String, String)>>,
+    state: Mutex<CallState>,
 }
 
 impl CallStateMachine {
@@ -33,13 +77,36 @@ impl CallStateMachine {
         let normalized = call_id
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        if let Ok(mut guard) = self.active_call_id.write() {
-            *guard = normalized;
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match normalized {
+            Some(id) => {
+                if guard
+                    .pending_offer
+                    .as_ref()
+                    .is_some_and(|(stored_id, _)| stored_id != &id)
+                {
+                    guard.pending_offer = None;
+                }
+                guard.active_call_id = Some(id);
+                guard.phase = CallPhase::Active;
+                guard.updated_at = Some(Instant::now());
+            }
+            None => {
+                *guard = CallState::default();
+            }
         }
     }
 
     pub fn get_active_call_id(&self) -> Option<String> {
-        self.active_call_id.read().ok().and_then(|g| g.clone())
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.expire_if_stale();
+        guard.active_call_id.clone()
     }
 
     pub fn consume_incoming_offer(&self, call_id: &str) -> Option<String> {
@@ -47,15 +114,65 @@ impl CallStateMachine {
         if clean.is_empty() {
             return None;
         }
-        let guard = self.pending_offer.read().ok()?;
-        match guard.as_ref() {
-            Some((stored_id, sdp)) if stored_id == clean => Some(sdp.clone()),
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.expire_if_stale();
+        match guard.pending_offer.as_ref() {
+            Some((stored_id, _)) if stored_id == clean => {
+                guard.pending_offer.take().map(|(_, sdp)| sdp)
+            }
             _ => None,
         }
     }
 
+    pub fn validate_call_signal(&self, call_id: &str) -> bool {
+        let clean = call_id.trim();
+        if clean.is_empty() {
+            return false;
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.expire_if_stale();
+        guard.active_call_id.as_deref() == Some(clean)
+    }
+
+    pub fn on_call_answer_received(&self, call_id: &str) -> bool {
+        let clean = call_id.trim();
+        if clean.is_empty() {
+            return false;
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.expire_if_stale();
+        if guard.active_call_id.as_deref() == Some(clean) {
+            guard.phase = CallPhase::Active;
+            guard.updated_at = Some(Instant::now());
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn on_outgoing_invite(&self, call_id: &str) {
-        self.set_active_call_id(Some(call_id.to_string()));
+        let clean = call_id.trim();
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if clean.is_empty() {
+            *guard = CallState::default();
+            return;
+        }
+        guard.phase = CallPhase::OutgoingRinging;
+        guard.active_call_id = Some(clean.to_string());
+        guard.pending_offer = None;
+        guard.updated_at = Some(Instant::now());
     }
 
     pub fn on_outgoing_terminal(&self, call_id: &str) {
@@ -85,8 +202,12 @@ impl CallStateMachine {
             duration_sec: 0,
         };
 
-        let existing_active = self.get_active_call_id();
-        if let Some(active) = existing_active
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.expire_if_stale();
+        if let Some(active) = guard.active_call_id.as_deref()
             && active != call_id
         {
             return IncomingCallDecision::AutoBusy {
@@ -99,10 +220,10 @@ impl CallStateMachine {
             };
         }
 
-        self.set_active_call_id(Some(call_id.clone()));
-        if let Ok(mut guard) = self.pending_offer.write() {
-            *guard = Some((call_id, sdp_offer));
-        }
+        guard.phase = CallPhase::IncomingRinging;
+        guard.active_call_id = Some(call_id.clone());
+        guard.pending_offer = Some((call_id, sdp_offer));
+        guard.updated_at = Some(Instant::now());
 
         IncomingCallDecision::Incoming { signal }
     }
@@ -112,27 +233,29 @@ impl CallStateMachine {
     }
 
     pub fn reset(&self) {
-        if let Ok(mut guard) = self.active_call_id.write() {
-            *guard = None;
-        }
-        if let Ok(mut guard) = self.pending_offer.write() {
-            *guard = None;
-        }
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = CallState::default();
     }
 
     fn clear_if_matching(&self, call_id: &str) {
         let clean = call_id.trim();
-        if let Ok(mut guard) = self.active_call_id.write()
-            && guard.as_deref() == Some(clean)
-        {
-            *guard = None;
-        }
-        if let Ok(mut guard) = self.pending_offer.write()
-            && guard
-                .as_ref()
-                .is_some_and(|(stored_id, _)| stored_id == clean)
-        {
-            *guard = None;
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.expire_if_stale();
+        let matches_active = guard.active_call_id.as_deref() == Some(clean);
+        let matches_offer = guard
+            .pending_offer
+            .as_ref()
+            .is_some_and(|(stored_id, _)| stored_id == clean);
+        if matches_active {
+            *guard = CallState::default();
+        } else if matches_offer {
+            guard.pending_offer = None;
         }
     }
 }
@@ -186,12 +309,15 @@ mod tests {
             }
         }
 
-        // Active call and offer for call-1 remain intact
+        // Active call and offer for call-1 remain intact; consuming offer takes it once
         assert_eq!(machine.get_active_call_id().as_deref(), Some("call-1"));
+        assert!(machine.validate_call_signal("call-1"));
+        assert!(!machine.validate_call_signal("call-2"));
         assert_eq!(
             machine.consume_incoming_offer("call-1").as_deref(),
             Some("v=0\r\nOfferA")
         );
+        assert!(machine.consume_incoming_offer("call-1").is_none());
 
         machine.handle_incoming_terminal("call-1");
         assert!(machine.get_active_call_id().is_none());

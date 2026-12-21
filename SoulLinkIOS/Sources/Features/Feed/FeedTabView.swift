@@ -22,6 +22,8 @@ final class FeedViewModel: ObservableObject {
     private var nearbyLat: Double?
     private var nearbyLng: Double?
     private var cancellables: Set<AnyCancellable> = []
+    private var likeInFlightIds: Set<String> = []
+    private var bookmarkInFlightIds: Set<String> = []
 
     func bindEvents(from engineManager: EngineManager) {
         guard cancellables.isEmpty else { return }
@@ -249,24 +251,24 @@ final class FeedViewModel: ObservableObject {
         lng: Double? = nil,
         using engineManager: EngineManager
     ) async throws -> (posts: [FeedPostRecord], hasMore: Bool, nextBeforeTs: String?, nextBeforeId: String?) {
-        var queryItems: [String] = ["limit=10", "kind=post"]
-        if let mode, !mode.isEmpty,
-           let encMode = mode.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            queryItems.append("tab=\(encMode)")
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "limit", value: "10"),
+            URLQueryItem(name: "kind", value: "post"),
+        ]
+        if let mode, !mode.isEmpty {
+            queryItems.append(URLQueryItem(name: "tab", value: mode))
         }
         if let lat, let lng {
-            queryItems.append("lat=\(lat)")
-            queryItems.append("lng=\(lng)")
+            queryItems.append(URLQueryItem(name: "lat", value: String(lat)))
+            queryItems.append(URLQueryItem(name: "lng", value: String(lng)))
         }
-        if let beforeTs, !beforeTs.isEmpty,
-           let encTs = beforeTs.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            queryItems.append("before_ts=\(encTs)")
+        if let beforeTs, !beforeTs.isEmpty {
+            queryItems.append(URLQueryItem(name: "before_ts", value: beforeTs))
         }
-        if let beforeId, !beforeId.isEmpty,
-           let encId = beforeId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            queryItems.append("before_id=\(encId)")
+        if let beforeId, !beforeId.isEmpty {
+            queryItems.append(URLQueryItem(name: "before_id", value: beforeId))
         }
-        let path = "/api/v1/posts/feed?\(queryItems.joined(separator: "&"))"
+        let path = EngineManager.buildApiPath("/api/v1/posts/feed", queryItems: queryItems)
         let response = try await engineManager.sendSignedJsonRequest(method: "GET", path: path)
         let data = (response["data"] as? [String: Any]) ?? response
         let rawPosts = data["posts"] as? [[String: Any]] ?? []
@@ -347,6 +349,9 @@ final class FeedViewModel: ObservableObject {
 
     func toggleQuickLike(post: FeedPostRecord, using engineManager: EngineManager) async {
         guard let engine = engineManager.engine else { return }
+        guard !likeInFlightIds.contains(post.id) else { return }
+        likeInFlightIds.insert(post.id)
+        defer { likeInFlightIds.remove(post.id) }
         let prevLiked = post.isLiked
         let prevCount = post.likesCount
         let prevReaction = userReactions[post.id]
@@ -379,7 +384,10 @@ final class FeedViewModel: ObservableObject {
         reaction: FeedReactionKind,
         using engineManager: EngineManager
     ) async {
-        guard let engine = engineManager.engine else { return }
+        guard engineManager.engine != nil else { return }
+        guard !likeInFlightIds.contains(post.id) else { return }
+        likeInFlightIds.insert(post.id)
+        defer { likeInFlightIds.remove(post.id) }
         let prevLiked = post.isLiked
         let prevCount = post.likesCount
         let prevReaction = userReactions[post.id]
@@ -427,23 +435,16 @@ final class FeedViewModel: ObservableObject {
                 userReactions[post.id] = serverLiked ? (FeedReactionKind.from(key: serverReactionStr) ?? reaction) : nil
             }
         } catch {
-            // Fallback to Rust Core `togglePostLike` if extended multi-react endpoint fails
-            do {
-                let authoritativeCount = try await engine.togglePostLike(
-                    postId: post.id,
-                    currentlyLiked: prevLiked
-                )
-                updatePost(id: post.id, isLiked: !prevLiked, likesCount: authoritativeCount)
-                userReactions[post.id] = !prevLiked ? reaction : nil
-            } catch {
-                updatePost(id: post.id, isLiked: prevLiked, likesCount: prevCount)
-                userReactions[post.id] = prevReaction
-            }
+            updatePost(id: post.id, isLiked: prevLiked, likesCount: prevCount)
+            userReactions[post.id] = prevReaction
         }
     }
 
     func toggleBookmark(post: FeedPostRecord, using engineManager: EngineManager) async {
         guard let engine = engineManager.engine else { return }
+        guard !bookmarkInFlightIds.contains(post.id) else { return }
+        bookmarkInFlightIds.insert(post.id)
+        defer { bookmarkInFlightIds.remove(post.id) }
         let prevBookmarked = post.isBookmarked
         HapticFeedback.light()
         updatePost(id: post.id, isBookmarked: !prevBookmarked)

@@ -1779,6 +1779,24 @@ final class EngineManager: ObservableObject {
         return item
     }
 
+    static func buildApiPath(_ basePath: String, queryItems: [URLQueryItem]) -> String {
+        let filtered = queryItems.filter { item in
+            guard let value = item.value else { return false }
+            return !value.isEmpty
+        }
+        guard !filtered.isEmpty else { return basePath }
+        var components = URLComponents()
+        components.path = basePath
+        components.queryItems = filtered
+        // Encode '+' as '%2B' so ISO-8601 timezone offsets like '+07:00' are preserved
+        // and not decoded as spaces by application/x-www-form-urlencoded servers.
+        let encodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        if let encodedQuery, !encodedQuery.isEmpty {
+            return "\(basePath)?\(encodedQuery)"
+        }
+        return basePath
+    }
+
     static func canonicalSignPath(from url: URL) -> String {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return url.path.isEmpty ? "/" : url.path

@@ -582,7 +582,13 @@ struct ChatThreadMessagesArea: View {
 
     private func locationCardBubble(_ loc: ChatLocationCardInfo, isMine: Bool) -> some View {
         Button {
-            if let url = URL(string: "https://maps.apple.com/?ll=\(loc.lat),\(loc.lng)&q=\(loc.label.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "Location")") {
+            guard loc.lat.isFinite && loc.lng.isFinite else { return }
+            var components = URLComponents(string: "https://maps.apple.com/")
+            components?.queryItems = [
+                URLQueryItem(name: "ll", value: "\(loc.lat),\(loc.lng)"),
+                URLQueryItem(name: "q", value: loc.label),
+            ]
+            if let url = components?.url {
                 UIApplication.shared.open(url)
             }
         } label: {

@@ -347,12 +347,12 @@ pub fn assemble_couple_dashboard_state(
     let start_date = couple.love_start_date.unwrap_or(couple.anniversary_date);
     let frozen_days = couple.frozen_days.map(i64::from);
     let fallback_days = calculate_continuous_love_days(start_date, now);
-    let computed_days = if couple.total_love_days > 0 || matches!(status.state, CoupleStateKind::Married) {
+    let computed_days = if matches!(status.state, CoupleStateKind::BreakupPending) {
+        frozen_days.unwrap_or(fallback_days).max(0)
+    } else if couple.total_love_days > 0 || matches!(status.state, CoupleStateKind::Married) {
         frozen_days
             .filter(|_| matches!(status.state, CoupleStateKind::Married))
             .unwrap_or_else(|| couple.total_love_days.max(fallback_days))
-    } else if matches!(status.state, CoupleStateKind::BreakupPending) {
-        frozen_days.unwrap_or(fallback_days).max(0)
     } else {
         fallback_days
     };

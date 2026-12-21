@@ -10,7 +10,7 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit},
 };
 use hkdf::Hkdf;
-use image::{ImageFormat, imageops::FilterType};
+use image::{DynamicImage, ImageFormat, ImageReader, Limits, imageops::FilterType};
 use rand::{RngCore, rngs::OsRng};
 use sha2::{Digest, Sha256};
 
@@ -23,6 +23,19 @@ const CHACHA_KEY_LEN: usize = 32;
 const MAX_TARGET_DIMENSION: u32 = 2048;
 const DEFAULT_TARGET_DIMENSION: u32 = 1080;
 const VIDEO_THUMB_MAX_DIMENSION: u32 = 480;
+const MAX_IMAGE_WIDTH: u32 = 8192;
+const MAX_IMAGE_HEIGHT: u32 = 8192;
+const MAX_IMAGE_ALLOC_BYTES: u64 = 128 * 1024 * 1024; // 128 MiB cap against decompression bombs
+
+fn decode_image_with_limits(bytes: &[u8]) -> Result<DynamicImage, image::ImageError> {
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_WIDTH);
+    limits.max_image_height = Some(MAX_IMAGE_HEIGHT);
+    limits.max_alloc = Some(MAX_IMAGE_ALLOC_BYTES);
+    reader.limits(limits);
+    reader.decode()
+}
 
 pub fn derive_disk_cache_key(secret_bytes: &[u8; 32]) -> Result<[u8; CHACHA_KEY_LEN], AppError> {
     let hkdf = Hkdf::<Sha256>::new(Some(MEDIA_CACHE_KEY_SALT), secret_bytes);
@@ -139,7 +152,7 @@ pub fn decrypt_and_downsample_from_disk(
         target_height.clamp(1, MAX_TARGET_DIMENSION)
     };
 
-    let decoded = image::load_from_memory(&plaintext).map_err(|err| AppError::InvalidInput {
+    let decoded = decode_image_with_limits(&plaintext).map_err(|err| AppError::InvalidInput {
         reason: format!("Failed to decode decrypted image: {err}"),
     })?;
     drop(plaintext);
@@ -181,7 +194,7 @@ pub fn cache_video_thumbnail_from_bytes(
         });
     }
     let decoded =
-        image::load_from_memory(raw_image_bytes).map_err(|err| AppError::InvalidInput {
+        decode_image_with_limits(raw_image_bytes).map_err(|err| AppError::InvalidInput {
             reason: format!("Failed to decode video thumbnail: {err}"),
         })?;
 
@@ -300,7 +313,7 @@ pub fn save_data_uri_image_to_chat_cache(
     let webp_bytes = if is_webp_bytes(&decoded) {
         decoded
     } else {
-        let img = image::load_from_memory(&decoded).map_err(|err| AppError::InvalidInput {
+        let img = decode_image_with_limits(&decoded).map_err(|err| AppError::InvalidInput {
             reason: format!("Failed to decode embedded chat image: {err}"),
         })?;
         drop(decoded);

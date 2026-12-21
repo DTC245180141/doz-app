@@ -104,6 +104,7 @@ struct CommentsSheetView: View {
     @State private var draftText: String = ""
     @State private var replyingTo: ThreadedCommentItem?
     @State private var openReactionPickerCommentId: String?
+    @State private var reactionInFlightIds: Set<String> = []
 
     private var activeMentionMatch: (rangeStart: String.Index, query: String)? {
         let pattern = "(?:^|\\s)@([A-Za-z0-9_]*)$"
@@ -619,7 +620,10 @@ struct CommentsSheetView: View {
     }
 
     private func reactToComment(_ comment: ThreadedCommentItem, selected: FeedReactionKind) async {
+        guard !reactionInFlightIds.contains(comment.id) else { return }
         guard let idx = comments.firstIndex(where: { $0.id == comment.id }) else { return }
+        reactionInFlightIds.insert(comment.id)
+        defer { reactionInFlightIds.remove(comment.id) }
         let prev = comments[idx]
         let isSame = prev.isLiked && (FeedReactionKind.from(key: prev.userReaction) ?? .heart) == selected
         let nextKey: String? = isSame ? nil : selected.rawValue

@@ -359,7 +359,7 @@ impl LocalCacheDb {
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
                  ON CONFLICT(id) DO UPDATE SET
                      message_type = CASE
-                         WHEN excluded.is_recalled = 1 THEN 'TEXT'
+                         WHEN messages.is_recalled = 1 OR excluded.is_recalled = 1 THEN 'TEXT'
                          WHEN excluded.is_undecryptable = 1
                               AND COALESCE(messages.is_undecryptable, 0) = 0
                               AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
@@ -368,9 +368,13 @@ impl LocalCacheDb {
                          THEN messages.message_type
                          ELSE excluded.message_type
                      END,
-                     sender_name = CASE WHEN excluded.sender_name <> '' THEN excluded.sender_name ELSE messages.sender_name END,
+                     sender_name = CASE
+                         WHEN messages.is_recalled = 1 OR excluded.is_recalled = 1 THEN messages.sender_name
+                         WHEN excluded.sender_name <> '' THEN excluded.sender_name
+                         ELSE messages.sender_name
+                     END,
                      content = CASE
-                         WHEN excluded.is_recalled = 1 THEN 'Tin nhắn đã bị thu hồi'
+                         WHEN messages.is_recalled = 1 OR excluded.is_recalled = 1 THEN 'Tin nhắn đã bị thu hồi'
                          WHEN excluded.is_undecryptable = 1
                               AND COALESCE(messages.is_undecryptable, 0) = 0
                               AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
@@ -380,7 +384,7 @@ impl LocalCacheDb {
                          ELSE excluded.content
                      END,
                      content_lower = CASE
-                         WHEN excluded.is_recalled = 1 THEN ''
+                         WHEN messages.is_recalled = 1 OR excluded.is_recalled = 1 THEN ''
                          WHEN excluded.is_undecryptable = 1
                               AND COALESCE(messages.is_undecryptable, 0) = 0
                               AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
@@ -390,7 +394,7 @@ impl LocalCacheDb {
                          ELSE excluded.content_lower
                      END,
                      reply_to_id = CASE
-                         WHEN excluded.is_recalled = 1 THEN NULL
+                         WHEN messages.is_recalled = 1 OR excluded.is_recalled = 1 THEN NULL
                          WHEN excluded.is_undecryptable = 1
                               AND COALESCE(messages.is_undecryptable, 0) = 0
                               AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
@@ -400,7 +404,7 @@ impl LocalCacheDb {
                          ELSE excluded.reply_to_id
                      END,
                      reply_preview = CASE
-                         WHEN excluded.is_recalled = 1 THEN NULL
+                         WHEN messages.is_recalled = 1 OR excluded.is_recalled = 1 THEN NULL
                          WHEN excluded.is_undecryptable = 1
                               AND COALESCE(messages.is_undecryptable, 0) = 0
                               AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
@@ -410,11 +414,11 @@ impl LocalCacheDb {
                          ELSE excluded.reply_preview
                      END,
                      reply_to_story_json = CASE
-                         WHEN excluded.is_recalled = 1 THEN NULL
+                         WHEN messages.is_recalled = 1 OR excluded.is_recalled = 1 THEN NULL
                          ELSE COALESCE(excluded.reply_to_story_json, messages.reply_to_story_json)
                      END,
                      image_media_ids_json = CASE
-                         WHEN excluded.is_recalled = 1 THEN '[]'
+                         WHEN messages.is_recalled = 1 OR excluded.is_recalled = 1 THEN '[]'
                          WHEN excluded.is_undecryptable = 1
                               AND COALESCE(messages.is_undecryptable, 0) = 0
                               AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
@@ -424,7 +428,7 @@ impl LocalCacheDb {
                          ELSE excluded.image_media_ids_json
                      END,
                      video_url = CASE
-                         WHEN excluded.is_recalled = 1 THEN NULL
+                         WHEN messages.is_recalled = 1 OR excluded.is_recalled = 1 THEN NULL
                          WHEN excluded.is_undecryptable = 1
                               AND COALESCE(messages.is_undecryptable, 0) = 0
                               AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
@@ -434,7 +438,7 @@ impl LocalCacheDb {
                          ELSE excluded.video_url
                      END,
                      video_thumbnail_media_id = CASE
-                         WHEN excluded.is_recalled = 1 THEN NULL
+                         WHEN messages.is_recalled = 1 OR excluded.is_recalled = 1 THEN NULL
                          WHEN excluded.is_undecryptable = 1
                               AND COALESCE(messages.is_undecryptable, 0) = 0
                               AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
@@ -446,7 +450,7 @@ impl LocalCacheDb {
                      is_recalled = CASE WHEN excluded.is_recalled = 1 THEN 1 ELSE messages.is_recalled END,
                      sent_at = excluded.sent_at,
                      is_undecryptable = CASE
-                         WHEN excluded.is_recalled = 1 THEN 0
+                         WHEN messages.is_recalled = 1 OR excluded.is_recalled = 1 THEN 0
                          WHEN excluded.is_undecryptable = 0 THEN 0
                          WHEN COALESCE(messages.is_undecryptable, 0) = 0
                               AND ((TRIM(messages.content) <> '' AND messages.content <> ?27)
@@ -455,9 +459,18 @@ impl LocalCacheDb {
                          THEN 0
                          ELSE 1
                      END,
-                     raw_ciphertext = COALESCE(excluded.raw_ciphertext, messages.raw_ciphertext),
-                     raw_nonce = COALESCE(excluded.raw_nonce, messages.raw_nonce),
-                     raw_sender_pub_key = COALESCE(excluded.raw_sender_pub_key, messages.raw_sender_pub_key),
+                     raw_ciphertext = CASE
+                         WHEN messages.is_recalled = 1 OR excluded.is_recalled = 1 THEN NULL
+                         ELSE COALESCE(excluded.raw_ciphertext, messages.raw_ciphertext)
+                     END,
+                     raw_nonce = CASE
+                         WHEN messages.is_recalled = 1 OR excluded.is_recalled = 1 THEN NULL
+                         ELSE COALESCE(excluded.raw_nonce, messages.raw_nonce)
+                     END,
+                     raw_sender_pub_key = CASE
+                         WHEN messages.is_recalled = 1 OR excluded.is_recalled = 1 THEN NULL
+                         ELSE COALESCE(excluded.raw_sender_pub_key, messages.raw_sender_pub_key)
+                     END,
                      delivery_status = CASE
                          WHEN messages.delivery_status = 'READ' OR excluded.delivery_status = 'READ' THEN 'READ'
                          WHEN messages.delivery_status = 'DELIVERED' OR excluded.delivery_status = 'DELIVERED' THEN 'DELIVERED'
@@ -597,7 +610,8 @@ impl LocalCacheDb {
                  video_url = ?9,
                  video_thumbnail_media_id = ?10,
                  is_undecryptable = 0
-             WHERE id = ?1",
+             WHERE id = ?1
+               AND COALESCE(is_recalled, 0) = 0",
             params![
                 m.id,
                 m.message_type,
@@ -914,7 +928,11 @@ impl LocalCacheDb {
                  reply_to_story_json = NULL,
                  image_media_ids_json = '[]',
                  video_url = NULL,
-                 video_thumbnail_media_id = NULL
+                 video_thumbnail_media_id = NULL,
+                 is_undecryptable = 0,
+                 raw_ciphertext = NULL,
+                 raw_nonce = NULL,
+                 raw_sender_pub_key = NULL
              WHERE id = ?1",
             params![clean_id],
         )

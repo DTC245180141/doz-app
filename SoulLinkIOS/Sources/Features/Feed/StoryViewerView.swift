@@ -23,6 +23,7 @@ struct StoryViewerView: View {
     @State private var isPreparingVideo: Bool = false
     @State private var videoLoadError: String?
     @State private var videoLoadTask: Task<Void, Never>?
+    @State private var activeVideoLoadToken: UUID?
     @State private var replyText: String = ""
     @State private var isSendingReply: Bool = false
     @State private var replyStatusNotice: String?
@@ -377,6 +378,8 @@ struct StoryViewerView: View {
 
         if story.mediaType.lowercased() == "video" {
             let targetUrl = story.mediaUrl
+            let token = UUID()
+            activeVideoLoadToken = token
             isPreparingVideo = true
             videoLoadError = nil
             ProtectedVideoLoader.configurePlaybackAudioSession()
@@ -387,7 +390,7 @@ struct StoryViewerView: View {
                         for: targetUrl,
                         using: engineManager
                     )
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled && activeVideoLoadToken == token else { return }
                     let player = AVPlayer(playerItem: item)
                     player.isMuted = false
                     videoMonitor.observe(item: item)
@@ -397,8 +400,10 @@ struct StoryViewerView: View {
                         player.play()
                     }
                 } catch is CancellationError {
+                    guard activeVideoLoadToken == token else { return }
                     self.isPreparingVideo = false
                 } catch {
+                    guard !Task.isCancelled && activeVideoLoadToken == token else { return }
                     self.isPreparingVideo = false
                     self.videoLoadError = ProtectedVideoLoader.formatPlaybackError(error)
                 }
@@ -463,6 +468,7 @@ struct StoryViewerView: View {
     }
 
     private func teardownVideo() {
+        activeVideoLoadToken = nil
         videoLoadTask?.cancel()
         videoLoadTask = nil
         videoMonitor.stopObserving()

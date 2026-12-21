@@ -326,18 +326,6 @@ internal enum ProtectedVideoLoader {
             }
         }
 
-        // Secondary fallback via Rust Core `fetchProtectedMediaBytes` (handles E2EE / Rust TLS retry)
-        if let engine = await MainActor.run(body: { engineManager.engine }),
-           let rawBytes = try? await engine.fetchProtectedMediaBytes(pathOrUrl: rawPath),
-           rawBytes.count > 256 {
-            MediaDiskCache.shared.ensureDirectoriesExist()
-            let destinationUrl = MediaDiskCache.shared.videoFileUrl(for: cacheKey, fileExtension: "mp4")
-            try rawBytes.write(to: destinationUrl, options: .atomic)
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destinationUrl.path)
-            MediaDiskCache.shared.pruneVideosIfNeeded()
-            return destinationUrl
-        }
-
         throw lastError ?? VideoPlaybackError.playerFailed("Không thể tải tệp video từ máy chủ.")
     }
 

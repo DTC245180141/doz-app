@@ -748,6 +748,9 @@ final class ChatThreadViewModel: ObservableObject {
         defer { isSending = false }
         do {
             let loc = try await LocationTrackerService.shared.fetchCurrentLocationAndArea()
+            guard loc.latitude.isFinite && loc.longitude.isFinite else {
+                throw SoulLinkError.InvalidInput(reason: "Tọa độ vị trí không hợp lệ.")
+            }
             let content = ChatLocationCardInfo.encode(
                 lat: loc.latitude,
                 lng: loc.longitude,
@@ -881,7 +884,7 @@ final class ChatThreadViewModel: ObservableObject {
     private func reconcileSentGroupMessage(localId: String, entry: GroupFeedEntryRecord, engine: SoulLinkEngine) {
         messages.removeAll { $0.id == localId }
         refreshFromLocalThreadState(using: engine)
-        mergeGroupEntryRecord(entry, myUserId: nil)
+        mergeGroupEntryRecord(entry, myUserId: nil, isMineFallback: true)
     }
 
     private func mergeDirectMessageRecord(_ msg: MessageRecord) {
@@ -974,10 +977,12 @@ final class ChatThreadViewModel: ObservableObject {
     }
 
     private func applyRustThreadMessages(_ newestFirst: [ChatMessageItem]) {
-        // Preserve any local FAILED optimistic bubbles so user can see send errors
-        let failedLocal = self.messages.filter { $0.id.hasPrefix("local-pending-") && $0.deliveryStatus == "FAILED" }
+        // Preserve any local SENDING/FAILED optimistic bubbles so pending or failed sends remain visible
+        let pendingLocal = self.messages.filter {
+            $0.id.hasPrefix("local-pending-") && ($0.deliveryStatus == "SENDING" || $0.deliveryStatus == "FAILED")
+        }
         // Rust Core returns newest-first; SwiftUI ScrollView renders chronologically oldest -> newest
-        self.messages = Array(newestFirst.reversed()) + failedLocal
+        self.messages = Array(newestFirst.reversed()) + pendingLocal
     }
 
     private func bindEvents(from engineManager: EngineManager) {
@@ -1261,9 +1266,16 @@ struct ChatThreadView: View {
             }
         }
         .onAppear {
+            if vm.target.kind == .direct {
+                PushNotificationManager.shared.activeDirectPeerId = vm.target.targetId
+            }
             draftText = draftStore.draft(for: vm.target.conversationKey)
         }
         .onDisappear {
+            if vm.target.kind == .direct,
+               PushNotificationManager.shared.activeDirectPeerId?.caseInsensitiveCompare(vm.target.targetId) == .orderedSame {
+                PushNotificationManager.shared.activeDirectPeerId = nil
+            }
             highlightClearTask?.cancel()
             draftStore.setDraft(draftText, for: vm.target.conversationKey)
             vm.stop(using: engineManager)
@@ -1524,6 +1536,9 @@ struct ChatLocationCardInfo {
     static let marker = "[[SOULLINK_LOCATION]]"
 
     static func encode(lat: Double, lng: Double, label: String) -> String {
+        guard lat.isFinite && lng.isFinite else {
+            return "📍 \(label)"
+        }
         let dict: [String: Any] = [
             "type": "location",
             "lat": lat,
@@ -1543,7 +1558,8 @@ struct ChatLocationCardInfo {
         guard let data = jsonStr.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let lat = (obj["lat"] as? NSNumber)?.doubleValue,
-              let lng = (obj["lng"] as? NSNumber)?.doubleValue else {
+              let lng = (obj["lng"] as? NSNumber)?.doubleValue,
+              lat.isFinite && lng.isFinite else {
             return nil
         }
         let label = (obj["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)

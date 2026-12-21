@@ -36,10 +36,12 @@ private final class MusicPickerViewModel: ObservableObject {
         defer { isLoading = false }
 
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let encodedQuery = trimmedQuery.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmedQuery
         let libraryPath = trimmedQuery.isEmpty
             ? "/api/v1/music/library"
-            : "/api/v1/music/library?q=\(encodedQuery)"
+            : EngineManager.buildApiPath(
+                "/api/v1/music/library",
+                queryItems: [URLQueryItem(name: "q", value: trimmedQuery)]
+            )
 
         async let libraryTask: [String: Any]? = try? EngineManager.shared.sendSignedJsonRequest(
             method: "GET",

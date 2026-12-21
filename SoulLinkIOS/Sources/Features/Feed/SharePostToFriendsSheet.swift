@@ -258,25 +258,29 @@ struct SharePostToFriendsSheet: View {
     }
 
     private func sendPostToDirect(peerId: String, key: String) async {
+        guard !sentKeys.contains(key) else { return }
+        sentKeys.insert(key)
         let payload = SharedPostCardPayload.encode(post: post)
         do {
             _ = try await engineManager.sendDirectMessage(peerId: peerId, messageType: "TEXT", content: payload)
-            sentKeys.insert(key)
             FeedEventTracker.shared.trackShare(post: post)
             HapticFeedback.success()
         } catch {
+            sentKeys.remove(key)
             HapticFeedback.error()
         }
     }
 
     private func sendPostToGroup(groupId: String, key: String) async {
+        guard !sentKeys.contains(key) else { return }
+        sentKeys.insert(key)
         let payload = SharedPostCardPayload.encode(post: post)
         do {
             _ = try await engineManager.sendGroupChatMessage(groupId: groupId, content: payload)
-            sentKeys.insert(key)
             FeedEventTracker.shared.trackShare(post: post)
             HapticFeedback.success()
         } catch {
+            sentKeys.remove(key)
             HapticFeedback.error()
         }
     }

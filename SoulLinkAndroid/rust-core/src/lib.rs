@@ -1045,51 +1045,48 @@ impl SoulLinkEngine {
         }
     }
 
-    pub fn fetch_app_version_policy(&self) -> Result<AppVersionPolicyDto, AppError> {
-        let rt = runtime::core_runtime()?;
+    pub async fn fetch_app_version_policy(&self) -> Result<AppVersionPolicyDto, AppError> {
         let url = self
             .http_ctx
             .full_endpoint_url("/api/v1/app/version-policy");
         let version_code = self.http_ctx.app_version_code.load(Ordering::Relaxed);
         let http = self.http.clone();
 
-        rt.block_on(async move {
-            let mut req = http
-                .get(&url)
-                .timeout(Duration::from_secs(10))
-                .header(
-                    "x-platform",
-                    network::client::client_platform_header_value(),
-                );
-            if version_code > 0 {
-                req = req.header("x-app-version-code", version_code.to_string());
-            }
-            let resp = req.send().await.map_err(|err| AppError::Network {
-                reason: format!("Không thể kiểm tra chính sách phiên bản tại {url}: {err}"),
+        let mut req = http
+            .get(&url)
+            .timeout(Duration::from_secs(10))
+            .header(
+                "x-platform",
+                network::client::client_platform_header_value(),
+            );
+        if version_code > 0 {
+            req = req.header("x-app-version-code", version_code.to_string());
+        }
+        let resp = req.send().await.map_err(|err| AppError::Network {
+            reason: format!("Không thể kiểm tra chính sách phiên bản tại {url}: {err}"),
+        })?;
+        let status = resp.status();
+        let raw_body = resp.text().await.map_err(|err| AppError::Network {
+            reason: format!("Không đọc được phản hồi chính sách phiên bản từ {url}: {err}"),
+        })?;
+        if !status.is_success() {
+            return Err(AppError::Api {
+                code: format!("HTTP_{}", status.as_u16()),
+                detail: format!("HTTP {status} tại {url}: {raw_body}"),
+            });
+        }
+        let parsed =
+            serde_json::from_str::<AppVersionPolicyResponse>(&raw_body).map_err(|err| {
+                AppError::Api {
+                    code: "JSON_DECODE_ERROR".to_string(),
+                    detail: format!("Lỗi giải mã chính sách phiên bản từ {url}: {err}"),
+                }
             })?;
-            let status = resp.status();
-            let raw_body = resp.text().await.map_err(|err| AppError::Network {
-                reason: format!("Không đọc được phản hồi chính sách phiên bản từ {url}: {err}"),
-            })?;
-            if !status.is_success() {
-                return Err(AppError::Api {
-                    code: format!("HTTP_{}", status.as_u16()),
-                    detail: format!("HTTP {status} tại {url}: {raw_body}"),
-                });
-            }
-            let parsed =
-                serde_json::from_str::<AppVersionPolicyResponse>(&raw_body).map_err(|err| {
-                    AppError::Api {
-                        code: "JSON_DECODE_ERROR".to_string(),
-                        detail: format!("Lỗi giải mã chính sách phiên bản từ {url}: {err}"),
-                    }
-                })?;
-            Ok(AppVersionPolicyDto {
-                latest_version_code: parsed.latest_version_code,
-                min_supported_version_code: parsed.min_supported_version_code,
-                update_url: parsed.update_url,
-                force_update_message: parsed.force_update_message,
-            })
+        Ok(AppVersionPolicyDto {
+            latest_version_code: parsed.latest_version_code,
+            min_supported_version_code: parsed.min_supported_version_code,
+            update_url: parsed.update_url,
+            force_update_message: parsed.force_update_message,
         })
     }
 
@@ -1188,7 +1185,7 @@ impl SoulLinkEngine {
             width,
             height,
             duration_ms,
-            stream_reader.as_ref(),
+            Arc::from(stream_reader),
             Some(progress_listener.as_ref()),
         )
         .await
@@ -2313,40 +2310,18 @@ impl SoulLinkEngine {
     }
 
     pub fn import_e2ee_key_backup(&self, backup_b64: String) -> Result<String, AppError> {
-        // Hold the cache-key write lock for the whole import: no media blob can be written or
-        // read with a stale key while identity_{user_id}.json, the RAM keypair and media_cache/*.enc
-        // are being switched over. Readers simply wait for the (rare, user-initiated) import.
-        let mut cache_key_guard = self
-            .disk_cache_key
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let imported = self.identity.import_key_backup(&self.data_dir, &backup_b64)?;
-        let old_cache_key = media_cache::derive_disk_cache_key(&imported.previous_secret)?;
-        let new_cache_key = media_cache::derive_disk_cache_key(&imported.new_secret)?;
-        if old_cache_key != new_cache_key {
-            let active_dir = self.active_media_cache_dir();
-            let stats =
-                media_cache::reencrypt_cache_dir(&active_dir, &old_cache_key, &new_cache_key);
-            tracing::info!(
-                reencrypted = stats.reencrypted,
-                already_current = stats.already_current,
-                purged = stats.purged,
-                "Re-keyed encrypted media cache after E2EE key import"
-            );
-        }
-        *cache_key_guard = new_cache_key;
-        drop(cache_key_guard);
+        let active_dir = self.active_media_cache_dir();
+        let public_key_b64 = import_e2ee_key_backup_blocking(
+            self.disk_cache_key.clone(),
+            self.identity.clone(),
+            self.data_dir.clone(),
+            active_dir,
+            self.local_cache.clone(),
+            self.chat_service.clone(),
+            backup_b64,
+        )?;
 
-        let _ = self.local_cache.remove_app_setting("e2ee.needs_key_backup");
-
-        // Re-decrypt all cached messages previously marked is_undecryptable = 1 from raw_ciphertext,
-        // reset is_undecryptable = 0, and clear chat_service.threads cache.
-        let recovered = self.chat_service.redecrypt_undecryptable_messages();
-        if recovered > 0 {
-            tracing::info!(recovered, "Re-decrypted previously locked E2EE messages after Key Backup import");
-        }
-
-        // If the user is currently logged in, await publishing the restored X25519 public key
+        // If the user is currently logged in, publish the restored X25519 public key
         // to the server so peers immediately stop encrypting against any old key.
         let has_session = self
             .session
@@ -2354,10 +2329,17 @@ impl SoulLinkEngine {
             .ok()
             .and_then(|s| s.access_token.as_ref().map(|t| !t.is_empty()))
             .unwrap_or(false);
-        if has_session && let Ok(rt) = runtime::core_runtime() {
+        if has_session {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                return Err(AppError::Network {
+                    reason: "Không thể đồng bộ khóa công khai E2EE đồng bộ từ trong Tokio runtime; hãy dùng API async."
+                        .to_string(),
+                });
+            }
+            let rt = runtime::core_runtime()?;
             let http_ctx = self.http_ctx.clone();
-            let new_pub = imported.public_key_b64.clone();
-            let sync_future = async move {
+            let new_pub = public_key_b64.clone();
+            rt.block_on(async move {
                 let payload = UpdateProfileRequest {
                     display_name: None,
                     bio: None,
@@ -2378,28 +2360,11 @@ impl SoulLinkEngine {
                         Some(&payload),
                     )
                     .await
-            };
-
-            let sync_result = if tokio::runtime::Handle::try_current().is_ok() {
-                std::thread::spawn(move || rt.block_on(sync_future))
-                    .join()
-                    .unwrap_or_else(|_| {
-                        Err(AppError::Network {
-                            reason: "Luồng đồng bộ khóa E2EE gặp sự cố".to_string(),
-                        })
-                    })
-            } else {
-                rt.block_on(sync_future)
-            };
-
-            if let Err(err) = sync_result {
-                tracing::warn!(error = %err, "Failed to publish imported E2EE public key to server");
-            } else {
-                tracing::info!("Published imported E2EE public key to server");
-            }
+            })?;
+            tracing::info!("Published imported E2EE public key to server");
         }
 
-        Ok(imported.public_key_b64)
+        Ok(public_key_b64)
     }
 
     pub async fn sync_e2ee_public_key(&self) -> Result<(), AppError> {
@@ -2722,7 +2687,37 @@ impl SoulLinkEngine {
         };
 
         let restored_b64 = BASE64_STANDARD.encode(&decrypted);
-        let pub_key = self.import_e2ee_key_backup(restored_b64)?;
+        let disk_cache_key = self.disk_cache_key.clone();
+        let identity = self.identity.clone();
+        let data_dir = self.data_dir.clone();
+        let active_dir = self.active_media_cache_dir();
+        let local_cache = self.local_cache.clone();
+        let chat_service = self.chat_service.clone();
+        let pub_key = tokio::task::spawn_blocking(move || {
+            import_e2ee_key_backup_blocking(
+                disk_cache_key,
+                identity,
+                data_dir,
+                active_dir,
+                local_cache,
+                chat_service,
+                restored_b64,
+            )
+        })
+        .await
+        .map_err(|err| AppError::Storage {
+            reason: format!("Tác vụ khôi phục khóa E2EE bị gián đoạn: {err}"),
+        })??;
+
+        let has_session = self
+            .session
+            .read()
+            .ok()
+            .and_then(|s| s.access_token.as_ref().map(|t| !t.is_empty()))
+            .unwrap_or(false);
+        if has_session {
+            self.sync_e2ee_public_key_to_server().await?;
+        }
 
         let attempt_path = obfstr!("/api/v1/keys/backup/attempt").to_string();
         let attempt_req = KeyBackupAttemptRequest { success: true };
@@ -5271,6 +5266,55 @@ fn user_search_dto_to_record(u: UserSearchResultDto) -> UserSearchRecord {
         mood_text: u.mood_text,
         friendship_id: u.friendship_id.map(|id| id.to_string()),
     }
+}
+
+fn import_e2ee_key_backup_blocking(
+    disk_cache_key: Arc<RwLock<[u8; 32]>>,
+    identity: Arc<IdentityKeyPair>,
+    data_dir: PathBuf,
+    active_media_cache_dir: PathBuf,
+    local_cache: local_cache::LocalCacheDb,
+    chat_service: Arc<domain::chat::ChatDomainService>,
+    backup_b64: String,
+) -> Result<String, AppError> {
+    // Hold the cache-key write lock for the whole import: no media blob can be written or
+    // read with a stale key while identity_{user_id}.json, the RAM keypair and media_cache/*.enc
+    // are being switched over. Readers simply wait for the (rare, user-initiated) import.
+    let mut cache_key_guard = disk_cache_key
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let imported = identity.import_key_backup(&data_dir, &backup_b64)?;
+    let old_cache_key = media_cache::derive_disk_cache_key(&imported.previous_secret)?;
+    let new_cache_key = media_cache::derive_disk_cache_key(&imported.new_secret)?;
+    if old_cache_key != new_cache_key {
+        let stats = media_cache::reencrypt_cache_dir(
+            &active_media_cache_dir,
+            &old_cache_key,
+            &new_cache_key,
+        );
+        tracing::info!(
+            reencrypted = stats.reencrypted,
+            already_current = stats.already_current,
+            purged = stats.purged,
+            "Re-keyed encrypted media cache after E2EE key import"
+        );
+    }
+    *cache_key_guard = new_cache_key;
+    drop(cache_key_guard);
+
+    let _ = local_cache.remove_app_setting("e2ee.needs_key_backup");
+
+    // Re-decrypt all cached messages previously marked is_undecryptable = 1 from raw_ciphertext,
+    // reset is_undecryptable = 0, and clear chat_service.threads cache.
+    let recovered = chat_service.redecrypt_undecryptable_messages();
+    if recovered > 0 {
+        tracing::info!(
+            recovered,
+            "Re-decrypted previously locked E2EE messages after Key Backup import"
+        );
+    }
+
+    Ok(imported.public_key_b64)
 }
 
 impl SoulLinkEngine {

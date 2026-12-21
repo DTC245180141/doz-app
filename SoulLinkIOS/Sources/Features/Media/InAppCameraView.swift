@@ -33,12 +33,27 @@ final class InAppCameraController: NSObject, ObservableObject {
     private let movieOutput = AVCaptureMovieFileOutput()
     private let workerState = CameraWorkerState()
     private var recordingTimer: Timer?
+    private var activeRecordingToken: UUID?
     private var onCaptured: ((InAppCapturedMedia) -> Void)?
 
     private final class CameraWorkerState: @unchecked Sendable {
         var videoInput: AVCaptureDeviceInput?
         var audioInput: AVCaptureDeviceInput?
         var isConfigured: Bool = false
+        private let tokenLock = NSLock()
+        private var recordingTokensByURL: [URL: UUID] = [:]
+
+        func setRecordingToken(_ token: UUID, for url: URL) {
+            tokenLock.lock()
+            recordingTokensByURL[url] = token
+            tokenLock.unlock()
+        }
+
+        func takeRecordingToken(for url: URL) -> UUID? {
+            tokenLock.lock()
+            defer { tokenLock.unlock() }
+            return recordingTokensByURL.removeValue(forKey: url)
+        }
     }
 
     func start(onCaptured: @escaping (InAppCapturedMedia) -> Void) {
@@ -65,10 +80,13 @@ final class InAppCameraController: NSObject, ObservableObject {
 
     func stop() {
         onCaptured = nil
+        activeRecordingToken = nil
+        isRecording = false
         recordingTimer?.invalidate()
         recordingTimer = nil
         let session = self.session
         let movieOutput = self.movieOutput
+        let state = self.workerState
         sessionQueue.async {
             if movieOutput.isRecording {
                 movieOutput.stopRecording()
@@ -143,8 +161,11 @@ final class InAppCameraController: NSObject, ObservableObject {
     }
 
     private func beginMovieRecording() {
+        guard !isRecording, activeRecordingToken == nil else { return }
+        let token = UUID()
+        activeRecordingToken = token
         let outputUrl = FileManager.default.temporaryDirectory
-            .appendingPathComponent("doffzuck_cam_\(UUID().uuidString).mov")
+            .appendingPathComponent("meyin_cam_\(token.uuidString).mov")
         if FileManager.default.fileExists(atPath: outputUrl.path) {
             try? FileManager.default.removeItem(at: outputUrl)
         }
@@ -153,14 +174,23 @@ final class InAppCameraController: NSObject, ObservableObject {
         let movieOutput = self.movieOutput
         let state = self.workerState
         sessionQueue.async { [weak self] in
-            guard let self, session.isRunning, !movieOutput.isRecording else { return }
+            guard let self, session.isRunning, !movieOutput.isRecording else {
+                Task { @MainActor [weak self] in
+                    if self?.activeRecordingToken == token {
+                        self?.activeRecordingToken = nil
+                    }
+                }
+                return
+            }
+            state.setRecordingToken(token, for: outputUrl)
             Self.attachAudioInputIfAuthorized(session: session, state: state)
             movieOutput.maxRecordedDuration = CMTime(seconds: 60, preferredTimescale: 600)
             movieOutput.startRecording(to: outputUrl, recordingDelegate: self)
             Task { @MainActor [weak self] in
-                self?.isRecording = true
-                self?.recordingSeconds = 0
-                self?.startRecordingTimer()
+                guard let self, self.activeRecordingToken == token else { return }
+                self.isRecording = true
+                self.recordingSeconds = 0
+                self.startRecordingTimer()
             }
         }
     }
@@ -296,8 +326,17 @@ extension InAppCameraController: AVCaptureFileOutputRecordingDelegate {
         from connections: [AVCaptureConnection],
         error: Error?
     ) {
+        let callbackToken = workerState.takeRecordingToken(for: outputFileURL)
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self else {
+                try? FileManager.default.removeItem(at: outputFileURL)
+                return
+            }
+            guard let callbackToken, self.activeRecordingToken == callbackToken else {
+                try? FileManager.default.removeItem(at: outputFileURL)
+                return
+            }
+            self.activeRecordingToken = nil
             self.isRecording = false
             self.recordingTimer?.invalidate()
             self.recordingTimer = nil
@@ -391,6 +430,7 @@ struct InAppCameraSheetView: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
         }
+        .interactiveDismissDisabled(camera.isRecording)
         .onAppear {
             localSelectedMusic = selectedMusic
             camera.start { captured in

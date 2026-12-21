@@ -360,6 +360,10 @@ pub async fn process_ws_event(deps: Arc<EventPipelineDeps>, event: WsEvent) {
             responder_id,
             sdp_answer,
         } => {
+            if !deps.call_machine.on_call_answer_received(&call_id) {
+                tracing::warn!(call_id = %call_id, "Ignoring stale or mismatched CallAnswer");
+                return;
+            }
             let signal = CallSignalRecord {
                 signal_type: "call_answer".to_string(),
                 call_id,
@@ -385,6 +389,10 @@ pub async fn process_ws_event(deps: Arc<EventPipelineDeps>, event: WsEvent) {
             sdp_mid,
             sdp_mline_index,
         } => {
+            if !deps.call_machine.validate_call_signal(&call_id) {
+                tracing::warn!(call_id = %call_id, "Ignoring stale or mismatched CallIceCandidate");
+                return;
+            }
             let signal = CallSignalRecord {
                 signal_type: "call_ice_candidate".to_string(),
                 call_id,
@@ -544,7 +552,7 @@ pub async fn process_ws_event(deps: Arc<EventPipelineDeps>, event: WsEvent) {
                 status_text,
                 updated_at: updated_at.to_rfc3339(),
             };
-            let is_mine = my_id.is_empty() || uid.eq_ignore_ascii_case(&my_id);
+            let is_mine = !my_id.is_empty() && uid.eq_ignore_ascii_case(&my_id);
             if is_mine {
                 let _ = deps.local_cache.upsert_current_mood(&mood);
                 if let Ok(Some(dashboard)) = deps.local_cache.update_cached_couple_mood(&mood) {

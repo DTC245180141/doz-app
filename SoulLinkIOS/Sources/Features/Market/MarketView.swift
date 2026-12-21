@@ -113,22 +113,23 @@ final class MarketViewModel: ObservableObject {
         errorMessage = nil
         defer { isLoading = false }
 
-        var queryParts = ["limit=30", "offset=0"]
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "limit", value: "30"),
+            URLQueryItem(name: "offset", value: "0"),
+        ]
         if mine {
-            queryParts.append("mine=true")
+            queryItems.append(URLQueryItem(name: "mine", value: "true"))
         }
         let cleanSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanSearch.isEmpty,
-           let encoded = cleanSearch.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            queryParts.append("search=\(encoded)")
+        if !cleanSearch.isEmpty {
+            queryItems.append(URLQueryItem(name: "search", value: cleanSearch))
         }
         let cleanCat = category.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanCat.isEmpty && cleanCat.lowercased() != "all",
-           let encoded = cleanCat.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            queryParts.append("category=\(encoded)")
+        if !cleanCat.isEmpty && cleanCat.lowercased() != "all" {
+            queryItems.append(URLQueryItem(name: "category", value: cleanCat))
         }
 
-        let path = "/api/v1/market/items?\(queryParts.joined(separator: "&"))"
+        let path = EngineManager.buildApiPath("/api/v1/market/items", queryItems: queryItems)
         do {
             let root = try await engineManager.sendSignedJsonRequest(method: "GET", path: path)
             let myUserId = engineManager.currentProfile?.id ?? ""

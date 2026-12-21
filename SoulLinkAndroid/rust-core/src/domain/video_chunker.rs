@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use obfstr::obfstr;
 use sha2::{Digest, Sha256};
@@ -40,9 +41,23 @@ pub const DOZ_XOR_KEY: [u8; 64] = [
 /// - Stream phần dữ liệu còn lại bằng `BufReader` / `BufWriter` để tối ưu RAM.
 #[uniffi::export]
 pub fn mask_video_file(input_path: String, output_path: String) -> Result<(), SoulLinkError> {
-    if input_path.trim().is_empty() || output_path.trim().is_empty() {
+    let trimmed_input = input_path.trim();
+    let trimmed_output = output_path.trim();
+    if trimmed_input.is_empty() || trimmed_output.is_empty() {
         return Err(SoulLinkError::InvalidInput {
             reason: "input_path và output_path không được để trống".to_string(),
+        });
+    }
+    let in_path = Path::new(trimmed_input);
+    let out_path = Path::new(trimmed_output);
+    let same_literal = in_path == out_path;
+    let same_canonical = match (std::fs::canonicalize(in_path), std::fs::canonicalize(out_path)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if same_literal || same_canonical {
+        return Err(SoulLinkError::InvalidInput {
+            reason: "input_path và output_path không được trùng nhau".to_string(),
         });
     }
 
@@ -207,12 +222,15 @@ async fn init_or_resume_upload_session(
             )
             .await
             && server_status.total_size == total_size
+            && (1..=5 * 1024 * 1024).contains(&server_status.chunk_size)
+            && u32::try_from(total_size.div_ceil(server_status.chunk_size)).ok()
+                == Some(server_status.total_chunks)
         {
             let mut uploaded_set: HashSet<u32> = saved.uploaded_chunks.into_iter().collect();
             uploaded_set.extend(server_status.uploaded_chunks);
             return Ok((
                 server_status.upload_id,
-                server_status.chunk_size.max(DEFAULT_CHUNK_SIZE_BYTES),
+                server_status.chunk_size,
                 server_status.total_chunks,
                 uploaded_set,
             ));
@@ -451,7 +469,11 @@ pub async fn upload_video_file_chunked(
             });
         }
 
-        let offset = u64::from(chunk_index) * chunk_size_u64;
+        let offset = u64::from(chunk_index)
+            .checked_mul(chunk_size_u64)
+            .ok_or_else(|| SoulLinkError::InvalidInput {
+                reason: "Tràn số khi tính offset chunk video".to_string(),
+            })?;
         if !uploaded_set.contains(&chunk_index) {
             let meta = build_chunk_step_meta(
                 chunk_index,
@@ -516,7 +538,7 @@ pub async fn upload_video_from_stream_chunked(
     width: u32,
     height: u32,
     duration_ms: u64,
-    stream_reader: &dyn VideoChunkStreamReader,
+    stream_reader: Arc<dyn VideoChunkStreamReader>,
     progress_listener: Option<&dyn VideoUploadProgressListener>,
 ) -> Result<UploadedVideoRecord, SoulLinkError> {
     plan_video_chunks(total_size, DEFAULT_CHUNK_SIZE_BYTES)?;
@@ -539,7 +561,11 @@ pub async fn upload_video_from_stream_chunked(
     }
 
     for chunk_index in 0..total_chunks {
-        let offset = u64::from(chunk_index) * chunk_size_u64;
+        let offset = u64::from(chunk_index)
+            .checked_mul(chunk_size_u64)
+            .ok_or_else(|| SoulLinkError::InvalidInput {
+                reason: "Tràn số khi tính offset chunk video".to_string(),
+            })?;
         let expected_len = total_size.saturating_sub(offset).min(chunk_size_u64);
         if uploaded_set.contains(&chunk_index) {
             uploaded_bytes += expected_len;
@@ -550,7 +576,12 @@ pub async fn upload_video_from_stream_chunked(
         }
 
         let max_bytes = u32::try_from(expected_len).unwrap_or(DEFAULT_CHUNK_SIZE_BYTES as u32);
-        let read_data = stream_reader.read_chunk(offset, max_bytes);
+        let reader_clone = Arc::clone(&stream_reader);
+        let read_data = tokio::task::spawn_blocking(move || reader_clone.read_chunk(offset, max_bytes))
+            .await
+            .map_err(|err| SoulLinkError::Storage {
+                reason: format!("Luồng đọc chunk video bị gián đoạn tại chunk {chunk_index}: {err}"),
+            })?;
         if let Some(err_msg) = read_data.error_message.filter(|m| !m.trim().is_empty()) {
             return Err(SoulLinkError::Storage { reason: err_msg });
         }

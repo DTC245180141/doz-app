@@ -30,6 +30,8 @@ private final class ReelsClipsViewModel: ObservableObject {
     private var hasMoreClips = true
     private var nextBeforeTs: String?
     private var nextBeforeId: String?
+    private var likeInFlightIds: Set<String> = []
+    private var bookmarkInFlightIds: Set<String> = []
 
     func loadInitialIfNeeded() async {
         guard !hasLoadedOnce else { return }
@@ -82,20 +84,21 @@ private final class ReelsClipsViewModel: ObservableObject {
             guard let self else { return }
             defer { self.isLoadingMore = false }
             do {
-                var queryItems: [String] = ["limit=20"]
+                var queryItems: [URLQueryItem] = [
+                    URLQueryItem(name: "limit", value: "20"),
+                ]
                 let beforeTs = nextBeforeTs ?? clips.last?.createdAt
                 let beforeId = nextBeforeId ?? clips.last?.id
-                if let beforeTs, !beforeTs.isEmpty,
-                   let encTs = beforeTs.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-                    queryItems.append("before_ts=\(encTs)")
+                if let beforeTs, !beforeTs.isEmpty {
+                    queryItems.append(URLQueryItem(name: "before_ts", value: beforeTs))
                 }
-                if let beforeId, !beforeId.isEmpty,
-                   let encId = beforeId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-                    queryItems.append("before_id=\(encId)")
+                if let beforeId, !beforeId.isEmpty {
+                    queryItems.append(URLQueryItem(name: "before_id", value: beforeId))
                 }
+                let path = EngineManager.buildApiPath("/api/v1/posts/clips", queryItems: queryItems)
                 let response = try await EngineManager.shared.sendSignedJsonRequest(
                     method: "GET",
-                    path: "/api/v1/posts/clips?\(queryItems.joined(separator: "&"))"
+                    path: path
                 )
                 let data = (response["data"] as? [String: Any]) ?? response
                 let rawPosts = data["posts"] as? [[String: Any]] ?? []
@@ -168,9 +171,12 @@ private final class ReelsClipsViewModel: ObservableObject {
 
     func toggleLike(for clip: FeedPostRecord, forceLike: Bool = false) async {
         guard let engine = EngineManager.shared.engine else { return }
+        guard !likeInFlightIds.contains(clip.id) else { return }
         if forceLike && clip.isLiked {
             return
         }
+        likeInFlightIds.insert(clip.id)
+        defer { likeInFlightIds.remove(clip.id) }
 
         let prevLiked = clip.isLiked
         let prevCount = clip.likesCount
@@ -196,6 +202,9 @@ private final class ReelsClipsViewModel: ObservableObject {
 
     func toggleBookmark(for clip: FeedPostRecord) async {
         guard let engine = EngineManager.shared.engine else { return }
+        guard !bookmarkInFlightIds.contains(clip.id) else { return }
+        bookmarkInFlightIds.insert(clip.id)
+        defer { bookmarkInFlightIds.remove(clip.id) }
         let prev = clip.isBookmarked
         HapticFeedback.light()
         updateClip(id: clip.id, isBookmarked: !prev)
@@ -744,6 +753,8 @@ private struct ReelClipPageView: View {
         }
         .onChange(of: isActive) { active in
             if !active {
+                pendingSingleTapTask?.cancel()
+                pendingSingleTapTask = nil
                 isManuallyPaused = false
                 isHoldPaused = false
                 showSeekbarOverlay = false
@@ -1143,6 +1154,7 @@ private struct ReelClipPageView: View {
             self.loopObserver = nil
         }
         player?.pause()
+        player?.replaceCurrentItem(with: nil)
         player = nil
     }
 }
@@ -1183,22 +1195,22 @@ private struct ReelAVPlayerLayerView: UIViewRepresentable {
     func makeUIView(context: Context) -> PlayerLayerHostView {
         let view = PlayerLayerHostView()
         view.backgroundColor = .black
-        view.playerLayer.player = player
-        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer?.player = player
+        view.playerLayer?.videoGravity = .resizeAspect
         return view
     }
 
     func updateUIView(_ uiView: PlayerLayerHostView, context: Context) {
-        if uiView.playerLayer.player !== player {
-            uiView.playerLayer.player = player
+        if uiView.playerLayer?.player !== player {
+            uiView.playerLayer?.player = player
         }
     }
 
     final class PlayerLayerHostView: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
 
-        var playerLayer: AVPlayerLayer {
-            layer as! AVPlayerLayer
+        var playerLayer: AVPlayerLayer? {
+            layer as? AVPlayerLayer
         }
     }
 }

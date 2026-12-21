@@ -362,10 +362,17 @@ struct PostSearchSheetView: View {
             isSearching = true
             defer { isSearching = false }
 
-            let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmed
+            let path = EngineManager.buildApiPath(
+                "/api/v1/posts/search",
+                queryItems: [
+                    URLQueryItem(name: "q", value: trimmed),
+                    URLQueryItem(name: "type", value: selectedTab.apiType),
+                    URLQueryItem(name: "limit", value: "25"),
+                ]
+            )
             if let resp = try? await engineManager.sendSignedJsonRequest(
                 method: "GET",
-                path: "/api/v1/posts/search?q=\(encoded)&type=\(selectedTab.apiType)&limit=25"
+                path: path
             ) {
                 let data = (resp["data"] as? [String: Any]) ?? resp
                 let rawPosts = (data["posts"] as? [[String: Any]]) ?? (resp["posts"] as? [[String: Any]]) ?? []
