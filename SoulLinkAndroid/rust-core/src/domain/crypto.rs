@@ -701,6 +701,11 @@ impl IdentityKeyPair {
 
         let peer_pub = PublicKey::from(peer_arr);
         let shared = secret_key.diffie_hellman(&peer_pub);
+        if !shared.was_contributory() {
+            return Err(AppError::Crypto {
+                reason: "Khóa công khai X25519 của đối phương không hợp lệ (non-contributory)".to_string(),
+            });
+        }
         let hkdf = Hkdf::<Sha256>::new(Some(HKDF_SALT), shared.as_bytes());
         let mut derived = [0_u8; CHACHA_KEY_LEN];
         hkdf.expand(HKDF_INFO, &mut derived)
@@ -879,6 +884,11 @@ impl IdentityKeyPair {
         let eph_secret_b = StaticSecret::from(generate_random_secret_bytes());
         let eph_pub_b = PublicKey::from(&eph_secret_b);
         let shared = eph_secret_a.diffie_hellman(&eph_pub_b);
+        if !shared.was_contributory() {
+            return Err(AppError::Crypto {
+                reason: "Khóa trao đổi X25519 tạm thời không hợp lệ (non-contributory)".to_string(),
+            });
+        }
         let hkdf = Hkdf::<Sha256>::new(Some(HKDF_SALT), shared.as_bytes());
         let mut derived = [0_u8; CHACHA_KEY_LEN];
         hkdf.expand(HKDF_FILE_INFO, &mut derived)
@@ -927,6 +937,11 @@ impl IdentityKeyPair {
         let eph_pub_b = PublicKey::from(pub_arr);
 
         let shared = eph_secret_a.diffie_hellman(&eph_pub_b);
+        if !shared.was_contributory() {
+            return Err(AppError::Crypto {
+                reason: "Khóa công khai X25519 tạm thời không hợp lệ (non-contributory)".to_string(),
+            });
+        }
         let hkdf = Hkdf::<Sha256>::new(Some(HKDF_SALT), shared.as_bytes());
         let mut derived = [0_u8; CHACHA_KEY_LEN];
         hkdf.expand(HKDF_FILE_INFO, &mut derived)

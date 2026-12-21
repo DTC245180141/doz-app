@@ -158,12 +158,18 @@ impl LocalCacheDb {
     }
 
     pub fn remove_friend(&self, id_or_user_id: &str) -> Result<(), AppError> {
+        let clean = id_or_user_id.trim();
+        if clean.is_empty() {
+            return Err(AppError::InvalidInput {
+                reason: "ID bạn bè không được để trống".to_string(),
+            });
+        }
         let conn = self.conn.lock().map_err(|_| AppError::Storage {
             reason: "SQLite mutex poisoned".to_string(),
         })?;
         conn.execute(
             "DELETE FROM cached_friends WHERE user_id = ?1 OR friendship_id = ?1",
-            params![id_or_user_id],
+            params![clean],
         )
         .map_err(|err| AppError::Storage {
             reason: format!("Failed to remove friend from cache: {err}"),

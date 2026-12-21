@@ -127,6 +127,7 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
     func stop(using engineManager: EngineManager) async {
         guard !hasStopped else { return }
         hasStopped = true
+        disposeRtc()
         cancellables.removeAll()
         if let engine = engineManager.engine {
             if isHost {
@@ -135,7 +136,6 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
                 _ = try? engine.leaveLiveRoom(roomId: room.id)
             }
         }
-        disposeRtc()
     }
 
     func toggleMute() {
@@ -315,6 +315,7 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
     }
 
     private func handleOfferFromHost(fromUserId: String, sdp: String, using engineManager: EngineManager) async {
+        guard fromUserId.caseInsensitiveCompare(room.hostUserId) == .orderedSame else { return }
         guard let engine = engineManager.engine else { return }
         let ice = await resolveIceServers()
         let config = RTCConfiguration()
@@ -390,6 +391,7 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
                 pendingHostIceCandidates[fromUserId, default: []].append(ice)
             }
         } else {
+            guard fromUserId.caseInsensitiveCompare(room.hostUserId) == .orderedSame else { return }
             if let pc = viewerConnection, viewerRemoteDescriptionReady {
                 pc.add(ice) { _ in }
             } else {

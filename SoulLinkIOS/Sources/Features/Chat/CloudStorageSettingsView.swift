@@ -466,9 +466,9 @@ struct CloudStorageSettingsView: View {
         isUpdatingSettings = true
         defer { isUpdatingSettings = false }
 
-        engineManager.keychain.saveChatBackupPassphrase(backupPassphraseInput, for: currentUserId)
+        let passphrase = backupPassphraseInput
         let derived = engineManager.keychain.deriveChatBackupSaltAndVerifier(
-            passphrase: backupPassphraseInput,
+            passphrase: passphrase,
             userId: currentUserId
         )
 
@@ -479,6 +479,7 @@ struct CloudStorageSettingsView: View {
                 chatKeyVerifier: derived.verifierHex,
                 activeDeviceId: currentDeviceId
             )
+            engineManager.keychain.saveChatBackupPassphrase(passphrase, for: currentUserId)
             showPassphraseSheet = false
             feedbackIsError = false
             feedbackMessage = "Đã lưu Mã khóa đoạn chat vào iOS Keychain và kích hoạt Cloud Backup."

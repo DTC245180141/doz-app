@@ -123,46 +123,67 @@ impl ZeroTrustDebugTrace {
         {
             return;
         }
-        tracing::error!(
-            url = %url,
-            method = %self.method,
-            path = %self.sign_path,
-            body_len = self.body_len,
-            secret_fp = %self.secret_fp,
-            x_device_id = %self.device_id,
-            x_timestamp = %self.timestamp,
-            x_nonce = %self.nonce,
-            x_signature = %self.signature,
-            canonical = %self.canonical,
-            "Server rejected Zero-Trust signature (ERR_INVALID_SIGNATURE)"
-        );
-        if cfg!(target_os = "ios") || cfg!(debug_assertions) {
-            eprintln!(
-                "[SoulLink ZeroTrust ERR_INVALID_SIGNATURE] {} (body_bytes={}, secret_fp={})\nheaders: x-device-id={} | x-timestamp={} | x-nonce={} | x-signature={}\ncanonical:\n{}",
-                url,
-                self.body_len,
-                self.secret_fp,
-                self.device_id,
-                self.timestamp,
-                self.nonce,
-                self.signature,
-                self.canonical
+        if cfg!(debug_assertions) {
+            tracing::error!(
+                url = %url,
+                method = %self.method,
+                path = %self.sign_path,
+                body_len = self.body_len,
+                secret_fp = %self.secret_fp,
+                x_device_id = %self.device_id,
+                x_timestamp = %self.timestamp,
+                x_nonce = %self.nonce,
+                x_signature = %self.signature,
+                canonical = %self.canonical,
+                "Server rejected Zero-Trust signature (ERR_INVALID_SIGNATURE)"
             );
-        }
-        let hint = if self.secret_fp.starts_with("MOCK_FALLBACK") {
-            "Client đang dùng fallback mock SOULLINK_HMAC_SECRET — cần truyền SOULLINK_HMAC_SECRET khớp backend khi build."
-                .to_string()
+            if cfg!(target_os = "ios") {
+                eprintln!(
+                    "[SoulLink ZeroTrust ERR_INVALID_SIGNATURE] {} (body_bytes={}, secret_fp={})\nheaders: x-device-id={} | x-timestamp={} | x-nonce={} | x-signature={}\ncanonical:\n{}",
+                    url,
+                    self.body_len,
+                    self.secret_fp,
+                    self.device_id,
+                    self.timestamp,
+                    self.nonce,
+                    self.signature,
+                    self.canonical
+                );
+            }
+            let hint = if self.secret_fp.starts_with("MOCK_FALLBACK") {
+                "Client đang dùng fallback mock SOULLINK_HMAC_SECRET — cần truyền SOULLINK_HMAC_SECRET khớp backend khi build."
+                    .to_string()
+            } else {
+                format!(
+                    "secret_fp={}, body_bytes={}, ts={}",
+                    self.secret_fp, self.body_len, self.timestamp
+                )
+            };
+            let base_msg = parsed
+                .message
+                .clone()
+                .unwrap_or_else(|| "Invalid Signature".to_string());
+            parsed.message = Some(format!("{base_msg} ({hint})"));
         } else {
-            format!(
-                "secret_fp={}, body_bytes={}, ts={}",
-                self.secret_fp, self.body_len, self.timestamp
-            )
-        };
-        let base_msg = parsed
-            .message
-            .clone()
-            .unwrap_or_else(|| "Invalid Signature".to_string());
-        parsed.message = Some(format!("{base_msg} ({hint})"));
+            let redacted_url = url.split_once('?').map(|(u, _)| u).unwrap_or(url);
+            let redacted_path = self
+                .sign_path
+                .split_once('?')
+                .map(|(p, _)| p)
+                .unwrap_or(&self.sign_path);
+            tracing::error!(
+                url = %redacted_url,
+                method = %self.method,
+                path = %redacted_path,
+                body_len = self.body_len,
+                "Server rejected Zero-Trust signature (ERR_INVALID_SIGNATURE)"
+            );
+            let base_msg = parsed
+                .message
+                .clone()
+                .unwrap_or_else(|| "Invalid Signature".to_string());
+            parsed.message = Some(base_msg);
+        }
     }
 }
 

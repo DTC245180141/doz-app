@@ -686,7 +686,7 @@ struct CommentsSheetView: View {
     }
 
     private func sendComment() async {
-        guard let engine = engineManager.engine, canSend else { return }
+        guard engineManager.engine != nil, canSend else { return }
         let content = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetParentId = replyingTo?.id
 
@@ -706,9 +706,6 @@ struct CommentsSheetView: View {
             let obj = (response["data"] as? [String: Any]) ?? response
             if let parsed = ThreadedCommentItem.fromApiJson(obj, fallbackPostId: post.id) {
                 newItem = parsed
-            } else if targetParentId == nil {
-                let rec = try await engine.createPostComment(postId: post.id, content: content)
-                newItem = ThreadedCommentItem(record: rec)
             } else {
                 let me = engineManager.currentProfile
                 let rec = PostCommentRecord(

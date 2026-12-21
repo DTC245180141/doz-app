@@ -171,6 +171,7 @@ final class LocationTrackerService: NSObject, ObservableObject, CLLocationManage
               manager.authorizationStatus == .authorizedAlways,
               EngineManager.shared.stage == .main,
               let engine = EngineManager.shared.engine,
+              engine.getMyLocationState()?.isSharingEnabled == true,
               !isSyncingBackgroundUpdate else {
             return
         }

@@ -85,6 +85,7 @@ final class MeyinWatermarkExporter {
 
         let videoComposition = Self.buildVideoComposition(
             compVideoTrack: compVideoTrack,
+            naturalSize: naturalSize,
             preferredTransform: preferredTransform,
             renderSize: renderSize,
             duration: duration,
@@ -164,6 +165,7 @@ final class MeyinWatermarkExporter {
 
     private static func buildVideoComposition(
         compVideoTrack: AVMutableCompositionTrack,
+        naturalSize: CGSize,
         preferredTransform: CGAffineTransform,
         renderSize: CGSize,
         duration: CMTime,
@@ -175,8 +177,12 @@ final class MeyinWatermarkExporter {
         let instruction = AVMutableVideoCompositionInstruction()
         instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
 
+        let transformedRect = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform)
+        let normalizedTransform = preferredTransform.concatenating(
+            CGAffineTransform(translationX: -transformedRect.origin.x, y: -transformedRect.origin.y)
+        )
         let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compVideoTrack)
-        layerInstruction.setTransform(preferredTransform, at: .zero)
+        layerInstruction.setTransform(normalizedTransform, at: .zero)
         instruction.layerInstructions = [layerInstruction]
 
         let parentLayer = CALayer()
@@ -197,7 +203,9 @@ final class MeyinWatermarkExporter {
 
         let videoComposition = AVMutableVideoComposition()
         videoComposition.renderSize = renderSize
-        let fps = nominalFrameRate > 1.0 ? min(Int32(nominalFrameRate.rounded()), 60) : 30
+        let fps: Int32 = (nominalFrameRate.isFinite && nominalFrameRate > 1.0)
+            ? min(Int32(nominalFrameRate.rounded()), 60)
+            : 30
         videoComposition.frameDuration = CMTime(value: 1, timescale: fps)
         videoComposition.instructions = [instruction]
         videoComposition.animationTool = AVVideoCompositionCoreAnimationTool(

@@ -1344,6 +1344,10 @@ private struct CccdVerificationSheet: View {
                                 .padding(12)
                                 .background(AppPalette.surfaceElevated)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .onChange(of: rawQrInput) { _ in
+                                    parsedPreview = nil
+                                    errorMessage = nil
+                                }
 
                             Button("Kiểm tra chuỗi QR trên RAM") {
                                 validateQrLocally(rawQrInput)
@@ -1360,6 +1364,7 @@ private struct CccdVerificationSheet: View {
                                 .background(AppPalette.surfaceElevated)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 .onChange(of: manualNumber) { val in
+                                    parsedPreview = nil
                                     let digits = String(val.filter { $0.isNumber }.prefix(12))
                                     if digits != val { manualNumber = digits }
                                 }
@@ -1370,6 +1375,7 @@ private struct CccdVerificationSheet: View {
                                 .background(AppPalette.surfaceElevated)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 .onChange(of: manualBirthYear) { val in
+                                    parsedPreview = nil
                                     let digits = String(val.filter { $0.isNumber }.prefix(4))
                                     if digits != val { manualBirthYear = digits }
                                 }

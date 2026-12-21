@@ -32,36 +32,70 @@ struct ChatConversationTarget: Identifiable, Hashable {
 final class ChatDraftAndScrollStore: ObservableObject {
     static let shared = ChatDraftAndScrollStore()
 
-    private static let draftsDefaultsKey = "com.doffzuck.ios.chat_drafts_v1"
+    private static let draftsDefaultsKeyPrefix = "com.doffzuck.ios.chat_drafts_v1"
 
     @Published private(set) var drafts: [String: String] = [:]
     private var scrollMessageIds: [String: String] = [:]
+    private var loadedUserId: String?
 
-    private init() {
-        if let saved = UserDefaults.standard.dictionary(forKey: Self.draftsDefaultsKey) as? [String: String] {
-            self.drafts = saved
+    private init() {}
+
+    private var activeUserId: String {
+        (EngineManager.shared.currentProfile?.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func storageKey(for userId: String) -> String {
+        "\(Self.draftsDefaultsKeyPrefix).\(userId)"
+    }
+
+    private func ensureLoadedForCurrentUser() -> String? {
+        let uid = activeUserId
+        guard !uid.isEmpty else {
+            if loadedUserId != nil {
+                clearInMemoryCache()
+            }
+            return nil
         }
+        if loadedUserId != uid {
+            loadedUserId = uid
+            scrollMessageIds.removeAll()
+            if let saved = UserDefaults.standard.dictionary(forKey: storageKey(for: uid)) as? [String: String] {
+                drafts = saved
+            } else {
+                drafts = [:]
+            }
+        }
+        return uid
+    }
+
+    func clearInMemoryCache() {
+        loadedUserId = nil
+        drafts.removeAll()
+        scrollMessageIds.removeAll()
     }
 
     func draft(for conversationKey: String) -> String {
-        drafts[conversationKey] ?? ""
+        guard ensureLoadedForCurrentUser() != nil else { return "" }
+        return drafts[conversationKey] ?? ""
     }
 
     func setDraft(_ text: String, for conversationKey: String) {
+        guard let uid = ensureLoadedForCurrentUser() else { return }
         if text.isEmpty {
             drafts.removeValue(forKey: conversationKey)
         } else {
             drafts[conversationKey] = text
         }
-        UserDefaults.standard.set(drafts, forKey: Self.draftsDefaultsKey)
+        UserDefaults.standard.set(drafts, forKey: storageKey(for: uid))
     }
 
     func savedScrollMessageId(for conversationKey: String) -> String? {
-        scrollMessageIds[conversationKey]
+        guard ensureLoadedForCurrentUser() != nil else { return nil }
+        return scrollMessageIds[conversationKey]
     }
 
     func saveScrollMessageId(_ messageId: String, for conversationKey: String) {
-        guard !messageId.isEmpty else { return }
+        guard ensureLoadedForCurrentUser() != nil, !messageId.isEmpty else { return }
         scrollMessageIds[conversationKey] = messageId
     }
 }

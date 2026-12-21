@@ -76,13 +76,13 @@ pub fn store_encrypted_blob(
 
     let target_path = cache_blob_path(cache_dir, media_id)?;
     let tmp_path = cache_dir.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-    fs::write(&tmp_path, &envelope).map_err(|err| AppError::Storage {
-        reason: format!("Failed to write encrypted media temp file: {err}"),
-    })?;
-
-    if target_path.exists() {
-        let _ = fs::remove_file(&target_path);
+    if let Err(err) = fs::write(&tmp_path, &envelope) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AppError::Storage {
+            reason: format!("Failed to write encrypted media temp file: {err}"),
+        });
     }
+
     if let Err(err) = fs::rename(&tmp_path, &target_path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(AppError::Storage {
@@ -322,9 +322,6 @@ pub fn save_data_uri_image_to_chat_cache(
             reason: format!("Failed to write chat_media temp file: {err}"),
         });
     }
-    if target_path.exists() {
-        let _ = fs::remove_file(&target_path);
-    }
     if let Err(err) = fs::rename(&tmp_path, &target_path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(AppError::Storage {
@@ -400,8 +397,7 @@ pub fn reencrypt_cache_dir(
             if rewritten.is_ok() {
                 stats.reencrypted += 1;
             } else {
-                let _ = fs::remove_file(&path);
-                stats.purged += 1;
+                // Keep the original blob intact if temp write/rename fails.
             }
         } else if decrypt_envelope(new_key, &envelope).is_some() {
             stats.already_current += 1;

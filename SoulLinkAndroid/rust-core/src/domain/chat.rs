@@ -1423,34 +1423,28 @@ impl ChatDomainService {
             created_at_iso.clone(),
         );
 
-        if let Some(packet_pk) = valid_packet_pk {
-            if msg_record.decrypt_error.is_none() {
-                // Packet key succeeded; keep local SQLite friend key in sync if peer rotated keys.
-                if peer_contact
-                    .as_ref()
-                    .is_none_or(|c| c.public_key_x25519 != packet_pk)
-                {
-                    self.local_cache
-                        .update_friend_public_key_if_present(&peer_str, packet_pk);
-                }
-            } else if !cached_pk.is_empty() && cached_pk != packet_pk {
-                // Fall back to cached/server key if the packet key did not match.
-                let (fallback, fallback_cid) = self.decode_direct_message_record_with_cid(
-                    id.to_string(),
-                    sender_id.to_string(),
-                    sender_name.clone(),
-                    msg_type,
-                    ciphertext,
-                    nonce,
-                    cached_pk,
-                    is_mine,
-                    false,
-                    created_at_iso.clone(),
-                );
-                if fallback.decrypt_error.is_none() {
-                    msg_record = fallback;
-                    client_msg_id = fallback_cid;
-                }
+        if let Some(packet_pk) = valid_packet_pk
+            && msg_record.decrypt_error.is_some()
+            && !cached_pk.is_empty()
+            && cached_pk != packet_pk
+        {
+            // Fall back to cached/server key if the packet key did not match.
+            // Do NOT trust `sender_public_key` from unauthenticated WS payloads to overwrite cached peer keys.
+            let (fallback, fallback_cid) = self.decode_direct_message_record_with_cid(
+                id.to_string(),
+                sender_id.to_string(),
+                sender_name.clone(),
+                msg_type,
+                ciphertext,
+                nonce,
+                cached_pk,
+                is_mine,
+                false,
+                created_at_iso.clone(),
+            );
+            if fallback.decrypt_error.is_none() {
+                msg_record = fallback;
+                client_msg_id = fallback_cid;
             }
         }
 
@@ -2231,7 +2225,7 @@ impl ChatDomainService {
                     return Some(("GROUP".to_string(), g.to_string()));
                 }
             } else if let Some(rest) = trimmed.strip_prefix("direct:") {
-                let mut parts = rest.split(':').filter(|p| !p.trim().is_empty());
+                let mut parts = rest.split('_').filter(|p| !p.trim().is_empty());
                 if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
                     let target = if !my_id.is_empty() && a.eq_ignore_ascii_case(&my_id) {
                         b.trim()

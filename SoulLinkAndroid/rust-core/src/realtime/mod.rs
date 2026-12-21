@@ -125,12 +125,12 @@ impl RealtimeCoordinator {
         http_ctx: Arc<CoreHttpContext>,
         local_cache: LocalCacheDb,
         event_bus: Arc<CoreEventBus>,
-    ) -> Self {
+    ) -> Result<Self, AppError> {
         let tls_config =
-            crate::network::tls_pinning::build_pinned_rustls_config(&*http_ctx.vault).ok();
+            crate::network::tls_pinning::build_pinned_rustls_config(&*http_ctx.vault)?;
         let ws_client = Arc::new(WsClient::new_with_tls_and_cache(
             Arc::clone(&event_bus),
-            tls_config,
+            Some(tls_config),
             Some(local_cache.clone()),
         ));
         let call_machine = Arc::new(CallStateMachine::new());
@@ -144,12 +144,12 @@ impl RealtimeCoordinator {
             event_bus,
             post_debouncer: Arc::new(PostUpdateDebouncer::default()),
         });
-        Self {
+        Ok(Self {
             ws_client,
             call_machine,
             pipeline_deps,
             event_lanes: Arc::new(Mutex::new(HashMap::new())),
-        }
+        })
     }
 
     pub fn connect(&self) {

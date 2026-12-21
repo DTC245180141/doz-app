@@ -263,14 +263,18 @@ pub fn format_chat_time_hh_mm(iso_timestamp: &str) -> String {
         return trimmed.to_string();
     }
     if let Some((_, time_part)) = trimmed.split_once('T')
-        && time_part.len() >= 5
+        && let Some(hhmm) = time_part.get(..5)
     {
-        let hhmm = &time_part[..5];
-        if hhmm.as_bytes().get(2) == Some(&b':')
-            && hhmm[..2].bytes().all(|b| b.is_ascii_digit())
-            && hhmm[3..].bytes().all(|b| b.is_ascii_digit())
+        let bytes = hhmm.as_bytes();
+        if bytes.get(2) == Some(&b':')
+            && bytes[..2].iter().all(|b| b.is_ascii_digit())
+            && bytes[3..].iter().all(|b| b.is_ascii_digit())
         {
-            return hhmm.to_string();
+            let hour = (bytes[0] - b'0') * 10 + (bytes[1] - b'0');
+            let minute = (bytes[3] - b'0') * 10 + (bytes[4] - b'0');
+            if hour < 24 && minute < 60 {
+                return hhmm.to_string();
+            }
         }
     }
     trimmed.to_string()

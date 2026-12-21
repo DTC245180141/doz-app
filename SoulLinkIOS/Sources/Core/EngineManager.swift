@@ -1413,6 +1413,8 @@ final class EngineManager: ObservableObject {
         fullSyncTask = nil
         autoReconnectAttempt = 0
         wasPreviouslyDisconnected = false
+        CallSessionManager.shared.forceEndActiveCallForLogout()
+        ChatDraftAndScrollStore.shared.clearInMemoryCache()
         if let engine {
             engine.disconnectRealtimeWs()
             try? engine.logout()

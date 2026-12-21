@@ -578,12 +578,26 @@ final class FriendsAreaViewModel: ObservableObject {
         defer { isSyncingLocation = false }
 
         do {
+            if !isSharing {
+                let updatedLoc = try await engine.updateMyLocation(
+                    lat: myLocation?.latitude ?? 0,
+                    lng: myLocation?.longitude ?? 0,
+                    cityDistrict: myLocation?.cityDistrict ?? "",
+                    isSharing: false
+                )
+                self.myLocation = updatedLoc
+                HapticFeedback.success()
+                feedbackIsError = false
+                feedbackBanner = "Đã tắt chia sẻ vị trí (chế độ ẩn danh)."
+                return
+            }
+
             let coords = try await locationService.fetchCurrentLocationAndArea()
             let updatedLoc = try await engine.updateMyLocation(
                 lat: coords.latitude,
                 lng: coords.longitude,
                 cityDistrict: coords.cityDistrict,
-                isSharing: isSharing
+                isSharing: true
             )
             self.myLocation = updatedLoc
 
@@ -596,9 +610,7 @@ final class FriendsAreaViewModel: ObservableObject {
             self.friends = nearby
             HapticFeedback.success()
             feedbackIsError = false
-            feedbackBanner = isSharing
-                ? "Đã cập nhật vị trí (\(updatedLoc.cityDistrict)) và đồng bộ bạn bè lân cận."
-                : "Đã tắt chia sẻ vị trí (chế độ ẩn danh)."
+            feedbackBanner = "Đã cập nhật vị trí (\(updatedLoc.cityDistrict)) và đồng bộ bạn bè lân cận."
         } catch {
             HapticFeedback.error()
             feedbackIsError = true

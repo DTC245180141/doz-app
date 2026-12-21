@@ -817,6 +817,7 @@ impl SoulLinkEngine {
         let tls_config = network::tls_pinning::build_pinned_rustls_config(&*vault)?;
         let http = reqwest::Client::builder()
             .use_preconfigured_tls((*tls_config).clone())
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(30))
             .tcp_keepalive(Duration::from_secs(30))
@@ -890,7 +891,7 @@ impl SoulLinkEngine {
             http_ctx.clone(),
             local_cache.clone(),
             event_bus.clone(),
-        ));
+        )?);
         let weak_realtime = Arc::downgrade(&realtime);
         let weak_chat = Arc::downgrade(&chat_service);
         let weak_feed = Arc::downgrade(&feed_store);

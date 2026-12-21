@@ -61,6 +61,7 @@ final class CallSessionManager: NSObject, ObservableObject {
     private var videoCapturer: RTCCameraVideoCapturer?
 
     private var callIdByUuid: [UUID: String] = [:]
+    private var reportedCallIds: Set<String> = []
     private var pendingIceCandidates: [String: [RTCIceCandidate]] = [:]
     private var remoteDescriptionSet: Bool = false
     private var cancellables: Set<AnyCancellable> = []
@@ -285,7 +286,8 @@ final class CallSessionManager: NSObject, ObservableObject {
         peerName: String,
         peerAvatar: String?,
         isVideo: Bool,
-        sdpOffer: String?
+        sdpOffer: String?,
+        completion: (() -> Void)? = nil
     ) {
         DozMediaPlayerManager.shared.pauseIfPlaying()
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -302,7 +304,38 @@ final class CallSessionManager: NSObject, ObservableObject {
             sdpMlineIndex: nil,
             durationSec: 0
         )
-        presentIncomingCall(from: signal)
+        presentIncomingCall(from: signal, completion: completion)
+    }
+
+    func forceEndActiveCallForLogout() {
+        autoDismissTask?.cancel()
+        autoDismissTask = nil
+        durationTimer?.invalidate()
+        durationTimer = nil
+
+        if let current = activeCall {
+            if let engine = EngineManager.shared.engine {
+                let durSec = UInt64(max(0, elapsedSeconds))
+                _ = try? engine.sendWsCallEnd(
+                    targetUserId: current.peerId,
+                    callId: current.callId,
+                    durationSec: durSec
+                )
+                engine.setActiveCallId(callId: nil)
+            }
+            provider.reportCall(with: current.callKitUuid, endedAt: Date(), reason: .remoteEnded)
+            callIdByUuid.removeValue(forKey: current.callKitUuid)
+            pendingIceCandidates.removeValue(forKey: current.callId)
+        } else {
+            EngineManager.shared.engine?.setActiveCallId(callId: nil)
+        }
+
+        reportedCallIds.removeAll()
+        activeCall = nil
+        elapsedSeconds = 0
+        statusNotice = nil
+        disposePeerResources()
+        deactivateAudioSession()
     }
 
     // MARK: - User Actions
@@ -449,9 +482,25 @@ final class CallSessionManager: NSObject, ObservableObject {
         }
     }
 
-    private func presentIncomingCall(from signal: CallSignalRecord) {
-        if let existing = activeCall,
-           existing.callId.caseInsensitiveCompare(signal.callId) != .orderedSame {
+    private func presentIncomingCall(from signal: CallSignalRecord, completion: (() -> Void)? = nil) {
+        var didComplete = false
+        let finishPush: () -> Void = {
+            guard !didComplete else { return }
+            didComplete = true
+            completion?()
+        }
+
+        let normalizedCallId = signal.callId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let existing = activeCall {
+            if existing.callId.caseInsensitiveCompare(normalizedCallId) == .orderedSame {
+                if existing.remoteSdp == nil, let incomingSdp = signal.sdp, !incomingSdp.isEmpty {
+                    var updated = existing
+                    updated.remoteSdp = incomingSdp
+                    activeCall = updated
+                }
+                finishPush()
+                return
+            }
             if let engine = EngineManager.shared.engine {
                 _ = try? engine.sendWsCallBusy(
                     targetUserId: signal.peerId,
@@ -459,7 +508,33 @@ final class CallSessionManager: NSObject, ObservableObject {
                     durationSec: 0
                 )
             }
+            if completion != nil {
+                let busyUuid = UUID()
+                let busyName = (signal.peerName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? signal.peerName!
+                    : "Người dùng Meyin"
+                let busyUpdate = CXCallUpdate()
+                busyUpdate.remoteHandle = CXHandle(type: .generic, value: busyName)
+                busyUpdate.localizedCallerName = busyName
+                busyUpdate.hasVideo = signal.isVideo
+                provider.reportNewIncomingCall(with: busyUuid, update: busyUpdate) { [weak self] _ in
+                    self?.provider.reportCall(with: busyUuid, endedAt: Date(), reason: .declinedElsewhere)
+                    finishPush()
+                }
+            }
             return
+        }
+
+        if !normalizedCallId.isEmpty && reportedCallIds.contains(normalizedCallId) {
+            finishPush()
+            return
+        }
+        if !normalizedCallId.isEmpty {
+            reportedCallIds.insert(normalizedCallId)
+            if reportedCallIds.count > 128 {
+                reportedCallIds.removeAll()
+                reportedCallIds.insert(normalizedCallId)
+            }
         }
 
         let uuid = UUID(uuidString: signal.callId) ?? UUID()
@@ -501,6 +576,7 @@ final class CallSessionManager: NSObject, ObservableObject {
         update.supportsDTMF = false
 
         provider.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
+            finishPush()
             Task { @MainActor [weak self] in
                 if let error {
                     self?.statusNotice = "Không thể mở thông báo CallKit: \(error.localizedDescription)"
