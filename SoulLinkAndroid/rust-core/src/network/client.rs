@@ -1604,7 +1604,8 @@ impl CoreHttpContext {
             .ok_or_else(|| self.missing_token_error("Bạn chưa đăng nhập phiên tài khoản hợp lệ"))?;
 
         let mut last_err: Option<SoulLinkError> = None;
-        for attempt in 0..3usize {
+        let max_attempts = 4usize; // 1 lần đầu + tối đa 3 lần retry
+        for attempt in 0..max_attempts {
             if !self.clock_synced.load(Ordering::Relaxed) {
                 let _ = self.sync_server_time_offset().await;
             }
@@ -1616,6 +1617,7 @@ impl CoreHttpContext {
                 Some(&token),
             )?;
 
+            let started = std::time::Instant::now();
             let resp = match self
                 .http
                 .post(&url)
@@ -1627,12 +1629,24 @@ impl CoreHttpContext {
             {
                 Ok(r) => r,
                 Err(err) => {
+                    let elapsed_ms = started.elapsed().as_millis();
                     let net_err = SoulLinkError::Network {
                         reason: format_reqwest_error(&err, &url),
                     };
+                    tracing::warn!(
+                        upload_id = %parsed_upload_id,
+                        chunk = chunk_index,
+                        total_chunks = total_chunks,
+                        chunk_bytes = chunk_bytes.len(),
+                        elapsed_ms = %elapsed_ms,
+                        attempt = attempt + 1,
+                        max_attempts = max_attempts,
+                        error = %err,
+                        "Meyin: Upload video chunk gặp lỗi mạng/timeout"
+                    );
                     last_err = Some(net_err);
-                    if attempt < 2 && is_retryable_reqwest_error(&err) {
-                        tokio::time::sleep(Duration::from_millis(250 * (attempt as u64 + 1))).await;
+                    if attempt + 1 < max_attempts && is_retryable_reqwest_error(&err) {
+                        tokio::time::sleep(Duration::from_secs((attempt as u64) + 1)).await;
                         continue;
                     }
                     break;
@@ -1640,6 +1654,7 @@ impl CoreHttpContext {
             };
 
             let status = resp.status();
+            let elapsed_ms = started.elapsed().as_millis();
             self.update_clock_offset_from_headers(resp.headers());
             let raw_body = read_text_limited(resp, MAX_JSON_BODY_BYTES, &url).await?;
 
@@ -1684,8 +1699,19 @@ impl CoreHttpContext {
                 }
             }
 
-            if is_retryable_status(status.as_u16()) && attempt < 2 {
-                tokio::time::sleep(Duration::from_millis(250 * (attempt as u64 + 1))).await;
+            if is_retryable_status(status.as_u16()) && attempt + 1 < max_attempts {
+                tracing::warn!(
+                    upload_id = %parsed_upload_id,
+                    chunk = chunk_index,
+                    total_chunks = total_chunks,
+                    chunk_bytes = chunk_bytes.len(),
+                    elapsed_ms = %elapsed_ms,
+                    http_status = status.as_u16(),
+                    attempt = attempt + 1,
+                    max_attempts = max_attempts,
+                    "Meyin: Upload video chunk nhận HTTP tạm thời, sẽ retry"
+                );
+                tokio::time::sleep(Duration::from_secs((attempt as u64) + 1)).await;
                 continue;
             }
 
@@ -1701,6 +1727,16 @@ impl CoreHttpContext {
                 "ERR_VIDEO_CHUNK",
                 &format!("Tải lên mảnh video {chunk_index}/{total_chunks} thất bại"),
             )?;
+            tracing::info!(
+                upload_id = %parsed_upload_id,
+                chunk = chunk_index,
+                total_chunks = total_chunks,
+                chunk_bytes = chunk_bytes.len(),
+                elapsed_ms = %elapsed_ms,
+                http_status = status.as_u16(),
+                attempt = attempt + 1,
+                "Meyin: Upload video chunk thành công"
+            );
             clear_http_diagnostic(&self.event_bus, Some(DiagnosticScope::VideoUpload), &url);
             return Ok(res.received_bytes);
         }

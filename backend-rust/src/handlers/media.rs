@@ -35,7 +35,7 @@ use crate::{
 pub const MAX_VIDEO_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
 pub const MAX_CHAT_FILE_UPLOAD_BYTES: usize = 50 * 1024 * 1024; // 50 MB max for chat document/media upload
 pub const MAX_CHUNKED_VIDEO_UPLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GB ceiling for 200-min videos
-pub const VIDEO_CHUNK_SIZE_BYTES: u64 = 2 * 1024 * 1024; // 2 MB fixed chunk size
+pub const VIDEO_CHUNK_SIZE_BYTES: u64 = 1024 * 1024; // 1 MB fixed chunk size
 pub const MAX_VIDEO_CHUNK_BODY_BYTES: usize = 5 * 1024 * 1024; // 5 MB safety ceiling per chunk request
 const STALE_TMP_UPLOAD_AGE_SECS: u64 = 2 * 3600; // Purge incomplete .part uploads older than 2 hours
 pub const MAX_VIDEO_SHORT_SIDE: u32 = 1080; // Full HD+ short-side ceiling

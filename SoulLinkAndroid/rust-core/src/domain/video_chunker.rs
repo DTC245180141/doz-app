@@ -17,7 +17,7 @@ use crate::storage::media_cache;
 use crate::storage::settings_repo::PendingVideoUploadRow;
 use crate::{UploadedVideoRecord, VideoUploadProgressListener};
 
-pub const DEFAULT_CHUNK_SIZE_BYTES: u64 = 2 * 1024 * 1024; // 2 MB
+pub const DEFAULT_CHUNK_SIZE_BYTES: u64 = 1024 * 1024; // 1 MB
 pub const MAX_VIDEO_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GB
 
 /// Magic prefix (4 bytes) đồng bộ với `backend-rust` để nhận diện video đã ngụy trang `.bin`.
