@@ -1512,6 +1512,7 @@ fun FeedTabContent(
                 onOpenCoupleSubScreen = {
                     scope.launch {
                         feedDrawerState.close()
+                        delay(40)
                         onOpenCoupleTab()
                     }
                 },

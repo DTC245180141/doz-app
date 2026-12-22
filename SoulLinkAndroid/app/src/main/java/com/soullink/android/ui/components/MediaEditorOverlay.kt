@@ -4,12 +4,20 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -62,7 +70,10 @@ import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatAlignCenter
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.MusicOff
 import androidx.compose.material.icons.filled.Pause
@@ -111,6 +122,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shadow
@@ -446,6 +458,7 @@ fun MediaEditorOverlay(
     var showPhotoMusicSheet by rememberSaveable(draft.uri) { mutableStateOf(false) }
     var showVideoMusicSheet by rememberSaveable(draft.uri) { mutableStateOf(false) }
     var videoCaption by rememberSaveable(draft.uri) { mutableStateOf(initialCaption) }
+    var isVideoPanelCollapsed by rememberSaveable(draft.uri) { mutableStateOf(false) }
     val editorScope = rememberCoroutineScope()
 
     LaunchedEffect(exportState.completedResult, exportState.resultConsumed) {
@@ -940,6 +953,22 @@ fun MediaEditorOverlay(
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     // Stage làm nguồn backdrop cho TopBar & BottomBar kính lỏng (26.dp blur)
+                    val stageBottomPadding by animateDpAsState(
+                        targetValue = if (draft.isVideo && isVideoPanelCollapsed) 76.dp else 148.dp,
+                        animationSpec = tween(durationMillis = 280),
+                        label = "stageBottomPadding",
+                    )
+                    val stageClickModifier = if (draft.isVideo) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            haptics.onSegmentTick()
+                            isVideoPanelCollapsed = !isVideoPanelCollapsed
+                        }
+                    } else {
+                        Modifier
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -948,7 +977,8 @@ fun MediaEditorOverlay(
                             .statusBarsPadding()
                             .navigationBarsPadding()
                             .imePadding()
-                            .padding(top = 68.dp, bottom = 148.dp, start = 14.dp, end = 14.dp),
+                            .then(stageClickModifier)
+                            .padding(top = 68.dp, bottom = stageBottomPadding, start = 14.dp, end = 14.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (isLoadingMedia) {
@@ -1164,6 +1194,7 @@ fun MediaEditorOverlay(
                         }
 
                         // Bottom Tool Controls phẳng Material 3 tương phản cao Light/Dark
+                        if (!draft.isVideo) {
                         Surface(
                             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1175,7 +1206,6 @@ fun MediaEditorOverlay(
                                 .navigationBarsPadding()
                                 .imePadding(),
                         ) {
-                            if (!draft.isVideo) {
                                 PhotoEditorControlsPanel(
                                     activeTab = activePhotoTab,
                                     onSelectTab = { tab ->
@@ -1244,8 +1274,59 @@ fun MediaEditorOverlay(
                                         allowDownloadDraft = next
                                     },
                                 )
-                            } else {
-                                VideoEditorControlsPanel(
+                        }
+                        } else {
+                            AnimatedVisibility(
+                                visible = !isVideoPanelCollapsed,
+                                enter = slideInVertically(tween(280)) { it } + fadeIn(tween(220)),
+                                exit = slideOutVertically(tween(240)) { it } + fadeOut(tween(180)),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .imePadding(),
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        // Thanh kéo & nút thu gọn bảng điều khiển video
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable(
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = null,
+                                                ) {
+                                                    haptics.onSegmentTick()
+                                                    isVideoPanelCollapsed = true
+                                                }
+                                                .padding(top = 8.dp, bottom = 2.dp, start = 14.dp, end = 14.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.Center)
+                                                    .width(38.dp)
+                                                    .height(4.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                                    ),
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Default.KeyboardArrowDown,
+                                                contentDescription = "Thu gọn bảng chỉnh sửa",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier
+                                                    .align(Alignment.CenterEnd)
+                                                    .size(20.dp),
+                                            )
+                                        }
+                                        VideoEditorControlsPanel(
                                     engine = engine,
                                     editorContext = editorContext,
                                     videoCaption = videoCaption,
@@ -1309,6 +1390,54 @@ fun MediaEditorOverlay(
                                     },
                                     enabled = !isExporting,
                                 )
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                visible = isVideoPanelCollapsed,
+                                enter = slideInVertically(tween(240)) { it } + fadeIn(tween(200)),
+                                exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(150)),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .navigationBarsPadding()
+                                    .padding(bottom = 14.dp),
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    shadowElevation = 6.dp,
+                                    modifier = Modifier.clickable {
+                                        haptics.onSegmentTick()
+                                        isVideoPanelCollapsed = false
+                                    },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Text(
+                                            text = "Chỉnh sửa",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Default.KeyboardArrowUp,
+                                            contentDescription = "Mở bảng chỉnh sửa",
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -2973,34 +3102,23 @@ private fun VideoEditorControlsPanel(
             )
         }
 
-        // 1. Video Trim RangeSlider (max 30s for Story)
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        // 1. Video Trim Bar (CapCut / iOS minimalist pill style, max 30s for Story)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ContentCut,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = if (editorContext == MediaEditorContext.STORY) {
-                            "Cắt đoạn (Tối đa 30s cho Story)"
-                        } else {
-                            "Cắt đoạn video"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                    )
-                }
+                Text(
+                    text = if (editorContext == MediaEditorContext.STORY) {
+                        "Cắt đoạn (Tối đa 30s cho Story)"
+                    } else {
+                        "Cắt đoạn video"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
                 Text(
                     text = if (isInspecting) {
                         "Đang đọc thông số..."
@@ -3008,8 +3126,8 @@ private fun VideoEditorControlsPanel(
                         "${VideoProcessor.formatDurationLabel(trimStartMs)} – ${VideoProcessor.formatDurationLabel(trimEndMs)} (${VideoProcessor.formatDurationLabel(selectedSpanMs)})"
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Normal,
                 )
             }
 
@@ -3029,7 +3147,11 @@ private fun VideoEditorControlsPanel(
                 )
             }
 
-            val trimAccentColor = Color(0xFFE53935)
+            val trimGradient = remember {
+                Brush.horizontalGradient(
+                    colors = listOf(Color(0xFF9D7BFF), Color(0xFFF43F5E)),
+                )
+            }
             val currentTrimStart by rememberUpdatedState(trimStartMs)
             val currentTrimEnd by rememberUpdatedState(trimEndMs)
             val trimEnabled = enabled && durationMs > minClipMs
@@ -3038,7 +3160,7 @@ private fun VideoEditorControlsPanel(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(30.dp)
+                    .height(40.dp)
                     .pointerInput(trimEnabled, safeDurationMs, minClipMs, maxClipMs) {
                         if (!trimEnabled) return@pointerInput
                         detectHorizontalDragGestures(
@@ -3077,41 +3199,76 @@ private fun VideoEditorControlsPanel(
             ) {
                 val startFrac = (trimStartMs.toFloat() / safeDurationMs.toFloat()).coerceIn(0f, 1f)
                 val endFrac = (trimEndMs.coerceAtLeast(trimStartMs).toFloat() / safeDurationMs.toFloat()).coerceIn(startFrac, 1f)
-                val startOffsetDp = maxWidth * startFrac
-                val activeWidthDp = (maxWidth * (endFrac - startFrac)).coerceAtLeast(6.dp)
-                val endOffsetDp = (maxWidth * endFrac - 3.dp).coerceIn(0.dp, (maxWidth - 3.dp).coerceAtLeast(0.dp))
+                val handleWidthDp = 12.dp
+                val startOffsetDp = (maxWidth * startFrac).coerceIn(0.dp, (maxWidth - handleWidthDp).coerceAtLeast(0.dp))
+                val activeWidthDp = (maxWidth * (endFrac - startFrac)).coerceAtLeast(handleWidthDp * 2)
+                val endOffsetDp = (maxWidth * endFrac - handleWidthDp).coerceIn(0.dp, (maxWidth - handleWidthDp).coerceAtLeast(0.dp))
 
+                // Full track background pill
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f)),
                 )
+                // Active selected trim window with subtle gradient tint + border
                 Box(
                     modifier = Modifier
                         .padding(start = startOffsetDp)
-                        .width(activeWidthDp)
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(trimAccentColor),
+                        .width(activeWidthDp.coerceAtMost((maxWidth - startOffsetDp).coerceAtLeast(handleWidthDp)))
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color(0xFF9D7BFF).copy(alpha = 0.28f),
+                                    Color(0xFFF43F5E).copy(alpha = 0.28f),
+                                ),
+                            ),
+                        )
+                        .border(
+                            width = 2.dp,
+                            brush = trimGradient,
+                            shape = RoundedCornerShape(10.dp),
+                        ),
                 )
+                // Left rounded pill handle
                 Box(
                     modifier = Modifier
-                        .padding(start = startOffsetDp.coerceIn(0.dp, (maxWidth - 3.dp).coerceAtLeast(0.dp)))
-                        .width(3.dp)
-                        .height(24.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(trimAccentColor),
-                )
+                        .padding(start = startOffsetDp)
+                        .width(handleWidthDp)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp, topEnd = 4.dp, bottomEnd = 4.dp))
+                        .background(trimGradient),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.5.dp)
+                            .height(16.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.92f)),
+                    )
+                }
+                // Right rounded pill handle
                 Box(
                     modifier = Modifier
                         .padding(start = endOffsetDp)
-                        .width(3.dp)
-                        .height(24.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(trimAccentColor),
-                )
+                        .width(handleWidthDp)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 10.dp, bottomEnd = 10.dp))
+                        .background(trimGradient),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.5.dp)
+                            .height(16.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.92f)),
+                    )
+                }
             }
         }
 
@@ -3418,8 +3575,8 @@ private fun AllowDownloadSettingRow(
     onToggle: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val effectiveChecked = allowDownload && !hasSelectedMusic
-    val effectiveEnabled = enabled && !hasSelectedMusic
+    val effectiveChecked = allowDownload
+    val effectiveEnabled = enabled
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -3445,19 +3602,13 @@ private fun AllowDownloadSettingRow(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = if (hasSelectedMusic) {
-                        "Video gắn nhạc không hỗ trợ tải về"
-                    } else if (effectiveChecked) {
+                    text = if (effectiveChecked) {
                         "Người xem có thể lưu về thư viện máy"
                     } else {
                         "Đã tắt quyền tải về đối với bài viết này"
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (hasSelectedMusic) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Switch(

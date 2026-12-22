@@ -896,7 +896,7 @@ private fun LoveCounterHeroCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(26.dp),
         tintColor = heartColor.copy(alpha = if (isMarried) 0.14f else 0.08f),
-        enableGyroTilt = true,
+        enableGyroTilt = false,
         motionState = motionState,
         pressScaleEnabled = false,
     ) {
