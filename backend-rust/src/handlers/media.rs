@@ -1115,7 +1115,16 @@ pub async fn init_chunked_video_upload(
         ));
     }
 
-    let expected_chunks = u32::try_from(req.total_size.div_ceil(VIDEO_CHUNK_SIZE_BYTES))
+    const MIN_CHUNK_SIZE_BYTES: u64 = 512 * 1024; // 512 KB
+    const MAX_CHUNK_SIZE_BYTES: u64 = 5 * 1024 * 1024; // 5 MB
+    let chunk_size = req.chunk_size.unwrap_or(VIDEO_CHUNK_SIZE_BYTES);
+    if !(MIN_CHUNK_SIZE_BYTES..=MAX_CHUNK_SIZE_BYTES).contains(&chunk_size) {
+        return Err(AppError::BadRequest(format!(
+            "chunk_size không hợp lệ ({chunk_size} bytes, cho phép {MIN_CHUNK_SIZE_BYTES}..={MAX_CHUNK_SIZE_BYTES})"
+        )));
+    }
+
+    let expected_chunks = u32::try_from(req.total_size.div_ceil(chunk_size))
         .map_err(|_| AppError::BadRequest("Số lượng chunk vượt quá giới hạn".to_string()))?;
     if req.total_chunks == 0 || req.total_chunks != expected_chunks {
         return Err(AppError::BadRequest(format!(
@@ -1157,7 +1166,7 @@ pub async fn init_chunked_video_upload(
         },
         total_size: req.total_size,
         total_chunks: req.total_chunks,
-        chunk_size: VIDEO_CHUNK_SIZE_BYTES,
+        chunk_size,
         mime_type: if mime_lower == "application/octet-stream" {
             "video/mp4".to_string()
         } else {
@@ -1185,7 +1194,7 @@ pub async fn init_chunked_video_upload(
         StatusCode::CREATED,
         Json(ApiResponse::ok(VideoUploadInitResponse {
             upload_id: upload_id.to_string(),
-            chunk_size: VIDEO_CHUNK_SIZE_BYTES,
+            chunk_size,
         })),
     ))
 }

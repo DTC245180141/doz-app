@@ -252,6 +252,7 @@ async fn init_or_resume_upload_session(
         width: (width > 0).then_some(width),
         height: (height > 0).then_some(height),
         duration_ms: (duration_ms > 0).then_some(duration_ms),
+        chunk_size: Some(DEFAULT_CHUNK_SIZE_BYTES),
     };
 
     let init_res: VideoUploadInitResponse = ctx
