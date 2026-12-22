@@ -1509,6 +1509,12 @@ fun FeedTabContent(
                         onOpenStore()
                     }
                 },
+                onOpenCoupleSubScreen = {
+                    scope.launch {
+                        feedDrawerState.close()
+                        onOpenCoupleTab()
+                    }
+                },
                 onClearCoilImageCache = {
                     scope.launch {
                         feedDrawerState.close()
@@ -6482,6 +6488,7 @@ private fun FeedHomeNavigationDrawerSheet(
     onOpenSavedPosts: () -> Unit,
     onOpenNearbyFriends: () -> Unit,
     onOpenStore: () -> Unit,
+    onOpenCoupleSubScreen: () -> Unit,
     onClearCoilImageCache: () -> Unit,
 ) {
     val haptics = LocalSoulLinkHaptics.current
@@ -6622,6 +6629,16 @@ private fun FeedHomeNavigationDrawerSheet(
                 },
             )
 
+            FeedDrawerMenuRow(
+                icon = Icons.Rounded.Favorite,
+                title = "Couple & Hẹn hò",
+                iconTint = Color(0xFFF43F5E),
+                onClick = {
+                    haptics.onSegmentTick()
+                    onOpenCoupleSubScreen()
+                },
+            )
+
             HorizontalDivider(thickness = 0.5.dp, color = drawerBorder)
 
             FeedDrawerMenuRow(
@@ -6642,6 +6659,7 @@ private fun FeedDrawerMenuRow(
     icon: ImageVector,
     title: String,
     subtitle: String? = null,
+    iconTint: Color? = null,
     onClick: () -> Unit,
 ) {
     val isDarkDrawer = LocalLiquidGlassDarkTheme.current
@@ -6668,7 +6686,7 @@ private fun FeedDrawerMenuRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = rowFg,
+                tint = iconTint ?: rowFg,
                 modifier = Modifier.size(20.dp),
             )
             Column(

@@ -1954,15 +1954,6 @@ fun ProfileTabContent(
                 )
 
                 ProfileMenuSheetRow(
-                    icon = Icons.Default.Person,
-                    title = "Chuyển đổi tài khoản nhanh (tối đa 3)",
-                    onClick = {
-                        haptics.onSegmentTick()
-                        showProfileMenuSheet = false
-                        showAccountSwitcherSheet = true
-                    },
-                )
-                ProfileMenuSheetRow(
                     icon = Icons.Default.QrCode2,
                     title = "Chia sẻ trang cá nhân",
                     onClick = {
@@ -1990,30 +1981,12 @@ fun ProfileTabContent(
                     },
                 )
                 ProfileMenuSheetRow(
-                    icon = Icons.Default.Favorite,
-                    title = "Couple & Hẹn hò",
-                    onClick = {
-                        haptics.onSegmentTick()
-                        showProfileMenuSheet = false
-                        onOpenCoupleSubScreen()
-                    },
-                )
-                ProfileMenuSheetRow(
                     icon = Icons.Default.BugReport,
                     title = "Liên hệ & Báo cáo sự cố",
                     onClick = {
                         haptics.onSegmentTick()
                         showProfileMenuSheet = false
                         showBugReportSheet = true
-                    },
-                )
-                ProfileMenuSheetRow(
-                    icon = Icons.Default.Info,
-                    title = "Thông tin ứng dụng",
-                    onClick = {
-                        haptics.onSegmentTick()
-                        showProfileMenuSheet = false
-                        showAppInfoDialog = true
                     },
                 )
                 HorizontalDivider(
@@ -5471,56 +5444,71 @@ private fun ProfileSettingsSubScreen(
                                     )
                                 }
 
-                                OutlinedButton(
-                                    enabled = !isClearingCache,
-                                    onClick = {
-                                        haptics.onSegmentTick()
-                                        scope.launch {
-                                            isClearingCache = true
-                                            cacheFeedback = null
-                                            val updated = runCatching {
-                                                SoulLinkCacheManager.clearAllCaches(context)
-                                            }
-                                            isClearingCache = false
-                                            updated.onSuccess { snap ->
-                                                cacheSnapshot = snap
-                                                haptics.onPinUnlockSuccess()
-                                                cacheFeedback = "Đã dọn sạch bộ nhớ đệm!"
-                                            }.onFailure { err ->
-                                                haptics.onPinUnlockError()
-                                                cacheFeedback = err.message ?: "Không thể dọn cache"
+                                val meyinGradient = Brush.horizontalGradient(
+                                    colors = listOf(Color(0xFF9D7BFF), Color(0xFFF43F5E)),
+                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            brush = if (!isClearingCache) {
+                                                meyinGradient
+                                            } else {
+                                                Brush.horizontalGradient(
+                                                    colors = listOf(
+                                                        Color(0xFF9D7BFF).copy(alpha = 0.45f),
+                                                        Color(0xFFF43F5E).copy(alpha = 0.45f),
+                                                    ),
+                                                )
+                                            },
+                                        )
+                                        .clickable(enabled = !isClearingCache) {
+                                            haptics.onSegmentTick()
+                                            scope.launch {
+                                                isClearingCache = true
+                                                cacheFeedback = null
+                                                val updated = runCatching {
+                                                    SoulLinkCacheManager.clearAllCaches(context)
+                                                }
+                                                isClearingCache = false
+                                                updated.onSuccess { snap ->
+                                                    cacheSnapshot = snap
+                                                    haptics.onPinUnlockSuccess()
+                                                    cacheFeedback = "Đã dọn sạch bộ nhớ đệm!"
+                                                }.onFailure { err ->
+                                                    haptics.onPinUnlockError()
+                                                    cacheFeedback = err.message ?: "Không thể dọn cache"
+                                                }
                                             }
                                         }
-                                    },
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = Color(0xFF242426),
-                                        contentColor = Color(0xFFFFFFFF),
-                                        disabledContainerColor = Color(0xFF161618),
-                                        disabledContentColor = Color(0xFFFFFFFF).copy(alpha = 0.38f),
-                                    ),
-                                    border = BorderStroke(1.dp, Color(0xFF38383A)),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.height(34.dp),
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
-                                    if (isClearingCache) {
-                                        MeyinLoadingIndicator(
-                                            modifier = Modifier.size(14.dp),
-                                            strokeWidth = 2.dp,
-                                            color = Color(0xFFFFFFFF),
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DeleteOutline,
-                                            contentDescription = null,
-                                            tint = Color(0xFFFFFFFF),
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = "Dọn cache",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = Color(0xFFFFFFFF),
-                                        )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        if (isClearingCache) {
+                                            MeyinLoadingIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                                color = Color(0xFFFFFFFF),
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = Color(0xFFFFFFFF),
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Dọn cache",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Color(0xFFFFFFFF),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -5541,33 +5529,42 @@ private fun ProfileSettingsSubScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        OutlinedButton(
-                            onClick = {
-                                haptics.onSegmentTick()
-                                if (hasCustomPin) {
-                                    onLockAppNow()
-                                } else {
-                                    pinDialogMode = PinManagementMode.CREATE
-                                }
-                            },
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = Color(0xFF242426),
-                                contentColor = Color(0xFFFFFFFF),
-                            ),
-                            border = BorderStroke(1.dp, Color(0xFF38383A)),
-                            modifier = Modifier.weight(1f),
+                        val pinGradient = Brush.horizontalGradient(
+                            colors = listOf(Color(0xFF9D7BFF), Color(0xFFF43F5E)),
+                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(pinGradient)
+                                .clickable {
+                                    haptics.onSegmentTick()
+                                    if (hasCustomPin) {
+                                        onLockAppNow()
+                                    } else {
+                                        pinDialogMode = PinManagementMode.CREATE
+                                    }
+                                },
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = null,
-                                tint = Color(0xFFFFFFFF),
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Khóa PIN ngay",
-                                color = Color(0xFFFFFFFF),
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFFFFFF),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Khóa PIN ngay",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color(0xFFFFFFFF),
+                                )
+                            }
                         }
 
                         var showLogoutConfirmDialog by remember { mutableStateOf(false) }
@@ -5578,22 +5575,22 @@ private fun ProfileSettingsSubScreen(
                                 showLogoutConfirmDialog = true
                             },
                             colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = Color(0xFF242426),
-                                contentColor = Color(0xFFFF453A),
+                                containerColor = Color(0xFFF43F5E).copy(alpha = 0.12f),
+                                contentColor = Color(0xFFF43F5E),
                             ),
-                            border = BorderStroke(1.dp, Color(0xFF38383A)),
+                            border = BorderStroke(1.dp, Color(0xFFF43F5E).copy(alpha = 0.45f)),
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Logout,
                                 contentDescription = null,
-                                tint = Color(0xFFFF453A),
+                                tint = Color(0xFFF43F5E),
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Đăng xuất",
-                                color = Color(0xFFFF453A),
+                                color = Color(0xFFF43F5E),
                             )
                         }
 
@@ -5719,6 +5716,84 @@ private fun ProfileSettingsSubScreen(
                         }
                     }
                 }
+            }
+
+            // =====================================================================
+            // NHÓM CUỐI: THÔNG TIN ỨNG DỤNG / PHIÊN BẢN
+            // =====================================================================
+            var showAppInfoInSettings by remember { mutableStateOf(false) }
+            IosInsetGroupedSection(
+                header = "Thông tin ứng dụng",
+                horizontalMargin = 0.dp,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptics.onSegmentTick()
+                            showAppInfoInSettings = true
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Thông tin ứng dụng / Phiên bản",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Meyin · Phiên bản ${com.soullink.android.BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (showAppInfoInSettings) {
+                AlertDialog(
+                    onDismissRequest = { showAppInfoInSettings = false },
+                    title = {
+                        Text(
+                            text = "Meyin",
+                            fontWeight = FontWeight.Bold,
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Phiên bản: ${com.soullink.android.BuildConfig.VERSION_NAME} (${com.soullink.android.BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                text = "Ứng dụng nhắn tin & mạng xã hội bảo mật.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showAppInfoInSettings = false }) {
+                            Text("Đóng")
+                        }
+                    },
+                )
             }
         }
 
