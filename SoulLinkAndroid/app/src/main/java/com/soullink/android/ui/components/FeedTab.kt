@@ -1135,7 +1135,12 @@ fun FeedTabContent(
         }
     }
 
+    var lastPublishClickElapsedMs by remember { mutableStateOf(0L) }
     fun publishPost() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastPublishClickElapsedMs < 600L) return
+        if (stateViewModel.isPublishingFeedPost || MediaTaskCoordinator.isVideoUploadInProgress()) return
+        lastPublishClickElapsedMs = now
         val effectivePostKind = if (stateViewModel.feedSelectedImages.isNotEmpty()) {
             "post"
         } else {
@@ -1367,14 +1372,22 @@ fun FeedTabContent(
         else -> null
     }
 
-    val postUploadProgress: Float? = when (val st = globalUploadState) {
+    val postUploadProgressPercent: Int? = when (val st = globalUploadState) {
         is GlobalVideoUploadState.Compressing ->
-            if (st.kind == BackgroundMediaJobKind.FEED_POST) st.progressPercent.coerceIn(0, 100) / 100f else null
+            if (st.kind == BackgroundMediaJobKind.FEED_POST) st.progressPercent.coerceIn(0, 100) else null
         is GlobalVideoUploadState.Uploading ->
-            if (st.kind == BackgroundMediaJobKind.FEED_POST) st.progressPercent.coerceIn(0, 100) / 100f else null
+            if (st.kind == BackgroundMediaJobKind.FEED_POST) st.progressPercent.coerceIn(0, 100) else null
         else -> null
     }
+    val postUploadProgress: Float? = postUploadProgressPercent?.let { it / 100f }
     val isPostUploadingOrPublishing = isPublishing || postUploadProgress != null
+    val compactUploadStatusLine: String? = when (val st = globalUploadState) {
+        is GlobalVideoUploadState.Compressing ->
+            "Đang xử lý & đăng video (${st.progressPercent.coerceIn(0, 100)}%)... Vui lòng không thoát ứng dụng"
+        is GlobalVideoUploadState.Uploading ->
+            "Đang xử lý & đăng video (${st.progressPercent.coerceIn(0, 100)}%)... Vui lòng không thoát ứng dụng"
+        else -> null
+    }
 
     LaunchedEffect(globalUploadState) {
         val current = globalUploadState
@@ -1386,11 +1399,13 @@ fun FeedTabContent(
                     }
                     haptics.onPinUnlockSuccess()
                     refreshFeed()
+                    MediaTaskCoordinator.dismissSuccessBannerIfMatching(current.taskId)
                 }
                 BackgroundMediaJobKind.STORY -> {
                     stateViewModel.hasLoadedArchiveOnce = false
                     haptics.onPinUnlockSuccess()
                     refreshStories()
+                    MediaTaskCoordinator.dismissSuccessBannerIfMatching(current.taskId)
                 }
                 BackgroundMediaJobKind.GROUP_POST -> Unit
             }
@@ -1612,28 +1627,6 @@ fun FeedTabContent(
                             )
                         }
                     }
-                    if (isPostUploadingOrPublishing) {
-                        if (postUploadProgress != null) {
-                            val animatedPostProgress by animateFloatAsState(
-                                targetValue = postUploadProgress.coerceIn(0f, 1f),
-                                label = "feedPostUploadProgress",
-                            )
-                            LinearProgressIndicator(
-                                progress = { animatedPostProgress },
-                                modifier = Modifier
-                                    .width(110.dp)
-                                    .height(2.5.dp)
-                                    .clip(RoundedCornerShape(999.dp)),
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .width(110.dp)
-                                    .height(2.5.dp)
-                                    .clip(RoundedCornerShape(999.dp)),
-                            )
-                        }
-                    }
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1776,6 +1769,19 @@ fun FeedTabContent(
                 thickness = 0.5.dp,
                 color = feedHeaderBorderColor,
             )
+
+            if (!compactUploadStatusLine.isNullOrBlank()) {
+                Text(
+                    text = compactUploadStatusLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
         }
 
         LazyColumn(
@@ -2314,10 +2320,10 @@ fun FeedTabContent(
             selectedMusicTrackId = stateViewModel.feedSelectedMusicTrackId,
             cachedVideoSizeBytes = cachedVideoSizeBytes,
             cachedVideoDurationMs = cachedVideoDurationMs,
-            isPublishing = isPublishing,
-            publishProgress = publishProgress,
-            publishButtonLabel = publishButtonLabel,
-            statusMessage = statusMessage,
+            isPublishing = isPostUploadingOrPublishing,
+            publishProgress = postUploadProgress ?: publishProgress,
+            publishButtonLabel = compactUploadStatusLine ?: publishButtonLabel,
+            statusMessage = compactUploadStatusLine ?: statusMessage,
             activeFeedError = activeFeedError,
             onDismiss = { if (!isPublishing) isComposerDialogOpen = false },
             onDraftChange = { next ->
@@ -4420,6 +4426,8 @@ private fun CreatePostComposerSheet(
                         text = statusMessage,
                         style = MaterialTheme.typography.labelSmall,
                         color = accentPink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -4501,7 +4509,7 @@ private fun CreatePostComposerSheet(
                         .height(52.dp),
                 ) {
                     Text(
-                        text = if (isPublishing) (publishButtonLabel ?: "Đang đăng bài...") else "Đăng bài viết",
+                        text = if (isPublishing) "Đang đăng..." else "Đăng bài viết",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -6718,8 +6726,10 @@ private fun FeedDrawerMenuRow(
 }
 
 /**
- * Thẻ tiến trình nổi toàn cục (Global Upload Banner) hiển thị ngay dưới header Trang chủ (và trong Nhóm),
- * cho phép người dùng tự do lướt Feed, xem Story hay nhắn tin trong khi video đang nén & tải lên ở nền.
+ * Dòng trạng thái gọn nhẹ hiển thị trong ứng dụng (không dùng Notification hệ thống).
+ * - Khi đang nén/tải video: chỉ hiển thị DUY NHẤT 1 dòng chữ nhỏ gọn.
+ * - Khi hoàn tất (`Success`): tự động ẩn ngay.
+ * - Khi lỗi (`Failed`): hiển thị thông báo lỗi kèm nút Thử lại / Hủy.
  */
 @Composable
 internal fun GlobalVideoUploadBanner(
@@ -6729,148 +6739,54 @@ internal fun GlobalVideoUploadBanner(
     onCancelOrDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (state is GlobalVideoUploadState.Idle) return
+    when (state) {
+        GlobalVideoUploadState.Idle,
+        is GlobalVideoUploadState.Success -> return
 
-    val isError = state is GlobalVideoUploadState.Failed
-    val isSuccess = state is GlobalVideoUploadState.Success
-    val tint = when {
-        isError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.24f)
-        isSuccess -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
-        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-    }
+        is GlobalVideoUploadState.Compressing -> {
+            val pct = state.progressPercent.coerceIn(0, 100)
+            Text(
+                text = "Đang xử lý & đăng video ($pct%)... Vui lòng không thoát ứng dụng",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+            return
+        }
 
-    LiquidGlassCard(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        tintColor = tint,
-        motionState = motionState,
-        pressScaleEnabled = false,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            when (state) {
-                is GlobalVideoUploadState.Compressing -> {
-                    val pct = state.progressPercent.coerceIn(0, 100)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "Đang xuất & nén ${state.title} ($pct%)...",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "Bạn có thể tiếp tục lướt bảng tin hoặc nhắn tin bình thường",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        TextButton(
-                            onClick = onCancelOrDismiss,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        ) {
-                            Text("Hủy", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    LinearProgressIndicator(
-                        progress = { pct / 100f },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(999.dp)),
-                    )
-                }
+        is GlobalVideoUploadState.Uploading -> {
+            val pct = state.progressPercent.coerceIn(0, 100)
+            Text(
+                text = "Đang xử lý & đăng video ($pct%)... Vui lòng không thoát ứng dụng",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+            return
+        }
 
-                is GlobalVideoUploadState.Uploading -> {
-                    val pct = state.progressPercent.coerceIn(0, 100)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "Đang tải ${state.title} lên ($pct%)...",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "Tiến trình nền đang chạy — có thể chuyển tab tự do",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        TextButton(
-                            onClick = onCancelOrDismiss,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        ) {
-                            Text("Hủy", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    LinearProgressIndicator(
-                        progress = { pct / 100f },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(999.dp)),
-                    )
-                }
-
-                is GlobalVideoUploadState.Success -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CheckCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = "Đã đăng ${state.kind.label} thành công!",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        IconButton(
-                            onClick = onCancelOrDismiss,
-                            modifier = Modifier.size(24.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Đóng thông báo",
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                }
-
-                is GlobalVideoUploadState.Failed -> {
+        is GlobalVideoUploadState.Failed -> {
+            LiquidGlassCard(
+                modifier = modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                tintColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.24f),
+                motionState = motionState,
+                pressScaleEnabled = false,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -6928,8 +6844,6 @@ internal fun GlobalVideoUploadBanner(
                         }
                     }
                 }
-
-                GlobalVideoUploadState.Idle -> Unit
             }
         }
     }

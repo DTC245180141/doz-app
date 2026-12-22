@@ -671,8 +671,12 @@ fun MediaEditorOverlay(
         }
     }
 
+    var lastConfirmClickElapsedMs by remember { mutableStateOf(0L) }
     fun confirmAndExport() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastConfirmClickElapsedMs < 600L) return
         if (isExporting) return
+        lastConfirmClickElapsedMs = now
         inspectDiagnosticError = null
         val activeTextOverlays = textOverlays.filter { it.text.isNotBlank() }
         if (!draft.isVideo) {
@@ -1180,30 +1184,22 @@ fun MediaEditorOverlay(
                             }
 
                             if (isExporting) {
-                                Column(
+                                val pct = (exportProgress * 100f).roundToInt().coerceIn(0, 100)
+                                val label = if (draft.isVideo || isExportingPhotoWithMusic) {
+                                    "Đang xử lý video ($pct%)... Vui lòng không thoát ứng dụng"
+                                } else {
+                                    exportStage ?: "Đang xử lý... Vui lòng không thoát ứng dụng"
+                                }
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 16.dp, vertical = 6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    if (exportProgress > 0f && (draft.isVideo || isExportingPhotoWithMusic)) {
-                                        LinearProgressIndicator(
-                                            progress = { exportProgress },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    } else {
-                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                    }
-                                    Text(
-                                        text = if ((draft.isVideo || isExportingPhotoWithMusic) && exportProgress > 0f && exportStage?.contains("%") != true) {
-                                            "${exportStage ?: "Đang nén video..."} (${(exportProgress * 100).roundToInt()}%)"
-                                        } else {
-                                            exportStage ?: "Đang xử lý..."
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.86f),
-                                    )
-                                }
+                                )
                             }
 
                             InlineErrorDiagnosticText(

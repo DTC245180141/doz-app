@@ -1436,9 +1436,14 @@ internal fun GroupDetailScreen(
         val text = draftContent.trim()
         val media = selectedMedia
         if (text.isEmpty() && media == null) return
+        if (isPublishing) return
         localStatusMessage = null
         localDiagnosticError = null
         if (media is MediaFilterDraft.Video) {
+            if (MediaTaskCoordinator.isVideoUploadInProgress()) {
+                localStatusMessage = "Đang có video khác được xử lý, vui lòng chờ hoàn tất."
+                return
+            }
             val chosenFilter = selectedFilter
             val dedupKey = "group|${group.id}|${media.uri}|${text.hashCode()}|${chosenFilter.id}"
             val taskId = UUID.randomUUID().toString()

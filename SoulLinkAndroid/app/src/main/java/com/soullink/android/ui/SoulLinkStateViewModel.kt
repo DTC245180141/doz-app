@@ -3771,6 +3771,10 @@ class SoulLinkStateViewModel(
         val durationSnapshot = feedCachedVideoDurationMs
 
         if (media is MediaFilterDraft.Video) {
+            if (MediaTaskCoordinator.isVideoUploadInProgress()) {
+                feedPublishStatusMessage = "Đang có video khác được xử lý, vui lòng chờ hoàn tất."
+                return
+            }
             val preExportedPath = if (preExportedSnapshot) {
                 cachedPathSnapshot?.takeIf { File(it).exists() }
             } else {

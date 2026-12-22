@@ -1412,6 +1412,15 @@ fun StoryCreatorDialog(
             } else {
                 null
             }
+            if (MediaTaskCoordinator.isVideoUploadInProgress()) {
+                haptics.onPinUnlockError()
+                android.widget.Toast.makeText(
+                    context,
+                    "Đang có video khác được xử lý, vui lòng chờ hoàn tất.",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+                return
+            }
             val dedupKey = "story|$targetUri|${effectiveSpec.hashCode()}|${musicTrackId.orEmpty()}|${caption.hashCode()}"
             val taskId = UUID.randomUUID().toString()
             val enqueued = MediaTaskCoordinator.enqueueBackgroundVideoJob(
