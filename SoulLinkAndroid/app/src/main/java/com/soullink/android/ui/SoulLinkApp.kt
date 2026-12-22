@@ -3343,6 +3343,19 @@ private fun MainHomeScreen(
                                     .distinctBy { it.userId }
                             },
                             contentPadding = contentPadding,
+                            onReplyToMoment = { entry, replyText ->
+                                val timeLabel = com.soullink.android.ui.moment.MomentStore.formatTimePill(entry.capturedAtMillis)
+                                val quote = if (entry.caption.isNotBlank()) {
+                                    "📸 Moment ($timeLabel) \"${entry.caption}\": $replyText"
+                                } else {
+                                    "📸 Moment ($timeLabel): $replyText"
+                                }
+                                stateViewModel.sendDirectTextMessage(
+                                    partnerId = entry.authorId,
+                                    text = quote,
+                                    replyTo = null,
+                                )
+                            },
                         )
 
                         // Tab 3 được xử lý trực tiếp bởi nhánh MessagesScreen ở trên
