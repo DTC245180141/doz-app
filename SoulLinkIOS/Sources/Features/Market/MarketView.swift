@@ -2,7 +2,7 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-// MARK: - DoZ Marketplace Models
+// MARK: - Meyin Store Models
 
 struct MarketCategoryOption: Identifiable, Hashable {
     let id: String
@@ -473,7 +473,7 @@ struct MarketView: View {
                 if vm.isLoading && displayedItems.isEmpty {
                     VStack(spacing: 12) {
                         MeyinLoadingView()
-                        Text("Đang tải sản phẩm DoZ Marketplace...")
+                        Text("Đang tải sản phẩm Store...")
                             .font(.footnote)
                             .foregroundColor(AppPalette.textSecondary)
                     }
@@ -955,7 +955,7 @@ private struct MarketItemDetailView: View {
                 Task { await deleteThisItem() }
             }
         } message: {
-            Text("Tin đăng sẽ bị gỡ vĩnh viễn khỏi DoZ Marketplace.")
+            Text("Tin đăng sẽ bị gỡ vĩnh viễn khỏi Meyin Store.")
         }
     }
 

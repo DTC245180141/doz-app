@@ -949,7 +949,7 @@ struct ProfileView: View {
         } label: {
             Label("Đăng xuất sạch sẽ", systemImage: "rectangle.portrait.and.arrow.right")
                 .font(.subheadline.weight(.semibold))
-                .foregroundColor(AppPalette.danger)
+                .foregroundColor(Color(red: 244.0 / 255.0, green: 63.0 / 255.0, blue: 94.0 / 255.0))
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)
                 .background(AppPalette.dangerSoft)

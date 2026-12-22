@@ -3,7 +3,7 @@ import SwiftUI
 enum MainTab: Int, CaseIterable, Identifiable {
     case feed = 0
     case reels = 1
-    case market = 2
+    case moment = 2
     case chat = 3
     case profile = 4
 
@@ -15,8 +15,8 @@ enum MainTab: Int, CaseIterable, Identifiable {
             return "Trang chủ"
         case .reels:
             return "Video"
-        case .market:
-            return "Cửa hàng"
+        case .moment:
+            return "Moment"
         case .chat:
             return "Tin nhắn"
         case .profile:
@@ -30,8 +30,8 @@ enum MainTab: Int, CaseIterable, Identifiable {
             return "house.fill"
         case .reels:
             return "play.rectangle.fill"
-        case .market:
-            return "storefront.fill"
+        case .moment:
+            return "camera.fill"
         case .chat:
             return "bubble.left.and.bubble.right.fill"
         case .profile:
@@ -40,7 +40,7 @@ enum MainTab: Int, CaseIterable, Identifiable {
     }
 }
 
-/// 5-Tab SwiftUI root shell (`Trang chủ`, `Video`, `Cửa hàng`, `Tin nhắn`, `Hồ sơ`)
+/// 5-Tab SwiftUI root shell (`Trang chủ`, `Video`, `Moment`, `Tin nhắn`, `Hồ sơ`)
 /// matching Android `MainNavTabs` with floating bottom bar, Dynamic Media Pill, LiveStream cover, and E2EE PIN backup prompts.
 struct MainHomeView: View {
     @EnvironmentObject private var engineManager: EngineManager
@@ -52,6 +52,7 @@ struct MainHomeView: View {
     @State private var videoRefreshTrigger: Int = 0
     @State private var lastTabRetapAt: Date = .distantPast
     @State private var showCoupleSubScreen: Bool = false
+    @State private var showStoreSubScreen: Bool = false
     @State private var showFriendsSubScreen: Bool = false
     @State private var showCommunityGroupsSubScreen: Bool = false
     @State private var showCloudStorageSettings: Bool = false
@@ -81,6 +82,7 @@ struct MainHomeView: View {
                             onOpenMusicPlayer: { showMusicPlayer = true },
                             onOpenSavedPosts: { showSavedAndLiked = true },
                             onOpenFriends: { showFriendsSubScreen = true },
+                            onOpenStore: { showStoreSubScreen = true },
                             refreshTrigger: homeRefreshTrigger
                         )
                         .opacity(selectedTab == .feed ? 1 : 0)
@@ -99,16 +101,13 @@ struct MainHomeView: View {
                             .accessibilityHidden(selectedTab != .reels)
                     }
 
-                    if visitedTabs.contains(.market) {
-                        MarketView(
-                            onNavigateToCccdVerification: {
-                                openCccdOnProfileAppear = true
-                                selectTab(.profile)
-                            }
-                        )
-                        .opacity(selectedTab == .market ? 1 : 0)
-                        .allowsHitTesting(selectedTab == .market)
-                        .accessibilityHidden(selectedTab != .market)
+                    if visitedTabs.contains(.moment) {
+                        MomentView()
+                            .environmentObject(engineManager)
+                            .environmentObject(layoutMetrics)
+                            .opacity(selectedTab == .moment ? 1 : 0)
+                            .allowsHitTesting(selectedTab == .moment)
+                            .accessibilityHidden(selectedTab != .moment)
                     }
 
                     if visitedTabs.contains(.chat) {
@@ -177,6 +176,20 @@ struct MainHomeView: View {
                     .navigationTitle("Bạn bè")
                     .toolbar(.visible, for: .navigationBar)
                     .toolbar(.hidden, for: .tabBar)
+            }
+            .navigationDestination(isPresented: $showStoreSubScreen) {
+                MarketView(
+                    onNavigateToCccdVerification: {
+                        showStoreSubScreen = false
+                        openCccdOnProfileAppear = true
+                        selectTab(.profile)
+                    }
+                )
+                .environmentObject(engineManager)
+                .environmentObject(layoutMetrics)
+                .navigationTitle("Store")
+                .toolbar(.visible, for: .navigationBar)
+                .toolbar(.hidden, for: .tabBar)
             }
             .navigationDestination(isPresented: $showCoupleSubScreen) {
                 CoupleView(

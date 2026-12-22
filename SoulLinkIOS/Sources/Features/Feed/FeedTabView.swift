@@ -544,6 +544,7 @@ struct FeedTabView: View {
     let onOpenCommunityGroups: () -> Void
     var onOpenMusicPlayer: () -> Void = {}
     var onOpenSavedPosts: () -> Void = {}
+    var onOpenStore: () -> Void = {}
     var onOpenFriends: () -> Void = {}
     var refreshTrigger: Int = 0
 
@@ -783,10 +784,15 @@ struct FeedTabView: View {
             .fixedSize()
             .accessibilityLabel("Menu Trang chủ")
 
-            Text("Meyin")
-                .font(.system(size: layoutMetrics.brandTitleFontSize, weight: .heavy, design: .rounded))
-                .foregroundColor(AppPalette.primary)
-                .lineLimit(1)
+            (
+                Text("Me")
+                    .foregroundColor(Color(red: 167.0 / 255.0, green: 139.0 / 255.0, blue: 250.0 / 255.0))
+                + Text("yin")
+                    .foregroundColor(Color(red: 1.0, green: 95.0 / 255.0, blue: 162.0 / 255.0))
+            )
+            .font(.system(size: layoutMetrics.brandTitleFontSize, weight: .heavy, design: .rounded))
+            .tracking(-0.6)
+            .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .fixedSize(horizontal: true, vertical: false)
                 .layoutPriority(2)
@@ -991,6 +997,9 @@ struct FeedTabView: View {
                 }
                 quickPillButton(title: "Nhóm", icon: "person.3.fill", tint: AppPalette.success) {
                     onOpenCommunityGroups()
+                }
+                quickPillButton(title: "Store", icon: "storefront.fill", tint: AppPalette.accent) {
+                    onOpenStore()
                 }
                 quickPillButton(title: "Lưu trữ", icon: "archivebox.fill", tint: AppPalette.primary) {
                     onOpenSavedPosts()
