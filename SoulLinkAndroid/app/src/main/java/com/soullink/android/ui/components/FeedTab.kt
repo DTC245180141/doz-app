@@ -1504,8 +1504,10 @@ fun FeedTabContent(
                     onOpenFriendsTab()
                 },
                 onOpenStore = {
-                    scope.launch { feedDrawerState.close() }
-                    onOpenStore()
+                    scope.launch {
+                        feedDrawerState.close()
+                        onOpenStore()
+                    }
                 },
                 onClearCoilImageCache = {
                     scope.launch {

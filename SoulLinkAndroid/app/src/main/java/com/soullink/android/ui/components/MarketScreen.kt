@@ -251,6 +251,7 @@ fun MarketScreen(
     contentPadding: PaddingValues,
     onMessageSeller: (MarketItemUiModel) -> Unit,
     onNavigateToCccdVerification: () -> Unit,
+    onBack: (() -> Unit)? = null,
 ) {
     val haptics = LocalSoulLinkHaptics.current
     val scope = rememberCoroutineScope()
@@ -309,7 +310,11 @@ fun MarketScreen(
     val displayedItems = if (showMineOnly) stateViewModel.myMarketItems else stateViewModel.marketItems
     val dimens = LocalAppDimens.current
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -331,6 +336,21 @@ fun MarketScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (onBack != null) {
+                        IconButton(
+                            onClick = {
+                                haptics.onSegmentTick()
+                                onBack()
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Quay lại Trang chủ",
+                                tint = MaterialTheme.colorScheme.onBackground,
+                            )
+                        }
+                    }
                     Image(
                         painter = painterResource(id = R.drawable.ic_launcher_foreground),
                         contentDescription = "Meyin",

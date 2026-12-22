@@ -3583,41 +3583,48 @@ private fun MainHomeScreen(
             BackHandler(enabled = stateViewModel.selectedMarketItem == null) {
                 showStoreScreen = false
             }
-            MarketScreen(
-                stateViewModel = stateViewModel,
-                profile = profile,
-                contentPadding = innerPadding,
-                onMessageSeller = { item ->
-                    if (!item.seller.id.equals(profile.id, ignoreCase = true)) {
-                        showStoreScreen = false
-                        stateViewModel.updateActiveConversation(
-                            ActiveConversationTarget.Direct(
-                                ChatPartnerUiModel(
-                                    userId = item.seller.id,
-                                    username = item.seller.username,
-                                    displayName = item.seller.displayName.ifBlank { item.seller.username },
-                                    avatarUrl = item.seller.avatarUrl,
-                                    isOnline = false,
-                                    isVerifiedRealUser = item.seller.isVerified,
-                                    relationType = "market",
-                                    sellerTier = item.seller.sellerTier,
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                contentColor = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                MarketScreen(
+                    stateViewModel = stateViewModel,
+                    profile = profile,
+                    contentPadding = innerPadding,
+                    onBack = { showStoreScreen = false },
+                    onMessageSeller = { item ->
+                        if (!item.seller.id.equals(profile.id, ignoreCase = true)) {
+                            showStoreScreen = false
+                            stateViewModel.updateActiveConversation(
+                                ActiveConversationTarget.Direct(
+                                    ChatPartnerUiModel(
+                                        userId = item.seller.id,
+                                        username = item.seller.username,
+                                        displayName = item.seller.displayName.ifBlank { item.seller.username },
+                                        avatarUrl = item.seller.avatarUrl,
+                                        isOnline = false,
+                                        isVerifiedRealUser = item.seller.isVerified,
+                                        relationType = "market",
+                                        sellerTier = item.seller.sellerTier,
+                                    )
                                 )
                             )
-                        )
-                        stateViewModel.updateShowMessagesScreen(true)
-                        stateViewModel.sendDirectProductInquiryMessage(
-                            partnerId = item.seller.id,
-                            item = item,
-                        )
-                    }
-                },
-                onNavigateToCccdVerification = {
-                    showStoreScreen = false
-                    stateViewModel.pendingOpenCccdVerification = true
-                    stateViewModel.selectTab(4)
-                    stateViewModel.updateShowProfileSettings(true)
-                },
-            )
+                            stateViewModel.updateShowMessagesScreen(true)
+                            stateViewModel.sendDirectProductInquiryMessage(
+                                partnerId = item.seller.id,
+                                item = item,
+                            )
+                        }
+                    },
+                    onNavigateToCccdVerification = {
+                        showStoreScreen = false
+                        stateViewModel.pendingOpenCccdVerification = true
+                        stateViewModel.selectTab(4)
+                        stateViewModel.updateShowProfileSettings(true)
+                    },
+                )
+            }
         }
 
         val liveNetworkStatus by NetworkStateMonitor.networkStatus.collectAsState()
