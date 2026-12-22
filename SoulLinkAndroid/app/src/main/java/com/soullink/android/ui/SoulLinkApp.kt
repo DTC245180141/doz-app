@@ -67,12 +67,12 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.SmartDisplay
-import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.SmartDisplay
-import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -158,6 +158,7 @@ import com.soullink.android.ui.legal.TermsContent
 import com.soullink.android.ui.legal.TermsDetailBottomSheet
 import com.soullink.android.ui.components.GracePeriodScreen
 import com.soullink.android.ui.components.GroupDetailScreen
+import com.soullink.android.ui.moment.MomentScreen
 import com.soullink.android.ui.components.MarketScreen
 import com.soullink.android.ui.components.MessagesScreen
 import com.soullink.android.ui.components.MusicScreen
@@ -232,9 +233,9 @@ private val MainNavTabs: ImmutableList<LiquidNavTabItem> = persistentListOf(
         selectedIcon = Icons.Rounded.SmartDisplay,
     ),
     LiquidNavTabItem(
-        label = "Cửa hàng",
-        icon = Icons.Outlined.Storefront,
-        selectedIcon = Icons.Rounded.Storefront,
+        label = "Moment",
+        icon = Icons.Outlined.PhotoCamera,
+        selectedIcon = Icons.Rounded.PhotoCamera,
     ),
     LiquidNavTabItem(
         label = "Tin nhắn",
@@ -1682,6 +1683,7 @@ private fun MainHomeScreen(
     val showMessagesScreen = stateViewModel.showMessagesScreen
     val showFriendsScreen = stateViewModel.showFriendsScreen
     val showMusicScreen = stateViewModel.showMusicScreen
+    var showStoreScreen by rememberSaveable { mutableStateOf(false) }
 
     // Badge chỉ tính thông báo từ Tim (POST_LIKE) và Bình luận (POST_COMMENT),
     // tuyệt đối không tính hành động Lưu bài viết.
@@ -1826,6 +1828,7 @@ private fun MainHomeScreen(
             !showMessagesScreen &&
             !showMusicScreen &&
             !showSavedAndLiked &&
+            !showStoreScreen &&
             !(selectedTab == 2 && stateViewModel.selectedMarketItem != null) &&
             !(selectedTab == 3 && (activeConversation != null || showMessageArchive)) &&
             !(selectedTab == 4 && (showProfileSettings || showStoryArchive || showSavedAndLiked || showCoupleSubScreen)),
@@ -2396,26 +2399,27 @@ private fun MainHomeScreen(
     val secondaryAmbient = MaterialTheme.colorScheme.secondary
     val baseBg = MaterialTheme.colorScheme.background
 
+    val appDimens = com.soullink.android.ui.theme.LocalAppDimens.current
     val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var isBottomNavCurrentlyVisible by remember { mutableStateOf(false) }
     val innerPadding = PaddingValues(
         top = statusTopPadding,
-        bottom = navBottomPadding + 96.dp,
+        bottom = navBottomPadding + appDimens.feedBottomClearance,
     )
     // Used by tabs with top bar outside LazyColumn (MarketScreen)
     val contentPadding = PaddingValues(
-        start = 16.dp,
-        end = 16.dp,
+        start = appDimens.screenHorizontalPadding,
+        end = appDimens.screenHorizontalPadding,
         top = 12.dp,
-        bottom = navBottomPadding + 116.dp,
+        bottom = navBottomPadding + appDimens.feedBottomClearance + 20.dp,
     )
     // Edge-to-Edge contentPadding for full-bleed scrollable lists (Feed, Notifications)
     val feedEdgeToEdgePadding = PaddingValues(
-        start = 16.dp,
-        end = 16.dp,
+        start = appDimens.screenHorizontalPadding,
+        end = appDimens.screenHorizontalPadding,
         top = statusTopPadding + 12.dp,
-        bottom = navBottomPadding + 116.dp,
+        bottom = navBottomPadding + appDimens.feedBottomClearance + 20.dp,
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -3255,6 +3259,9 @@ private fun MainHomeScreen(
                                 stateViewModel.updateShowFriendsScreen(true)
                                 scope.launch { refreshDashboardAndFriends() }
                             },
+                            onOpenStore = {
+                                showStoreScreen = true
+                            },
                             onOpenCoupleTab = {
                                 stateViewModel.coupleSubScreenOriginTab = stateViewModel.selectedTab
                                 stateViewModel.selectTab(4)
@@ -3326,39 +3333,16 @@ private fun MainHomeScreen(
                             },
                         )
 
-                        // Tab 2: Cửa hàng cộng đồng định danh CCCD
-                        2 -> MarketScreen(
-                            stateViewModel = stateViewModel,
-                            profile = profile,
+                        // Tab 2: Moment (camera khoảnh khắc & lịch sử theo lịch, bạn bè Moment riêng)
+                        2 -> MomentScreen(
+                            currentUserId = profile.id,
+                            currentUserDisplayName = profile.displayName.ifBlank { profile.username },
+                            currentUserAvatarUrl = profile.avatarUrl,
+                            allFriends = remember(stateViewModel.friendsAreaList, stateViewModel.cachedFriends) {
+                                (stateViewModel.friendsAreaList + stateViewModel.cachedFriends)
+                                    .distinctBy { it.userId }
+                            },
                             contentPadding = contentPadding,
-                            onMessageSeller = { item ->
-                                if (!item.seller.id.equals(profile.id, ignoreCase = true)) {
-                                    stateViewModel.updateActiveConversation(
-                                        ActiveConversationTarget.Direct(
-                                            ChatPartnerUiModel(
-                                                userId = item.seller.id,
-                                                username = item.seller.username,
-                                                displayName = item.seller.displayName.ifBlank { item.seller.username },
-                                                avatarUrl = item.seller.avatarUrl,
-                                                isOnline = false,
-                                                isVerifiedRealUser = item.seller.isVerified,
-                                                relationType = "market",
-                                                sellerTier = item.seller.sellerTier,
-                                            )
-                                        )
-                                    )
-                                    stateViewModel.updateShowMessagesScreen(true)
-                                    stateViewModel.sendDirectProductInquiryMessage(
-                                        partnerId = item.seller.id,
-                                        item = item,
-                                    )
-                                }
-                            },
-                            onNavigateToCccdVerification = {
-                                stateViewModel.pendingOpenCccdVerification = true
-                                stateViewModel.selectTab(4)
-                                stateViewModel.updateShowProfileSettings(true)
-                            },
                         )
 
                         // Tab 3 được xử lý trực tiếp bởi nhánh MessagesScreen ở trên
@@ -3585,6 +3569,7 @@ private fun MainHomeScreen(
             !showMessagesScreen &&
             !showMusicScreen &&
             !showSavedAndLiked &&
+            !showStoreScreen &&
             !(selectedTab == 2 && stateViewModel.selectedMarketItem != null) &&
             !(selectedTab == 3 && (activeConversation != null || showMessageArchive)) &&
             !(selectedTab == 4 && (showProfileSettings || showStoryArchive || showSavedAndLiked || showCoupleSubScreen))
@@ -3592,6 +3577,47 @@ private fun MainHomeScreen(
         DisposableEffect(shouldShowBottomNav) {
             isBottomNavCurrentlyVisible = shouldShowBottomNav
             onDispose { isBottomNavCurrentlyVisible = false }
+        }
+
+        if (showStoreScreen) {
+            BackHandler(enabled = stateViewModel.selectedMarketItem == null) {
+                showStoreScreen = false
+            }
+            MarketScreen(
+                stateViewModel = stateViewModel,
+                profile = profile,
+                contentPadding = innerPadding,
+                onMessageSeller = { item ->
+                    if (!item.seller.id.equals(profile.id, ignoreCase = true)) {
+                        showStoreScreen = false
+                        stateViewModel.updateActiveConversation(
+                            ActiveConversationTarget.Direct(
+                                ChatPartnerUiModel(
+                                    userId = item.seller.id,
+                                    username = item.seller.username,
+                                    displayName = item.seller.displayName.ifBlank { item.seller.username },
+                                    avatarUrl = item.seller.avatarUrl,
+                                    isOnline = false,
+                                    isVerifiedRealUser = item.seller.isVerified,
+                                    relationType = "market",
+                                    sellerTier = item.seller.sellerTier,
+                                )
+                            )
+                        )
+                        stateViewModel.updateShowMessagesScreen(true)
+                        stateViewModel.sendDirectProductInquiryMessage(
+                            partnerId = item.seller.id,
+                            item = item,
+                        )
+                    }
+                },
+                onNavigateToCccdVerification = {
+                    showStoreScreen = false
+                    stateViewModel.pendingOpenCccdVerification = true
+                    stateViewModel.selectTab(4)
+                    stateViewModel.updateShowProfileSettings(true)
+                },
+            )
         }
 
         val liveNetworkStatus by NetworkStateMonitor.networkStatus.collectAsState()

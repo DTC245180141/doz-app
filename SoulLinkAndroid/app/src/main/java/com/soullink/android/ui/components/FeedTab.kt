@@ -1,6 +1,9 @@
 package com.soullink.android.ui.components
 
 import com.soullink.android.service.DozMediaPlaybackController
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -98,6 +101,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
@@ -339,6 +343,7 @@ fun FeedTabContent(
     onOpenQrOrLinkScanner: (() -> Unit)? = null,
     onOpenMessages: () -> Unit = {},
     onOpenFriendsTab: () -> Unit = {},
+    onOpenStore: () -> Unit = {},
     onOpenCoupleTab: () -> Unit = {},
     onOpenSavedPosts: () -> Unit = {},
     onOpenUserProfile: (String) -> Unit = {},
@@ -1498,6 +1503,10 @@ fun FeedTabContent(
                     scope.launch { feedDrawerState.close() }
                     onOpenFriendsTab()
                 },
+                onOpenStore = {
+                    scope.launch { feedDrawerState.close() }
+                    onOpenStore()
+                },
                 onClearCoilImageCache = {
                     scope.launch {
                         feedDrawerState.close()
@@ -1562,10 +1571,29 @@ fun FeedTabContent(
                             },
                         )
                         Text(
-                            text = "Meyin",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = feedTextColor,
+                            text = remember {
+                                buildAnnotatedString {
+                                    withStyle(
+                                        SpanStyle(
+                                            color = Color(0xFFA78BFA),
+                                            fontWeight = FontWeight.ExtraBold,
+                                        ),
+                                    ) {
+                                        append("Me")
+                                    }
+                                    withStyle(
+                                        SpanStyle(
+                                            color = Color(0xFFFF5FA2),
+                                            fontWeight = FontWeight.ExtraBold,
+                                        ),
+                                    ) {
+                                        append("yin")
+                                    }
+                                }
+                            },
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                letterSpacing = (-0.6).sp,
+                            ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -6451,6 +6479,7 @@ private fun FeedHomeNavigationDrawerSheet(
     onSelectFeedFilter: (FeedDrawerFilter) -> Unit,
     onOpenSavedPosts: () -> Unit,
     onOpenNearbyFriends: () -> Unit,
+    onOpenStore: () -> Unit,
     onClearCoilImageCache: () -> Unit,
 ) {
     val haptics = LocalSoulLinkHaptics.current
@@ -6563,6 +6592,15 @@ private fun FeedHomeNavigationDrawerSheet(
                     )
                 }
             }
+
+            FeedDrawerMenuRow(
+                icon = Icons.Rounded.Storefront,
+                title = "Cửa hàng",
+                onClick = {
+                    haptics.onSegmentTick()
+                    onOpenStore()
+                },
+            )
 
             FeedDrawerMenuRow(
                 icon = Icons.Rounded.Bookmark,

@@ -193,6 +193,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
 import androidx.compose.material.icons.outlined.PlayArrow as OutlinedPlayArrow
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.video.VideoFrameDecoder
 import coil3.video.videoFrameMillis
@@ -829,12 +830,22 @@ fun ProfileTabContent(
                 ) {
                     val coverUrl = profile.coverUrl?.takeIf { it.isNotBlank() }
                     if (coverUrl != null) {
-                        AsyncImage(
-                            model = when {
+                        val coverModel = remember(profile.id, coverUrl) {
+                            val data: Any = when {
                                 coverUrl.startsWith("http") -> coverUrl
                                 coverUrl.startsWith("/uploads/") -> ProtectedRemoteImageModel(path = coverUrl)
                                 else -> EncryptedMediaModel(mediaId = coverUrl)
-                            },
+                            }
+                            ImageRequest.Builder(context)
+                                .data(data)
+                                .memoryCacheKey("profile_cover_${profile.id}_$coverUrl")
+                                .diskCacheKey("profile_cover_${profile.id}_$coverUrl")
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = coverModel,
                             imageLoader = imageLoader,
                             contentDescription = "Ảnh bìa cá nhân",
                             contentScale = ContentScale.Crop,
@@ -1038,12 +1049,22 @@ fun ProfileTabContent(
                 ) {
                     val avatarUrl = profile.avatarUrl?.takeIf { it.isNotBlank() }
                     if (avatarUrl != null) {
-                        AsyncImage(
-                            model = when {
+                        val avatarModel = remember(profile.id, avatarUrl) {
+                            val data: Any = when {
                                 avatarUrl.startsWith("http") -> avatarUrl
                                 avatarUrl.startsWith("/uploads/") -> ProtectedRemoteImageModel(path = avatarUrl)
                                 else -> EncryptedMediaModel(mediaId = avatarUrl)
-                            },
+                            }
+                            ImageRequest.Builder(context)
+                                .data(data)
+                                .memoryCacheKey("profile_avatar_${profile.id}_$avatarUrl")
+                                .diskCacheKey("profile_avatar_${profile.id}_$avatarUrl")
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = avatarModel,
                             imageLoader = imageLoader,
                             contentDescription = effectiveDisplayName,
                             contentScale = ContentScale.Crop,
@@ -1120,12 +1141,6 @@ fun ProfileTabContent(
                     text = bioText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onBackground,
-                )
-            } else {
-                Text(
-                    text = "Chạm vào Avatar để sửa hồ sơ & thêm tiểu sử",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
@@ -2600,10 +2615,14 @@ internal fun ProfilePostsAndVideosCarousels(
                                             .data(data)
                                             .size(thumbWidthPx, thumbHeightPx)
                                             .precision(coil3.size.Precision.INEXACT)
+                                            .memoryCacheKey("profile_vid_thumb_${videoPost.id}")
+                                            .diskCacheKey("profile_vid_thumb_${videoPost.id}")
+                                            .memoryCachePolicy(CachePolicy.ENABLED)
+                                            .diskCachePolicy(CachePolicy.ENABLED)
                                             .apply {
                                                 if (isVideoFrameFallback) {
                                                     decoderFactory(VideoFrameDecoder.Factory())
-                                                    videoFrameMillis(0)
+                                                    videoFrameMillis(1000)
                                                 }
                                             }
                                             .build()

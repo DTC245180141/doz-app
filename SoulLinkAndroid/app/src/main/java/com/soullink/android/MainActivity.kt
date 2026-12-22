@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -134,6 +135,7 @@ class MainActivity : FragmentActivity() {
                         modifier = Modifier
                             .fillMaxSize()
                             .background(Color(0xFF0C0E14))
+                            .safeDrawingPadding()
                             .padding(24.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -246,22 +248,8 @@ class MainActivity : FragmentActivity() {
                 ThemeMode.SYSTEM -> systemInDark
             }
 
-            // Reactively update Status Bar & Navigation Bar appearance for OLED Dark / Light Mode
+            // Reactively update Status Bar & Navigation Bar icon appearance without overriding transparent edge-to-edge bars
             DisposableEffect(isDarkTheme) {
-                val barColor = if (isDarkTheme) AndroidColor.BLACK else 0xFFF8F9FA.toInt()
-                val barStyle = if (isDarkTheme) {
-                    SystemBarStyle.dark(barColor)
-                } else {
-                    SystemBarStyle.light(barColor, barColor)
-                }
-                enableEdgeToEdge(
-                    statusBarStyle = barStyle,
-                    navigationBarStyle = barStyle,
-                )
-                @Suppress("DEPRECATION")
-                window.statusBarColor = barColor
-                @Suppress("DEPRECATION")
-                window.navigationBarColor = barColor
                 window.isNavigationBarContrastEnforced = false
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
                 controller.isAppearanceLightStatusBars = !isDarkTheme

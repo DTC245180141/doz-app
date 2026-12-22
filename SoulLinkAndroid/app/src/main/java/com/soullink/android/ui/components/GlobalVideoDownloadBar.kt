@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import com.soullink.android.ui.media.MediaDownloadManager
 import com.soullink.android.ui.media.VideoDownloadStatus
@@ -72,7 +73,7 @@ fun GlobalVideoDownloadBarHost(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp)
+            .padding(horizontal = 16.dp)
             .padding(bottom = bottomPadding),
         contentAlignment = Alignment.BottomCenter,
     ) {
@@ -121,31 +122,31 @@ private fun DownloadingBarCard(
         animationSpec = tween(durationMillis = 120),
         label = "videoDownloadProgress",
     )
-    val percentText = status.percent?.let { "$it%" } ?: "Đang xử lý..."
+    val percentText = status.percent?.let { "$it%" } ?: "0%"
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(10.dp),
         color = scheme.surfaceContainerHigh,
         contentColor = scheme.onSurface,
         border = BorderStroke(0.5.dp, scheme.outlineVariant),
-        shadowElevation = 6.dp,
+        shadowElevation = 3.dp,
         tonalElevation = 0.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(20.dp)
                         .clip(CircleShape)
                         .background(scheme.primary.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center,
@@ -154,12 +155,13 @@ private fun DownloadingBarCard(
                         imageVector = Icons.Rounded.Download,
                         contentDescription = null,
                         tint = scheme.primary,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(12.dp),
                     )
                 }
                 Text(
-                    text = status.label,
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Đang tải xuống...",
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.onSurface,
                     maxLines = 1,
@@ -168,14 +170,15 @@ private fun DownloadingBarCard(
                 )
                 Text(
                     text = percentText,
-                    style = MaterialTheme.typography.labelMedium,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = scheme.primary,
                     maxLines = 1,
                 )
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
+                        .size(20.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onCancel),
                     contentAlignment = Alignment.Center,
@@ -184,7 +187,7 @@ private fun DownloadingBarCard(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "Hủy tải video",
                         tint = scheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(13.dp),
                     )
                 }
             }
@@ -194,7 +197,7 @@ private fun DownloadingBarCard(
                     progress = { animatedProgress },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(3.dp)
+                        .height(2.dp)
                         .clip(RoundedCornerShape(999.dp)),
                     color = scheme.primary,
                     trackColor = scheme.outlineVariant.copy(alpha = 0.6f),
@@ -204,7 +207,7 @@ private fun DownloadingBarCard(
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(3.dp)
+                        .height(2.dp)
                         .clip(RoundedCornerShape(999.dp)),
                     color = scheme.primary,
                     trackColor = scheme.outlineVariant.copy(alpha = 0.6f),

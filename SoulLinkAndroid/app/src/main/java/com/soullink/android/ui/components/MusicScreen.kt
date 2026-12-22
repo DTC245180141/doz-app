@@ -717,7 +717,7 @@ fun MusicScreen(
                     }
                 },
             )
-            Spacer(modifier = Modifier.height(16.dp).navigationBarsPadding())
+            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 

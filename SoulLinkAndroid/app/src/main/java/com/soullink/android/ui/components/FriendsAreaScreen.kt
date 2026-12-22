@@ -325,8 +325,10 @@ fun FriendsAreaScreen(
         val granted = grants.values.any { it }
         hasLocationPermission = granted
         if (granted) {
+            LocationTracker.clearPermissionRequested(context)
             haptics.onPinUnlockSuccess()
             showLocationPermissionDialog = false
+            isLocationPermanentlyDenied = false
             scope.launch {
                 performGpsSync(sharingEnabled = true)
             }
@@ -346,8 +348,43 @@ fun FriendsAreaScreen(
     }
 
     fun requestFriendsLocationPermission() {
+        val alreadyGranted = LocationTracker.hasAnyLocationPermission(context)
+        if (alreadyGranted) {
+            LocationTracker.clearPermissionRequested(context)
+            hasLocationPermission = true
+            isLocationPermanentlyDenied = false
+            showLocationPermissionDialog = false
+            stateViewModel.friendsDiagnosticError = null
+            scope.launch {
+                performGpsSync(sharingEnabled = true)
+            }
+            return
+        }
         isLocationPermanentlyDenied = LocationTracker.isLocationPermissionPermanentlyDenied(context)
         showLocationPermissionDialog = true
+    }
+
+    val friendsLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(friendsLifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                val nowGranted = LocationTracker.hasAnyLocationPermission(context)
+                if (nowGranted) {
+                    LocationTracker.clearPermissionRequested(context)
+                    isLocationPermanentlyDenied = false
+                    showLocationPermissionDialog = false
+                    stateViewModel.friendsDiagnosticError = null
+                }
+                if (nowGranted && !hasLocationPermission) {
+                    hasLocationPermission = true
+                    scope.launch { performGpsSync(sharingEnabled = true) }
+                } else {
+                    hasLocationPermission = nowGranted
+                }
+            }
+        }
+        friendsLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { friendsLifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LocationPermissionDialog(

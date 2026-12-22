@@ -29,14 +29,21 @@ data class AppDimens(
     val systemFontScale: Float = 1f,
     val isCompact: Boolean = false,
     val isExpanded: Boolean = false,
+    val isCompactHeight: Boolean = false,
+    val isLargeFontScale: Boolean = false,
     val screenHorizontalPadding: Dp = 16.dp,
     val itemSpacing: Dp = 10.dp,
     val cardPadding: Dp = 14.dp,
     val sectionSpacing: Dp = 12.dp,
     val headlineTitleSize: TextUnit = 22.sp,
+    val navBarHeight: Dp = 60.dp,
+    val navBarClearance: Dp = 84.dp,
+    val feedBottomClearance: Dp = 96.dp,
     val navBarHorizontalPadding: Dp = 12.dp,
     val navBarLabelFontSize: TextUnit = 10.sp,
     val compactActionFontScaleCap: Float = 1.12f,
+    val contentMaxWidth: Dp = 640.dp,
+    val heroCardMaxHeight: Dp = 280.dp,
     val marketGridColumns: Int = 2,
     val friendsGridColumns: Int = 1,
     val safeBottomVersionClearance: Dp = 18.dp,
@@ -48,12 +55,19 @@ data class AppDimens(
             densityDpi: Int,
             fontScale: Float,
         ): AppDimens {
-            val isCompact = screenWidthDp <= 360 || fontScale >= 1.15f
-            val isExpanded = !isCompact && screenWidthDp > 430
+            val isLargeFontScale = fontScale >= 1.15f
+            val isCompactHeight = screenHeightDp < 700
+            val isCompact = screenWidthDp <= 360
+            val isExpanded = screenWidthDp >= 600
             val widthClass = when {
                 isCompact -> ScreenWidthClass.COMPACT
                 isExpanded -> ScreenWidthClass.EXPANDED
                 else -> ScreenWidthClass.MEDIUM
+            }
+            val heroCardMaxHeight = when {
+                isCompactHeight -> 200.dp
+                screenHeightDp < 800 -> 240.dp
+                else -> 280.dp
             }
             return when (widthClass) {
                 ScreenWidthClass.COMPACT -> AppDimens(
@@ -64,14 +78,21 @@ data class AppDimens(
                     systemFontScale = fontScale,
                     isCompact = true,
                     isExpanded = false,
+                    isCompactHeight = isCompactHeight,
+                    isLargeFontScale = isLargeFontScale,
                     screenHorizontalPadding = 12.dp,
                     itemSpacing = 8.dp,
                     cardPadding = 12.dp,
                     sectionSpacing = 10.dp,
                     headlineTitleSize = 20.sp,
+                    navBarHeight = 60.dp,
+                    navBarClearance = 80.dp,
+                    feedBottomClearance = 92.dp,
                     navBarHorizontalPadding = 8.dp,
                     navBarLabelFontSize = 9.sp,
                     compactActionFontScaleCap = 1.12f,
+                    contentMaxWidth = 640.dp,
+                    heroCardMaxHeight = heroCardMaxHeight,
                     marketGridColumns = 2,
                     friendsGridColumns = 1,
                     safeBottomVersionClearance = 18.dp,
@@ -85,14 +106,21 @@ data class AppDimens(
                     systemFontScale = fontScale,
                     isCompact = false,
                     isExpanded = false,
+                    isCompactHeight = isCompactHeight,
+                    isLargeFontScale = isLargeFontScale,
                     screenHorizontalPadding = 16.dp,
                     itemSpacing = 10.dp,
                     cardPadding = 14.dp,
                     sectionSpacing = 12.dp,
                     headlineTitleSize = 22.sp,
+                    navBarHeight = 60.dp,
+                    navBarClearance = 84.dp,
+                    feedBottomClearance = 96.dp,
                     navBarHorizontalPadding = 12.dp,
                     navBarLabelFontSize = 10.sp,
                     compactActionFontScaleCap = 1.12f,
+                    contentMaxWidth = 640.dp,
+                    heroCardMaxHeight = heroCardMaxHeight,
                     marketGridColumns = 2,
                     friendsGridColumns = 1,
                     safeBottomVersionClearance = 18.dp,
@@ -106,14 +134,21 @@ data class AppDimens(
                     systemFontScale = fontScale,
                     isCompact = false,
                     isExpanded = true,
+                    isCompactHeight = isCompactHeight,
+                    isLargeFontScale = isLargeFontScale,
                     screenHorizontalPadding = 24.dp,
                     itemSpacing = 12.dp,
                     cardPadding = 16.dp,
                     sectionSpacing = 16.dp,
                     headlineTitleSize = 24.sp,
+                    navBarHeight = 60.dp,
+                    navBarClearance = 88.dp,
+                    feedBottomClearance = 100.dp,
                     navBarHorizontalPadding = 16.dp,
                     navBarLabelFontSize = 10.5.sp,
                     compactActionFontScaleCap = 1.12f,
+                    contentMaxWidth = 720.dp,
+                    heroCardMaxHeight = heroCardMaxHeight,
                     marketGridColumns = 2,
                     friendsGridColumns = 2,
                     safeBottomVersionClearance = 18.dp,

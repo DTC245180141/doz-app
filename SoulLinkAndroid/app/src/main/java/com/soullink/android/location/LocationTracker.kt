@@ -100,6 +100,14 @@ object LocationTracker {
             .apply()
     }
 
+    fun clearPermissionRequested(context: Context) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_LOCATION_REQUESTED, false)
+            .apply()
+    }
+
     tailrec fun findActivity(context: Context): Activity? = when (context) {
         is Activity -> context
         is ContextWrapper -> findActivity(context.baseContext)

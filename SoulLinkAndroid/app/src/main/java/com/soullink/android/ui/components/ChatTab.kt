@@ -114,8 +114,10 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Schedule
+import com.soullink.android.ui.model.UserSearchUiModel
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Warning
@@ -133,6 +135,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -688,6 +691,7 @@ fun MessagesScreen(
     }
     var showInAppCamera by rememberSaveable { mutableStateOf(false) }
     var showCreateGroupChatDialog by rememberSaveable { mutableStateOf(false) }
+    var showSearchUsersDialog by rememberSaveable { mutableStateOf(false) }
     var showGroupMembersDialog by rememberSaveable { mutableStateOf(false) }
     var showActiveChatMenu by remember { mutableStateOf(false) }
     var conversationPendingClear by remember { mutableStateOf<ActiveConversationTarget?>(null) }
@@ -1605,15 +1609,28 @@ fun MessagesScreen(
                                             )
                                         }
                                     }
-                                    IconButton(onClick = {
-                                        haptics.onSegmentTick()
-                                        onOpenPinLock()
-                                    }) {
-                                        Icon(
-                                            imageVector = Icons.Default.Lock,
-                                            contentDescription = "Mở khóa PIN",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
+                                    if (validActiveTarget == null) {
+                                        IconButton(onClick = {
+                                            haptics.onSegmentTick()
+                                            showSearchUsersDialog = true
+                                        }) {
+                                            Icon(
+                                                imageVector = Icons.Default.Search,
+                                                contentDescription = "Tìm kiếm người dùng để nhắn tin",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    } else {
+                                        IconButton(onClick = {
+                                            haptics.onSegmentTick()
+                                            onOpenPinLock()
+                                        }) {
+                                            Icon(
+                                                imageVector = Icons.Default.Lock,
+                                                contentDescription = "Mở khóa PIN",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
                                     }
                                     if (validActiveTarget != null) {
                                         Box {
@@ -2042,6 +2059,20 @@ fun MessagesScreen(
             onCreated = { created ->
                 showCreateGroupChatDialog = false
                 onSelectGroup(created)
+            },
+        )
+    }
+
+    if (showSearchUsersDialog) {
+        MessageUserSearchDialog(
+            engine = engine,
+            currentUserId = currentUserId,
+            suggestedPartners = nonSelfPartners,
+            imageLoader = imageLoader,
+            onDismiss = { showSearchUsersDialog = false },
+            onSelectPartner = { partner ->
+                showSearchUsersDialog = false
+                onSelectPartner(partner)
             },
         )
     }
@@ -6174,7 +6205,6 @@ private fun ChatMessageComposer(
             OutlinedTextField(
                 value = draft,
                 onValueChange = onDraftChange,
-                placeholder = { Text("Nhắn tin mã hóa E2EE...") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(
@@ -6811,6 +6841,293 @@ private fun SystemSecurityAlertCard(
                         color = Color(0xFF8E8E93),
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageUserSearchDialog(
+    engine: SoulLinkEngine,
+    currentUserId: String,
+    suggestedPartners: List<ChatPartnerUiModel>,
+    imageLoader: ImageLoader,
+    onDismiss: () -> Unit,
+    onSelectPartner: (ChatPartnerUiModel) -> Unit,
+) {
+    val haptics = LocalSoulLinkHaptics.current
+    var query by rememberSaveable { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<UserSearchUiModel>>(emptyList()) }
+    var isSearching by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(query) {
+        val cleaned = query.trim().trimStart('@').trim()
+        if (cleaned.isEmpty()) {
+            results = emptyList()
+            isSearching = false
+            errorMessage = null
+            return@LaunchedEffect
+        }
+        delay(280L)
+        isSearching = true
+        errorMessage = null
+        val res = withContext(Dispatchers.IO) {
+            runCatching {
+                engine.searchUsers(cleaned)
+                    .map { it.toUiModel() }
+                    .filter { user ->
+                        user.id.isNotBlank() && !user.id.equals(currentUserId, ignoreCase = true)
+                    }
+            }
+        }
+        isSearching = false
+        res.onSuccess { list ->
+            results = list
+            errorMessage = null
+        }.onFailure { err ->
+            results = emptyList()
+            errorMessage = err.message ?: "Không thể tìm kiếm người dùng. Vui lòng thử lại."
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Tìm người nhắn tin",
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("Nhập tên, username hoặc @handle...") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                        )
+                    },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Xóa từ khóa",
+                                )
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                )
+
+                val cleanedQuery = query.trim().trimStart('@').trim()
+                when {
+                    isSearching -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                        }
+                    }
+                    errorMessage != null -> {
+                        Text(
+                            text = errorMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    }
+                    cleanedQuery.isEmpty() -> {
+                        if (suggestedPartners.isEmpty()) {
+                            Text(
+                                text = "Nhập tên, username hoặc @handle để tìm người dùng trên Meyin.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 12.dp),
+                            )
+                        } else {
+                            Text(
+                                text = "Liên hệ gần đây",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                items(suggestedPartners, key = { it.userId }) { partner ->
+                                    MessageSearchPartnerRow(
+                                        displayName = partner.displayName,
+                                        username = partner.username,
+                                        avatarUrl = partner.avatarUrl,
+                                        isOnline = partner.isOnline,
+                                        isVerified = partner.isVerifiedRealUser,
+                                        imageLoader = imageLoader,
+                                        onClick = {
+                                            haptics.onSegmentTick()
+                                            onSelectPartner(partner)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    results.isEmpty() -> {
+                        Text(
+                            text = "Không tìm thấy người dùng phù hợp với \"$cleanedQuery\".",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            items(results, key = { it.id }) { user ->
+                                MessageSearchPartnerRow(
+                                    displayName = user.displayName,
+                                    username = user.username,
+                                    avatarUrl = user.avatarUrl,
+                                    isOnline = user.isOnline,
+                                    isVerified = user.isVerifiedRealUser,
+                                    imageLoader = imageLoader,
+                                    onClick = {
+                                        haptics.onSegmentTick()
+                                        onSelectPartner(
+                                            ChatPartnerUiModel(
+                                                userId = user.id,
+                                                username = user.username,
+                                                displayName = user.displayName,
+                                                avatarUrl = user.avatarUrl,
+                                                isOnline = user.isOnline,
+                                                isVerifiedRealUser = user.isVerifiedRealUser,
+                                                relationType = user.relationType ?: user.relationStatus,
+                                                moodSummary = listOf(user.moodEmoji, user.moodText)
+                                                    .filter { it.isNotBlank() }
+                                                    .joinToString(" "),
+                                            )
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Đóng")
+            }
+        },
+    )
+}
+
+@Composable
+private fun MessageSearchPartnerRow(
+    displayName: String,
+    username: String,
+    avatarUrl: String?,
+    isOnline: Boolean,
+    isVerified: Boolean,
+    imageLoader: ImageLoader,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(modifier = Modifier.size(40.dp)) {
+            if (!avatarUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = avatarUrl,
+                    imageLoader = imageLoader,
+                    contentDescription = displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape),
+                )
+            } else {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = displayName.take(1).uppercase(),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
+            if (isOnline) {
+                Box(
+                    modifier = Modifier
+                        .size(11.dp)
+                        .align(Alignment.BottomEnd)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(2.dp)
+                        .clip(CircleShape)
+                        .background(ONLINE_GREEN),
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = displayName.ifBlank { username },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (isVerified) {
+                    Icon(
+                        imageVector = Icons.Default.Verified,
+                        contentDescription = "Đã xác thực",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+            if (username.isNotBlank()) {
+                Text(
+                    text = "@${username.trimStart('@')}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
