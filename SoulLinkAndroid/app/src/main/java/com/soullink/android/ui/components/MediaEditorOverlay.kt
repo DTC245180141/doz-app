@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -459,6 +460,8 @@ fun MediaEditorOverlay(
     var showVideoMusicSheet by rememberSaveable(draft.uri) { mutableStateOf(false) }
     var videoCaption by rememberSaveable(draft.uri) { mutableStateOf(initialCaption) }
     var isVideoPanelCollapsed by rememberSaveable(draft.uri) { mutableStateOf(false) }
+    var videoPanelHeightPx by remember(draft.uri) { mutableIntStateOf(0) }
+    var panelDragOffsetPx by remember(draft.uri) { mutableFloatStateOf(0f) }
     val editorScope = rememberCoroutineScope()
 
     LaunchedEffect(exportState.completedResult, exportState.resultConsumed) {
@@ -953,9 +956,25 @@ fun MediaEditorOverlay(
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     // Stage làm nguồn backdrop cho TopBar & BottomBar kính lỏng (26.dp blur)
+                    val density = LocalDensity.current
+                    val measuredVideoPanelDp = if (videoPanelHeightPx > 0) {
+                        with(density) { videoPanelHeightPx.toDp() }
+                    } else {
+                        280.dp
+                    }
+                    val dragReductionDp = with(density) { panelDragOffsetPx.coerceAtLeast(0f).toDp() }
+                    val targetStageBottomPadding = if (draft.isVideo) {
+                        if (isVideoPanelCollapsed) {
+                            72.dp
+                        } else {
+                            (measuredVideoPanelDp - dragReductionDp + 8.dp).coerceAtLeast(72.dp)
+                        }
+                    } else {
+                        148.dp
+                    }
                     val stageBottomPadding by animateDpAsState(
-                        targetValue = if (draft.isVideo && isVideoPanelCollapsed) 76.dp else 148.dp,
-                        animationSpec = tween(durationMillis = 280),
+                        targetValue = targetStageBottomPadding,
+                        animationSpec = tween(durationMillis = if (panelDragOffsetPx > 0f) 0 else 280),
                         label = "stageBottomPadding",
                     )
                     val stageClickModifier = if (draft.isVideo) {
@@ -1276,6 +1295,8 @@ fun MediaEditorOverlay(
                                 )
                         }
                         } else {
+                            val collapseThresholdPx = with(density) { 80.dp.toPx() }
+                            val expandThresholdPx = with(density) { 28.dp.toPx() }
                             AnimatedVisibility(
                                 visible = !isVideoPanelCollapsed,
                                 enter = slideInVertically(tween(280)) { it } + fadeIn(tween(220)),
@@ -1291,26 +1312,54 @@ fun MediaEditorOverlay(
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                                     contentColor = MaterialTheme.colorScheme.onSurface,
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onSizeChanged { size ->
+                                            if (size.height > 0 && !isVideoPanelCollapsed) {
+                                                videoPanelHeightPx = size.height
+                                            }
+                                        }
+                                        .graphicsLayer {
+                                            translationY = panelDragOffsetPx.coerceAtLeast(0f)
+                                        },
                                 ) {
                                     Column(modifier = Modifier.fillMaxWidth()) {
-                                        // Thanh kéo & nút thu gọn bảng điều khiển video
+                                        // Thanh kéo & nút thu gọn bảng điều khiển video (hỗ trợ cả vuốt xuống lẫn bấm)
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .pointerInput(Unit) {
+                                                    detectVerticalDragGestures(
+                                                        onDragEnd = {
+                                                            if (panelDragOffsetPx > collapseThresholdPx) {
+                                                                haptics.onSegmentTick()
+                                                                isVideoPanelCollapsed = true
+                                                            }
+                                                            panelDragOffsetPx = 0f
+                                                        },
+                                                        onDragCancel = {
+                                                            panelDragOffsetPx = 0f
+                                                        },
+                                                        onVerticalDrag = { change, dragAmount ->
+                                                            change.consume()
+                                                            panelDragOffsetPx = (panelDragOffsetPx + dragAmount).coerceAtLeast(0f)
+                                                        },
+                                                    )
+                                                }
                                                 .clickable(
                                                     interactionSource = remember { MutableInteractionSource() },
                                                     indication = null,
                                                 ) {
                                                     haptics.onSegmentTick()
+                                                    panelDragOffsetPx = 0f
                                                     isVideoPanelCollapsed = true
                                                 }
-                                                .padding(top = 8.dp, bottom = 2.dp, start = 14.dp, end = 14.dp),
+                                                .padding(top = 10.dp, bottom = 6.dp, start = 14.dp, end = 14.dp),
                                         ) {
                                             Box(
                                                 modifier = Modifier
                                                     .align(Alignment.Center)
-                                                    .width(38.dp)
+                                                    .width(40.dp)
                                                     .height(4.dp)
                                                     .clip(CircleShape)
                                                     .background(
@@ -1409,10 +1458,29 @@ fun MediaEditorOverlay(
                                     contentColor = MaterialTheme.colorScheme.onSurface,
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     shadowElevation = 6.dp,
-                                    modifier = Modifier.clickable {
-                                        haptics.onSegmentTick()
-                                        isVideoPanelCollapsed = false
-                                    },
+                                    modifier = Modifier
+                                        .pointerInput(Unit) {
+                                            var totalUpDrag = 0f
+                                            detectVerticalDragGestures(
+                                                onDragStart = { totalUpDrag = 0f },
+                                                onVerticalDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    if (dragAmount < 0f) {
+                                                        totalUpDrag += -dragAmount
+                                                        if (totalUpDrag > expandThresholdPx) {
+                                                            haptics.onSegmentTick()
+                                                            panelDragOffsetPx = 0f
+                                                            isVideoPanelCollapsed = false
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                        .clickable {
+                                            haptics.onSegmentTick()
+                                            panelDragOffsetPx = 0f
+                                            isVideoPanelCollapsed = false
+                                        },
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
