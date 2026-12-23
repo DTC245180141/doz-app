@@ -312,7 +312,7 @@ internal fun parseHandleUpdateError(err: Throwable): Pair<String, String?> {
     return cleaned to null
 }
 
-private val SESSION_LAST_ACTIVE_FORMATTER: java.time.format.DateTimeFormatter =
+internal val SESSION_LAST_ACTIVE_FORMATTER: java.time.format.DateTimeFormatter =
     java.time.format.DateTimeFormatter.ofPattern("HH:mm · dd/MM/yyyy")
 
 internal fun PinAutoLockTimeout.displayLabel(): String = when (this) {
@@ -321,7 +321,7 @@ internal fun PinAutoLockTimeout.displayLabel(): String = when (this) {
     PinAutoLockTimeout.FIVE_MINUTES -> "Sau 5 phút"
 }
 
-private const val MAX_SAVED_DEVICE_ACCOUNTS = 3
+internal const val MAX_SAVED_DEVICE_ACCOUNTS = 3
 
 internal data class SavedAccountSlot(
     val userId: String,

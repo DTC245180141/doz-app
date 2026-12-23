@@ -1,4 +1,4 @@
-﻿package com.soullink.android.ui.components
+package com.soullink.android.ui.components
 
 import com.soullink.android.service.DozMediaPlaybackController
 import androidx.compose.ui.text.SpanStyle
@@ -465,7 +465,7 @@ internal fun findMostVisibleVideoPostId(
     return bestPostId
 }
 
-private suspend fun loadFeedImageBytesForSave(
+internal suspend fun loadFeedImageBytesForSave(
     context: Context,
     engine: SoulLinkEngine,
     rawPath: String,
@@ -590,5 +590,3 @@ internal fun buildPostShareMessagePayload(
     }.toString()
     return "$prefix\n$POST_SHARE_MARKER$json"
 }
-
-@Composable

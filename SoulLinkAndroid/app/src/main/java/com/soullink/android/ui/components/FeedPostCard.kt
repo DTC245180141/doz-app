@@ -1,4 +1,4 @@
-﻿package com.soullink.android.ui.components
+package com.soullink.android.ui.components
 
 import com.soullink.android.service.DozMediaPlaybackController
 import androidx.compose.ui.text.SpanStyle
@@ -1240,5 +1240,3 @@ internal fun FeedAuthorAvatar(
         }
     }
 }
-
-@Composable

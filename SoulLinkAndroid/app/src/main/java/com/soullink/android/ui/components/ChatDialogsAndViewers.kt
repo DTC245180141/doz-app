@@ -410,7 +410,7 @@ internal fun ClearConversationDialog(
 }
 
 @Immutable
-private sealed interface UnifiedConversationRow {
+internal sealed interface UnifiedConversationRow {
     val key: String
 
     @Immutable

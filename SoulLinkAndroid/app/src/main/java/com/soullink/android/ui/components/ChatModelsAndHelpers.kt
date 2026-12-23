@@ -381,7 +381,7 @@ internal fun copyPickedFileToTempFile(
     }
 }
 
-private suspend fun downloadAndOpenChatFile(
+internal suspend fun downloadAndOpenChatFile(
     context: android.content.Context,
     engine: SoulLinkEngine,
     payload: FileAttachmentPayload,
@@ -566,6 +566,3 @@ internal fun Modifier.dismissKeyboardOnEmptyTap(
         }
     }
 }
-
-@Stable
-

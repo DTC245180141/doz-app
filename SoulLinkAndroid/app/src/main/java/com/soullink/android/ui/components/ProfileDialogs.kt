@@ -1392,5 +1392,3 @@ internal fun DataQualityPreferenceDialog(
         }
     }
 }
-
-@OptIn(ExperimentalMaterial3Api::class)
