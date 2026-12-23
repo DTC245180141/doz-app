@@ -37,7 +37,7 @@ val rustReleaseAbis: List<String> = (project.findProperty("rustAbis") as? String
     .split(",")
     .map { it.trim() }
     .filter { it.isNotEmpty() }
-val rustDebugAbis: List<String> = (project.findProperty("rustDebugAbis") as? String ?: "arm64-v8a,x86_64")
+val rustDebugAbis: List<String> = (project.findProperty("rustDebugAbis") as? String ?: "arm64-v8a")
     .split(",")
     .map { it.trim() }
     .filter { it.isNotEmpty() }
@@ -55,8 +55,8 @@ android {
         applicationId = "com.soullink.android"
         minSdk = 33
         targetSdk = 36
-        versionCode = 90
-        versionName = "1.0.90"
+        versionCode = 91
+        versionName = "1.0.91"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -83,7 +83,7 @@ android {
                 ?: throw GradleException("Missing keyAlias in keystore.properties")
             keyPassword = keystoreProps.getProperty("keyPassword")?.trim()
                 ?: throw GradleException("Missing keyPassword in keystore.properties")
-            enableV1Signing = true
+            enableV1Signing = false
             enableV2Signing = true
             enableV3Signing = true
         }
@@ -94,7 +94,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             signingConfig = signingConfigs.getByName("shared")
-            buildConfigField("Boolean", "ENABLE_VERBOSE_LOGS", "false")
+            buildConfigField("boolean", "ENABLE_VERBOSE_LOGS", "false")
             buildConfigField("boolean", "SHOW_INLINE_DEBUG_ERRORS", "false")
             ndk {
                 abiFilters.clear()
@@ -108,7 +108,7 @@ android {
         debug {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("shared")
-            buildConfigField("Boolean", "ENABLE_VERBOSE_LOGS", "true")
+            buildConfigField("boolean", "ENABLE_VERBOSE_LOGS", "true")
             buildConfigField("boolean", "SHOW_INLINE_DEBUG_ERRORS", "true")
             ndk {
                 abiFilters.clear()
@@ -122,8 +122,8 @@ android {
             isShrinkResources = false
             signingConfig = signingConfigs.getByName("shared")
             matchingFallbacks += listOf("release", "debug")
-            buildConfigField("Boolean", "ENABLE_VERBOSE_LOGS", "false")
-            buildConfigField("boolean", "SHOW_INLINE_DEBUG_ERRORS", "true")
+            buildConfigField("boolean", "ENABLE_VERBOSE_LOGS", "false")
+            buildConfigField("boolean", "SHOW_INLINE_DEBUG_ERRORS", "false")
             ndk {
                 abiFilters.clear()
                 abiFilters.addAll(rustReleaseAbis)
