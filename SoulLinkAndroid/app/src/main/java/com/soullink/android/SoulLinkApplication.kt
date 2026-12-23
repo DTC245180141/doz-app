@@ -61,7 +61,7 @@ class SoulLinkApplication : Application(), ComponentCallbacks2 {
         isLowRamDeviceDetected = activityManager?.isLowRamDevice == true
         if (isLowRamDeviceDetected) {
             Log.w(
-                "SoulLinkApp",
+                "MeyinApp",
                 "ActivityManager.isLowRamDevice() == true: skipping background services and displaying minimum-spec warning screen.",
             )
             return

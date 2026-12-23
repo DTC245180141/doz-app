@@ -466,7 +466,7 @@ object CallSignalingClient {
     ) {
         val engine = resolveEngine()
         if (engine == null) {
-            Log.e(TAG, "sendCallInvite aborted: SoulLinkEngine not initialized (callId=$callId)")
+            Log.e(TAG, "sendCallInvite aborted: Meyin engine not initialized (callId=$callId)")
             return
         }
         ioScope.launch {
@@ -485,7 +485,7 @@ object CallSignalingClient {
     fun sendCallAnswer(targetUserId: String, callId: String, sdpAnswer: String) {
         val engine = resolveEngine()
         if (engine == null) {
-            Log.e(TAG, "sendCallAnswer aborted: SoulLinkEngine not initialized (callId=$callId)")
+            Log.e(TAG, "sendCallAnswer aborted: Meyin engine not initialized (callId=$callId)")
             return
         }
         ioScope.launch {

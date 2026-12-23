@@ -98,11 +98,17 @@ Agents are **STRICTLY FORBIDDEN** from adding unapproved crates, npm packages, G
 
 | Index | Label | Icon | Root Composable | Allowed Sub-features |
 | :---: | :--- | :--- | :--- | :--- |
-| **0** | **Trang chủ** | `Icons.Default.Home` | `FeedTabContent` | Social feed, posts, reactions, comments, community groups (`GroupDetailScreen`), feed notifications |
-| **1** | **Tin nhắn** | `Icons.Default.ChatBubble` | `MessagesScreen` | Unified 1-on-1 & group chat (Messenger style), image/video/filter sending, chat rooms |
-| **2** | **Couple** | `Icons.Default.Favorite` | `CoupleTabContent` | Relationship day counter, icon milestone tiers, Couple widgets, mood, pairing (`CouplePairingDialog`), memories album (`AlbumMemoriesTabContent`), marriage/breakup/reconciliation |
-| **3** | **Bạn bè** | `Icons.Default.Explore` | `FriendsAreaScreen` | Friends list, people/group search, QR/link friend requests, nearby GPS discovery |
-| **4** | **Hồ sơ** | `Icons.Default.Person` | `ProfileTabContent` | User profile, personal QR, CCCD verification, security/PIN, app settings, Light/Dark theme, notifications |
+| **0** | **Trang chủ** | `Icons.Outlined.Home` | `FeedTabContent` | Social feed, posts, reactions, comments, community groups (`GroupDetailScreen`), feed notifications (`FeedTab.kt` đã tách các file con cùng package `com.soullink.android.ui.components`) |
+| **1** | **Video** | `Icons.Outlined.SmartDisplay` | Video / Reels Feed | Full-screen vertical video feed, playback & interactions |
+| **2** | **Moment** | `Icons.Outlined.PhotoCamera` | Moment / Stories Camera | Couple/friend moments, camera & media capture |
+| **3** | **Tin nhắn** | `Icons.AutoMirrored.Outlined.Chat` | `MessagesScreen` | Unified 1-1 & group chat (Messenger style), image/video/filter sending, chat rooms (`rust-core/src/domain/chat/` đã tách module) |
+| **4** | **Hồ sơ** | `Icons.Outlined.Person` | `ProfileTabContent` | User profile, personal QR, CCCD verification, security/PIN, app settings, Light/Dark theme, notifications |
+
+> **Architecture Notes:** `rust-core/src/domain/chat/` is split into modular files (`mod.rs`, `models.rs`, `crypto.rs`, `db.rs`, `helpers.rs`, `sync.rs`, `tests.rs`), `FeedTab.kt` is split into sibling files in `com.soullink.android.ui.components`, and Android release signing uses `enableV1Signing = false`.
+>
+> **Branding Rule (`Meyin` vs Legacy Identifiers):**
+> - UI, `strings.xml`, log tag, thread name, WakeLock tag: MUST use **`Meyin`**.
+> - Legacy identifiers (`package com.soullink.android`, scheme `soullink://`, prefs `soullink_call_permissions`, folder/module `SoulLinkAndroid`, `soullink_core`, `SOULLINK_HMAC_SECRET`): **KEEP AS-IS** for backward compatibility.
 
 ---
 

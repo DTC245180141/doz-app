@@ -27,11 +27,13 @@
 
 | Index | Label | Icon | Root Composable | Allowed Sub-features |
 | :---: | :--- | :--- | :--- | :--- |
-| **0** | **Trang chủ** | `Icons.Default.Home` | `FeedTabContent` | Feed, posts, interactions, comments, community groups (`GroupDetailScreen`), feed notifications |
-| **1** | **Tin nhắn** | `Icons.Default.ChatBubble` | `MessagesScreen` | Unified 1-1 & group chat (Messenger style), media/filter sending, chat rooms |
-| **2** | **Couple** | `Icons.Default.Favorite` | `CoupleTabContent` | Couple day counter, icon milestones, Couple widgets, mood, pairing (`CouplePairingDialog`), album (`AlbumMemoriesTabContent`), marriage/breakup/reconciliation |
-| **3** | **Bạn bè** | `Icons.Default.Explore` | `FriendsAreaScreen` | Friends list, people/group search, QR/link friend requests, nearby GPS |
-| **4** | **Hồ sơ** | `Icons.Default.Person` | `ProfileTabContent` | Profile, personal QR, CCCD verification, security/PIN, app settings, Light/Dark theme, notifications |
+| **0** | **Trang chủ** | `Icons.Outlined.Home` | `FeedTabContent` | Feed, posts, interactions, comments, community groups (`GroupDetailScreen`), feed notifications (`FeedTab.kt` đã tách các file con cùng package `com.soullink.android.ui.components`) |
+| **1** | **Video** | `Icons.Outlined.SmartDisplay` | Video / Reels Feed | Full-screen vertical video feed, playback & interactions |
+| **2** | **Moment** | `Icons.Outlined.PhotoCamera` | Moment / Stories Camera | Couple/friend moments, camera & media capture |
+| **3** | **Tin nhắn** | `Icons.AutoMirrored.Outlined.Chat` | `MessagesScreen` | Unified 1-1 & group chat (Messenger style), media/filter sending, chat rooms (`rust-core/src/domain/chat/` đã tách module) |
+| **4** | **Hồ sơ** | `Icons.Outlined.Person` | `ProfileTabContent` | Profile, personal QR, CCCD verification, security/PIN, app settings, Light/Dark theme, notifications |
+
+> **Architecture Notes:** `rust-core/src/domain/chat/` has been split into modular files (`mod.rs`, `models.rs`, `crypto.rs`, `db.rs`, `helpers.rs`, `sync.rs`, `tests.rs`), `FeedTab.kt` has been split into sibling files under `com.soullink.android.ui.components`, and Android release signing uses `enableV1Signing = false`.
 
 ---
 
@@ -99,8 +101,8 @@ Before finishing any task, verify:
 - **Tên thương hiệu duy nhất được phép dùng:** **`Meyin`**.
 - **Tên cũ BỊ CẤM dùng khi viết mới:** `Soul-Link`, `SoulLink`, `soullink`, `DoffZuck`, `DoZ`.
 - **Quy tắc khi code / sửa code mới:**
-  1. **UI, text hiển thị, thông báo, log, comment, tên biến/hàm/class/file mới:** BẮT BUỘC dùng `Meyin` (hoặc `meyin` theo đúng convention ngôn ngữ). TUYỆT ĐỐI KHÔNG tự viết thêm tên cũ (`SoulLink`, `Soul-Link`, `DoffZuck`, `DoZ`).
-  2. **Di sản cũ không đổi tên được (Legacy Identifiers):** Các package, crate, module, folder, key/secret, env, hoặc file đã tồn tại sẵn mà việc đổi tên có thể làm gãy build/API (ví dụ: `com.soullink.android`, `soullink_core`, `SoulLinkIOS`, `SOULLINK_HMAC_SECRET`, ...) thì **GIỮ NGUYÊN, KHÔNG tự ý đổi tên**. Chỉ được *import/gọi lại* để tương thích, **cấm** dùng tên cũ làm mẫu để đẻ thêm file, class, endpoint, hay text UI mới.
+  1. **UI, `strings.xml`, text hiển thị, thông báo, log tag, thread name, WakeLock tag, comment, tên biến/hàm/class/file mới:** BẮT BUỘC dùng **`Meyin`** (hoặc `meyin` theo đúng convention ngôn ngữ). TUYỆT ĐỐI KHÔNG tự viết thêm tên cũ (`SoulLink`, `Soul-Link`, `DoffZuck`, `DoZ`).
+  2. **Legacy identifiers (GIỮ NGUYÊN để không gãy tương thích):** `package com.soullink.android`, scheme `soullink://`, prefs `soullink_call_permissions`, tên thư mục/module `SoulLinkAndroid`, `soullink_core`, `SoulLinkIOS`, `SOULLINK_HMAC_SECRET`, v.v. Chỉ được *import/gọi lại* để tương thích, **cấm** dùng tên cũ làm mẫu để đẻ thêm file, class, endpoint, log tag hay text UI mới.
   3. **Trước khi hoàn tất task:** Tự rà lại toàn bộ phần diff vừa viết xem có vô tình lọt `soullink`, `soul-link`, `doffzuck`, `doz` nào ở UI text, log, hoặc tên mới tạo không; nếu có phải sửa ngay sang `Meyin` rồi mới báo xong.
 
 ---

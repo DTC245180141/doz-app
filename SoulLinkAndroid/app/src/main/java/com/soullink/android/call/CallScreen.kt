@@ -111,7 +111,7 @@ fun CallScreen(
         if (pm != null && pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
             pm.newWakeLock(
                 PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK,
-                "SoulLink:CallProximityWakeLock",
+                "Meyin:CallProximityWakeLock",
             ).apply {
                 setReferenceCounted(false)
             }

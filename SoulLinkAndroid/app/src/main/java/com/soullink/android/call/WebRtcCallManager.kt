@@ -284,7 +284,7 @@ object WebRtcCallManager {
     private const val CAPTURE_FPS = 24
 
     private val rtcExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "soullink-webrtc").apply { isDaemon = true }
+        Thread(runnable, "meyin-webrtc").apply { isDaemon = true }
     }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -1740,7 +1740,7 @@ object WebRtcCallManager {
 
         runCatching {
             videoCapturer = capturer
-            val helper = SurfaceTextureHelper.create("SoulLinkCamThread", eglCtx)
+            val helper = SurfaceTextureHelper.create("MeyinCamThread", eglCtx)
             surfaceTextureHelper = helper
             val vSrc = factory.createVideoSource(capturer.isScreencast)
             videoSource = vSrc
