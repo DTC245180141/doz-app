@@ -294,8 +294,7 @@ import uniffi.soullink_core.SoulLinkEngine
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-@Immutable
-
+@Composable
 internal fun FeedLivePromoCard(
     room: com.soullink.android.ui.model.LiveRoomUiModel,
     imageLoader: ImageLoader,

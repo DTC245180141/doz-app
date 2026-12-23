@@ -855,6 +855,7 @@ internal fun prepareBugReportShareUris(context: Context, sourceUris: List<Uri>):
 }
 
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ShareProfileBottomSheet(
     profile: UserProfileUiModel,
@@ -1216,6 +1217,7 @@ internal fun saveQrPngToGallery(context: Context, pngBytes: ByteArray, handle: S
 }
 
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AccountSwitcherModalBottomSheet(
     engine: SoulLinkEngine,

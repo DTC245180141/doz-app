@@ -281,12 +281,6 @@ import kotlinx.coroutines.launch
 import uniffi.soullink_core.MessageReactionRecord
 import uniffi.soullink_core.SoulLinkEngine
 
-private val MESSENGER_QUICK_REACTIONS = listOf("❤️", "😆", "😮", "😢", "😡", "👍")
-private val ONLINE_GREEN = Color(0xFF22C55E)
-private const val FILE_ATTACHMENT_MARKER = "[[SOULLINK_FILE]]"
-private const val MAX_CHAT_FILE_BYTES = 50L * 1024L * 1024L
-
-@Immutable
 
 internal data class FileAttachmentPayload(
     val fileUrl: String,
@@ -513,8 +507,6 @@ internal data class PreviewMediaTarget(
  * - GPU-only Swipe-to-Reply + `SharedTransitionLayout` fullscreen image viewer + Media3 1080p video.
  */
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
-@Composable
-
 internal enum class ConversationClearScope(
     val wireValue: String,
     val title: String,
@@ -531,8 +523,6 @@ internal enum class ConversationClearScope(
         description = "Xóa vĩnh viễn toàn bộ tin nhắn và file đính kèm trong cuộc trò chuyện này cho cả bạn và người kia.",
     ),
 }
-
-@Composable
 
 internal enum class InboxNotificationFolder {
     INTERACTION,

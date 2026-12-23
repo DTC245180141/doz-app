@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
 package com.soullink.android.ui.components
 
 import android.content.ContentValues
@@ -281,12 +283,12 @@ import kotlinx.coroutines.launch
 import uniffi.soullink_core.MessageReactionRecord
 import uniffi.soullink_core.SoulLinkEngine
 
-private val MESSENGER_QUICK_REACTIONS = listOf("❤️", "😆", "😮", "😢", "😡", "👍")
-private val ONLINE_GREEN = Color(0xFF22C55E)
-private const val FILE_ATTACHMENT_MARKER = "[[SOULLINK_FILE]]"
-private const val MAX_CHAT_FILE_BYTES = 50L * 1024L * 1024L
+internal val MESSENGER_QUICK_REACTIONS = listOf("❤️", "😆", "😮", "😢", "😡", "👍")
+internal val ONLINE_GREEN = Color(0xFF22C55E)
+internal const val FILE_ATTACHMENT_MARKER = "[[SOULLINK_FILE]]"
+internal const val MAX_CHAT_FILE_BYTES = 50L * 1024L * 1024L
 
-@Immutable
+@Composable
 fun MessagesScreen(
     stateViewModel: SoulLinkStateViewModel,
     engine: SoulLinkEngine,

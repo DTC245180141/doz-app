@@ -294,9 +294,7 @@ import uniffi.soullink_core.SoulLinkEngine
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-@Immutable
-
-
+@Composable
 internal fun rememberPostShareActionItems(
     post: FeedPostUiModel,
     engine: SoulLinkEngine,

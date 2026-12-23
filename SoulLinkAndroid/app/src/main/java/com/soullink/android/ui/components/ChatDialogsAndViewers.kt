@@ -281,12 +281,6 @@ import kotlinx.coroutines.launch
 import uniffi.soullink_core.MessageReactionRecord
 import uniffi.soullink_core.SoulLinkEngine
 
-private val MESSENGER_QUICK_REACTIONS = listOf("❤️", "😆", "😮", "😢", "😡", "👍")
-private val ONLINE_GREEN = Color(0xFF22C55E)
-private const val FILE_ATTACHMENT_MARKER = "[[SOULLINK_FILE]]"
-private const val MAX_CHAT_FILE_BYTES = 50L * 1024L * 1024L
-
-@Immutable
 
 @Composable
 internal fun ClearConversationDialog(
@@ -677,8 +671,6 @@ internal fun CreateGroupChatDialog(
         }
     }
 }
-
-@Composable
 
 /**
  * Full-screen E2EE image viewer paired with `SharedTransitionLayout` and hardware pinch-to-zoom.

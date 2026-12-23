@@ -294,7 +294,6 @@ import uniffi.soullink_core.SoulLinkEngine
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-@Immutable
 
 @Composable
 internal fun FeedPostCard(
@@ -1058,6 +1057,7 @@ internal fun FeedPostCard(
 
 
 
+@Composable
 internal fun PostAuthorTimestampRow(
     authorUsername: String,
     createdAtIso: String,

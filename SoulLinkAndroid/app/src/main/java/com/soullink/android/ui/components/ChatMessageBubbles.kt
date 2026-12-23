@@ -281,13 +281,9 @@ import kotlinx.coroutines.launch
 import uniffi.soullink_core.MessageReactionRecord
 import uniffi.soullink_core.SoulLinkEngine
 
-private val MESSENGER_QUICK_REACTIONS = listOf("❤️", "😆", "😮", "😢", "😡", "👍")
-private val ONLINE_GREEN = Color(0xFF22C55E)
-private const val FILE_ATTACHMENT_MARKER = "[[SOULLINK_FILE]]"
-private const val MAX_CHAT_FILE_BYTES = 50L * 1024L * 1024L
 
-@Immutable
 
+@Composable
 internal fun ChatRoomReadyEmptyState(
     activeTarget: ActiveConversationTarget,
     modifier: Modifier = Modifier,
@@ -343,9 +339,6 @@ internal fun ChatRoomReadyEmptyState(
         }
     }
 }
-
-@OptIn(ExperimentalSharedTransitionApi::class)
-@Composable
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -623,8 +616,6 @@ internal fun ChatMessagesLazyList(
 }
 
 @Composable
-
-@Composable
 internal fun OutgoingDeliveryStatusRow(status: MessageDeliveryStatus) {
     val icon = when (status) {
         MessageDeliveryStatus.SENDING -> Icons.Default.Schedule
@@ -664,8 +655,6 @@ internal fun OutgoingDeliveryStatusRow(status: MessageDeliveryStatus) {
  * Zero-recomposition Swipe-to-Reply wrapper:
  * Reads horizontal drag offset solely inside `Modifier.graphicsLayer { translationX = ... }`.
  */
-@Composable
-
 @Composable
 internal fun SwipeableMessageRow(
     messageId: String,
@@ -739,8 +728,6 @@ internal fun SwipeableMessageRow(
         }
     }
 }
-
-@Composable
 
 @Composable
 internal fun CallLogMessageRow(
@@ -866,8 +853,6 @@ internal fun CallLogMessageRow(
 }
 
 @Composable
-
-@Composable
 internal fun SystemNoticeMessageRow(message: MessageUiModel) {
     Box(
         modifier = Modifier
@@ -910,8 +895,6 @@ internal fun SystemNoticeMessageRow(message: MessageUiModel) {
 
 internal const val LEGACY_E2EE_UNDECRYPTABLE_TEXT =
     "Tin nhắn được mã hóa bằng khóa thiết bị cũ, không thể giải mã trên thiết bị này"
-
-@Composable
 
 @Composable
 internal fun LegacyLockedMessageBubble(
@@ -982,8 +965,6 @@ internal fun LegacyLockedMessageBubble(
 }
 
 @Composable
-
-@Composable
 internal fun RecalledMessageBubble(
     message: MessageUiModel,
     showSenderName: Boolean,
@@ -1050,8 +1031,6 @@ internal fun RecalledMessageBubble(
         }
     }
 }
-
-@Composable
 
 @Composable
 internal fun LocationMessageBubble(
@@ -1186,8 +1165,6 @@ internal fun LocationMessageBubble(
 }
 
 @Composable
-
-@Composable
 internal fun ProductInquiryMessageBubble(
     message: MessageUiModel,
     reactions: List<MessageReactionRecord> = emptyList(),
@@ -1315,8 +1292,6 @@ internal fun ProductInquiryMessageBubble(
         }
     }
 }
-
-@Composable
 
 @Composable
 internal fun TextMessageBubble(
@@ -1526,8 +1501,6 @@ internal fun TextMessageBubble(
 }
 
 @Composable
-
-@Composable
 internal fun VideoMessageBubble(
     message: MessageUiModel,
     reactions: List<MessageReactionRecord> = emptyList(),
@@ -1576,9 +1549,6 @@ internal fun VideoMessageBubble(
         }
     }
 }
-
-@OptIn(ExperimentalSharedTransitionApi::class)
-@Composable
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -1637,9 +1607,6 @@ internal fun ImageGroupMessageBubble(
         }
     }
 }
-
-@OptIn(ExperimentalSharedTransitionApi::class)
-@Composable
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -1743,9 +1710,6 @@ internal fun MemoryCardMessageBubble(
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-
-@OptIn(ExperimentalSharedTransitionApi::class)
-@Composable
 internal fun SharedEncryptedThumbnail(
     sharedKey: String,
     mediaId: String,
@@ -1788,8 +1752,6 @@ internal fun SharedEncryptedThumbnail(
         )
     }
 }
-
-@Composable
 
 @Composable
 internal fun BubbleFrame(
@@ -2015,8 +1977,6 @@ internal fun BubbleFrame(
 }
 
 @Composable
-
-@Composable
 internal fun BubbleFooterRow(
     sentAt: String,
     isEncrypted: Boolean,
@@ -2110,8 +2070,6 @@ internal fun BubbleFooterRow(
 }
 
 @Composable
-
-@Composable
 internal fun ReplyPreviewBanner(
     target: MessageUiModel,
     motionState: LiquidGlassMotionState,
@@ -2160,9 +2118,6 @@ internal fun ReplyPreviewBanner(
         }
     }
 }
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -2488,9 +2443,6 @@ internal class SharedVoiceOpusPlayerState(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
 internal fun VoiceOpusMessageBubble(
     message: MessageUiModel,
     isPlaying: Boolean,
@@ -2582,8 +2534,6 @@ internal fun VoiceOpusMessageBubble(
         }
     }
 }
-
-@Composable
 
 @Composable
 internal fun SystemSecurityAlertCard(

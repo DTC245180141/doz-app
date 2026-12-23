@@ -1,4 +1,6 @@
-﻿package com.soullink.android.ui.components
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+
+package com.soullink.android.ui.components
 
 import com.soullink.android.service.DozMediaPlaybackController
 import androidx.compose.ui.text.SpanStyle
@@ -294,9 +296,7 @@ import uniffi.soullink_core.SoulLinkEngine
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-@Immutable
-
-
+@Composable
 internal fun CommentsBottomSheet(
     post: FeedPostUiModel,
     engine: SoulLinkEngine,

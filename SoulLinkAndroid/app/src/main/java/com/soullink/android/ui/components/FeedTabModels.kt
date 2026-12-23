@@ -295,7 +295,6 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Immutable
-
 internal data class FeedImageViewerTarget(
     val post: FeedPostUiModel,
     val initialIndex: Int,
@@ -330,8 +329,6 @@ internal fun isOwnFeedPost(
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable
-
 internal enum class PostVisibilityOption(
     val apiValue: String,
     val label: String,
