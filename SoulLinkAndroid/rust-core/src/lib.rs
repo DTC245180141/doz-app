@@ -4975,6 +4975,36 @@ impl SoulLinkEngine {
         Ok(true)
     }
 
+    pub async fn leave_group(&self, group_id: String) -> Result<bool, AppError> {
+        let parsed_id = Uuid::parse_str(group_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "group_id phải là UUID hợp lệ".to_string(),
+        })?;
+        let path = format!("{}/{}/leave", obfstr!("/api/v1/groups"), parsed_id);
+        let _: serde_json::Value = self
+            .http_ctx
+            .authenticated_request::<(), serde_json::Value>(reqwest::Method::POST, &path, None)
+            .await?;
+        let _ = self
+            .chat_service
+            .clear_conversation_locally("GROUP", &parsed_id.to_string());
+        Ok(true)
+    }
+
+    pub async fn delete_group(&self, group_id: String) -> Result<bool, AppError> {
+        let parsed_id = Uuid::parse_str(group_id.trim()).map_err(|_| AppError::InvalidInput {
+            reason: "group_id phải là UUID hợp lệ".to_string(),
+        })?;
+        let path = format!("{}/{}", obfstr!("/api/v1/groups"), parsed_id);
+        let _: serde_json::Value = self
+            .http_ctx
+            .authenticated_request::<(), serde_json::Value>(reqwest::Method::DELETE, &path, None)
+            .await?;
+        let _ = self
+            .chat_service
+            .clear_conversation_locally("GROUP", &parsed_id.to_string());
+        Ok(true)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn send_story_reply_message(
         &self,

@@ -1396,7 +1396,7 @@ fun MessagesScreen(
                                                 tint = MaterialTheme.colorScheme.primary,
                                             )
                                         }
-                                    } else {
+                                    } else if (validActiveTarget !is ActiveConversationTarget.Group) {
                                         IconButton(onClick = {
                                             haptics.onSegmentTick()
                                             onOpenPinLock()
@@ -1447,6 +1447,66 @@ fun MessagesScreen(
                                                         conversationPendingClear = validActiveTarget
                                                     },
                                                 )
+                                                if (validActiveTarget is ActiveConversationTarget.Group) {
+                                                    val grp = validActiveTarget.group
+                                                    val canDeleteGroup = grp.membersCount <= 3 ||
+                                                        grp.myRole.equals("OWNER", ignoreCase = true) ||
+                                                        grp.myRole.equals("ADMIN", ignoreCase = true)
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(
+                                                                text = "Rời nhóm",
+                                                                fontWeight = FontWeight.Medium,
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            showActiveChatMenu = false
+                                                            screenScope.launch {
+                                                                val res = withContext(Dispatchers.IO) {
+                                                                    runCatching { engine.leaveGroup(grp.id) }
+                                                                }
+                                                                res.onSuccess {
+                                                                    onBackToInbox()
+                                                                    snackbarHostState.showSnackbar("Đã rời nhóm ${grp.name}")
+                                                                }.onFailure { err ->
+                                                                    snackbarHostState.showSnackbar(err.message ?: "Không thể rời nhóm")
+                                                                }
+                                                            }
+                                                        },
+                                                    )
+                                                    if (canDeleteGroup) {
+                                                        DropdownMenuItem(
+                                                            text = {
+                                                                Text(
+                                                                    text = "Xóa nhóm",
+                                                                    color = MaterialTheme.colorScheme.error,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                )
+                                                            },
+                                                            leadingIcon = {
+                                                                Icon(
+                                                                    imageVector = Icons.Default.DeleteOutline,
+                                                                    contentDescription = null,
+                                                                    tint = MaterialTheme.colorScheme.error,
+                                                                )
+                                                            },
+                                                            onClick = {
+                                                                showActiveChatMenu = false
+                                                                screenScope.launch {
+                                                                    val res = withContext(Dispatchers.IO) {
+                                                                        runCatching { engine.deleteGroup(grp.id) }
+                                                                    }
+                                                                    res.onSuccess {
+                                                                        onBackToInbox()
+                                                                        snackbarHostState.showSnackbar("Đã xóa vĩnh viễn nhóm ${grp.name}")
+                                                                    }.onFailure { err ->
+                                                                        snackbarHostState.showSnackbar(err.message ?: "Không thể xóa nhóm")
+                                                                    }
+                                                                }
+                                                            },
+                                                        )
+                                                    }
+                                                }
                                                 if (validActiveTarget is ActiveConversationTarget.Direct) {
                                                     DropdownMenuItem(
                                                         text = {

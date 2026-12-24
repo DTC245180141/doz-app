@@ -1194,7 +1194,13 @@ pub async fn clear_conversation_messages(
                 .bind(auth.user_id)
                 .fetch_optional(&state.db.pg_pool)
                 .await?;
-                if !matches!(role.as_deref(), Some("OWNER" | "ADMIN")) {
+                let member_count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*)::BIGINT FROM group_members WHERE group_id = $1",
+                )
+                .bind(target_id)
+                .fetch_one(&state.db.pg_pool)
+                .await?;
+                if member_count > 3 && !matches!(role.as_deref(), Some("OWNER" | "ADMIN")) {
                     return Err(AppError::Forbidden(
                         "Chỉ chủ nhóm hoặc quản trị viên mới có thể xóa tin nhắn cho mọi người"
                             .to_string(),

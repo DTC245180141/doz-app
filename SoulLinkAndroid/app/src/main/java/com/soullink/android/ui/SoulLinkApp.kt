@@ -3205,6 +3205,10 @@ private fun MainHomeScreen(
                                 engine.clearConversationMessages(convType, targetId, clearScope)
                                 Unit
                             }
+                        }.also { result ->
+                            if (result.isSuccess) {
+                                stateViewModel.updateActiveConversation(null)
+                            }
                         }
                     },
                 )

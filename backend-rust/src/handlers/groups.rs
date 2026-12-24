@@ -1243,3 +1243,222 @@ pub async fn create_group_entry_comment(
         })),
     ))
 }
+
+async fn hard_delete_group_data(state: &AppState, group_id: Uuid) -> AppResult<Vec<Uuid>> {
+    let member_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM group_members WHERE group_id = $1",
+    )
+    .bind(group_id)
+    .fetch_all(&state.db.pg_pool)
+    .await
+    .unwrap_or_default();
+
+    let avatar_url: Option<String> = sqlx::query_scalar(
+        "SELECT avatar_url FROM groups WHERE id = $1",
+    )
+    .bind(group_id)
+    .fetch_optional(&state.db.pg_pool)
+    .await?
+    .flatten();
+
+    let entry_rows = sqlx::query(
+        "SELECT id, image_urls, video_url, video_thumbnail_url, file_url \
+         FROM group_messages_or_posts WHERE group_id = $1",
+    )
+    .bind(group_id)
+    .fetch_all(&state.db.pg_pool)
+    .await?;
+
+    let mut entry_ids = Vec::with_capacity(entry_rows.len());
+    let mut media_urls = Vec::new();
+    if let Some(a_url) = avatar_url {
+        media_urls.push(a_url);
+    }
+    for r in entry_rows {
+        if let Ok(eid) = r.try_get::<Uuid, _>("id") {
+            entry_ids.push(eid);
+        }
+        if let Ok(imgs) = r.try_get::<SqlxJson<Vec<String>>, _>("image_urls") {
+            media_urls.extend(imgs.0);
+        }
+        if let Ok(Some(v)) = r.try_get::<Option<String>, _>("video_url") {
+            media_urls.push(v);
+        }
+        if let Ok(Some(t)) = r.try_get::<Option<String>, _>("video_thumbnail_url") {
+            media_urls.push(t);
+        }
+        if let Ok(Some(f)) = r.try_get::<Option<String>, _>("file_url") {
+            media_urls.push(f);
+        }
+    }
+
+    if !entry_ids.is_empty() {
+        let _ = sqlx::query("DELETE FROM message_reactions WHERE message_id = ANY($1)")
+            .bind(&entry_ids)
+            .execute(&state.db.pg_pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM group_entry_comments WHERE entry_id = ANY($1)")
+            .bind(&entry_ids)
+            .execute(&state.db.pg_pool)
+            .await;
+    }
+
+    let conv_id = group_conversation_id(group_id);
+    let _ = sqlx::query("DELETE FROM conversation_participants WHERE conversation_id = $1")
+        .bind(&conv_id)
+        .execute(&state.db.pg_pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM group_messages_or_posts WHERE group_id = $1")
+        .bind(group_id)
+        .execute(&state.db.pg_pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM group_members WHERE group_id = $1")
+        .bind(group_id)
+        .execute(&state.db.pg_pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM groups WHERE id = $1")
+        .bind(group_id)
+        .execute(&state.db.pg_pool)
+        .await;
+
+    for url in media_urls {
+        crate::handlers::messages::cleanup_unreferenced_media_url(state, &url).await;
+    }
+
+    Ok(member_ids)
+}
+
+/// POST /api/v1/groups/{id}/leave -> Current user leaves the group.
+pub async fn leave_group(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    Path(group_id): Path<Uuid>,
+) -> AppResult<(StatusCode, Json<ApiResponse<serde_json::Value>>)> {
+    let role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM group_members WHERE group_id = $1 AND user_id = $2",
+    )
+    .bind(group_id)
+    .bind(auth.user_id)
+    .fetch_optional(&state.db.pg_pool)
+    .await?;
+
+    let Some(my_role) = role else {
+        return Err(AppError::NotFound("Bạn không phải thành viên nhóm này".to_string()));
+    };
+
+    let conv_id = group_conversation_id(group_id);
+    let _ = sqlx::query("DELETE FROM group_members WHERE group_id = $1 AND user_id = $2")
+        .bind(group_id)
+        .bind(auth.user_id)
+        .execute(&state.db.pg_pool)
+        .await;
+    let _ = sqlx::query(
+        "DELETE FROM conversation_participants WHERE conversation_id = $1 AND user_id = $2",
+    )
+    .bind(&conv_id)
+    .bind(auth.user_id)
+    .execute(&state.db.pg_pool)
+    .await;
+
+    let remaining_next: Option<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM group_members WHERE group_id = $1 ORDER BY joined_at ASC LIMIT 1",
+    )
+    .bind(group_id)
+    .fetch_optional(&state.db.pg_pool)
+    .await?;
+
+    if let Some(next_owner) = remaining_next {
+        if my_role == "OWNER" {
+            let _ = sqlx::query(
+                "UPDATE group_members SET role = 'OWNER' WHERE group_id = $1 AND user_id = $2",
+            )
+            .bind(group_id)
+            .bind(next_owner)
+            .execute(&state.db.pg_pool)
+            .await;
+            let _ = sqlx::query("UPDATE groups SET owner_id = $2 WHERE id = $1")
+                .bind(group_id)
+                .bind(next_owner)
+                .execute(&state.db.pg_pool)
+                .await;
+        }
+    } else {
+        let _ = hard_delete_group_data(&state, group_id).await;
+    }
+
+    Ok((
+        StatusCode::OK,
+        Json(ApiResponse::ok(serde_json::json!({ "left": true, "group_id": group_id }))),
+    ))
+}
+
+/// DELETE /api/v1/groups/{id} -> Permanently delete group and all messages/media.
+/// Allowed for OWNER/ADMIN, or any member when the group has <= 3 members.
+pub async fn delete_group(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    Path(group_id): Path<Uuid>,
+) -> AppResult<(StatusCode, Json<ApiResponse<serde_json::Value>>)> {
+    let role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM group_members WHERE group_id = $1 AND user_id = $2",
+    )
+    .bind(group_id)
+    .bind(auth.user_id)
+    .fetch_optional(&state.db.pg_pool)
+    .await?;
+
+    if role.is_none() {
+        return Err(AppError::Forbidden("Bạn không thuộc nhóm này".to_string()));
+    }
+
+    let member_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM group_members WHERE group_id = $1",
+    )
+    .bind(group_id)
+    .fetch_one(&state.db.pg_pool)
+    .await?;
+
+    if member_count > 3 && !matches!(role.as_deref(), Some("OWNER" | "ADMIN")) {
+        return Err(AppError::Forbidden(
+            "Chỉ chủ nhóm hoặc quản trị viên mới có thể xóa nhóm".to_string(),
+        ));
+    }
+
+    let conv_id = group_conversation_id(group_id);
+    let member_ids = hard_delete_group_data(&state, group_id).await?;
+
+    let event = WsEvent::ConversationCleared {
+        conversation_id: conv_id.clone(),
+        conversation_type: shared_types::ConversationKind::Group,
+        peer_id: None,
+        group_id: Some(group_id),
+        cleared_by: auth.user_id,
+        scope: "everyone".to_string(),
+        cleared_at: Utc::now(),
+    };
+    if let Ok(encoded) = serde_json::to_string(&event)
+        && let Ok(mut conn) = state
+            .db
+            .redis_client
+            .get_multiplexed_async_connection()
+            .await
+    {
+        let _: Result<i64, _> = redis::cmd("PUBLISH")
+            .arg(conversation_redis_channel(&conv_id))
+            .arg(&encoded)
+            .query_async(&mut conn)
+            .await;
+        for uid in member_ids {
+            let _: Result<i64, _> = redis::cmd("PUBLISH")
+                .arg(format!("user_channel:{uid}"))
+                .arg(&encoded)
+                .query_async(&mut conn)
+                .await;
+        }
+    }
+
+    Ok((
+        StatusCode::OK,
+        Json(ApiResponse::ok(serde_json::json!({ "deleted": true, "group_id": group_id }))),
+    ))
+}

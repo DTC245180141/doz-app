@@ -2006,7 +2006,7 @@ internal fun BubbleFooterRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = if (isEncrypted) "$sentAt · E2EE" else sentAt,
+            text = sentAt,
             style = MaterialTheme.typography.labelSmall,
             color = textColor,
         )

@@ -633,6 +633,8 @@ async fn run() -> AppResult<()> {
         )
         .route("/api/v1/groups/{id}/members", get(groups::list_members))
         .route("/api/v1/groups/{id}/invite", post(groups::invite_member))
+        .route("/api/v1/groups/{id}/leave", post(groups::leave_group))
+        .route("/api/v1/groups/{id}", delete(groups::delete_group))
         .route(
             "/api/v1/groups/{id}/feed",
             get(groups::list_group_feed).post(groups::create_group_feed_entry),
