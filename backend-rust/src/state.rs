@@ -42,12 +42,32 @@ pub struct ApiErrorLogEntry {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct MaintenanceInfo {
+    pub enabled: bool,
+    pub title: String,
+    pub message: String,
+    pub eta: Option<String>,
+}
+
+impl Default for MaintenanceInfo {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            title: "Hệ thống đang bảo trì".to_string(),
+            message: "Meyin đang bảo trì nâng cấp hệ thống, vui lòng thử lại sau ít phút.".to_string(),
+            eta: None,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<AppConfig>,
     pub db: DatabasePools,
     pub media_storage: Arc<dyn MediaStorage>,
     pub maintenance_mode: Arc<AtomicBool>,
+    pub maintenance_info: Arc<RwLock<MaintenanceInfo>>,
     pub recent_api_errors: Arc<RwLock<VecDeque<ApiErrorLogEntry>>>,
     pub music_library: Arc<RwLock<HashMap<String, IndexedMusicTrack>>>,
 }

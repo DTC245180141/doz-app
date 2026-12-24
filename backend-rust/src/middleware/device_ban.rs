@@ -32,13 +32,17 @@ pub async fn require_unbanned_device(
 ) -> Response {
     // 0. Kiểm tra chế độ bảo trì toàn hệ thống
     if state.maintenance_mode.load(Ordering::Relaxed) {
+        let info = state.maintenance_info.read().await.clone();
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({
                 "success": false,
                 "data": null,
                 "error_code": "ERR_MAINTENANCE_MODE",
-                "message": "Hệ thống đang bảo trì, vui lòng thử lại sau."
+                "code": "MAINTENANCE",
+                "title": info.title,
+                "message": info.message,
+                "eta": info.eta
             })),
         )
             .into_response();

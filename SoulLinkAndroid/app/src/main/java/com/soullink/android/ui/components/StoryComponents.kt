@@ -1063,6 +1063,8 @@ private val StoryVideoEditSpecSaver: Saver<VideoEditSpec?, Any> = listSaver(
             spec.musicTrackRawResId ?: -1,
             spec.filter.id,
             spec.musicTrackUri.orEmpty(),
+            spec.originalVolume,
+            spec.musicVolume,
         )
     },
     restore = { saved ->
@@ -1070,10 +1072,14 @@ private val StoryVideoEditSpecSaver: Saver<VideoEditSpec?, Any> = listSaver(
         else {
             val rawRes = (saved[3] as? Int)?.takeIf { it > 0 }
             val musicUri = (saved.getOrNull(5) as? String)?.takeIf { it.isNotBlank() }
+            val origVol = (saved.getOrNull(6) as? Float) ?: if ((saved[2] as? Boolean) == true) 0f else 1f
+            val musVol = (saved.getOrNull(7) as? Float) ?: 0.8f
             VideoEditSpec(
                 trimStartMs = (saved[0] as? Long) ?: 0L,
                 trimEndMs = (saved[1] as? Long) ?: 0L,
                 muteOriginalAudio = (saved[2] as? Boolean) ?: false,
+                originalVolume = origVol,
+                musicVolume = musVol,
                 musicTrackRawResId = rawRes,
                 musicTrackUri = musicUri,
                 filter = SoulLinkFilterPreset.entries.firstOrNull { it.id == (saved[4] as? String) }

@@ -1,6 +1,7 @@
 package com.soullink.android.ui.components
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -34,8 +35,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
@@ -48,8 +51,10 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -132,6 +137,8 @@ fun MusicScreen(
     var showEqSheet by remember { mutableStateOf(false) }
     var showFullPlayerSheet by remember { mutableStateOf(false) }
     var isSearchFocused by remember { mutableStateOf(false) }
+    var downloadingTrackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var downloadedTrackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val pickVideoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -146,6 +153,56 @@ fun MusicScreen(
     ) { uri ->
         if (uri != null) {
             pendingEditorSource = uri to false
+        }
+    }
+
+    val importAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            haptics.onSegmentTick()
+            scope.launch {
+                MusicDownloadHelper.importAudioFromDevice(context, uri)
+                    .onSuccess { importedTrack ->
+                        val prevTracks = when (val s = catalogState) {
+                            is MusicCatalogUiState.Success -> s.tracks
+                            else -> emptyList()
+                        }
+                        val nextTracks = (listOf(importedTrack) + prevTracks).distinctBy { it.id }
+                        catalogState = MusicCatalogUiState.Success(nextTracks.toImmutableList())
+                        val queue = nextTracks.mapNotNull { track ->
+                            val resolvedUrl = resolvePlayableTrackUrl(context = context, track = track, engine = engine)
+                            if (resolvedUrl.isBlank()) return@mapNotNull null
+                            DozMusicQueueItem(
+                                id = track.id,
+                                title = track.title,
+                                artist = track.artist?.takeIf { it.isNotBlank() } ?: track.genre.ifBlank { "Meyin" },
+                                streamUrl = resolvedUrl,
+                                artworkUrl = track.artworkUrl,
+                                formatLabel = inferTrackFormatLabel(track),
+                                estimatedBitrateKbps = estimateTrackBitrateKbps(track),
+                                durationMs = parseDurationLabelToMs(track.durationLabel),
+                            )
+                        }
+                        val targetIdx = queue.indexOfFirst { it.id == importedTrack.id }.coerceAtLeast(0)
+                        if (queue.isNotEmpty()) {
+                            DozMediaPlaybackController.playMusicQueue(
+                                context = context,
+                                engine = engine,
+                                tracks = queue,
+                                startIndex = targetIdx,
+                            )
+                        }
+                        Toast.makeText(context, "Đã thêm \"${importedTrack.title}\"", Toast.LENGTH_SHORT).show()
+                    }
+                    .onFailure { err ->
+                        Toast.makeText(
+                            context,
+                            err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Không thể thêm file nhạc",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+            }
         }
     }
 
@@ -237,6 +294,12 @@ fun MusicScreen(
     val allTracks: ImmutableList<RoyaltyFreeTrack> = when (val s = catalogState) {
         is MusicCatalogUiState.Success -> s.tracks
         else -> emptyList<RoyaltyFreeTrack>().toImmutableList()
+    }
+
+    LaunchedEffect(allTracks) {
+        if (allTracks.isNotEmpty()) {
+            downloadedTrackIds = MusicDownloadHelper.findExistingDownloadedTrackIds(context, allTracks)
+        }
     }
 
     val filteredTracks = remember(allTracks, searchQuery) {
@@ -363,6 +426,16 @@ fun MusicScreen(
                         onClick = {
                             showStudioMenu = false
                             pickAudioLauncher.launch(arrayOf("audio/*"))
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Tải nhạc lên", color = colorScheme.onSurface) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Upload, contentDescription = null, tint = colorScheme.onSurface)
+                        },
+                        onClick = {
+                            showStudioMenu = false
+                            importAudioLauncher.launch(arrayOf("audio/*"))
                         },
                     )
                 }
@@ -619,6 +692,8 @@ fun MusicScreen(
                         ) { index, track ->
                             val isCurrent = mediaState.isActive && mediaState.mediaId == track.id
                             val formatLabel = inferTrackFormatLabel(track)
+                            val isDownloading = track.id in downloadingTrackIds
+                            val isDownloaded = track.id in downloadedTrackIds
                             MusicTrackRow(
                                 index = index + 1,
                                 track = track,
@@ -627,6 +702,37 @@ fun MusicScreen(
                                 isCurrent = isCurrent,
                                 isPlaying = isCurrent && mediaState.isPlaying,
                                 canEditCover = canEditTrackCover(track),
+                                isDownloading = isDownloading,
+                                isDownloaded = isDownloaded,
+                                onDownloadClick = {
+                                    if (isDownloading) return@MusicTrackRow
+                                    if (isDownloaded) {
+                                        Toast.makeText(context, "Đã có trong Music/Meyin", Toast.LENGTH_SHORT).show()
+                                        return@MusicTrackRow
+                                    }
+                                    val resolvedUrl = resolvePlayableTrackUrl(context = context, track = track, engine = engine)
+                                    if (resolvedUrl.isBlank()) {
+                                        Toast.makeText(context, "Không tìm thấy đường dẫn nhạc", Toast.LENGTH_SHORT).show()
+                                        return@MusicTrackRow
+                                    }
+                                    haptics.onSegmentTick()
+                                    downloadingTrackIds = downloadingTrackIds + track.id
+                                    scope.launch {
+                                        MusicDownloadHelper.downloadTrackToMediaStore(context, track, resolvedUrl)
+                                            .onSuccess {
+                                                downloadedTrackIds = downloadedTrackIds + track.id
+                                                Toast.makeText(context, "Đã tải vào Music/Meyin", Toast.LENGTH_SHORT).show()
+                                            }
+                                            .onFailure { err ->
+                                                Toast.makeText(
+                                                    context,
+                                                    err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Tải xuống thất bại",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        downloadingTrackIds = downloadingTrackIds - track.id
+                                    }
+                                },
                                 onChangeCover = { launchCoverPickerForTrack(track) },
                                 onClick = {
                                     val now = System.currentTimeMillis()
@@ -1097,7 +1203,7 @@ private fun NowPlayingOledCard(
                     }
                 }
 
-                if (canEditCover) {
+            if (canEditCover) {
                     Surface(
                         onClick = onChangeCover,
                         shape = RoundedCornerShape(999.dp),
@@ -1357,6 +1463,9 @@ private fun MusicTrackRow(
     isCurrent: Boolean,
     isPlaying: Boolean,
     canEditCover: Boolean,
+    isDownloading: Boolean,
+    isDownloaded: Boolean,
+    onDownloadClick: () -> Unit,
     onChangeCover: () -> Unit,
     onClick: () -> Unit,
 ) {
@@ -1462,6 +1571,38 @@ private fun MusicTrackRow(
                 )
             }
 
+            IconButton(
+                onClick = onDownloadClick,
+                enabled = !isDownloading,
+                modifier = Modifier.size(34.dp),
+            ) {
+                when {
+                    isDownloading -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = colorScheme.primary,
+                        )
+                    }
+                    isDownloaded -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Đã tải xuống",
+                            tint = colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    else -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = "Tải xuống",
+                            tint = colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
             if (canEditCover) {
                 IconButton(
                     onClick = onChangeCover,
@@ -1515,7 +1656,7 @@ private fun NowPlayingMiniBars(
     }
 }
 
-private fun inferTrackFormatLabel(track: RoyaltyFreeTrack): String {
+internal fun inferTrackFormatLabel(track: RoyaltyFreeTrack): String {
     val fromUrl = DozMediaPlaybackController.inferAudioFormatLabel(track.streamUrl)
     if (fromUrl.isNotBlank()) return fromUrl
     return "MP3"

@@ -287,11 +287,30 @@ pub struct AdminSystemStatusDto {
 #[derive(Debug, Deserialize)]
 pub struct ToggleMaintenanceRequest {
     pub enabled: bool,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub eta: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ToggleMaintenanceResponse {
     pub maintenance_mode: bool,
+    pub maintenance_title: String,
+    pub maintenance_message: String,
+    pub estimated_end_time: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PublicSystemStatusResponse {
+    pub ok: bool,
+    pub is_maintenance: bool,
+    pub maintenance_title: String,
+    pub maintenance_message: String,
+    pub estimated_end_time: Option<String>,
+    pub min_supported_version: i32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1783,6 +1802,30 @@ pub async fn list_recent_api_errors(
     Ok((StatusCode::OK, Json(ApiResponse::ok(items))))
 }
 
+/// `GET /api/v1/system/status`:
+/// Endpoint public nhẹ trả về trạng thái hoạt động, cờ bảo trì và `min_supported_version`.
+pub async fn get_public_system_status(
+    State(state): State<AppState>,
+) -> (StatusCode, Json<PublicSystemStatusResponse>) {
+    let info = state.maintenance_info.read().await.clone();
+    let is_maintenance = state.maintenance_mode.load(Ordering::Relaxed);
+    let min_supported_version = std::env::var("MIN_SUPPORTED_VERSION_ANDROID")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(1);
+    (
+        StatusCode::OK,
+        Json(PublicSystemStatusResponse {
+            ok: !is_maintenance,
+            is_maintenance,
+            maintenance_title: info.title,
+            maintenance_message: info.message,
+            estimated_end_time: info.eta,
+            min_supported_version,
+        }),
+    )
+}
+
 /// `POST /api/admin/system/maintenance`:
 /// Công tắc bật/tắt Chế độ bảo trì toàn hệ thống.
 pub async fn toggle_maintenance_mode(
@@ -1795,6 +1838,21 @@ pub async fn toggle_maintenance_mode(
         .maintenance_mode
         .store(payload.enabled, Ordering::Relaxed);
 
+    let updated_info = {
+        let mut guard = state.maintenance_info.write().await;
+        guard.enabled = payload.enabled;
+        if let Some(title) = payload.title.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            guard.title = title;
+        }
+        if let Some(message) = payload.message.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            guard.message = message;
+        }
+        if payload.eta.is_some() {
+            guard.eta = payload.eta.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        }
+        guard.clone()
+    };
+
     if let Ok(mut conn) = state
         .db
         .redis_client
@@ -1806,6 +1864,13 @@ pub async fn toggle_maintenance_mode(
             .arg(if payload.enabled { "1" } else { "0" })
             .query_async(&mut conn)
             .await;
+        if let Ok(serialized) = serde_json::to_string(&updated_info) {
+            let _: Result<String, _> = redis::cmd("SET")
+                .arg("system:maintenance_info")
+                .arg(serialized)
+                .query_async(&mut conn)
+                .await;
+        }
     }
 
     let admin_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
@@ -1814,7 +1879,11 @@ pub async fn toggle_maintenance_mode(
         None,
         None,
         "ADMIN_TOGGLE_MAINTENANCE",
-        serde_json::json!({ "maintenance_mode": payload.enabled }),
+        serde_json::json!({
+            "maintenance_mode": updated_info.enabled,
+            "title": updated_info.title,
+            "eta": updated_info.eta
+        }),
         &admin_ip,
     )
     .await;
@@ -1822,7 +1891,10 @@ pub async fn toggle_maintenance_mode(
     Ok((
         StatusCode::OK,
         Json(ApiResponse::ok(ToggleMaintenanceResponse {
-            maintenance_mode: payload.enabled,
+            maintenance_mode: updated_info.enabled,
+            maintenance_title: updated_info.title,
+            maintenance_message: updated_info.message,
+            estimated_end_time: updated_info.eta,
         })),
     ))
 }

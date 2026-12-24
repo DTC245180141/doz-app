@@ -187,6 +187,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.layout.onVisibilityChanged
+import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -388,11 +389,13 @@ internal fun UnifiedConversationPickerList(
     }
 
     val onlineFriends = remember(partners) {
-        partners.filter { partner ->
-            partner.isOnline &&
-                (partner.relationType.equals("friend", ignoreCase = true) ||
-                    partner.relationType.equals("couple", ignoreCase = true))
-        }
+        partners
+            .filter { partner ->
+                partner.isOnline &&
+                    (partner.relationType.equals("friend", ignoreCase = true) ||
+                        partner.relationType.equals("couple", ignoreCase = true))
+            }
+            .distinctBy { it.userId.trim().lowercase() }
     }
 
     var showEditMyMoodDialog by remember { mutableStateOf(false) }
@@ -792,51 +795,6 @@ internal fun UnifiedConversationPickerList(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (archivedCount > 0) {
-            item(key = "conv_archive_banner", contentType = "archive_banner") {
-                LiquidGlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                    motionState = motionState,
-                    onClick = onOpenMessageArchive,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Archive,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = "Kho lưu trữ tin nhắn",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(999.dp),
-                        ) {
-                            Text(
-                                text = "$archivedCount",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                             )
                         }
                     }
@@ -1271,6 +1229,7 @@ internal fun InboxNotificationsFolderScreen(
     onBack: () -> Unit,
     onOpenUserProfile: (String) -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = LocalSoulLinkHaptics.current
     val isDark = LocalLiquidGlassDarkTheme.current
@@ -1436,11 +1395,56 @@ internal fun InboxNotificationsFolderScreen(
                     key = { it.id },
                     contentType = { "chat_notification" },
                 ) { notif ->
+                    val matchedPost = remember(notif.postId, stateViewModel.feedPosts) {
+                        val pid = notif.postId?.trim().orEmpty()
+                        if (pid.isBlank()) null
+                        else stateViewModel.feedPosts.firstOrNull { it.id.equals(pid, ignoreCase = true) }
+                    }
+                    val isVideoTarget = remember(matchedPost, notif.notificationType) {
+                        val t = notif.notificationType.uppercase()
+                        t.contains("VIDEO") || t.contains("CLIP") ||
+                            matchedPost?.postKind.equals("clip", ignoreCase = true) ||
+                            matchedPost?.mediaType.equals("video", ignoreCase = true) ||
+                            !matchedPost?.videoUrl.isNullOrBlank()
+                    }
+                    val isStoryTarget = remember(notif.notificationType, notif.postId, notif.referenceId) {
+                        val t = notif.notificationType.uppercase()
+                        t.contains("STORY") || (notif.postId.isNullOrBlank() && !notif.referenceId.isNullOrBlank())
+                    }
+                    val displayMessage = remember(notif.id, notif.notificationType, notif.previewText, isVideoTarget, isStoryTarget) {
+                        formatNotificationDisplayText(notif, isVideoTarget = isVideoTarget, isStoryTarget = isStoryTarget)
+                    }
+                    val isSocialProfileType = remember(notif.notificationType) {
+                        val t = notif.notificationType.uppercase()
+                        t.contains("FRIEND") || t.contains("COUPLE") || t.contains("FOLLOW")
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = notif.actorId.isNotBlank() && folder == InboxNotificationFolder.INTERACTION) {
-                                onOpenUserProfile(notif.actorId)
+                            .clickable(
+                                enabled = folder == InboxNotificationFolder.INTERACTION &&
+                                    (isSocialProfileType || !notif.postId.isNullOrBlank() || !notif.referenceId.isNullOrBlank()),
+                            ) {
+                                when {
+                                    isSocialProfileType -> {
+                                        if (notif.actorId.isNotBlank()) onOpenUserProfile(notif.actorId)
+                                    }
+                                    isStoryTarget -> {
+                                        Toast.makeText(
+                                            context,
+                                            "Story/Moment này đã hết hạn hoặc không còn khả dụng.",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                    isVideoTarget && !notif.postId.isNullOrBlank() -> {
+                                        stateViewModel.updateShowMessagesScreen(false)
+                                        stateViewModel.selectTab(1)
+                                    }
+                                    !notif.postId.isNullOrBlank() -> {
+                                        stateViewModel.updateShowMessagesScreen(false)
+                                        stateViewModel.selectTab(0)
+                                    }
+                                }
                             }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1462,12 +1466,20 @@ internal fun InboxNotificationsFolderScreen(
                                 )
                             }
                         } else {
-                            FeedAuthorAvatar(
-                                avatarUrl = notif.actorAvatarUrl,
-                                displayName = notif.actorDisplayName.ifBlank { notif.actorUsername },
-                                imageLoader = imageLoader,
-                                sizeDp = 42,
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(enabled = notif.actorId.isNotBlank()) {
+                                        onOpenUserProfile(notif.actorId)
+                                    },
+                            ) {
+                                FeedAuthorAvatar(
+                                    avatarUrl = notif.actorAvatarUrl,
+                                    displayName = notif.actorDisplayName.ifBlank { notif.actorUsername },
+                                    imageLoader = imageLoader,
+                                    sizeDp = 42,
+                                )
+                            }
                         }
                         Column(
                             modifier = Modifier.weight(1f),
@@ -1486,7 +1498,7 @@ internal fun InboxNotificationsFolderScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = notif.previewText.ifBlank { "Có cập nhật mới" },
+                                text = displayMessage,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = mutedColor,
                                 maxLines = 3,
@@ -1509,6 +1521,7 @@ internal fun SwipeToArchiveRow(
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val maxSwipePx = remember(density) { with(density) { 104.dp.toPx() } }
     val thresholdPx = remember(density) { with(density) { 68.dp.toPx() } }
@@ -1580,6 +1593,45 @@ internal fun SwipeToArchiveRow(
         ) {
             content()
         }
+    }
+}
+
+private fun formatNotificationDisplayText(
+    notif: NotificationUiModel,
+    isVideoTarget: Boolean = false,
+    isStoryTarget: Boolean = false,
+): String {
+    val rawPreview = notif.previewText.trim()
+    val preview = if (rawPreview.equals("Có cập nhật mới", ignoreCase = true)) "" else rawPreview
+    val type = notif.notificationType.trim().uppercase()
+    val targetLabel = when {
+        isStoryTarget -> "Story"
+        isVideoTarget -> "video"
+        else -> "bài viết"
+    }
+    return when {
+        type.contains("REPLY") ->
+            if (preview.isNotBlank()) "đã trả lời bình luận của bạn ở $targetLabel: \"$preview\""
+            else "đã trả lời bình luận của bạn ở $targetLabel."
+        type.contains("MENTION") ->
+            if (preview.isNotBlank()) "đã nhắc đến bạn ở $targetLabel: \"$preview\""
+            else "đã nhắc đến bạn ở $targetLabel."
+        type.contains("COMMENT") ->
+            if (preview.isNotBlank()) "đã bình luận về $targetLabel của bạn: \"$preview\""
+            else "đã bình luận về $targetLabel của bạn."
+        isStoryTarget && (type.contains("LIKE") || type.contains("REACT")) ->
+            if (preview.isNotBlank()) "đã thả cảm xúc Story của bạn: \"$preview\""
+            else "đã thả cảm xúc Story của bạn."
+        isStoryTarget ->
+            if (preview.isNotBlank()) "đã tương tác với Story của bạn: \"$preview\""
+            else "đã tương tác với Story của bạn."
+        type.contains("LIKE") || type.contains("REACT") ->
+            "đã thả cảm xúc về $targetLabel của bạn."
+        type.contains("FRIEND_REQUEST") -> "đã gửi lời mời kết bạn."
+        type.contains("FRIEND_ACCEPT") -> "đã chấp nhận lời mời kết bạn."
+        type.contains("COUPLE") -> "đã gửi tương tác cặp đôi."
+        preview.isNotBlank() -> preview
+        else -> "Có tương tác mới."
     }
 }
 

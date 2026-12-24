@@ -309,6 +309,8 @@ internal fun CommentsBottomSheet(
     onCreateComment: (suspend (String) -> PostCommentUiModel)? = null,
     onCreateCommentWithParent: (suspend (String, String?) -> PostCommentUiModel)? = null,
     onReactComment: (suspend (PostCommentUiModel, String?) -> PostCommentUiModel?)? = null,
+    onDeleteComment: (suspend (PostCommentUiModel) -> Result<Unit>)? = null,
+    currentUserId: String = "",
     onAuthorClick: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -324,6 +326,8 @@ internal fun CommentsBottomSheet(
         mutableStateOf<ImmutableList<PostCommentUiModel>>(persistentListOf())
     }
     var replyingToComment by remember(post.id) { mutableStateOf<PostCommentUiModel?>(null) }
+    var commentPendingDelete by remember(post.id) { mutableStateOf<PostCommentUiModel?>(null) }
+    var isDeletingComment by remember(post.id) { mutableStateOf(false) }
     var isLoading by remember(post.id) { mutableStateOf(true) }
     var isSending by remember(post.id) { mutableStateOf(false) }
     var diagnosticError by remember(post.id) { mutableStateOf<AppDiagnosticError?>(null) }
@@ -854,6 +858,26 @@ internal fun CommentsBottomSheet(
                                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                                             )
 
+                                            val isMyComment = currentUserId.isNotBlank() &&
+                                                comment.authorId.equals(currentUserId, ignoreCase = true)
+                                            if (isMyComment && onDeleteComment != null) {
+                                                Text(
+                                                    text = "Xóa",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+                                                    modifier = Modifier
+                                                        .iosPress(
+                                                            scaleDown = IosPressScale.ICON_OR_SMALL,
+                                                        ) {
+                                                            haptics.onSegmentTick()
+                                                            commentPendingDelete = comment
+                                                        }
+                                                        .clip(RoundedCornerShape(999.dp))
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+
                                             if (comment.likesCount > 0) {
                                                 val topCommentEmojis = remember(comment.reactionsCount, comment.userReaction) {
                                                     FeedReaction.topReactionEmojis(
@@ -1099,6 +1123,56 @@ internal fun CommentsBottomSheet(
                 }
             }
         }
+    }
+
+    val pendingDelete = commentPendingDelete
+    if (pendingDelete != null) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!isDeletingComment) commentPendingDelete = null
+            },
+            title = { Text("Xóa bình luận này?") },
+            confirmButton = {
+                TextButton(
+                    enabled = !isDeletingComment,
+                    onClick = {
+                        val handler = onDeleteComment ?: return@TextButton
+                        scope.launch {
+                            isDeletingComment = true
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching { handler(pendingDelete) }
+                                    .getOrElse { Result.failure(it) }
+                            }
+                            isDeletingComment = false
+                            result.onSuccess {
+                                commentPendingDelete = null
+                                val updated = comments.filterNot {
+                                    it.id == pendingDelete.id || it.parentId == pendingDelete.id
+                                }.toImmutableList()
+                                comments = updated
+                                onCommentsCountSynced?.invoke(updated.size.toLong())
+                            }.onFailure {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Không thể xóa bình luận. Vui lòng thử lại.",
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    },
+                ) {
+                    Text("Xóa", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isDeletingComment,
+                    onClick = { commentPendingDelete = null },
+                ) {
+                    Text("Hủy")
+                }
+            },
+        )
     }
 }
 

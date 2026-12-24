@@ -148,14 +148,25 @@ async fn run() -> AppResult<()> {
     );
 
     let mut initial_maintenance = false;
-    if let Ok(mut conn) = db.redis_client.get_multiplexed_async_connection().await
-        && let Ok(Some(val)) = redis::cmd("GET")
+    let mut initial_maintenance_info = crate::state::MaintenanceInfo::default();
+    if let Ok(mut conn) = db.redis_client.get_multiplexed_async_connection().await {
+        if let Ok(Some(raw_info)) = redis::cmd("GET")
+            .arg("system:maintenance_info")
+            .query_async::<Option<String>>(&mut conn)
+            .await
+            && let Ok(parsed) = serde_json::from_str::<crate::state::MaintenanceInfo>(&raw_info)
+        {
+            initial_maintenance = parsed.enabled;
+            initial_maintenance_info = parsed;
+        } else if let Ok(Some(val)) = redis::cmd("GET")
             .arg("system:maintenance_mode")
             .query_async::<Option<String>>(&mut conn)
             .await
         {
             initial_maintenance = val == "1" || val.eq_ignore_ascii_case("true");
+            initial_maintenance_info.enabled = initial_maintenance;
         }
+    }
 
     let media_storage = Arc::new(LocalStorage::new(
         config.upload_dir.clone(),
@@ -168,6 +179,7 @@ async fn run() -> AppResult<()> {
         db,
         media_storage,
         maintenance_mode: Arc::new(AtomicBool::new(initial_maintenance)),
+        maintenance_info: Arc::new(RwLock::new(initial_maintenance_info)),
         recent_api_errors: Arc::new(RwLock::new(VecDeque::new())),
         music_library: Arc::new(RwLock::new(std::collections::HashMap::new())),
     };
@@ -513,6 +525,14 @@ async fn run() -> AppResult<()> {
         .route(
             "/api/posts/{post_id}/like",
             post(feed::react_post).delete(feed::unreact_post),
+        )
+        .route(
+            "/api/v1/comments/{comment_id}",
+            delete(feed::delete_comment),
+        )
+        .route(
+            "/api/comments/{comment_id}",
+            delete(feed::delete_comment),
         )
         .route(
             "/api/v1/comments/{comment_id}/react",
@@ -1033,6 +1053,7 @@ async fn run() -> AppResult<()> {
 
     let media_music_dir = state.config.media_music_dir.clone();
     let app = Router::new()
+        .route("/api/v1/system/status", get(admin::get_public_system_status))
         .route("/admin", get(admin::serve_admin_dashboard))
         .route("/admin/security", get(admin::serve_admin_dashboard))
         .route("/admin/users", get(admin::serve_admin_dashboard))

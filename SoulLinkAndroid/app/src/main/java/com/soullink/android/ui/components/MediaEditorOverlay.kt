@@ -443,6 +443,20 @@ fun MediaEditorOverlay(
     var muteOriginalAudio by rememberSaveable(draft.uri) {
         mutableStateOf(initialVideoSpec?.muteOriginalAudio ?: false)
     }
+    var originalVolume by rememberSaveable(draft.uri) {
+        mutableFloatStateOf(
+            if (initialVideoSpec?.muteOriginalAudio == true) 0f
+            else (initialVideoSpec?.originalVolume ?: 1f).coerceIn(0f, 1f),
+        )
+    }
+    var lastNonZeroOriginalVolume by rememberSaveable(draft.uri) {
+        mutableFloatStateOf(
+            (initialVideoSpec?.originalVolume ?: 1f).takeIf { it > 0.01f } ?: 1f,
+        )
+    }
+    var musicVolume by rememberSaveable(draft.uri) {
+        mutableFloatStateOf((initialVideoSpec?.musicVolume ?: 0.8f).coerceIn(0f, 1f))
+    }
     var selectedMusicTrackId by rememberSaveable(draft.uri) {
         mutableStateOf(initialMusicTrackId)
     }
@@ -1391,7 +1405,31 @@ fun MediaEditorOverlay(
                                     muteOriginalAudio = muteOriginalAudio,
                                     onToggleMuteOriginal = {
                                         haptics.onSegmentTick()
-                                        muteOriginalAudio = !muteOriginalAudio
+                                        val nextMuted = !muteOriginalAudio
+                                        muteOriginalAudio = nextMuted
+                                        if (nextMuted) {
+                                            if (originalVolume > 0.01f) {
+                                                lastNonZeroOriginalVolume = originalVolume
+                                            }
+                                            originalVolume = 0f
+                                        } else {
+                                            originalVolume = lastNonZeroOriginalVolume.coerceIn(0.1f, 1f)
+                                        }
+                                    },
+                                    originalVolume = originalVolume,
+                                    onOriginalVolumeChange = { vol ->
+                                        val clamped = vol.coerceIn(0f, 1f)
+                                        originalVolume = clamped
+                                        if (clamped > 0.01f) {
+                                            lastNonZeroOriginalVolume = clamped
+                                            if (muteOriginalAudio) muteOriginalAudio = false
+                                        } else {
+                                            if (!muteOriginalAudio) muteOriginalAudio = true
+                                        }
+                                    },
+                                    musicVolume = musicVolume,
+                                    onMusicVolumeChange = { vol ->
+                                        musicVolume = vol.coerceIn(0f, 1f)
                                     },
                                     selectedMusicTrackId = selectedMusicTrackId,
                                     onSelectMusicTrack = { trackId ->
@@ -2953,22 +2991,26 @@ private fun VideoEditorPreviewStage(
         }
     }
 
-    LaunchedEffect(videoPlayer, muteOriginalAudio, selectedMusicTrackId) {
+    LaunchedEffect(videoPlayer, muteOriginalAudio, originalVolume, selectedMusicTrackId) {
         videoPlayer?.let { player ->
             val videoAudioAttrs = AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build()
             player.setAudioAttributes(videoAudioAttrs, selectedMusicTrackId == null && !muteOriginalAudio)
-            player.volume = if (muteOriginalAudio) 0f else 1f
+            player.volume = if (muteOriginalAudio) 0f else originalVolume.coerceIn(0f, 1f)
         }
+    }
+
+    LaunchedEffect(musicPlayer, musicVolume) {
+        musicPlayer?.volume = musicVolume.coerceIn(0f, 1f)
     }
 
     LaunchedEffect(videoPlayer, musicPlayer, isPlaying, isMusicSheetOpen) {
         if (isPlaying && !isMusicSheetOpen) {
             videoPlayer?.play()
             musicPlayer?.let { mPlayer ->
-                mPlayer.volume = 1.0f
+                mPlayer.volume = musicVolume.coerceIn(0f, 1f)
                 mPlayer.play()
             }
         } else {
@@ -3086,6 +3128,10 @@ private fun VideoEditorControlsPanel(
     onTrimChanged: (Long, Long) -> Unit,
     muteOriginalAudio: Boolean,
     onToggleMuteOriginal: () -> Unit,
+    originalVolume: Float = 1f,
+    onOriginalVolumeChange: (Float) -> Unit = {},
+    musicVolume: Float = 0.8f,
+    onMusicVolumeChange: (Float) -> Unit = {},
     selectedMusicTrackId: String?,
     onSelectMusicTrack: (String?) -> Unit,
     selectedFilter: SoulLinkFilterPreset,
@@ -3337,6 +3383,75 @@ private fun VideoEditorControlsPanel(
         }
 
         // 2. Mute Original Audio + Quick Filters row
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    labelColor = MaterialTheme.colorScheme.onSurface,
+                    iconColor = MaterialTheme.colorScheme.onSurface,
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ),
+            )
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Âm thanh gốc",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(88.dp),
+                )
+                Slider(
+                    value = if (muteOriginalAudio) 0f else originalVolume.coerceIn(0f, 1f),
+                    onValueChange = onOriginalVolumeChange,
+                    valueRange = 0f..1f,
+                    enabled = enabled,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "${((if (muteOriginalAudio) 0f else originalVolume).coerceIn(0f, 1f) * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.width(36.dp),
+                )
+            }
+            if (!selectedMusicTrackId.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Nhạc thêm vào",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.width(88.dp),
+                    )
+                    Slider(
+                        value = musicVolume.coerceIn(0f, 1f),
+                        onValueChange = onMusicVolumeChange,
+                        valueRange = 0f..1f,
+                        enabled = enabled,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "${(musicVolume.coerceIn(0f, 1f) * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.width(36.dp),
+                    )
+                }
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

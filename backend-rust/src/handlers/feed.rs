@@ -2371,6 +2371,72 @@ pub async fn unreact_comment(
     ))
 }
 
+pub async fn delete_comment(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    Path(comment_id): Path<Uuid>,
+) -> AppResult<(StatusCode, Json<ApiResponse<serde_json::Value>>)> {
+    let row = sqlx::query(
+        "SELECT c.post_id, c.author_id, p.author_id AS post_author_id \
+         FROM post_comments c \
+         INNER JOIN posts p ON p.id = c.post_id \
+         WHERE c.id = $1",
+    )
+    .bind(comment_id)
+    .fetch_optional(&state.db.pg_pool)
+    .await?;
+
+    let Some(row) = row else {
+        return Err(AppError::NotFound("Comment not found".to_string()));
+    };
+
+    let post_id: Uuid = row.try_get("post_id")?;
+    let comment_author_id: Uuid = row.try_get("author_id")?;
+    let post_author_id: Uuid = row.try_get("post_author_id")?;
+
+    if comment_author_id != auth.user_id && post_author_id != auth.user_id {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền xóa bình luận này.".to_string(),
+        ));
+    }
+
+    let _ = sqlx::query(
+        "DELETE FROM comment_reactions WHERE comment_id IN (SELECT id FROM post_comments WHERE id = $1 OR parent_id = $1)",
+    )
+    .bind(comment_id)
+    .execute(&state.db.pg_pool)
+    .await;
+
+    let _ = sqlx::query(
+        "DELETE FROM notifications WHERE comment_id IN (SELECT id FROM post_comments WHERE id = $1 OR parent_id = $1)",
+    )
+    .bind(comment_id)
+    .execute(&state.db.pg_pool)
+    .await;
+
+    sqlx::query("DELETE FROM post_comments WHERE id = $1 OR parent_id = $1")
+        .bind(comment_id)
+        .execute(&state.db.pg_pool)
+        .await?;
+
+    let remaining_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM post_comments WHERE post_id = $1",
+    )
+    .bind(post_id)
+    .fetch_one(&state.db.pg_pool)
+    .await
+    .unwrap_or(0);
+
+    Ok((
+        StatusCode::OK,
+        Json(ApiResponse::ok(serde_json::json!({
+            "comment_id": comment_id,
+            "post_id": post_id,
+            "comments_count": remaining_count,
+        }))),
+    ))
+}
+
 pub async fn list_comments(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedUser>,
