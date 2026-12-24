@@ -1466,7 +1466,7 @@ fun MessagesScreen(
                                                                     runCatching { engine.leaveGroup(grp.id) }
                                                                 }
                                                                 res.onSuccess {
-                                                                    onBackToInbox()
+                                                                    onClearActiveConversation()
                                                                     snackbarHostState.showSnackbar("Đã rời nhóm ${grp.name}")
                                                                 }.onFailure { err ->
                                                                     snackbarHostState.showSnackbar(err.message ?: "Không thể rời nhóm")
@@ -1497,7 +1497,7 @@ fun MessagesScreen(
                                                                         runCatching { engine.deleteGroup(grp.id) }
                                                                     }
                                                                     res.onSuccess {
-                                                                        onBackToInbox()
+                                                                        onClearActiveConversation()
                                                                         snackbarHostState.showSnackbar("Đã xóa vĩnh viễn nhóm ${grp.name}")
                                                                     }.onFailure { err ->
                                                                         snackbarHostState.showSnackbar(err.message ?: "Không thể xóa nhóm")

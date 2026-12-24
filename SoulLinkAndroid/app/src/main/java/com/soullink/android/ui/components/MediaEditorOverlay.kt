@@ -24,6 +24,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -1055,6 +1056,8 @@ fun MediaEditorOverlay(
                                 trimStartMs = trimStartMs,
                                 trimEndMs = trimEndMs,
                                 muteOriginalAudio = muteOriginalAudio,
+                                originalVolume = originalVolume,
+                                musicVolume = musicVolume,
                                 selectedMusicTrackId = selectedMusicTrackId,
                                 isExporting = isExporting,
                                 isMusicSheetOpen = showVideoMusicSheet,
@@ -2848,6 +2851,8 @@ private fun VideoEditorPreviewStage(
     trimStartMs: Long,
     trimEndMs: Long,
     muteOriginalAudio: Boolean,
+    originalVolume: Float = 1f,
+    musicVolume: Float = 0.8f,
     selectedMusicTrackId: String?,
     isExporting: Boolean,
     isMusicSheetOpen: Boolean = false,
@@ -3383,6 +3388,18 @@ private fun VideoEditorControlsPanel(
         }
 
         // 2. Mute Original Audio + Quick Filters row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilterChip(
+                selected = muteOriginalAudio,
+                onClick = onToggleMuteOriginal,
+                enabled = enabled,
+                label = { Text(if (muteOriginalAudio) "Đã tắt âm gốc" else "Tắt âm gốc") },
                 colors = FilterChipDefaults.filterChipColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     labelColor = MaterialTheme.colorScheme.onSurface,
