@@ -247,10 +247,16 @@ final class MessagesViewModel: ObservableObject {
     }
 
     func onlineFriends(myUserId: String) -> [FriendLocationInfo] {
-        friends.filter { f in
-            f.isOnline &&
-                !f.userId.isEmpty &&
-                f.userId.caseInsensitiveCompare(myUserId) != .orderedSame
+        var seen = Set<String>()
+        return friends.filter { f in
+            let normalized = f.userId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard f.isOnline,
+                  !normalized.isEmpty,
+                  f.userId.caseInsensitiveCompare(myUserId) != .orderedSame,
+                  seen.insert(normalized).inserted else {
+                return false
+            }
+            return true
         }
     }
 

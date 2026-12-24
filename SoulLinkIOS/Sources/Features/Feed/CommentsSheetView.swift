@@ -105,6 +105,8 @@ struct CommentsSheetView: View {
     @State private var replyingTo: ThreadedCommentItem?
     @State private var openReactionPickerCommentId: String?
     @State private var reactionInFlightIds: Set<String> = []
+    @State private var commentPendingDelete: ThreadedCommentItem?
+    @State private var isDeletingComment: Bool = false
 
     private var activeMentionMatch: (rangeStart: String.Index, query: String)? {
         let pattern = "(?:^|\\s)@([A-Za-z0-9_]*)$"
@@ -194,6 +196,21 @@ struct CommentsSheetView: View {
             .task {
                 await loadFriendsForMentions()
                 await loadComments()
+            }
+            .alert(
+                "Xóa bình luận này?",
+                isPresented: Binding(
+                    get: { commentPendingDelete != nil },
+                    set: { if !$0 && !isDeletingComment { commentPendingDelete = nil } }
+                ),
+                presenting: commentPendingDelete
+            ) { target in
+                Button("Xóa", role: .destructive) {
+                    Task { await deleteComment(target) }
+                }
+                Button("Hủy", role: .cancel) {
+                    commentPendingDelete = nil
+                }
             }
         }
     }
@@ -389,6 +406,20 @@ struct CommentsSheetView: View {
                             .foregroundColor(AppPalette.primary)
                     }
                     .buttonStyle(.plain)
+
+                    if let myId = engineManager.currentProfile?.id,
+                       !myId.isEmpty,
+                       comment.authorId.caseInsensitiveCompare(myId) == .orderedSame {
+                        Button {
+                            HapticFeedback.light()
+                            commentPendingDelete = comment
+                        } label: {
+                            Text("Xóa")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(AppPalette.danger.opacity(0.85))
+                        }
+                        .buttonStyle(.plain)
+                    }
 
                     Spacer(minLength: 4)
 
@@ -731,6 +762,27 @@ struct CommentsSheetView: View {
             replyingTo = nil
             HapticFeedback.success()
             onCommentAdded()
+        } catch {
+            errorMessage = EngineManager.formatCoreError(error)
+            HapticFeedback.error()
+        }
+    }
+
+    private func deleteComment(_ target: ThreadedCommentItem) async {
+        guard !isDeletingComment else { return }
+        isDeletingComment = true
+        defer { isDeletingComment = false }
+
+        do {
+            _ = try await engineManager.sendSignedJsonRequest(
+                method: "DELETE",
+                path: "/api/v1/comments/\(target.id)",
+                jsonObject: nil
+            )
+            commentPendingDelete = nil
+            comments.removeAll { $0.id == target.id || $0.parentId == target.id }
+            onCommentsCountSynced?(Int64(comments.count))
+            HapticFeedback.success()
         } catch {
             errorMessage = EngineManager.formatCoreError(error)
             HapticFeedback.error()

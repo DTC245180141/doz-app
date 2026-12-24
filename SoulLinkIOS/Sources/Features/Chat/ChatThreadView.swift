@@ -1107,6 +1107,9 @@ struct ChatThreadView: View {
     @State private var sharedFileUrl: URL?
     @State private var downloadingMessageId: String?
     @State private var showClearConversationDialog: Bool = false
+    @State private var showLeaveGroupDialog: Bool = false
+    @State private var showDeleteGroupDialog: Bool = false
+    @State private var isGroupActionRunning: Bool = false
     @State private var showReportSheet: Bool = false
     @State private var showPeerProfile: Bool = false
 
@@ -1253,6 +1256,18 @@ struct ChatThreadView: View {
                     } label: {
                         Label("Xóa lịch sử trò chuyện", systemImage: "trash")
                     }
+                    if vm.target.kind == .group {
+                        Button {
+                            showLeaveGroupDialog = true
+                        } label: {
+                            Label("Rời nhóm", systemImage: "rectangle.portrait.and.arrow.right")
+                        }
+                        Button(role: .destructive) {
+                            showDeleteGroupDialog = true
+                        } label: {
+                            Label("Xóa nhóm", systemImage: "trash.fill")
+                        }
+                    }
                     if vm.target.kind == .direct {
                         Button(role: .destructive) {
                             showReportSheet = true
@@ -1393,6 +1408,22 @@ struct ChatThreadView: View {
         } message: {
             Text("Tin nhắn sẽ bị xóa khỏi đoạn chat này.")
         }
+        .alert("Rời nhóm?", isPresented: $showLeaveGroupDialog) {
+            Button("Rời nhóm", role: .destructive) {
+                Task { await performLeaveGroup() }
+            }
+            Button("Hủy", role: .cancel) {}
+        } message: {
+            Text(verbatim: "Bạn có chắc muốn rời nhóm \(vm.target.title)?")
+        }
+        .alert("Xóa vĩnh viễn nhóm?", isPresented: $showDeleteGroupDialog) {
+            Button("Xóa nhóm", role: .destructive) {
+                Task { await performDeleteGroup() }
+            }
+            Button("Hủy", role: .cancel) {}
+        } message: {
+            Text(verbatim: "Nhóm \(vm.target.title) sẽ bị xóa cho tất cả thành viên.")
+        }
         .sheet(isPresented: $showReportSheet) {
             ReportSheetView(
                 reportedUserId: vm.target.targetId,
@@ -1413,6 +1444,42 @@ struct ChatThreadView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func performLeaveGroup() async {
+        guard vm.target.kind == .group, !isGroupActionRunning else { return }
+        isGroupActionRunning = true
+        defer { isGroupActionRunning = false }
+        do {
+            _ = try await engineManager.sendSignedJsonRequest(
+                method: "POST",
+                path: "/api/v1/groups/\(vm.target.targetId)/leave",
+                jsonObject: nil
+            )
+            HapticFeedback.success()
+            onClose()
+        } catch {
+            vm.errorMessage = EngineManager.formatCoreError(error)
+            HapticFeedback.error()
+        }
+    }
+
+    private func performDeleteGroup() async {
+        guard vm.target.kind == .group, !isGroupActionRunning else { return }
+        isGroupActionRunning = true
+        defer { isGroupActionRunning = false }
+        do {
+            _ = try await engineManager.sendSignedJsonRequest(
+                method: "DELETE",
+                path: "/api/v1/groups/\(vm.target.targetId)",
+                jsonObject: nil
+            )
+            HapticFeedback.success()
+            onClose()
+        } catch {
+            vm.errorMessage = EngineManager.formatCoreError(error)
+            HapticFeedback.error()
         }
     }
 
