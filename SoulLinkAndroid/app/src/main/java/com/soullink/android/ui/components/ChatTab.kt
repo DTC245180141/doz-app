@@ -470,6 +470,41 @@ fun MessagesScreen(
     var showSearchUsersDialog by rememberSaveable { mutableStateOf(false) }
     var showGroupMembersDialog by rememberSaveable { mutableStateOf(false) }
     var showActiveChatMenu by remember { mutableStateOf(false) }
+    var showChatBgDialog by remember { mutableStateOf(false) }
+    val chatBgPrefs = remember(context) {
+        context.getSharedPreferences("meyin_chat_backgrounds", Context.MODE_PRIVATE)
+    }
+    var chatBgTheme by remember { mutableStateOf("SYSTEM") }
+    var chatBgImageUri by remember { mutableStateOf<String?>(null) }
+    var chatBgNotice by remember { mutableStateOf<String?>(null) }
+    val chatBgKey = when (val t = validActiveTarget) {
+        is ActiveConversationTarget.Direct -> "direct_${t.partner.userId}"
+        is ActiveConversationTarget.Group -> "group_${t.group.id}"
+        null -> ""
+    }
+    LaunchedEffect(chatBgKey) {
+        if (chatBgKey.isNotEmpty()) {
+            chatBgTheme = chatBgPrefs.getString("theme_$chatBgKey", "SYSTEM") ?: "SYSTEM"
+            chatBgImageUri = chatBgPrefs.getString("img_$chatBgKey", null)
+            chatBgNotice = chatBgPrefs.getString("notice_$chatBgKey", null)
+        }
+    }
+    val chatBgImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null && chatBgKey.isNotEmpty()) {
+            val uriStr = uri.toString()
+            chatBgTheme = "IMAGE"
+            chatBgImageUri = uriStr
+            val notice = "Bạn đã thay đổi hình nền cuộc trò chuyện"
+            chatBgNotice = notice
+            chatBgPrefs.edit()
+                .putString("theme_$chatBgKey", "IMAGE")
+                .putString("img_$chatBgKey", uriStr)
+                .putString("notice_$chatBgKey", notice)
+                .apply()
+        }
+    }
     var conversationPendingClear by remember { mutableStateOf<ActiveConversationTarget?>(null) }
     var reportDirectTarget by remember { mutableStateOf<ActiveConversationTarget.Direct?>(null) }
     var reportSuccessNotice by remember { mutableStateOf<String?>(null) }
@@ -1429,6 +1464,18 @@ fun MessagesScreen(
                                                 DropdownMenuItem(
                                                     text = {
                                                         Text(
+                                                            text = "Đổi nền đoạn chat",
+                                                            fontWeight = FontWeight.Medium,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        showActiveChatMenu = false
+                                                        showChatBgDialog = true
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
                                                             text = "Xóa đoạn chat",
                                                             color = MaterialTheme.colorScheme.error,
                                                             fontWeight = FontWeight.SemiBold,
@@ -2184,6 +2231,82 @@ fun MessagesScreen(
             text = { Text(notice) },
             confirmButton = {
                 TextButton(onClick = { reportSuccessNotice = null }) {
+                    Text("Đóng")
+                }
+            },
+        )
+    }
+
+    if (showChatBgDialog) {
+        val bgOptions = listOf(
+            Triple("SYSTEM", "Hệ thống hiện nay", null),
+            Triple("LOVE", "Tình yêu", Color(0xFFFCE4EC)),
+            Triple("SKY", "Xanh da trời dịu mắt", Color(0xFFE3F2FD)),
+            Triple("BLACK", "Đoạn chat đen", Color(0xFF000000)),
+            Triple("IMAGE", "Tự thêm ảnh tùy ý", null),
+        )
+        AlertDialog(
+            onDismissRequest = { showChatBgDialog = false },
+            title = {
+                Text(
+                    text = "Đổi nền đoạn chat",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    bgOptions.forEach { (key, label, swatch) ->
+                        val isSelected = chatBgTheme == key
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    showChatBgDialog = false
+                                    if (key == "IMAGE") {
+                                        chatBgImagePicker.launch("image/*")
+                                    } else if (chatBgKey.isNotEmpty()) {
+                                        chatBgTheme = key
+                                        chatBgImageUri = null
+                                        val notice = "Bạn đã thay đổi hình nền cuộc trò chuyện"
+                                        chatBgNotice = notice
+                                        chatBgPrefs.edit()
+                                            .putString("theme_$chatBgKey", key)
+                                            .remove("img_$chatBgKey")
+                                            .putString("notice_$chatBgKey", notice)
+                                            .apply()
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = null,
+                            )
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (swatch != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch)
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showChatBgDialog = false }) {
                     Text("Đóng")
                 }
             },

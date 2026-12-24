@@ -1535,6 +1535,289 @@ pub async fn get_ice_servers(
     ))
 }
 
+// ---------------------------------------------------------------------------
+// Conversation background / theme (Meyin)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationBackgroundResponse {
+    pub conversation_id: String,
+    pub theme_type: String,
+    #[serde(default)]
+    pub image_url: Option<String>,
+    #[serde(default)]
+    pub updated_by: Option<Uuid>,
+    #[serde(default)]
+    pub updated_by_name: Option<String>,
+    #[serde(default)]
+    pub notice_text: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SetConversationBackgroundRequest {
+    pub theme_type: String,
+    #[serde(default)]
+    pub image_url: Option<String>,
+}
+
+fn normalize_bg_theme_type(raw: &str) -> Result<&'static str, AppError> {
+    match raw.trim().to_uppercase().as_str() {
+        "SYSTEM" => Ok("SYSTEM"),
+        "LOVE" => Ok("LOVE"),
+        "SKY" => Ok("SKY"),
+        "BLACK" => Ok("BLACK"),
+        "IMAGE" => Ok("IMAGE"),
+        _ => Err(AppError::BadRequest(
+            "theme_type không hợp lệ (SYSTEM, LOVE, SKY, BLACK, IMAGE)".to_string(),
+        )),
+    }
+}
+
+/// GET /api/v1/conversations/{conv_id}/background
+pub async fn get_conversation_background(
+    State(state): State<AppState>,
+    Extension(_auth): Extension<AuthenticatedUser>,
+    Path(conv_id): Path<String>,
+) -> AppResult<(StatusCode, Json<ApiResponse<ConversationBackgroundResponse>>)> {
+    let conv_id = conv_id.trim().to_string();
+    if conv_id.is_empty() || conv_id.len() > 128 {
+        return Err(AppError::BadRequest("conversation_id không hợp lệ".to_string()));
+    }
+
+    let row: Option<(String, Option<String>, Option<Uuid>, Option<String>, i64)> = sqlx::query_as(
+        "SELECT cb.theme_type, cb.image_url, cb.updated_by, \
+                COALESCE(NULLIF(u.display_name, ''), u.handle, u.username) AS updated_by_name, \
+                (EXTRACT(EPOCH FROM cb.updated_at) * 1000)::BIGINT AS updated_at_ms \
+         FROM conversation_backgrounds cb \
+         LEFT JOIN users u ON u.id = cb.updated_by \
+         WHERE cb.conversation_id = $1",
+    )
+    .bind(&conv_id)
+    .fetch_optional(&state.db.pg_pool)
+    .await?;
+
+    let resp = if let Some((theme_type, image_url, updated_by, updated_by_name, updated_at_ms)) = row
+    {
+        let notice_text = updated_by_name
+            .as_deref()
+            .map(|n| format!("{n} đã thay đổi hình nền cuộc trò chuyện"));
+        ConversationBackgroundResponse {
+            conversation_id: conv_id,
+            theme_type,
+            image_url,
+            updated_by,
+            updated_by_name,
+            notice_text,
+            updated_at_ms,
+        }
+    } else {
+        ConversationBackgroundResponse {
+            conversation_id: conv_id,
+            theme_type: "SYSTEM".to_string(),
+            image_url: None,
+            updated_by: None,
+            updated_by_name: None,
+            notice_text: None,
+            updated_at_ms: 0,
+        }
+    };
+
+    Ok((StatusCode::OK, Json(ApiResponse::ok(resp))))
+}
+
+/// POST /api/v1/conversations/{conv_id}/background
+pub async fn set_conversation_background(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    Path(conv_id): Path<String>,
+    Json(payload): Json<SetConversationBackgroundRequest>,
+) -> AppResult<(StatusCode, Json<ApiResponse<ConversationBackgroundResponse>>)> {
+    let conv_id = conv_id.trim().to_string();
+    if conv_id.is_empty() || conv_id.len() > 128 {
+        return Err(AppError::BadRequest("conversation_id không hợp lệ".to_string()));
+    }
+    let theme_type = normalize_bg_theme_type(&payload.theme_type)?;
+    let image_url = if theme_type == "IMAGE" {
+        payload.image_url.filter(|s| !s.trim().is_empty())
+    } else {
+        None
+    };
+
+    sqlx::query(
+        "INSERT INTO conversation_backgrounds (conversation_id, theme_type, image_url, updated_by, updated_at) \
+         VALUES ($1, $2, $3, $4, NOW()) \
+         ON CONFLICT (conversation_id) DO UPDATE \
+         SET theme_type = EXCLUDED.theme_type, \
+             image_url = EXCLUDED.image_url, \
+             updated_by = EXCLUDED.updated_by, \
+             updated_at = NOW()",
+    )
+    .bind(&conv_id)
+    .bind(theme_type)
+    .bind(&image_url)
+    .bind(auth.user_id)
+    .execute(&state.db.pg_pool)
+    .await?;
+
+    let updated_by_name: Option<String> = sqlx::query_scalar(
+        "SELECT COALESCE(NULLIF(display_name, ''), handle, username) FROM users WHERE id = $1",
+    )
+    .bind(auth.user_id)
+    .fetch_optional(&state.db.pg_pool)
+    .await?
+    .flatten();
+
+    let display = updated_by_name.clone().unwrap_or_else(|| "Một thành viên".to_string());
+    let notice_text = format!("{display} đã thay đổi hình nền cuộc trò chuyện");
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    Ok((
+        StatusCode::OK,
+        Json(ApiResponse::ok(ConversationBackgroundResponse {
+            conversation_id: conv_id,
+            theme_type: theme_type.to_string(),
+            image_url,
+            updated_by: Some(auth.user_id),
+            updated_by_name,
+            notice_text: Some(notice_text),
+            updated_at_ms: now_ms,
+        })),
+    ))
+}
+
+/// POST /api/v1/conversations/{conv_id}/background/upload
+/// Max 3 custom background images per conversation; uploading the 4th hard-deletes the oldest file + DB record.
+pub async fn upload_conversation_background(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    Path(conv_id): Path<String>,
+    mut multipart: Multipart,
+) -> AppResult<(StatusCode, Json<ApiResponse<ConversationBackgroundResponse>>)> {
+    let conv_id = conv_id.trim().to_string();
+    if conv_id.is_empty() || conv_id.len() > 128 {
+        return Err(AppError::BadRequest("conversation_id không hợp lệ".to_string()));
+    }
+
+    let mut file_bytes: Option<Vec<u8>> = None;
+    let mut ext = "jpg".to_string();
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("Multipart error: {e}")))?
+    {
+        if field.name() == Some("file") || field.name() == Some("image") {
+            if let Some(fname) = field.file_name() {
+                if let Some(raw_ext) = fname.rsplit('.').next() {
+                    let clean = raw_ext.trim().to_ascii_lowercase();
+                    if matches!(clean.as_str(), "jpg" | "jpeg" | "png" | "webp") {
+                        ext = clean;
+                    }
+                }
+            }
+            let data = field
+                .bytes()
+                .await
+                .map_err(|e| AppError::BadRequest(format!("Không đọc được dữ liệu ảnh: {e}")))?;
+            if data.len() > 10 * 1024 * 1024 {
+                return Err(AppError::BadRequest("Ảnh nền vượt quá 10MB".to_string()));
+            }
+            file_bytes = Some(data.to_vec());
+            break;
+        }
+    }
+
+    let bytes = file_bytes.ok_or_else(|| AppError::BadRequest("Thiếu file ảnh nền".to_string()))?;
+
+    let dir = std::path::PathBuf::from("uploads/backgrounds");
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| AppError::Internal(format!("Không tạo được thư mục uploads/backgrounds: {e}")))?;
+
+    let file_id = Uuid::new_v4();
+    let filename = format!("bg_{file_id}.{ext}");
+    let full_path = dir.join(&filename);
+    let file_path_str = full_path.to_string_lossy().to_string();
+
+    tokio::fs::write(&full_path, &bytes)
+        .await
+        .map_err(|e| AppError::Internal(format!("Không lưu được ảnh nền: {e}")))?;
+
+    let image_url = format!("/uploads/backgrounds/{filename}");
+
+    sqlx::query(
+        "INSERT INTO conversation_background_images (conversation_id, image_url, file_path, uploaded_by) \
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(&conv_id)
+    .bind(&image_url)
+    .bind(&file_path_str)
+    .bind(auth.user_id)
+    .execute(&state.db.pg_pool)
+    .await?;
+
+    // Enforce max 3 custom background images per conversation (hard delete oldest file + record)
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, file_path FROM conversation_background_images \
+         WHERE conversation_id = $1 ORDER BY created_at ASC",
+    )
+    .bind(&conv_id)
+    .fetch_all(&state.db.pg_pool)
+    .await?;
+
+    if rows.len() > 3 {
+        let to_delete_count = rows.len() - 3;
+        for (old_id, old_path) in rows.into_iter().take(to_delete_count) {
+            let _ = sqlx::query("DELETE FROM conversation_background_images WHERE id = $1")
+                .bind(old_id)
+                .execute(&state.db.pg_pool)
+                .await;
+            let _ = tokio::fs::remove_file(&old_path).await;
+        }
+    }
+
+    sqlx::query(
+        "INSERT INTO conversation_backgrounds (conversation_id, theme_type, image_url, updated_by, updated_at) \
+         VALUES ($1, 'IMAGE', $2, $3, NOW()) \
+         ON CONFLICT (conversation_id) DO UPDATE \
+         SET theme_type = 'IMAGE', \
+             image_url = EXCLUDED.image_url, \
+             updated_by = EXCLUDED.updated_by, \
+             updated_at = NOW()",
+    )
+    .bind(&conv_id)
+    .bind(&image_url)
+    .bind(auth.user_id)
+    .execute(&state.db.pg_pool)
+    .await?;
+
+    let updated_by_name: Option<String> = sqlx::query_scalar(
+        "SELECT COALESCE(NULLIF(display_name, ''), handle, username) FROM users WHERE id = $1",
+    )
+    .bind(auth.user_id)
+    .fetch_optional(&state.db.pg_pool)
+    .await?
+    .flatten();
+
+    let display = updated_by_name.clone().unwrap_or_else(|| "Một thành viên".to_string());
+    let notice_text = format!("{display} đã thay đổi hình nền cuộc trò chuyện");
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    Ok((
+        StatusCode::OK,
+        Json(ApiResponse::ok(ConversationBackgroundResponse {
+            conversation_id: conv_id,
+            theme_type: "IMAGE".to_string(),
+            image_url: Some(image_url),
+            updated_by: Some(auth.user_id),
+            updated_by_name,
+            notice_text: Some(notice_text),
+            updated_at_ms: now_ms,
+        })),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

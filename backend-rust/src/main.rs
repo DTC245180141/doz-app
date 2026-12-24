@@ -135,7 +135,23 @@ async fn run() -> AppResult<()> {
          UPDATE users SET login_username = LOWER(TRIM(username)) WHERE login_username IS NULL; \
          UPDATE users SET handle = LEFT(LOWER(REGEXP_REPLACE(TRIM(username), '[^a-zA-Z0-9_]', '_', 'g')), 15) WHERE handle IS NULL; \
          CREATE UNIQUE INDEX IF NOT EXISTS idx_users_login_username_unique ON users (LOWER(login_username)) WHERE login_username IS NOT NULL; \
-         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_handle_unique ON users (LOWER(handle)) WHERE handle IS NOT NULL;"
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_handle_unique ON users (LOWER(handle)) WHERE handle IS NOT NULL; \
+         CREATE TABLE IF NOT EXISTS conversation_backgrounds ( \
+             conversation_id VARCHAR(128) PRIMARY KEY, \
+             theme_type VARCHAR(24) NOT NULL DEFAULT 'SYSTEM', \
+             image_url TEXT, \
+             updated_by UUID REFERENCES users(id) ON DELETE SET NULL, \
+             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW() \
+         ); \
+         CREATE TABLE IF NOT EXISTS conversation_background_images ( \
+             id UUID PRIMARY KEY DEFAULT gen_random_uuid(), \
+             conversation_id VARCHAR(128) NOT NULL, \
+             image_url TEXT NOT NULL, \
+             file_path TEXT NOT NULL, \
+             uploaded_by UUID REFERENCES users(id) ON DELETE SET NULL, \
+             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW() \
+         ); \
+         CREATE INDEX IF NOT EXISTS idx_conv_bg_images_conv_created ON conversation_background_images(conversation_id, created_at ASC);"
     )
     .execute(&db.pg_pool)
     .await;
@@ -635,6 +651,15 @@ async fn run() -> AppResult<()> {
         .route("/api/v1/groups/{id}/invite", post(groups::invite_member))
         .route("/api/v1/groups/{id}/leave", post(groups::leave_group))
         .route("/api/v1/groups/{id}", delete(groups::delete_group))
+        // Conversation background / theme (Meyin)
+        .route(
+            "/api/v1/conversations/{conv_id}/background",
+            get(messages::get_conversation_background).post(messages::set_conversation_background),
+        )
+        .route(
+            "/api/v1/conversations/{conv_id}/background/upload",
+            post(messages::upload_conversation_background),
+        )
         .route(
             "/api/v1/groups/{id}/feed",
             get(groups::list_group_feed).post(groups::create_group_feed_entry),
