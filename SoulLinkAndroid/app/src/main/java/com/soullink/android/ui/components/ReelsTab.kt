@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -67,6 +68,7 @@ import com.soullink.android.ui.theme.ConfigureEdgeToEdgeDialogWindow
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.soullink_core.SoulLinkEngine
@@ -173,8 +175,63 @@ fun ReelsTabContent(
     var reportingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
     var reportSuccessNotice by remember { mutableStateOf<String?>(null) }
     var isSearchSheetOpen by remember { mutableStateOf(false) }
+    var isGridMode by remember { mutableStateOf(false) }
+    var isInlineSearchActive by remember { mutableStateOf(false) }
+    var inlineSearchQuery by remember { mutableStateOf("") }
+    var isSearchingRemote by remember { mutableStateOf(false) }
+    var remoteSearchResults by remember { mutableStateOf<List<FeedPostUiModel>?>(null) }
+    var selectedGridVideoId by remember { mutableStateOf<String?>(null) }
+    val gridScrollState = rememberLazyGridState()
+    val searchGridScrollState = rememberLazyGridState()
     var searchVideoTarget by remember { mutableStateOf<Pair<FeedPostUiModel, List<FeedPostUiModel>>?>(null) }
     var searchImagePost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+
+    LaunchedEffect(inlineSearchQuery, isInlineSearchActive) {
+        if (!isInlineSearchActive) return@LaunchedEffect
+        val trimmed = inlineSearchQuery.trim()
+        if (trimmed.isEmpty()) {
+            remoteSearchResults = null
+            isSearchingRemote = false
+            return@LaunchedEffect
+        }
+        isSearchingRemote = true
+        delay(260)
+        val res = stateViewModel.searchPostsBilingual(
+            query = trimmed,
+            type = PostSearchTab.VIDEO.apiType,
+            limit = 30,
+        )
+        res.onSuccess { list ->
+            remoteSearchResults = list
+        }
+        isSearchingRemote = false
+    }
+
+    val localFilteredSearchVideos = remember(inlineSearchQuery, videoPosts, stateViewModel.feedPosts) {
+        val trimmed = inlineSearchQuery.trim()
+        if (trimmed.isEmpty()) {
+            emptyList()
+        } else {
+            val combined = (videoPosts + stateViewModel.feedPosts).distinctBy { it.id }
+            combined.filter { post ->
+                !resolvePostVideoPath(post).isNullOrBlank() &&
+                    BilingualSearchMatcher.matchesPost(trimmed, post)
+            }
+        }
+    }
+
+    val displayedSearchVideos = remember(remoteSearchResults, localFilteredSearchVideos) {
+        val merged = linkedMapOf<String, FeedPostUiModel>()
+        remoteSearchResults.orEmpty().forEach { post ->
+            if (!resolvePostVideoPath(post).isNullOrBlank()) {
+                merged[post.id] = post
+            }
+        }
+        localFilteredSearchVideos.forEach { post ->
+            merged.putIfAbsent(post.id, post)
+        }
+        merged.values.toImmutableList()
+    }
 
     fun toggleLike(post: FeedPostUiModel) {
         if (post.id in reactingPostIds) return
@@ -322,47 +379,94 @@ fun ReelsTabContent(
         return res
     }
 
-    ReelsTabScreen(
-        videoPosts = videoPosts,
-        currentUserId = currentUserId,
-        currentUserUsername = currentUserUsername,
-        isDeletingPost = isDeletingPost,
-        engine = engine,
-        imageLoader = imageLoader,
-        onToggleLike = ::toggleLike,
-        onSelectReaction = ::selectReaction,
-        onToggleBookmark = ::toggleBookmark,
-        onOpenComments = { postItem ->
-            haptics.onSegmentTick()
-            commentingPost = postItem
-        },
-        onSharePost = { postItem ->
-            haptics.onSegmentTick()
-            stateViewModel.feedTracker.trackAction(postItem.id, postItem.tags, "share")
-            sharingPost = postItem
-        },
-        onAuthorClick = onOpenUserProfile,
-        onInquireAttachedProduct = onInquireAttachedProduct,
-        onOpenSearch = {
-            haptics.onSegmentTick()
-            isSearchSheetOpen = true
-        },
-        onCreateClip = ::launchCreateClipPicker,
-        scrollToPostId = pendingScrollToClipId,
-        scrollToTopTrigger = scrollToTopTrigger,
-        isRefreshing = stateViewModel.isLoadingClips,
-        onDeletePost = ::deletePost,
-        onDismiss = {},
-        embeddedInTab = true,
-        bottomBarClearance = bottomBarClearance,
-        isPlaybackPausedByHost = editingClipDraft != null || searchVideoTarget != null,
-        feedTracker = stateViewModel.feedTracker,
-        onLoadMore = { scope.launch { stateViewModel.loadMoreClipsFeed() } },
-        onActivePlaybackSnapshot = { postId, posMs, _, _, _ ->
-            activeClipId = postId
-            activeClipPositionMs = posMs
-        },
-    )
+    if (isGridMode || isInlineSearchActive) {
+        BackHandler(enabled = searchVideoTarget == null) {
+            if (isInlineSearchActive) {
+                isInlineSearchActive = false
+            } else {
+                isGridMode = false
+            }
+        }
+        val activeGridPosts = if (isInlineSearchActive) displayedSearchVideos else videoPosts
+        val activeGridLoading = if (isInlineSearchActive) {
+            isSearchingRemote && activeGridPosts.isEmpty()
+        } else {
+            stateViewModel.isLoadingClips && activeGridPosts.isEmpty()
+        }
+        ReelsGridScreen(
+            posts = activeGridPosts,
+            imageLoader = imageLoader,
+            isLoading = activeGridLoading,
+            isSearchActive = isInlineSearchActive,
+            searchQuery = inlineSearchQuery,
+            gridState = if (isInlineSearchActive) searchGridScrollState else gridScrollState,
+            bottomBarClearance = bottomBarClearance,
+            onSearchQueryChange = { inlineSearchQuery = it },
+            onOpenSearch = { isInlineSearchActive = true },
+            onCloseSearch = { isInlineSearchActive = false },
+            onSwitchToFullscreen = {
+                isInlineSearchActive = false
+                isGridMode = false
+            },
+            onCreateClip = ::launchCreateClipPicker,
+            onSelectVideo = { clickedPost ->
+                if (isInlineSearchActive) {
+                    searchVideoTarget = clickedPost to displayedSearchVideos.ifEmpty { listOf(clickedPost) }
+                } else {
+                    selectedGridVideoId = clickedPost.id
+                    isGridMode = false
+                }
+            },
+            onLoadMore = { scope.launch { stateViewModel.loadMoreClipsFeed() } },
+        )
+    } else {
+        ReelsTabScreen(
+            videoPosts = videoPosts,
+            currentUserId = currentUserId,
+            currentUserUsername = currentUserUsername,
+            isDeletingPost = isDeletingPost,
+            engine = engine,
+            imageLoader = imageLoader,
+            onToggleLike = ::toggleLike,
+            onSelectReaction = ::selectReaction,
+            onToggleBookmark = ::toggleBookmark,
+            onOpenComments = { postItem ->
+                haptics.onSegmentTick()
+                commentingPost = postItem
+            },
+            onSharePost = { postItem ->
+                haptics.onSegmentTick()
+                stateViewModel.feedTracker.trackAction(postItem.id, postItem.tags, "share")
+                sharingPost = postItem
+            },
+            onAuthorClick = onOpenUserProfile,
+            onInquireAttachedProduct = onInquireAttachedProduct,
+            onOpenSearch = {
+                haptics.onSegmentTick()
+                isInlineSearchActive = true
+                isGridMode = true
+            },
+            onToggleViewMode = {
+                isGridMode = true
+            },
+            onCreateClip = ::launchCreateClipPicker,
+            initialPostId = selectedGridVideoId,
+            scrollToPostId = pendingScrollToClipId,
+            scrollToTopTrigger = scrollToTopTrigger,
+            isRefreshing = stateViewModel.isLoadingClips,
+            onDeletePost = ::deletePost,
+            onDismiss = {},
+            embeddedInTab = true,
+            bottomBarClearance = bottomBarClearance,
+            isPlaybackPausedByHost = editingClipDraft != null || searchVideoTarget != null,
+            feedTracker = stateViewModel.feedTracker,
+            onLoadMore = { scope.launch { stateViewModel.loadMoreClipsFeed() } },
+            onActivePlaybackSnapshot = { postId, posMs, _, _, _ ->
+                activeClipId = postId
+                activeClipPositionMs = posMs
+            },
+        )
+    }
 
     commentingPost?.let { activePost ->
         CommentsBottomSheet(
@@ -606,7 +710,8 @@ fun ReelsTabContent(
             },
             onOpenSearch = {
                 searchVideoTarget = null
-                isSearchSheetOpen = true
+                isInlineSearchActive = true
+                isGridMode = true
             },
             onDeletePost = ::deletePost,
             onDismiss = { _, _ -> searchVideoTarget = null },
@@ -637,7 +742,9 @@ fun ReelsTabScreen(
     onAuthorClick: (String) -> Unit,
     onInquireAttachedProduct: (FeedPostUiModel) -> Unit = {},
     onOpenSearch: (() -> Unit)? = null,
+    onToggleViewMode: (() -> Unit)? = null,
     onCreateClip: (() -> Unit)? = null,
+    initialPostId: String? = null,
     scrollToPostId: String? = null,
     scrollToTopTrigger: Int = 0,
     isRefreshing: Boolean = false,
@@ -805,7 +912,7 @@ fun ReelsTabScreen(
 
     VerticalVideoFeedScreen(
         videoPosts = videoPosts,
-        initialPostId = firstPost.id,
+        initialPostId = initialPostId?.takeIf { id -> videoPosts.any { it.id == id } } ?: firstPost.id,
         initialPositionMs = 0L,
         currentUserId = currentUserId,
         currentUserUsername = currentUserUsername,
@@ -820,6 +927,7 @@ fun ReelsTabScreen(
         onAuthorClick = onAuthorClick,
         onInquireAttachedProduct = onInquireAttachedProduct,
         onOpenSearch = onOpenSearch,
+        onToggleViewMode = onToggleViewMode,
         onCreateClip = onCreateClip,
         scrollToPostId = scrollToPostId,
         scrollToTopTrigger = scrollToTopTrigger,

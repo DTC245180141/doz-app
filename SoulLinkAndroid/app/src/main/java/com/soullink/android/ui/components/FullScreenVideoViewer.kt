@@ -61,6 +61,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
@@ -1019,6 +1020,7 @@ fun VerticalVideoFeedScreen(
     onAuthorClick: (String) -> Unit = {},
     onInquireAttachedProduct: (FeedPostUiModel) -> Unit = {},
     onOpenSearch: (() -> Unit)? = null,
+    onToggleViewMode: (() -> Unit)? = null,
     onCreateClip: (() -> Unit)? = null,
     scrollToPostId: String? = null,
     scrollToTopTrigger: Int = 0,
@@ -1735,6 +1737,38 @@ fun VerticalVideoFeedScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     color = Color.White,
                                 )
+                            }
+                        }
+
+                        if (onToggleViewMode != null) {
+                            val toggleGridInteraction = remember { MutableInteractionSource() }
+                            IconButton(
+                                onClick = {
+                                    haptics.onSegmentTick()
+                                    onToggleViewMode()
+                                },
+                                interactionSource = toggleGridInteraction,
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .iosPressEffect(
+                                        interactionSource = toggleGridInteraction,
+                                        scaleDown = IosPressScale.ICON_OR_SMALL,
+                                    ),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.52f)),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GridView,
+                                        contentDescription = "Chế độ lưới",
+                                        tint = Color(0xFFE879F9),
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
                             }
                         }
 
