@@ -1,12 +1,12 @@
 use std::{collections::HashMap, path::PathBuf};
 
 use axum::{
-    extract::{Extension, Path, Query, State},
+    extract::{Extension, Multipart, Path, Query, State},
     http::StatusCode,
     Json,
 };
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use shared_types::{
     ApiResponse, ClearConversationMessagesResponse, ConversationArchiveDto, ConversationKind,
     EncryptedMessageDto, MarkMessagesReadResponse, MessageHistoryResponse, MessageReactionDto,
