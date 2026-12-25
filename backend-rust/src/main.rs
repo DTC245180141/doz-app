@@ -164,13 +164,13 @@ async fn run() -> AppResult<()> {
     );
 
     let mut initial_maintenance = false;
-    let mut initial_maintenance_info = crate::state::MaintenanceInfo::default();
+    let mut initial_maintenance_info = backend_rust::state::MaintenanceInfo::default();
     if let Ok(mut conn) = db.redis_client.get_multiplexed_async_connection().await {
         if let Ok(Some(raw_info)) = redis::cmd("GET")
             .arg("system:maintenance_info")
             .query_async::<Option<String>>(&mut conn)
             .await
-            && let Ok(parsed) = serde_json::from_str::<crate::state::MaintenanceInfo>(&raw_info)
+            && let Ok(parsed) = serde_json::from_str::<backend_rust::state::MaintenanceInfo>(&raw_info)
         {
             initial_maintenance = parsed.enabled;
             initial_maintenance_info = parsed;

@@ -340,24 +340,26 @@ internal fun UnifiedConversationPickerList(
     val unreadSystemCount: Int = remember(systemModerationNotifications, unreadSystemNotificationsCount) {
         systemModerationNotifications.count { !it.isRead } + unreadSystemNotificationsCount
     }
-    val latestInteractionSummary = remember(interactionNotifications) {
-        val latest = interactionNotifications.firstOrNull()
-        if (latest == null) {
-            "Lượt thích, bình luận & lời mời kết bạn"
-        } else {
-            val actor = latest.actorDisplayName.ifBlank { latest.actorUsername }
-            val text = latest.previewText.ifBlank { "Có tương tác mới" }
-            if (actor.isNotBlank()) "$actor: $text" else text
-        }
-    }
-    val latestSystemSummary = remember(systemModerationNotifications, systemNotifications) {
-        val sysFirst = systemNotifications.firstOrNull()
-        if (sysFirst != null) {
-            "${sysFirst.title} — ${sysFirst.body}"
-        } else {
-            val latest = systemModerationNotifications.firstOrNull()
-            latest?.previewText?.takeIf { it.isNotBlank() }
-                ?: "Cảnh báo quản trị Meyin, bảo mật & cập nhật"
+    val totalUnreadNotificationsCount = unreadInteractionCount + unreadSystemCount
+    val latestNotificationSummary = remember(
+        interactionNotifications,
+        systemModerationNotifications,
+        systemNotifications,
+    ) {
+        val latestInteraction = interactionNotifications.firstOrNull()
+        val latestMod = systemModerationNotifications.firstOrNull()
+        val latestSys = systemNotifications.firstOrNull()
+        when {
+            latestSys != null && (latestInteraction == null || latestSys.createdAt >= latestInteraction.createdAt) ->
+                "${latestSys.title} — ${latestSys.body}"
+            latestMod != null && (latestInteraction == null || latestMod.createdAt >= latestInteraction.createdAt) ->
+                latestMod.previewText.takeIf { it.isNotBlank() } ?: "Thông báo hệ thống từ Meyin"
+            latestInteraction != null -> {
+                val actor = latestInteraction.actorDisplayName.ifBlank { latestInteraction.actorUsername }
+                val text = latestInteraction.previewText.ifBlank { "Có tương tác mới" }
+                if (actor.isNotBlank()) "$actor: $text" else text
+            }
+            else -> "Tương tác, bảo mật & thông báo hệ thống"
         }
     }
     val rows = remember(partners, chatGroups, selectedFilter) {
@@ -628,92 +630,21 @@ internal fun UnifiedConversationPickerList(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = latestInteractionSummary,
+                            text = latestNotificationSummary,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (unreadInteractionCount > 0) flatTextColor else flatMutedColor,
-                            fontWeight = if (unreadInteractionCount > 0) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (totalUnreadNotificationsCount > 0) flatTextColor else flatMutedColor,
+                            fontWeight = if (totalUnreadNotificationsCount > 0) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (unreadInteractionCount > 0) {
+                    if (totalUnreadNotificationsCount > 0) {
                         Badge(
                             containerColor = Color(0xFFE53935),
                             contentColor = Color.White,
                         ) {
                             Text(
-                                text = if (unreadInteractionCount > 99) "99+" else "$unreadInteractionCount",
-                            )
-                        }
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = flatMutedColor,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = flatDividerColor)
-            }
-        }
-
-        // 2. Mục ghim cố định duy nhất: Thông báo hệ thống (Admin DoffZuck & Bảo mật)
-        item(key = "pinned_folder_system_notifications", contentType = "pinned_folder") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(flatBgColor)
-                    .clickable { onOpenNotificationFolder(InboxNotificationFolder.SYSTEM) },
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Shield,
-                            contentDescription = "Thông báo hệ thống",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = "Thông báo hệ thống",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = flatTextColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = latestSystemSummary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (unreadSystemCount > 0) flatTextColor else flatMutedColor,
-                            fontWeight = if (unreadSystemCount > 0) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (unreadSystemCount > 0) {
-                        Badge(
-                            containerColor = Color(0xFFE53935),
-                            contentColor = Color.White,
-                        ) {
-                            Text(
-                                text = if (unreadSystemCount > 99) "99+" else "$unreadSystemCount",
+                                text = if (totalUnreadNotificationsCount > 99) "99+" else "$totalUnreadNotificationsCount",
                             )
                         }
                     }

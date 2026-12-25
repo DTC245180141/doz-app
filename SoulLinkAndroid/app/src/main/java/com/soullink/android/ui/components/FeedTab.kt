@@ -1440,6 +1440,14 @@ fun FeedTabContent(
     )
 
     val feedDrawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    var showCacheManagerSheet by remember { mutableStateOf(false) }
+    var cacheSizeLabel by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(feedDrawerState.isOpen) {
+        if (feedDrawerState.isOpen) {
+            val snapshot = scanMeyinCacheSnapshot(context)
+            cacheSizeLabel = formatMeyinCacheSize(snapshot.totalBytes)
+        }
+    }
     BackHandler(enabled = feedDrawerState.isOpen) {
         scope.launch { feedDrawerState.close() }
     }
@@ -1498,26 +1506,25 @@ fun FeedTabContent(
                         onOpenCoupleTab()
                     }
                 },
+                cacheSizeLabel = cacheSizeLabel,
                 onClearCoilImageCache = {
                     scope.launch {
                         feedDrawerState.close()
-                        runCatching { feedImageLoader.memoryCache?.clear() }
-                        runCatching { imageLoader.memoryCache?.clear() }
-                        SoulLinkCacheManager.trimSharedMemoryCache(fractionKeep = null)
-                        withContext(Dispatchers.IO) {
-                            runCatching { feedImageLoader.diskCache?.clear() }
-                            runCatching { imageLoader.diskCache?.clear() }
-                        }
-                        android.widget.Toast.makeText(
-                            context,
-                            "Đã dọn bộ nhớ đệm ảnh tạm Coil",
-                            android.widget.Toast.LENGTH_SHORT,
-                        ).show()
+                        showCacheManagerSheet = true
                     }
                 },
             )
         },
     ) {
+        if (showCacheManagerSheet) {
+            MeyinCacheManagerSheet(
+                imageLoaders = listOf(feedImageLoader, imageLoader),
+                onCacheUpdated = { totalBytes ->
+                    cacheSizeLabel = formatMeyinCacheSize(totalBytes)
+                },
+                onDismiss = { showCacheManagerSheet = false },
+            )
+        }
     val layoutDirection = LocalLayoutDirection.current
     val feedListContentPadding = PaddingValues(
         start = contentPadding.calculateStartPadding(layoutDirection),

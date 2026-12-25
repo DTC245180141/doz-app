@@ -1,11 +1,13 @@
 package com.soullink.android.ui.theme.glass
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -56,13 +58,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -230,6 +235,7 @@ data class LiquidNavTabItem(
     val label: String,
     val icon: ImageVector,
     val selectedIcon: ImageVector = icon,
+    @DrawableRes val iconResId: Int? = null,
 )
 
 /**
@@ -251,28 +257,74 @@ fun LiquidFloatingNavBar(
     val isDark = LocalLiquidGlassDarkTheme.current
     val haptic = LocalHapticFeedback.current
     val scheme = MaterialTheme.colorScheme
-    val barBg = if (isDark) Color.Black else scheme.surface
-    val topDividerColor = if (isDark) Color.White.copy(alpha = 0.12f) else scheme.outlineVariant
-    val activePillBg = if (isDark) Color.White.copy(alpha = 0.14f) else scheme.onSurface.copy(alpha = 0.08f)
-    val selectedColor = if (isDark) Color.White else scheme.onSurface
-    val unselectedColor = if (isDark) IosLabelSecondary else scheme.onSurfaceVariant
-    val badgeBorderColor = barBg
+    val barBgColor = if (isDark) Color.Black else Color.White
+    val barBgBrush = remember(isDark) {
+        if (isDark) {
+            Brush.horizontalGradient(
+                colors = listOf(Color.Black, Color(0xFF0A0610), Color(0xFF0E060C)),
+            )
+        } else {
+            Brush.horizontalGradient(
+                colors = listOf(Color.White, Color(0xFFFCF7FF), Color(0xFFFFF7FB)),
+            )
+        }
+    }
+    val topDividerBrush = remember(isDark) {
+        if (isDark) {
+            Brush.horizontalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.10f),
+                    Color(0xFF8B5CF6).copy(alpha = 0.25f),
+                    Color(0xFFD946EF).copy(alpha = 0.20f),
+                ),
+            )
+        } else {
+            Brush.horizontalGradient(
+                colors = listOf(
+                    Color(0xFFE5E7EB),
+                    Color(0xFFE9D5FF),
+                    Color(0xFFFBCFE8),
+                ),
+            )
+        }
+    }
+    val activePillBrush = remember(isDark) {
+        if (isDark) {
+            Brush.horizontalGradient(
+                colors = listOf(
+                    Color(0xFF8B5CF6).copy(alpha = 0.26f),
+                    Color(0xFFD946EF).copy(alpha = 0.22f),
+                ),
+            )
+        } else {
+            Brush.horizontalGradient(
+                colors = listOf(
+                    Color(0xFFF3E8FF),
+                    Color(0xFFFCE7F3),
+                ),
+            )
+        }
+    }
+    val transparentBrush = remember { Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)) }
+    val selectedColor = if (isDark) Color(0xFFC084FC) else Color(0xFF8B5CF6)
+    val unselectedColor = if (isDark) IosLabelSecondary else Color(0xFF6B7280)
+    val badgeBorderColor = barBgColor
     val dimens = LocalAppDimens.current
 
     CompactScaledFontScope {
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .background(barBg)
+                .background(barBgBrush)
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                 .navigationBarsPadding(),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(0.5.dp)
+                    .height(0.8.dp)
                     .align(Alignment.TopCenter)
-                    .background(topDividerColor),
+                    .background(topDividerBrush),
             )
             Row(
                 modifier = Modifier
@@ -307,14 +359,6 @@ fun LiquidFloatingNavBar(
                         ),
                         label = "navIconOffsetY",
                     )
-                    val chipBg by animateColorAsState(
-                        targetValue = if (selected) activePillBg else Color.Transparent,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                        label = "navActiveChipBg",
-                    )
                     val tabInteractionSource = remember { MutableInteractionSource() }
 
                     Column(
@@ -322,7 +366,7 @@ fun LiquidFloatingNavBar(
                             .weight(1f)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(26.dp))
-                            .background(chipBg)
+                            .background(if (selected) activePillBrush else transparentBrush)
                             .iosPressEffect(
                                 interactionSource = tabInteractionSource,
                                 scaleDown = IosPressScale.ICON_OR_SMALL,
@@ -351,12 +395,23 @@ fun LiquidFloatingNavBar(
                                 translationY = iconOffsetY
                             },
                         ) {
-                            Icon(
-                                imageVector = activeIcon,
-                                contentDescription = item.label,
-                                tint = itemTint,
-                                modifier = Modifier.size(22.dp),
-                            )
+                            if (item.iconResId != null) {
+                                Image(
+                                    painter = painterResource(id = item.iconResId),
+                                    contentDescription = item.label,
+                                    contentScale = ContentScale.Fit,
+                                    colorFilter = null,
+                                    alpha = if (selected) 1f else 0.75f,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = activeIcon,
+                                    contentDescription = item.label,
+                                    tint = itemTint,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
                             if (badgeCount > 0) {
                                 Box(
                                     contentAlignment = Alignment.Center,

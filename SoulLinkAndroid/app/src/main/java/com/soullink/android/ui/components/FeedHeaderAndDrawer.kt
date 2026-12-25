@@ -1,4 +1,4 @@
-﻿package com.soullink.android.ui.components
+package com.soullink.android.ui.components
 
 import com.soullink.android.service.DozMediaPlaybackController
 import androidx.compose.ui.text.SpanStyle
@@ -488,6 +488,7 @@ internal fun FeedHomeNavigationDrawerSheet(
     onOpenStore: () -> Unit,
     onOpenCoupleSubScreen: () -> Unit,
     onClearCoilImageCache: () -> Unit,
+    cacheSizeLabel: String? = null,
 ) {
     val haptics = LocalSoulLinkHaptics.current
     val mediaState by DozMediaPlaybackController.state.collectAsState()
@@ -642,7 +643,7 @@ internal fun FeedHomeNavigationDrawerSheet(
             FeedDrawerMenuRow(
                 icon = Icons.Rounded.DeleteSweep,
                 title = "Dọn bộ nhớ đệm",
-                subtitle = "Giải phóng cache ảnh tạm Coil",
+                trailingText = cacheSizeLabel,
                 onClick = {
                     haptics.onSegmentTick()
                     onClearCoilImageCache()
@@ -657,6 +658,7 @@ internal fun FeedDrawerMenuRow(
     icon: ImageVector,
     title: String,
     subtitle: String? = null,
+    trailingText: String? = null,
     iconTint: Color? = null,
     onClick: () -> Unit,
 ) {
@@ -704,6 +706,14 @@ internal fun FeedDrawerMenuRow(
                         color = rowSubFg,
                     )
                 }
+            }
+            if (!trailingText.isNullOrBlank()) {
+                Text(
+                    text = trailingText,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = rowSubFg,
+                )
             }
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,

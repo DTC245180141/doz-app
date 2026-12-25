@@ -63,11 +63,13 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Person
@@ -233,14 +235,15 @@ private val MainNavTabs: ImmutableList<LiquidNavTabItem> = persistentListOf(
         selectedIcon = Icons.Rounded.SmartDisplay,
     ),
     LiquidNavTabItem(
-        label = "Moment",
-        icon = Icons.Outlined.PhotoCamera,
-        selectedIcon = Icons.Rounded.PhotoCamera,
+        label = "A",
+        icon = Icons.Outlined.GridView,
+        selectedIcon = Icons.Rounded.GridView,
     ),
     LiquidNavTabItem(
-        label = "Tin nhắn",
-        icon = Icons.AutoMirrored.Outlined.Chat,
-        selectedIcon = Icons.AutoMirrored.Rounded.Chat,
+        label = "Meyc",
+        icon = Icons.Outlined.PhotoCamera,
+        selectedIcon = Icons.Rounded.PhotoCamera,
+        iconResId = R.drawable.ic_meyc_logo,
     ),
     LiquidNavTabItem(
         label = "Hồ sơ",
@@ -1830,7 +1833,7 @@ private fun MainHomeScreen(
             !showSavedAndLiked &&
             !showStoreScreen &&
             !(selectedTab == 2 && stateViewModel.selectedMarketItem != null) &&
-            !(selectedTab == 3 && (activeConversation != null || showMessageArchive)) &&
+            selectedTab != 3 &&
             !(selectedTab == 4 && (showProfileSettings || showStoryArchive || showSavedAndLiked || showCoupleSubScreen)),
     ) {
         if (!stateViewModel.popTabBackOrReturnFalseIfHome()) {
@@ -1838,9 +1841,42 @@ private fun MainHomeScreen(
         }
     }
 
+    val shouldShowMeycSwitcher = !isInPictureInPictureMode &&
+        !isAppLocked &&
+        activeCommunityGroup == null &&
+        !showFriendsScreen &&
+        !showMessagesScreen &&
+        !showMusicScreen &&
+        !showSavedAndLiked &&
+        !showStoreScreen &&
+        selectedTab == 3 &&
+        activeConversation == null &&
+        !showMessageArchive
+
+    var meycSubTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Moment (Camera), 1 = Tin nhắn
+
+    BackHandler(
+        enabled = selectedTab == 3 &&
+            !showMessagesScreen &&
+            activeConversation == null &&
+            !showMessageArchive &&
+            !isOnProfileDetailRoute &&
+            activeCommunityGroup == null &&
+            !showFriendsScreen &&
+            !showMusicScreen &&
+            !showSavedAndLiked &&
+            !showStoreScreen,
+    ) {
+        if (meycSubTab == 1) {
+            meycSubTab = 0
+        } else {
+            stateViewModel.selectTab(0)
+        }
+    }
+
     // Đồng bộ cuộc trò chuyện đang mở để không rung/bắn Heads-Up khi đang đọc trực tiếp
-    LaunchedEffect(activeConversation, showMessagesScreen, selectedTab) {
-        val inChatArea = showMessagesScreen || selectedTab == 3
+    LaunchedEffect(activeConversation, showMessagesScreen, selectedTab, meycSubTab) {
+        val inChatArea = showMessagesScreen || (selectedTab == 3 && meycSubTab == 1)
         val activeDirect = activeConversation as? ActiveConversationTarget.Direct
         val activeGroup = activeConversation as? ActiveConversationTarget.Group
         SoulLinkNotificationHelper.activeDirectPeerId = if (inChatArea) activeDirect?.partner?.userId else null
@@ -2531,7 +2567,7 @@ private fun MainHomeScreen(
                                     onOpenUserProfile = ::navigateToUserProfile,
                                 )
                             }
-                        } else if (showMessagesScreen || selectedTab == 3) {
+                        } else if (showMessagesScreen || (selectedTab == 3 && meycSubTab == 1)) {
                             // Cô lập các StateFlow tin nhắn/typing/reaction vào phạm vi màn hình Tin nhắn
                             // để các tab khác (Feed, Reels, Couple, Profile) không bị recompose khi có tin nhắn mới.
                             val typingByConversation by stateViewModel.typingByConversation.collectAsState()
@@ -3337,8 +3373,11 @@ private fun MainHomeScreen(
                             },
                         )
 
-                        // Tab 2: Moment (camera khoảnh khắc & lịch sử theo lịch, bạn bè Moment riêng)
-                        2 -> MomentScreen(
+                        // Tab 2: Ô giữa tạm thời "A" (chặn điều hướng, chỉ hiện Toast "Đang phát triển")
+                        2 -> Unit
+
+                        // Tab 3: Không gian Meyc (mặc định mở Moment/Camera; Tin nhắn xử lý qua meycSubTab == 1 ở trên)
+                        3 -> MomentScreen(
                             currentUserId = profile.id,
                             currentUserDisplayName = profile.displayName.ifBlank { profile.username },
                             currentUserAvatarUrl = profile.avatarUrl,
@@ -3361,9 +3400,6 @@ private fun MainHomeScreen(
                                 )
                             },
                         )
-
-                        // Tab 3 được xử lý trực tiếp bởi nhánh MessagesScreen ở trên
-                        3 -> Unit
 
                         // Tab 4: Hồ sơ (hiển thị tối giản), màn hình con "Cài đặt & Bảo mật" và "Kho lưu trữ Story"
                         else -> ProfileTabContent(
@@ -3588,8 +3624,20 @@ private fun MainHomeScreen(
             !showSavedAndLiked &&
             !showStoreScreen &&
             !(selectedTab == 2 && stateViewModel.selectedMarketItem != null) &&
-            !(selectedTab == 3 && (activeConversation != null || showMessageArchive)) &&
+            selectedTab != 3 &&
             !(selectedTab == 4 && (showProfileSettings || showStoryArchive || showSavedAndLiked || showCoupleSubScreen))
+
+        val shouldShowMeycSwitcher = !isInPictureInPictureMode &&
+            !isAppLocked &&
+            activeCommunityGroup == null &&
+            !showFriendsScreen &&
+            !showMessagesScreen &&
+            !showMusicScreen &&
+            !showSavedAndLiked &&
+            !showStoreScreen &&
+            selectedTab == 3 &&
+            activeConversation == null &&
+            !showMessageArchive
 
         DisposableEffect(shouldShowBottomNav) {
             isBottomNavCurrentlyVisible = shouldShowBottomNav
@@ -3959,6 +4007,14 @@ private fun MainHomeScreen(
                 },
                 onSelectTab = { index ->
                     haptics.onSegmentTick()
+                    if (index == 2) {
+                        android.widget.Toast.makeText(
+                            context,
+                            "Đang phát triển",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                        return@LiquidFloatingNavBar
+                    }
                     if (selectedTab != index) {
                         stateViewModel.updateShowAlbumOverlay(false)
                         stateViewModel.updateShowProfileSettings(false)
@@ -3967,9 +4023,12 @@ private fun MainHomeScreen(
                         stateViewModel.updateShowCoupleSubScreen(false)
                         stateViewModel.selectedMarketItem = null
                         stateViewModel.updateShowMessageArchive(false)
+                        if (index == 3) {
+                            meycSubTab = 0 // Mặc định mở thẳng Camera / Moment khi vào Meyc
+                        }
                         stateViewModel.selectTab(index)
                         when (index) {
-                            1, 2 -> scope.launch { refreshDashboardAndFriends() }
+                            1 -> scope.launch { refreshDashboardAndFriends() }
                             3 -> scope.launch {
                                 refreshDashboardAndFriends()
                                 refreshNotificationsAndUnread()
@@ -3984,6 +4043,31 @@ private fun MainHomeScreen(
                     }
                 },
                 motionState = navMotionState,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+
+        if (shouldShowMeycSwitcher) {
+            MeycSwitcherBar(
+                selectedSubTab = meycSubTab,
+                unreadBadgeCount = stateViewModel.unreadMessagesCount + unreadInteractionNotificationsCount,
+                onSelectMessages = {
+                    haptics.onSegmentTick()
+                    meycSubTab = 1
+                    scope.launch {
+                        refreshDashboardAndFriends()
+                        refreshNotificationsAndUnread()
+                    }
+                },
+                onSelectMoment = {
+                    haptics.onSegmentTick()
+                    meycSubTab = 0
+                    scope.launch { refreshDashboardAndFriends() }
+                },
+                onBackToHome = {
+                    haptics.onSegmentTick()
+                    stateViewModel.selectTab(0)
+                },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
@@ -4340,4 +4424,125 @@ private fun ViolationLockAppealDialog(
             }
         },
     )
+}
+
+@Composable
+private fun MeycSwitcherBar(
+    selectedSubTab: Int,
+    unreadBadgeCount: Int,
+    onSelectMessages: () -> Unit,
+    onSelectMoment: () -> Unit,
+    onBackToHome: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = LocalLiquidGlassDarkTheme.current
+    val activeIconColor = if (isDark) Color(0xFFC084FC) else Color(0xFF8B5CF6)
+    val inactiveIconColor = if (isDark) Color(0xFF9CA3AF) else Color(0xFF6B7280)
+    val activeBgBrush = remember(isDark) {
+        androidx.compose.ui.graphics.Brush.horizontalGradient(
+            colors = if (isDark) {
+                listOf(Color(0xFF8B5CF6).copy(alpha = 0.28f), Color(0xFFD946EF).copy(alpha = 0.24f))
+            } else {
+                listOf(Color(0xFFF3E8FF), Color(0xFFFCE7F3))
+            },
+        )
+    }
+    val inactiveBgBrush = remember {
+        androidx.compose.ui.graphics.Brush.horizontalGradient(
+            colors = listOf(Color.Transparent, Color.Transparent),
+        )
+    }
+    val inactiveBorder = remember(isDark) {
+        BorderStroke(
+            width = 0.75.dp,
+            color = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f),
+        )
+    }
+
+    Surface(
+        modifier = modifier
+            .padding(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 12.dp)
+            .padding(horizontal = 20.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+        tonalElevation = 6.dp,
+        shadowElevation = 8.dp,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            IconButton(
+                onClick = onBackToHome,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Quay lại Trang chủ",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.Transparent,
+                border = if (selectedSubTab == 0) null else inactiveBorder,
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (selectedSubTab == 0) activeBgBrush else inactiveBgBrush)
+                    .clickable(onClick = onSelectMoment),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (selectedSubTab == 0) Icons.Rounded.PhotoCamera else Icons.Outlined.PhotoCamera,
+                        contentDescription = "Moment",
+                        tint = if (selectedSubTab == 0) activeIconColor else inactiveIconColor,
+                        modifier = Modifier.size(23.dp),
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.Transparent,
+                border = if (selectedSubTab == 1) null else inactiveBorder,
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (selectedSubTab == 1) activeBgBrush else inactiveBgBrush)
+                    .clickable(onClick = onSelectMessages),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (selectedSubTab == 1) Icons.AutoMirrored.Rounded.Chat else Icons.AutoMirrored.Outlined.Chat,
+                        contentDescription = "Tin nhắn",
+                        tint = if (selectedSubTab == 1) activeIconColor else inactiveIconColor,
+                        modifier = Modifier.size(23.dp),
+                    )
+                    if (unreadBadgeCount > 0) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 6.dp, end = 6.dp)
+                                .size(if (unreadBadgeCount > 9) 16.dp else 14.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEF4444)),
+                        ) {
+                            Text(
+                                text = if (unreadBadgeCount > 99) "99+" else unreadBadgeCount.toString(),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
