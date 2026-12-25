@@ -1,10 +1,6 @@
 package com.soullink.android.ui.theme.glass
 
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -335,30 +331,7 @@ fun LiquidFloatingNavBar(
             ) {
                 tabs.forEachIndexed { index, item ->
                     val selected = index == selectedIndex
-                    val itemTint by animateColorAsState(
-                        targetValue = if (selected) selectedColor else unselectedColor,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium,
-                        ),
-                        label = "navItemTint",
-                    )
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (selected) 1.1f else 1.0f,
-                        animationSpec = spring(
-                            dampingRatio = 0.75f,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                        label = "navIconScale",
-                    )
-                    val iconOffsetY by animateFloatAsState(
-                        targetValue = if (selected) -1.5f else 0f,
-                        animationSpec = spring(
-                            dampingRatio = 0.75f,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                        label = "navIconOffsetY",
-                    )
+                    val itemTint = if (selected) selectedColor else unselectedColor
                     val tabInteractionSource = remember { MutableInteractionSource() }
 
                     Column(
@@ -367,11 +340,6 @@ fun LiquidFloatingNavBar(
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(26.dp))
                             .background(if (selected) activePillBrush else transparentBrush)
-                            .iosPressEffect(
-                                interactionSource = tabInteractionSource,
-                                scaleDown = IosPressScale.ICON_OR_SMALL,
-                                alphaDown = IosPressScale.ALPHA_DOWN,
-                            )
                             .selectable(
                                 selected = selected,
                                 interactionSource = tabInteractionSource,
@@ -385,14 +353,14 @@ fun LiquidFloatingNavBar(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        val badgeCount = tabBadgeCount(index).coerceAtLeast(0)
                         val activeIcon = if (selected) item.selectedIcon else item.icon
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier.graphicsLayer {
+                                val iconScale = if (selected) 1.08f else 1.0f
                                 scaleX = iconScale
                                 scaleY = iconScale
-                                translationY = iconOffsetY
+                                translationY = if (selected) -1.5f else 0f
                             },
                         ) {
                             if (item.iconResId != null) {
@@ -412,40 +380,20 @@ fun LiquidFloatingNavBar(
                                     modifier = Modifier.size(22.dp),
                                 )
                             }
-                            if (badgeCount > 0) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = 8.dp, y = (-4).dp)
-                                        .defaultMinSize(minWidth = 15.dp, minHeight = 15.dp)
-                                        .clip(CircleShape)
-                                        .background(IosRed)
-                                        .border(
-                                            width = 1.dp,
-                                            color = badgeBorderColor,
-                                            shape = CircleShape,
-                                        )
-                                        .padding(horizontal = if (badgeCount >= 10) 4.dp else 2.dp),
-                                ) {
-                                    Text(
-                                        text = if (badgeCount > 99) "99+" else badgeCount.toString(),
-                                        color = Color.White,
-                                        fontSize = 9.sp,
-                                        lineHeight = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
+                            NavTabBadge(
+                                badgeCountProvider = { tabBadgeCount(index) },
+                                borderColor = badgeBorderColor,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 8.dp, y = (-4).dp),
+                            )
                         }
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = item.label,
                             fontSize = if (tabs.size > 6) 9.sp else dimens.navBarLabelFontSize,
                             lineHeight = 11.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            fontWeight = FontWeight.SemiBold,
                             color = itemTint,
                             maxLines = 1,
                             softWrap = false,
@@ -455,6 +403,39 @@ fun LiquidFloatingNavBar(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NavTabBadge(
+    badgeCountProvider: () -> Int,
+    borderColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val badgeCount = badgeCountProvider().coerceAtLeast(0)
+    if (badgeCount <= 0) return
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .defaultMinSize(minWidth = 15.dp, minHeight = 15.dp)
+            .clip(CircleShape)
+            .background(IosRed)
+            .border(
+                width = 1.dp,
+                color = borderColor,
+                shape = CircleShape,
+            )
+            .padding(horizontal = if (badgeCount >= 10) 4.dp else 2.dp),
+    ) {
+        Text(
+            text = if (badgeCount > 99) "99+" else badgeCount.toString(),
+            color = Color.White,
+            fontSize = 9.sp,
+            lineHeight = 10.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

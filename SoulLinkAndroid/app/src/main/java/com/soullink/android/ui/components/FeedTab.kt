@@ -177,6 +177,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -1414,7 +1415,7 @@ fun FeedTabContent(
             feedListState.firstVisibleItemIndex > 0 || feedListState.firstVisibleItemScrollOffset > 12
         }
     }
-    val feedHeaderBgColor by animateColorAsState(
+    val feedHeaderBgColorState = animateColorAsState(
         targetValue = when {
             isFeedScrolled && isDarkFeedTheme -> IosGlassDarkFill
             isFeedScrolled && !isDarkFeedTheme -> IosGlassLightFill
@@ -1426,7 +1427,7 @@ fun FeedTabContent(
         ),
         label = "feedHeaderGlassBg",
     )
-    val feedHeaderBorderColor by animateColorAsState(
+    val feedHeaderBorderColorState = animateColorAsState(
         targetValue = when {
             isFeedScrolled && isDarkFeedTheme -> IosGlassDarkBorder
             isFeedScrolled && !isDarkFeedTheme -> IosGlassLightBorder
@@ -1442,8 +1443,8 @@ fun FeedTabContent(
     val feedDrawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     var showCacheManagerSheet by remember { mutableStateOf(false) }
     var cacheSizeLabel by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(feedDrawerState.isOpen) {
-        if (feedDrawerState.isOpen) {
+    LaunchedEffect(feedDrawerState.currentValue, feedDrawerState.isAnimationRunning) {
+        if (feedDrawerState.currentValue == DrawerValue.Open && !feedDrawerState.isAnimationRunning) {
             val snapshot = scanMeyinCacheSnapshot(context)
             cacheSizeLabel = formatMeyinCacheSize(snapshot.totalBytes)
         }
@@ -1542,7 +1543,7 @@ fun FeedTabContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(feedHeaderBgColor)
+                .drawBehind { drawRect(color = feedHeaderBgColorState.value) }
                 .statusBarsPadding()
                 .padding(top = 8.dp),
         ) {
@@ -1739,9 +1740,11 @@ fun FeedTabContent(
                 }
             }
 
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = feedHeaderBorderColor,
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .drawBehind { drawRect(color = feedHeaderBorderColorState.value) },
             )
 
             if (!compactUploadStatusLine.isNullOrBlank()) {

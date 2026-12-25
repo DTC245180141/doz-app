@@ -21,6 +21,7 @@ import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
@@ -31,6 +32,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.content.MediaType
 import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.consume
@@ -251,6 +253,7 @@ import com.soullink.android.ui.model.StoryReplyQuoteUiModel
 import com.soullink.android.ui.model.SystemNotificationUiModel
 import com.soullink.android.ui.model.isAllowedNotificationType
 import com.soullink.android.ui.model.isSystemNotificationType
+import com.soullink.android.ui.model.parseIsoTimestampMillisShared
 import com.soullink.android.ui.model.toUiModel
 import com.soullink.android.ui.theme.CouplePalette
 import com.soullink.android.ui.theme.IosBlue
@@ -275,6 +278,7 @@ import com.soullink.android.ui.theme.glass.rememberLiquidGlassScrollConnection
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -390,6 +394,34 @@ internal fun UnifiedConversationPickerList(
         )
     }
 
+    val density = LocalDensity.current
+    val swipeScope = rememberCoroutineScope()
+    val maxSwipePx = remember(density) { with(density) { 104.dp.toPx() } }
+    val thresholdPx = remember(density) { with(density) { 68.dp.toPx() } }
+
+    val partnersByIdLower = remember(partners) {
+        val map = HashMap<String, ChatPartnerUiModel>(partners.size)
+        for (partner in partners) {
+            val key = partner.userId.lowercase(Locale.ROOT)
+            if (!map.containsKey(key)) {
+                map[key] = partner
+            }
+        }
+        map
+    }
+    val activeLiveRoomByHostLower = remember(activeLiveRooms) {
+        val map = HashMap<String, com.soullink.android.ui.model.LiveRoomUiModel>()
+        for (room in activeLiveRooms) {
+            if (room.isActive) {
+                val key = room.hostUserId.lowercase(Locale.ROOT)
+                if (!map.containsKey(key)) {
+                    map[key] = room
+                }
+            }
+        }
+        map
+    }
+
     val onlineFriends = remember(partners) {
         partners
             .filter { partner ->
@@ -397,7 +429,29 @@ internal fun UnifiedConversationPickerList(
                     (partner.relationType.equals("friend", ignoreCase = true) ||
                         partner.relationType.equals("couple", ignoreCase = true))
             }
-            .distinctBy { it.userId.trim().lowercase() }
+            .distinctBy { it.userId.trim().lowercase(Locale.ROOT) }
+    }
+
+    val rowTimeLabels = remember(rows) {
+        val nowMs = System.currentTimeMillis()
+        val map = HashMap<String, String>(rows.size)
+        for (row in rows) {
+            when (row) {
+                is UnifiedConversationRow.DirectRow -> {
+                    val raw = row.partner.lastMessageAt
+                    if (!raw.isNullOrBlank()) {
+                        map[row.key] = formatRelativeTimeViFast(row.partner.lastMessageAtMs, raw, nowMs)
+                    }
+                }
+                is UnifiedConversationRow.GroupRow -> {
+                    val raw = row.group.lastMessageAt
+                    if (!raw.isNullOrBlank()) {
+                        map[row.key] = formatRelativeTimeViFast(row.group.lastMessageAtMs, raw, nowMs)
+                    }
+                }
+            }
+        }
+        map
     }
 
     var showEditMyMoodDialog by remember { mutableStateOf(false) }
@@ -411,12 +465,13 @@ internal fun UnifiedConversationPickerList(
             title = { Text("Trạng thái ghim của bạn") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(
-                            items = presets,
-                            key = { it },
-                            contentType = { "mood_emoji_preset" },
-                        ) { emoji ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        presets.forEach { emoji ->
                             val selected = selectedEmoji == emoji
                             Surface(
                                 shape = CircleShape,
@@ -524,9 +579,7 @@ internal fun UnifiedConversationPickerList(
                     key = { "mood-${it.userId}" },
                     contentType = { "friend_mood" },
                 ) { moodItem ->
-                    val matchedPartner = partners.firstOrNull {
-                        it.userId.equals(moodItem.userId, ignoreCase = true)
-                    }
+                    val matchedPartner = partnersByIdLower[moodItem.userId.lowercase(Locale.ROOT)]
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -706,9 +759,7 @@ internal fun UnifiedConversationPickerList(
                                 }
                                 .padding(vertical = 2.dp),
                         ) {
-                            val partnerLiveRoom = activeLiveRooms.firstOrNull {
-                                it.hostUserId.equals(partner.userId, ignoreCase = true) && it.isActive
-                            }
+                            val partnerLiveRoom = activeLiveRoomByHostLower[partner.userId.lowercase(Locale.ROOT)]
                             FeedAuthorAvatar(
                                 avatarUrl = partner.avatarUrl,
                                 displayName = partner.displayName,
@@ -840,6 +891,9 @@ internal fun UnifiedConversationPickerList(
                         SwipeToArchiveRow(
                             itemKey = row.key,
                             haptics = haptics,
+                            maxSwipePx = maxSwipePx,
+                            thresholdPx = thresholdPx,
+                            coroutineScope = swipeScope,
                             onSwipeArchive = { onArchivePartner(partner) },
                         ) {
                         Column(
@@ -861,11 +915,7 @@ internal fun UnifiedConversationPickerList(
                                 partner.lastMessageAtMs > 0L ||
                                 !partner.lastMessageAt.isNullOrBlank() ||
                                 partner.unreadCount > 0
-                            val lastMessageTimeLabel = remember(partner.lastMessageAt) {
-                                partner.lastMessageAt?.takeIf { it.isNotBlank() }?.let {
-                                    uniffi.soullink_core.formatRelativeTimeViShared(it)
-                                }
-                            }
+                            val lastMessageTimeLabel = rowTimeLabels[row.key]
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1018,6 +1068,9 @@ internal fun UnifiedConversationPickerList(
                         SwipeToArchiveRow(
                             itemKey = row.key,
                             haptics = haptics,
+                            maxSwipePx = maxSwipePx,
+                            thresholdPx = thresholdPx,
+                            coroutineScope = swipeScope,
                             onSwipeArchive = { onArchiveGroup(group) },
                         ) {
                         Column(
@@ -1035,11 +1088,7 @@ internal fun UnifiedConversationPickerList(
                                     },
                                 ),
                         ) {
-                            val groupTimeLabel = remember(group.lastMessageAt) {
-                                group.lastMessageAt?.takeIf { it.isNotBlank() }?.let {
-                                    uniffi.soullink_core.formatRelativeTimeViShared(it)
-                                }
-                            }
+                            val groupTimeLabel = rowTimeLabels[row.key]
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1284,6 +1333,19 @@ internal fun InboxNotificationsFolderScreen(
         } else {
             emptyList()
         }
+        val feedPostsSnapshot = stateViewModel.feedPosts
+        val videoPostIdsLower = remember(feedPostsSnapshot) {
+            val ids = HashSet<String>()
+            for (post in feedPostsSnapshot) {
+                if (post.postKind.equals("clip", ignoreCase = true) ||
+                    post.mediaType.equals("video", ignoreCase = true) ||
+                    !post.videoUrl.isNullOrBlank()
+                ) {
+                    ids.add(post.id.lowercase(Locale.ROOT))
+                }
+            }
+            ids
+        }
         val isFolderEmpty = filteredNotifications.isEmpty() && systemSecurityItems.isEmpty()
         if (isFolderEmpty) {
             Box(
@@ -1326,17 +1388,10 @@ internal fun InboxNotificationsFolderScreen(
                     key = { it.id },
                     contentType = { "chat_notification" },
                 ) { notif ->
-                    val matchedPost = remember(notif.postId, stateViewModel.feedPosts) {
-                        val pid = notif.postId?.trim().orEmpty()
-                        if (pid.isBlank()) null
-                        else stateViewModel.feedPosts.firstOrNull { it.id.equals(pid, ignoreCase = true) }
-                    }
-                    val isVideoTarget = remember(matchedPost, notif.notificationType) {
-                        val t = notif.notificationType.uppercase()
-                        t.contains("VIDEO") || t.contains("CLIP") ||
-                            matchedPost?.postKind.equals("clip", ignoreCase = true) ||
-                            matchedPost?.mediaType.equals("video", ignoreCase = true) ||
-                            !matchedPost?.videoUrl.isNullOrBlank()
+                    val isVideoTarget = remember(notif.postId, notif.notificationType, videoPostIdsLower) {
+                        val t = notif.notificationType.uppercase(Locale.ROOT)
+                        val pid = notif.postId?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                        t.contains("VIDEO") || t.contains("CLIP") || (pid.isNotEmpty() && pid in videoPostIdsLower)
                     }
                     val isStoryTarget = remember(notif.notificationType, notif.postId, notif.referenceId) {
                         val t = notif.notificationType.uppercase()
@@ -1448,15 +1503,14 @@ internal fun InboxNotificationsFolderScreen(
 internal fun SwipeToArchiveRow(
     itemKey: String,
     haptics: SoulLinkHaptics,
+    maxSwipePx: Float,
+    thresholdPx: Float,
+    coroutineScope: CoroutineScope,
     onSwipeArchive: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val density = LocalDensity.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val maxSwipePx = remember(density) { with(density) { 104.dp.toPx() } }
-    val thresholdPx = remember(density) { with(density) { 68.dp.toPx() } }
-    val dragOffset = remember(itemKey) { Animatable(0f) }
+    var rawOffsetPx by remember(itemKey) { mutableFloatStateOf(0f) }
+    val settleJobHolder = remember(itemKey) { arrayOfNulls<Job>(1) }
     val latestOnArchive by rememberUpdatedState(onSwipeArchive)
 
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -1465,7 +1519,11 @@ internal fun SwipeToArchiveRow(
                 .align(Alignment.CenterEnd)
                 .padding(end = 16.dp)
                 .graphicsLayer {
-                    val progress = (-dragOffset.value / thresholdPx).coerceIn(0f, 1f)
+                    val progress = if (thresholdPx > 0f) {
+                        (-rawOffsetPx / thresholdPx).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
                     alpha = progress
                     val s = 0.8f + 0.2f * progress
                     scaleX = s
@@ -1491,39 +1549,79 @@ internal fun SwipeToArchiveRow(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { translationX = dragOffset.value }
-                .pointerInput(itemKey) {
+                .graphicsLayer { translationX = rawOffsetPx }
+                .pointerInput(itemKey, maxSwipePx, thresholdPx) {
                     var triggered = false
                     detectHorizontalDragGestures(
-                        onDragStart = { triggered = false },
+                        onDragStart = {
+                            settleJobHolder[0]?.cancel()
+                            settleJobHolder[0] = null
+                            triggered = false
+                        },
                         onHorizontalDrag = { _, dragAmount ->
-                            val next = (dragOffset.value + dragAmount).coerceIn(-maxSwipePx, 0f)
-                            scope.launch { dragOffset.snapTo(next) }
+                            val next = (rawOffsetPx + dragAmount).coerceIn(-maxSwipePx, 0f)
+                            rawOffsetPx = next
                             if (!triggered && next <= -thresholdPx) {
                                 triggered = true
                                 haptics.onSwipeReplyThresholdReached()
                             }
                         },
                         onDragEnd = {
-                            if (dragOffset.value <= -thresholdPx) {
+                            val startOffset = rawOffsetPx
+                            if (startOffset <= -thresholdPx) {
                                 haptics.onSwipeReplyCommitted()
                                 latestOnArchive()
                             }
-                            scope.launch {
-                                dragOffset.animateTo(
-                                    0f,
+                            settleJobHolder[0]?.cancel()
+                            settleJobHolder[0] = coroutineScope.launch {
+                                animate(
+                                    initialValue = startOffset,
+                                    targetValue = 0f,
                                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                )
+                                ) { value, _ ->
+                                    rawOffsetPx = value
+                                }
                             }
                         },
                         onDragCancel = {
-                            scope.launch { dragOffset.animateTo(0f) }
+                            val startOffset = rawOffsetPx
+                            settleJobHolder[0]?.cancel()
+                            settleJobHolder[0] = coroutineScope.launch {
+                                animate(
+                                    initialValue = startOffset,
+                                    targetValue = 0f,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                ) { value, _ ->
+                                    rawOffsetPx = value
+                                }
+                            }
                         },
                     )
                 },
         ) {
             content()
         }
+    }
+}
+
+private fun formatRelativeTimeViFast(
+    timestampMs: Long,
+    rawIso: String?,
+    nowMs: Long,
+): String {
+    val resolvedMs = if (timestampMs > 0L) {
+        timestampMs
+    } else {
+        parseIsoTimestampMillisShared(rawIso)
+    }
+    if (resolvedMs <= 0L) return "Vừa xong"
+    val minutes = ((nowMs - resolvedMs) / 60_000L).coerceAtLeast(0L)
+    return when {
+        minutes < 1L -> "Vừa xong"
+        minutes < 60L -> "$minutes phút trước"
+        minutes < 24L * 60L -> "${minutes / 60L} giờ trước"
+        minutes < 48L * 60L -> "Hôm qua"
+        else -> "${minutes / (24L * 60L)} ngày trước"
     }
 }
 

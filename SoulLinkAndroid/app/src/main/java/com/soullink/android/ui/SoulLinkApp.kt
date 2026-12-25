@@ -96,7 +96,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import android.os.SystemClock
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -107,6 +109,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -1698,18 +1702,13 @@ private fun MainHomeScreen(
 
     var isAppLocked by rememberSaveable {
         mutableStateOf(
-            runCatching {
-                val sec = engine.getPinSecurityState()
-                if (sec.migratedFromLegacy) {
-                    engine.shouldLockOnForeground(System.currentTimeMillis())
-                } else {
-                    SoulLinkPreferences.hasLegacyCustomPinQuickCheck(context)
-                }
-            }.getOrDefault(false),
+            stateViewModel.cachedPinSecurityState?.let { sec ->
+                sec.pinEnabled && sec.autoLockEnabled && sec.timeoutMode == PinAutoLockTimeout.IMMEDIATE
+            } ?: false,
         )
     }
     var isBiometricUnlockEnabled by remember {
-        mutableStateOf(runCatching { engine.getPinSecurityState().biometricEnabled }.getOrDefault(false))
+        mutableStateOf(stateViewModel.cachedPinSecurityState?.biometricEnabled ?: false)
     }
     // Bộ đếm phiên khóa để kích hoạt BiometricPrompt đúng 1 lần mỗi lần mở app/quay lại từ nền
     var biometricPromptEpoch by rememberSaveable {
@@ -1841,19 +1840,10 @@ private fun MainHomeScreen(
         }
     }
 
-    val shouldShowMeycSwitcher = !isInPictureInPictureMode &&
-        !isAppLocked &&
-        activeCommunityGroup == null &&
-        !showFriendsScreen &&
-        !showMessagesScreen &&
-        !showMusicScreen &&
-        !showSavedAndLiked &&
-        !showStoreScreen &&
-        selectedTab == 3 &&
-        activeConversation == null &&
-        !showMessageArchive
-
     var meycSubTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Moment (Camera), 1 = Tin nhắn
+    var lastMeycFriendsRefreshAtMs by remember { mutableLongStateOf(0L) }
+    var lastMeycInboxRefreshAtMs by remember { mutableLongStateOf(0L) }
+    val meycRefreshCooldownMs = 20_000L
 
     BackHandler(
         enabled = selectedTab == 3 &&
@@ -1926,9 +1916,9 @@ private fun MainHomeScreen(
     }
 
     LaunchedEffect(Unit) {
-        val (biometricEnabled, shouldLock) = withContext(Dispatchers.IO) {
-            val sec = SoulLinkPreferences.migratePinSecurityToRustIfNeeded(context, engine)
-            val bio = sec.biometricEnabled
+        val (sec, shouldLock) = withContext(Dispatchers.IO) {
+            val loadedSec = SoulLinkPreferences.migratePinSecurityToRustIfNeeded(context, engine)
+            stateViewModel.cachedPinSecurityState = loadedSec
             val lock = if (!hasCheckedInitialColdLock) {
                 runCatching {
                     engine.shouldLockOnForeground(System.currentTimeMillis())
@@ -1940,9 +1930,9 @@ private fun MainHomeScreen(
             } else {
                 false
             }
-            bio to lock
+            loadedSec to lock
         }
-        isBiometricUnlockEnabled = biometricEnabled
+        isBiometricUnlockEnabled = sec.biometricEnabled
         if (!hasCheckedInitialColdLock) {
             hasCheckedInitialColdLock = true
             isAppLocked = shouldLock
@@ -1973,17 +1963,31 @@ private fun MainHomeScreen(
                     if (!isConfigChange) {
                         wasBackgrounded = true
                         SoulLinkSyncService.start(context)
-                        val sec = runCatching { engine.getPinSecurityState() }.getOrNull()
-                        if (isAppLocked) {
-                            runCatching { engine.markAppLocked() }
-                        } else if (sec?.pinEnabled == true && sec.autoLockEnabled) {
-                            if (sec.timeoutMode == PinAutoLockTimeout.IMMEDIATE) {
-                                isAppLocked = true
-                                runCatching { engine.markAppLocked() }
-                            } else {
-                                runCatching {
-                                    engine.recordUnlockedBackgroundTimestamp(System.currentTimeMillis())
+                        val currentlyLocked = isAppLocked
+                        val nowMs = System.currentTimeMillis()
+                        scope.launch {
+                            val lockNow = withContext(Dispatchers.IO) {
+                                val sec = runCatching { engine.getPinSecurityState() }.getOrNull()
+                                if (sec != null) {
+                                    stateViewModel.cachedPinSecurityState = sec
                                 }
+                                if (currentlyLocked) {
+                                    runCatching { engine.markAppLocked() }
+                                    false
+                                } else if (sec?.pinEnabled == true && sec.autoLockEnabled) {
+                                    if (sec.timeoutMode == PinAutoLockTimeout.IMMEDIATE) {
+                                        runCatching { engine.markAppLocked() }
+                                        true
+                                    } else {
+                                        runCatching { engine.recordUnlockedBackgroundTimestamp(nowMs) }
+                                        false
+                                    }
+                                } else {
+                                    false
+                                }
+                            }
+                            if (lockNow) {
+                                isAppLocked = true
                             }
                         }
                     }
@@ -1998,21 +2002,42 @@ private fun MainHomeScreen(
                         SoulLinkNotificationHelper.isIgnoringBatteryOptimizations(context)
                     SoulLinkSyncService.stop(context)
                     SoulLinkRealtimeHub.ensureStarted(context)
-                    val sec = runCatching { engine.getPinSecurityState() }.getOrNull()
-                    isBiometricUnlockEnabled = sec?.biometricEnabled == true
-                    if (wasBackgrounded) {
+                    val wasBg = wasBackgrounded
+                    if (wasBg) {
                         wasBackgrounded = false
-                        val shouldLock = runCatching {
-                            engine.shouldLockOnForeground(System.currentTimeMillis())
-                        }.getOrDefault(false)
-                        if (shouldLock) {
-                            isAppLocked = true
-                            biometricPromptEpoch += 1
-                            runCatching { engine.markAppLocked() }
-                        } else if (isAppLocked) {
-                            biometricPromptEpoch += 1
-                        } else {
-                            runCatching { engine.markAppUnlocked() }
+                    }
+                    val lockedNow = isAppLocked
+                    val nowMs = System.currentTimeMillis()
+                    scope.launch {
+                        val (sec, shouldLock) = withContext(Dispatchers.IO) {
+                            val loadedSec = runCatching { engine.getPinSecurityState() }.getOrNull()
+                            if (loadedSec != null) {
+                                stateViewModel.cachedPinSecurityState = loadedSec
+                            }
+                            val lock = if (wasBg) {
+                                runCatching {
+                                    engine.shouldLockOnForeground(nowMs)
+                                }.getOrDefault(false)
+                            } else {
+                                false
+                            }
+                            if (wasBg) {
+                                if (lock || lockedNow) {
+                                    runCatching { engine.markAppLocked() }
+                                } else {
+                                    runCatching { engine.markAppUnlocked() }
+                                }
+                            }
+                            loadedSec to lock
+                        }
+                        isBiometricUnlockEnabled = sec?.biometricEnabled == true
+                        if (wasBg) {
+                            if (shouldLock) {
+                                isAppLocked = true
+                                biometricPromptEpoch += 1
+                            } else if (isAppLocked) {
+                                biometricPromptEpoch += 1
+                            }
                         }
                     }
                 }
@@ -2056,7 +2081,9 @@ private fun MainHomeScreen(
             }
         }
         res.onSuccess {
-            stateViewModel.chatGroups = it
+            if (stateViewModel.chatGroups != it) {
+                stateViewModel.chatGroups = it
+            }
             stateViewModel.clearNetworkError()
             stateViewModel.clearDiagnosticError(DiagnosticScope.CHAT_GROUP)
             if (stateViewModel.chatDiagnosticError?.featureName == "Chat_Groups") {
@@ -2080,7 +2107,9 @@ private fun MainHomeScreen(
             }
         }
         res.onSuccess {
-            stateViewModel.archivedConversations = it
+            if (stateViewModel.archivedConversations != it) {
+                stateViewModel.archivedConversations = it
+            }
             stateViewModel.clearNetworkError()
             stateViewModel.clearDiagnosticError(DiagnosticScope.CHAT_ARCHIVE)
             if (stateViewModel.archiveDiagnosticError?.featureName == "Chat_Archive") {
@@ -2102,12 +2131,21 @@ private fun MainHomeScreen(
             runCatching { engine.fetchNotifications() }
         }
         res.onSuccess { snapshot ->
-            stateViewModel.notifications = snapshot.notifications
+            val filteredNotifications = snapshot.notifications
                 .filter { isAllowedNotificationType(it.notificationType) }
                 .map { it.toUiModel() }
                 .toImmutableList()
-            stateViewModel.unreadNotificationsCount = snapshot.unreadNotificationsCount.toInt().coerceAtLeast(0)
-            stateViewModel.unreadMessagesCount = snapshot.unreadMessagesCount.toInt().coerceAtLeast(0)
+            val nextUnreadNotifs = snapshot.unreadNotificationsCount.toInt().coerceAtLeast(0)
+            val nextUnreadMsgs = snapshot.unreadMessagesCount.toInt().coerceAtLeast(0)
+            if (stateViewModel.notifications != filteredNotifications) {
+                stateViewModel.notifications = filteredNotifications
+            }
+            if (stateViewModel.unreadNotificationsCount != nextUnreadNotifs) {
+                stateViewModel.unreadNotificationsCount = nextUnreadNotifs
+            }
+            if (stateViewModel.unreadMessagesCount != nextUnreadMsgs) {
+                stateViewModel.unreadMessagesCount = nextUnreadMsgs
+            }
             stateViewModel.notificationsDiagnosticError = null
             stateViewModel.clearNetworkError()
             stateViewModel.clearDiagnosticError(DiagnosticScope.NOTIFICATIONS)
@@ -2116,8 +2154,14 @@ private fun MainHomeScreen(
             runCatching { engine.fetchSystemNotifications() }
         }
         sysRes.onSuccess { sysFeed ->
-            stateViewModel.systemNotifications = sysFeed.notifications.map { it.toUiModel() }.toImmutableList()
-            stateViewModel.unreadSystemNotificationsCount = sysFeed.unreadCount.toInt().coerceAtLeast(0)
+            val nextSys = sysFeed.notifications.map { it.toUiModel() }.toImmutableList()
+            val nextSysUnread = sysFeed.unreadCount.toInt().coerceAtLeast(0)
+            if (stateViewModel.systemNotifications != nextSys) {
+                stateViewModel.systemNotifications = nextSys
+            }
+            if (stateViewModel.unreadSystemNotificationsCount != nextSysUnread) {
+                stateViewModel.unreadSystemNotificationsCount = nextSysUnread
+            }
         }
         res.onFailure { err ->
             val baseUrl = withContext(Dispatchers.IO) {
@@ -2126,6 +2170,46 @@ private fun MainHomeScreen(
             stateViewModel.notificationsDiagnosticError = err.toDiagnosticError(
                 featureName = "Notifications",
                 endpointOrSource = "$baseUrl/api/v1/notifications",
+            )
+        }
+    }
+
+    suspend fun refreshFriendsOnly() {
+        val friendsRes = withContext(Dispatchers.IO) {
+            runCatching {
+                engine.getFriendsByArea(null).map { it.toUiModel() }.toImmutableList()
+            }
+        }
+        friendsRes.onSuccess { fetchedFriends ->
+            if (stateViewModel.cachedFriends != fetchedFriends) {
+                stateViewModel.cachedFriends = fetchedFriends
+            }
+            stateViewModel.clearNetworkError()
+            stateViewModel.clearDiagnosticError(DiagnosticScope.FRIENDS)
+            if (stateViewModel.friendsDiagnosticError?.featureName == "Friends_Area") {
+                stateViewModel.friendsDiagnosticError = null
+            }
+            withContext(Dispatchers.IO) {
+                for (f in fetchedFriends) {
+                    runCatching {
+                        engine.cacheConversationMetadata(
+                            conversationType = "DIRECT",
+                            targetId = f.userId,
+                            title = f.displayName,
+                            subtitle = "@${f.username}",
+                            avatarUrl = f.avatarUrl,
+                            lastMessagePreview = null,
+                        )
+                    }
+                }
+            }
+        }.onFailure { err ->
+            val baseUrl = withContext(Dispatchers.IO) {
+                runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+            }
+            stateViewModel.friendsDiagnosticError = err.toDiagnosticError(
+                featureName = "Friends_Area",
+                endpointOrSource = "$baseUrl/api/v1/friends",
             )
         }
     }
@@ -2184,41 +2268,7 @@ private fun MainHomeScreen(
             )
         }
 
-        val friendsRes = withContext(Dispatchers.IO) {
-            runCatching {
-                engine.getFriendsByArea(null).map { it.toUiModel() }.toImmutableList()
-            }
-        }
-        friendsRes.onSuccess { fetchedFriends ->
-            stateViewModel.cachedFriends = fetchedFriends
-            stateViewModel.clearNetworkError()
-            stateViewModel.clearDiagnosticError(DiagnosticScope.FRIENDS)
-            if (stateViewModel.friendsDiagnosticError?.featureName == "Friends_Area") {
-                stateViewModel.friendsDiagnosticError = null
-            }
-            withContext(Dispatchers.IO) {
-                for (f in fetchedFriends) {
-                    runCatching {
-                        engine.cacheConversationMetadata(
-                            conversationType = "DIRECT",
-                            targetId = f.userId,
-                            title = f.displayName,
-                            subtitle = "@${f.username}",
-                            avatarUrl = f.avatarUrl,
-                            lastMessagePreview = null,
-                        )
-                    }
-                }
-            }
-        }.onFailure { err ->
-            val baseUrl = withContext(Dispatchers.IO) {
-                runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
-            }
-            stateViewModel.friendsDiagnosticError = err.toDiagnosticError(
-                featureName = "Friends_Area",
-                endpointOrSource = "$baseUrl/api/v1/friends",
-            )
-        }
+        refreshFriendsOnly()
 
         refreshChatGroups()
         refreshArchivedConversations()
@@ -2273,9 +2323,8 @@ private fun MainHomeScreen(
             stateViewModel.selectTab(targetTab)
             if (targetTab == 0 || targetTab == 3) {
                 refreshDashboardAndFriends()
-                refreshNotificationsAndUnread()
             } else if (targetTab == 1 || targetTab == 2) {
-                refreshDashboardAndFriends()
+                refreshFriendsOnly()
             }
         }
     }
@@ -2477,6 +2526,49 @@ private fun MainHomeScreen(
                             top = statusTopPadding,
                             bottom = navBottomPadding + 16.dp,
                         )
+                        val inMeycSpace = activeCommunityGroup == null &&
+                            !showMusicScreen &&
+                            !showSavedAndLiked &&
+                            !showFriendsScreen &&
+                            !showMessagesScreen &&
+                            selectedTab == 3
+                        val isMomentCameraActive = inMeycSpace &&
+                            meycSubTab == 0 &&
+                            activeConversation == null &&
+                            !showMessageArchive
+                        // Giữ MomentScreen sống khi chuyển qua lại giữa Moment và Tin nhắn trong Meyc;
+                        // CameraX sẽ thực sự unbind khi isActive == false (sau frame chuyển cảnh).
+                        if (inMeycSpace) {
+                            val meycAllFriends = remember(stateViewModel.friendsAreaList, stateViewModel.cachedFriends) {
+                                (stateViewModel.friendsAreaList + stateViewModel.cachedFriends)
+                                    .distinctBy { it.userId }
+                            }
+                            MomentScreen(
+                                currentUserId = profile.id,
+                                currentUserDisplayName = profile.displayName.ifBlank { profile.username },
+                                currentUserAvatarUrl = profile.avatarUrl,
+                                allFriends = meycAllFriends,
+                                contentPadding = contentPadding,
+                                isActive = isMomentCameraActive,
+                                onReplyToMoment = { entry, replyText ->
+                                    val timeLabel = com.soullink.android.ui.moment.MomentStore.formatTimePill(entry.capturedAtMillis)
+                                    val quote = if (entry.caption.isNotBlank()) {
+                                        "📸 Moment ($timeLabel) \"${entry.caption}\": $replyText"
+                                    } else {
+                                        "📸 Moment ($timeLabel): $replyText"
+                                    }
+                                    stateViewModel.sendDirectTextMessage(
+                                        partnerId = entry.authorId,
+                                        text = quote,
+                                        replyTo = null,
+                                    )
+                                },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .zIndex(if (isMomentCameraActive) 1f else 0f)
+                                    .graphicsLayer { alpha = if (isMomentCameraActive) 1f else 0f },
+                            )
+                        }
                         if (activeCommunityGroup != null) {
                             GroupDetailScreen(
                                 group = activeCommunityGroup,
@@ -3215,14 +3307,24 @@ private fun MainHomeScreen(
                         }
                     },
                     onOpenPinLock = {
-                        val sec = runCatching { engine.getPinSecurityState() }.getOrNull()
-                        if (sec?.pinEnabled == true) {
-                            isBiometricUnlockEnabled = sec.biometricEnabled
-                            runCatching { engine.markAppLocked() }
-                            isAppLocked = true
-                            biometricPromptEpoch += 1
-                        } else {
-                            stateViewModel.selectTab(4)
+                        scope.launch {
+                            val sec = withContext(Dispatchers.IO) {
+                                val loaded = runCatching { engine.getPinSecurityState() }.getOrNull()
+                                if (loaded != null) {
+                                    stateViewModel.cachedPinSecurityState = loaded
+                                    if (loaded.pinEnabled) {
+                                        runCatching { engine.markAppLocked() }
+                                    }
+                                }
+                                loaded
+                            }
+                            if (sec?.pinEnabled == true) {
+                                isBiometricUnlockEnabled = sec.biometricEnabled
+                                isAppLocked = true
+                                biometricPromptEpoch += 1
+                            } else {
+                                stateViewModel.selectTab(4)
+                            }
                         }
                     },
                     onBackFromMessages = if (showMessagesScreen) {
@@ -3376,30 +3478,8 @@ private fun MainHomeScreen(
                         // Tab 2: Ô giữa tạm thời "A" (chặn điều hướng, chỉ hiện Toast "Đang phát triển")
                         2 -> Unit
 
-                        // Tab 3: Không gian Meyc (mặc định mở Moment/Camera; Tin nhắn xử lý qua meycSubTab == 1 ở trên)
-                        3 -> MomentScreen(
-                            currentUserId = profile.id,
-                            currentUserDisplayName = profile.displayName.ifBlank { profile.username },
-                            currentUserAvatarUrl = profile.avatarUrl,
-                            allFriends = remember(stateViewModel.friendsAreaList, stateViewModel.cachedFriends) {
-                                (stateViewModel.friendsAreaList + stateViewModel.cachedFriends)
-                                    .distinctBy { it.userId }
-                            },
-                            contentPadding = contentPadding,
-                            onReplyToMoment = { entry, replyText ->
-                                val timeLabel = com.soullink.android.ui.moment.MomentStore.formatTimePill(entry.capturedAtMillis)
-                                val quote = if (entry.caption.isNotBlank()) {
-                                    "📸 Moment ($timeLabel) \"${entry.caption}\": $replyText"
-                                } else {
-                                    "📸 Moment ($timeLabel): $replyText"
-                                }
-                                stateViewModel.sendDirectTextMessage(
-                                    partnerId = entry.authorId,
-                                    text = quote,
-                                    replyTo = null,
-                                )
-                            },
-                        )
+                        // Tab 3: Không gian Meyc (MomentScreen được giữ sống ở Box cha phía trên; Tin nhắn xử lý qua meycSubTab == 1)
+                        3 -> Unit
 
                         // Tab 4: Hồ sơ (hiển thị tối giản), màn hình con "Cài đặt & Bảo mật" và "Kho lưu trữ Story"
                         else -> ProfileTabContent(
@@ -3601,11 +3681,19 @@ private fun MainHomeScreen(
                                 onRefreshStatus()
                             },
                             onLockAppNow = {
-                                val sec = runCatching { engine.getPinSecurityState() }.getOrNull()
-                                isBiometricUnlockEnabled = sec?.biometricEnabled == true
-                                runCatching { engine.markAppLocked() }
-                                isAppLocked = true
-                                biometricPromptEpoch += 1
+                                scope.launch {
+                                    val sec = withContext(Dispatchers.IO) {
+                                        val loaded = runCatching { engine.getPinSecurityState() }.getOrNull()
+                                        if (loaded != null) {
+                                            stateViewModel.cachedPinSecurityState = loaded
+                                        }
+                                        runCatching { engine.markAppLocked() }
+                                        loaded
+                                    }
+                                    isBiometricUnlockEnabled = sec?.biometricEnabled == true
+                                    isAppLocked = true
+                                    biometricPromptEpoch += 1
+                                }
                             },
                             onLoggedOut = onLoggedOut,
                             onOpenUserProfile = ::navigateToUserProfile,
@@ -3993,8 +4081,13 @@ private fun MainHomeScreen(
             }
         }
 
-        // Ẩn thanh menu đáy khi đang ở màn hình con Chi tiết Nhóm hoặc Cài đặt & Bảo mật
-        if (shouldShowBottomNav) {
+        // Ẩn/hiện thanh menu đáy mượt bằng fade GPU, tránh hủy/dựng đồng loạt ngay frame bind/unbind CameraX
+        AnimatedVisibility(
+            visible = shouldShowBottomNav,
+            enter = fadeIn(animationSpec = tween(durationMillis = 150)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 120)),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
             LiquidFloatingNavBar(
                 tabs = MainNavTabs,
                 selectedIndex = selectedTab,
@@ -4027,11 +4120,11 @@ private fun MainHomeScreen(
                             meycSubTab = 0 // Mặc định mở thẳng Camera / Moment khi vào Meyc
                         }
                         stateViewModel.selectTab(index)
-                        when (index) {
-                            1 -> scope.launch { refreshDashboardAndFriends() }
-                            3 -> scope.launch {
-                                refreshDashboardAndFriends()
-                                refreshNotificationsAndUnread()
+                        if (index == 3) {
+                            val nowMs = SystemClock.elapsedRealtime()
+                            if (nowMs - lastMeycFriendsRefreshAtMs >= meycRefreshCooldownMs) {
+                                lastMeycFriendsRefreshAtMs = nowMs
+                                scope.launch { refreshFriendsOnly() }
                             }
                         }
                     } else if (index == 0) {
@@ -4043,32 +4136,43 @@ private fun MainHomeScreen(
                     }
                 },
                 motionState = navMotionState,
-                modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
 
-        if (shouldShowMeycSwitcher) {
+        AnimatedVisibility(
+            visible = shouldShowMeycSwitcher,
+            enter = fadeIn(animationSpec = tween(durationMillis = 150)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 120)),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
             MeycSwitcherBar(
                 selectedSubTab = meycSubTab,
                 unreadBadgeCount = stateViewModel.unreadMessagesCount + unreadInteractionNotificationsCount,
                 onSelectMessages = {
                     haptics.onSegmentTick()
+                    val switchingToMessages = meycSubTab != 1
                     meycSubTab = 1
-                    scope.launch {
-                        refreshDashboardAndFriends()
-                        refreshNotificationsAndUnread()
+                    val nowMs = SystemClock.elapsedRealtime()
+                    if (switchingToMessages && nowMs - lastMeycInboxRefreshAtMs >= meycRefreshCooldownMs) {
+                        lastMeycInboxRefreshAtMs = nowMs
+                        scope.launch {
+                            refreshChatGroups()
+                            refreshNotificationsAndUnread()
+                        }
+                    }
+                    if (switchingToMessages && nowMs - lastMeycFriendsRefreshAtMs >= meycRefreshCooldownMs) {
+                        lastMeycFriendsRefreshAtMs = nowMs
+                        scope.launch { refreshFriendsOnly() }
                     }
                 },
                 onSelectMoment = {
                     haptics.onSegmentTick()
                     meycSubTab = 0
-                    scope.launch { refreshDashboardAndFriends() }
                 },
                 onBackToHome = {
                     haptics.onSegmentTick()
                     stateViewModel.selectTab(0)
                 },
-                modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
 
@@ -4172,9 +4276,11 @@ private fun MainHomeScreen(
                 biometricPromptEpoch = biometricPromptEpoch,
                 engine = engine,
                 onUnlocked = {
-                    runCatching { engine.markAppUnlocked() }
                     isAppLocked = false
                     wasBackgrounded = false
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { engine.markAppUnlocked() }
+                    }
                 },
             )
         }
@@ -4464,10 +4570,10 @@ private fun MeycSwitcherBar(
             .padding(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 12.dp)
             .padding(horizontal = 20.dp),
         shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
-        tonalElevation = 6.dp,
-        shadowElevation = 8.dp,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),

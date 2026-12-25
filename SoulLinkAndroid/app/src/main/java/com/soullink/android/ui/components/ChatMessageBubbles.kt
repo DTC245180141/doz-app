@@ -353,8 +353,8 @@ internal fun ChatMessagesLazyList(
     haptics: SoulLinkHaptics,
     palette: CouplePalette,
     imageLoader: ImageLoader,
-    sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
     motionState: LiquidGlassMotionState,
     contentPadding: PaddingValues,
     onSelectReply: (MessageUiModel) -> Unit,
@@ -1561,8 +1561,8 @@ internal fun ImageGroupMessageBubble(
     haptics: SoulLinkHaptics,
     palette: CouplePalette,
     imageLoader: ImageLoader,
-    sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onLongPressReply: () -> Unit,
     onToggleHeart: () -> Unit,
     onClickReplyTarget: (String) -> Unit = {},
@@ -1615,8 +1615,8 @@ internal fun MemoryCardMessageBubble(
     haptics: SoulLinkHaptics,
     palette: CouplePalette,
     imageLoader: ImageLoader,
-    sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
     motionState: LiquidGlassMotionState,
     onLongPressReply: () -> Unit,
     onToggleHeart: () -> Unit,
@@ -1714,43 +1714,49 @@ internal fun SharedEncryptedThumbnail(
     sharedKey: String,
     mediaId: String,
     imageLoader: ImageLoader,
-    sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // Gate sharedElement tracking behind viewport visibility per Compose performance guide
     var isVisibleInViewport by remember { mutableStateOf(false) }
 
-    with(sharedTransitionScope) {
-        val sharedModifier = if (isVisibleInViewport) {
+    val hasSharedScope = sharedTransitionScope != null && animatedVisibilityScope != null
+    val visibilityModifier = if (hasSharedScope) {
+        Modifier.onVisibilityChanged(minFractionVisible = 0.001f) { visible ->
+            isVisibleInViewport = visible
+        }
+    } else {
+        Modifier
+    }
+    val sharedModifier = if (isVisibleInViewport && sharedTransitionScope != null && animatedVisibilityScope != null) {
+        with(sharedTransitionScope) {
             Modifier.sharedElement(
                 sharedContentState = rememberSharedContentState(key = sharedKey),
                 animatedVisibilityScope = animatedVisibilityScope,
             )
-        } else {
-            Modifier
         }
-
-        val imageRequest = rememberFeedCardImageRequest(
-            model = resolveFeedImageModel(mediaId),
-            heightDp = 172.dp,
-            horizontalPaddingDp = 96.dp,
-        )
-        AsyncImage(
-            model = imageRequest,
-            imageLoader = imageLoader,
-            contentDescription = "Ảnh mã hóa E2EE",
-            contentScale = ContentScale.Crop,
-            modifier = modifier
-                .onVisibilityChanged(minFractionVisible = 0.001f) { visible ->
-                    isVisibleInViewport = visible
-                }
-                .then(sharedModifier)
-                .clip(RoundedCornerShape(14.dp))
-                .clickable(onClick = onClick),
-        )
+    } else {
+        Modifier
     }
+
+    val imageRequest = rememberFeedCardImageRequest(
+        model = resolveFeedImageModel(mediaId),
+        heightDp = 172.dp,
+        horizontalPaddingDp = 96.dp,
+    )
+    AsyncImage(
+        model = imageRequest,
+        imageLoader = imageLoader,
+        contentDescription = "Ảnh mã hóa E2EE",
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .then(visibilityModifier)
+            .then(sharedModifier)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+    )
 }
 
 @Composable

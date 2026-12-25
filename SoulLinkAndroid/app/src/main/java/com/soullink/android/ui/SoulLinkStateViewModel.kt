@@ -103,6 +103,7 @@ import uniffi.soullink_core.CoreEventListener
 import uniffi.soullink_core.DiagnosticScope
 import uniffi.soullink_core.FeedStateRecord
 import uniffi.soullink_core.MilestoneCelebrationRecord
+import uniffi.soullink_core.PinSecurityStateRecord
 import uniffi.soullink_core.SoulLinkEngine
 import uniffi.soullink_core.WsConnectionState
 
@@ -451,6 +452,8 @@ class SoulLinkStateViewModel(
     var coupleState by mutableStateOf(CoupleDashboardUiState())
     var albumMemories by mutableStateOf<ImmutableList<JournalMemoryUiModel>>(persistentListOf())
     var hasLoadedDashboardOnce by mutableStateOf(false)
+    @Volatile
+    var cachedPinSecurityState: PinSecurityStateRecord? = null
 
     var feedPosts by mutableStateOf<ImmutableList<FeedPostUiModel>>(persistentListOf())
     var clipPosts by mutableStateOf<ImmutableList<FeedPostUiModel>>(persistentListOf())
@@ -4090,6 +4093,7 @@ class SoulLinkStateViewModel(
     }
 
     fun resetOnLogout() {
+        cachedPinSecurityState = null
         updateActiveConversation(null)
         updateActiveCommunityGroup(null)
         updateShowAlbumOverlay(false)

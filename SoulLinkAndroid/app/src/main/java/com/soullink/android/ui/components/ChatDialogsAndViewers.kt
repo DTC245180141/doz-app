@@ -680,8 +680,8 @@ internal fun CreateGroupChatDialog(
 internal fun FullscreenEncryptedImageViewer(
     target: PreviewMediaTarget,
     imageLoader: ImageLoader,
-    sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onClose: () -> Unit,
 ) {
     BackHandler(onBack = onClose)
@@ -709,28 +709,33 @@ internal fun FullscreenEncryptedImageViewer(
                 }
             },
     ) {
-        with(sharedTransitionScope) {
-            AsyncImage(
-                model = resolveFeedImageModel(target.mediaId),
-                imageLoader = imageLoader,
-                contentDescription = target.caption,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-                    .sharedElement(
-                        sharedContentState = rememberSharedContentState(key = target.sharedKey),
-                        animatedVisibilityScope = animatedVisibilityScope,
-                    )
-                    .graphicsLayer {
-                        scaleX = zoomScale
-                        scaleY = zoomScale
-                        translationX = offsetX
-                        translationY = offsetY
-                    },
-            )
+        val sharedModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
+            with(sharedTransitionScope) {
+                Modifier.sharedElement(
+                    sharedContentState = rememberSharedContentState(key = target.sharedKey),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                )
+            }
+        } else {
+            Modifier
         }
+        AsyncImage(
+            model = resolveFeedImageModel(target.mediaId),
+            imageLoader = imageLoader,
+            contentDescription = target.caption,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+                .then(sharedModifier)
+                .graphicsLayer {
+                    scaleX = zoomScale
+                    scaleY = zoomScale
+                    translationX = offsetX
+                    translationY = offsetY
+                },
+        )
 
         IconButton(
             onClick = onClose,

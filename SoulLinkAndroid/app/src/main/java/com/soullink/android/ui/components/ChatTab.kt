@@ -432,12 +432,19 @@ fun MessagesScreen(
     )
     LaunchedEffect(listState, convKey) {
         if (convKey.isNotBlank()) {
-            snapshotFlow {
-                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
-            }
+            var hadScrolled = false
+            snapshotFlow { listState.isScrollInProgress }
                 .distinctUntilChanged()
-                .collect { (idx, offset) ->
-                    stateViewModel.setChatScroll(convKey, idx, offset)
+                .collect { isScrolling ->
+                    if (isScrolling) {
+                        hadScrolled = true
+                    } else if (hadScrolled) {
+                        stateViewModel.setChatScroll(
+                            convKey,
+                            listState.firstVisibleItemIndex,
+                            listState.firstVisibleItemScrollOffset,
+                        )
+                    }
                 }
         }
     }
@@ -447,12 +454,18 @@ fun MessagesScreen(
         initialFirstVisibleItemScrollOffset = stateViewModel.pickerScrollOffset,
     )
     LaunchedEffect(pickerListState) {
-        snapshotFlow {
-            pickerListState.firstVisibleItemIndex to pickerListState.firstVisibleItemScrollOffset
-        }
+        var hadScrolled = false
+        snapshotFlow { pickerListState.isScrollInProgress }
             .distinctUntilChanged()
-            .collect { (idx, offset) ->
-                stateViewModel.updatePickerScroll(idx, offset)
+            .collect { isScrolling ->
+                if (isScrolling) {
+                    hadScrolled = true
+                } else if (hadScrolled) {
+                    stateViewModel.updatePickerScroll(
+                        pickerListState.firstVisibleItemIndex,
+                        pickerListState.firstVisibleItemScrollOffset,
+                    )
+                }
             }
     }
 
@@ -817,15 +830,10 @@ fun MessagesScreen(
         }
     }
 
-    SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
-        val sharedScope = this
-
-        AnimatedVisibility(
-            visible = previewTarget == null,
-            enter = fadeIn(),
-            exit = fadeOut(),
-        ) {
-            val animatedVisibilityScope = this
+    // Bỏ SharedTransitionLayout bọc toàn bộ MessagesScreen khi previewTarget == null
+    // để tránh Lookahead pass nặng khi cuộn danh sách hội thoại và khung chat.
+    Box(modifier = Modifier.fillMaxSize()) {
+        run {
             val scope = rememberCoroutineScope()
             val chatBackdropState = rememberLiquidGlassBackdropState()
             val chatMotionState = rememberLiquidGlassMotionState()
@@ -1035,8 +1043,8 @@ fun MessagesScreen(
                                 haptics = haptics,
                                 palette = palette,
                                 imageLoader = chatImageLoader,
-                                sharedTransitionScope = sharedScope,
-                                animatedVisibilityScope = animatedVisibilityScope,
+                                sharedTransitionScope = null,
+                                animatedVisibilityScope = null,
                                 motionState = chatMotionState,
                                 contentPadding = PaddingValues(
                                     start = 12.dp,
@@ -1888,13 +1896,12 @@ fun MessagesScreen(
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
-            val viewerScope = this
             previewTarget?.let { target ->
                 FullscreenEncryptedImageViewer(
                     target = target,
                     imageLoader = chatImageLoader,
-                    sharedTransitionScope = sharedScope,
-                    animatedVisibilityScope = viewerScope,
+                    sharedTransitionScope = null,
+                    animatedVisibilityScope = null,
                     onClose = { previewTarget = null },
                 )
             }
