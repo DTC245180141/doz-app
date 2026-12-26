@@ -1,7 +1,19 @@
 # DoffZuck — Architecture & Agent Rules
 
 > **Scope:** Mandatory for all coding sessions on **DoffZuck** (formerly Soul-Link) inside `SoulLinkAndroid/`, `rust-core/`, `shared-types/`, and `backend-rust/`.
-> **Target Platform:** Native Android only (`minSdk 33` / Android 13+). iOS development is **paused/archived** — do not modify or block existing iOS builds unless explicitly requested.
+> **Target Platform:** Native Android only (`minSdk 33` / Android 13+).
+> **iOS Status:** **`TẠM DỪNG (PAUSED)`** — Toàn bộ phát triển, kiểm tra, build/CI và server/service riêng cho `SoulLinkIOS` đã tạm dừng. Không xóa mã nguồn `SoulLinkIOS/`.
+
+---
+
+## 0. iOS (`SoulLinkIOS`) — Trạng thái TẠM DỪNG (PAUSED)
+
+- **KHÔNG** tự ý sửa code iOS (`SoulLinkIOS/`).
+- **KHÔNG** sinh code tương thích riêng cho iOS.
+- **KHÔNG** chạy build/CI cho iOS (workflow `.github/workflows/build-ios.yml` đã tạm vô hiệu hóa thành `.github/workflows/build-ios.yml.disabled`).
+- **KHÔNG** bật bất kỳ server/service/watcher nào chỉ phục vụ iOS.
+- **CHỈ** tập trung xử lý bug, tính năng và đóng gói APK cho `SoulLinkAndroid` + `backend-rust` + `rust-core` (`arm64-v8a`) + `shared-types`.
+- **KHÔNG** xóa mã nguồn `SoulLinkIOS/` (giữ nguyên để sau này có thể mở lại nếu cần).
 
 ---
 
