@@ -19,7 +19,7 @@ use backend_rust::{
     error::{AppError, AppResult},
     handlers::{
         admin, app_version, auth, biometric, cloud, couple, feed, friends, groups, keys, live, location,
-        market, media, messages, music, notifications, recommendation, reports, stories,
+        market, media, messages, moments, music, notifications, recommendation, reports, stories,
         system_notifications, telemetry, users,
     },
     middleware::{
@@ -124,6 +124,17 @@ async fn run() -> AppResult<()> {
          ); \
          CREATE INDEX IF NOT EXISTS idx_story_reactions_story_id ON story_reactions(story_id); \
          CREATE INDEX IF NOT EXISTS idx_story_reactions_user_id ON story_reactions(user_id); \
+         CREATE TABLE IF NOT EXISTS moments ( \
+             id UUID PRIMARY KEY, \
+             author_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, \
+             image_url TEXT NOT NULL, \
+             caption TEXT, \
+             recipient_ids TEXT[] NOT NULL DEFAULT '{}', \
+             captured_at TIMESTAMPTZ NOT NULL, \
+             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW() \
+         ); \
+         CREATE INDEX IF NOT EXISTS idx_moments_author_captured ON moments(author_id, captured_at DESC); \
+         CREATE INDEX IF NOT EXISTS idx_moments_captured_at ON moments(captured_at DESC); \
          ALTER TABLE users ADD COLUMN IF NOT EXISTS cccd_identity_hash VARCHAR(64); \
          ALTER TABLE users ADD COLUMN IF NOT EXISTS cccd_full_name_hash VARCHAR(64); \
          ALTER TABLE messages ADD COLUMN IF NOT EXISTS sender_delivered_local BOOLEAN NOT NULL DEFAULT FALSE; \
@@ -632,6 +643,12 @@ async fn run() -> AppResult<()> {
         .route("/api/v1/stories/{id}/react", post(stories::react_story))
         .route("/api/stories/{id}/reactions", get(stories::list_story_reactions))
         .route("/api/v1/stories/{id}/reactions", get(stories::list_story_reactions))
+        // Moments (persistent photo calendar)
+        .route(
+            "/api/v1/moments",
+            get(moments::list_moments).post(moments::create_moment),
+        )
+        .route("/api/v1/moments/{id}", delete(moments::delete_moment))
         // Groups (Community & Private)
         .route("/api/v1/groups", post(groups::create_group))
         .route("/api/v1/groups/my", get(groups::list_my_groups))

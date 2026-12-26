@@ -1731,23 +1731,24 @@ private fun MainHomeScreen(
             val needsRestore = runCatching { engine.needsE2eeKeyBackup() }.getOrDefault(false)
             val alreadyPrompted = runCatching { engine.hasPinKeyBackupPrompted() }.getOrDefault(false)
             val hasLocalDone = runCatching { engine.hasPinKeyBackupLocal() }.getOrDefault(false)
-            if (needsRestore && !alreadyPrompted) {
-                val cloudBackup = runCatching { engine.fetchCloudKeyBackup() }.getOrNull()
-                if (cloudBackup != null) {
+            // Always check server backup status safely without marking prompted on network errors.
+            val cloudResult = runCatching { engine.fetchCloudKeyBackup() }
+            if (cloudResult.isFailure) {
+                return@withContext
+            }
+            val cloudBackup = cloudResult.getOrNull()
+            if (cloudBackup != null) {
+                // Server has an encrypted key backup: show PIN restore whenever local key
+                // needs restore or has not completed backup/restore on this installation.
+                if (needsRestore || !hasLocalDone) {
                     withContext(Dispatchers.Main) {
                         showRestoreE2eePinBackupDialog = true
                     }
-                } else {
-                    runCatching { engine.markPinKeyBackupPrompted() }
                 }
-            } else if (!needsRestore && !hasLocalDone && !alreadyPrompted) {
-                val cloudBackup = runCatching { engine.fetchCloudKeyBackup() }.getOrNull()
-                if (cloudBackup == null) {
-                    withContext(Dispatchers.Main) {
-                        showCreateE2eePinBackupSheet = true
-                    }
-                } else {
-                    runCatching { engine.markPinKeyBackupPrompted() }
+            } else if (!alreadyPrompted) {
+                // Confirmed no cloud backup on server (404): offer creating a new PIN backup.
+                withContext(Dispatchers.Main) {
+                    showCreateE2eePinBackupSheet = true
                 }
             }
         }

@@ -1230,22 +1230,20 @@ internal fun InboxNotificationsFolderScreen(
     }
 
     LaunchedEffect(folder) {
-        if (folder == InboxNotificationFolder.SYSTEM) {
-            val sysFeed = withContext(Dispatchers.IO) {
-                runCatching { engine.fetchSystemNotifications() }.getOrNull()
-            }
-            if (sysFeed != null) {
-                stateViewModel.systemNotifications = sysFeed.notifications.map { it.toUiModel() }.toImmutableList()
-                stateViewModel.unreadSystemNotificationsCount = sysFeed.unreadCount.toInt().coerceAtLeast(0)
-                if (sysFeed.unreadCount > 0 || sysFeed.notifications.any { !it.isRead }) {
-                    withContext(Dispatchers.IO) {
-                        runCatching { engine.markSystemNotificationsRead(emptyList()) }
-                    }
-                    stateViewModel.systemNotifications = stateViewModel.systemNotifications
-                        .map { it.copy(isRead = true) }
-                        .toImmutableList()
-                    stateViewModel.unreadSystemNotificationsCount = 0
+        val sysFeed = withContext(Dispatchers.IO) {
+            runCatching { engine.fetchSystemNotifications() }.getOrNull()
+        }
+        if (sysFeed != null) {
+            stateViewModel.systemNotifications = sysFeed.notifications.map { it.toUiModel() }.toImmutableList()
+            stateViewModel.unreadSystemNotificationsCount = sysFeed.unreadCount.toInt().coerceAtLeast(0)
+            if (sysFeed.unreadCount > 0 || sysFeed.notifications.any { !it.isRead }) {
+                withContext(Dispatchers.IO) {
+                    runCatching { engine.markSystemNotificationsRead(emptyList()) }
                 }
+                stateViewModel.systemNotifications = stateViewModel.systemNotifications
+                    .map { it.copy(isRead = true) }
+                    .toImmutableList()
+                stateViewModel.unreadSystemNotificationsCount = 0
             }
         }
         val snapshot = withContext(Dispatchers.IO) { runCatching { engine.fetchNotifications() }.getOrNull() }
@@ -1328,11 +1326,7 @@ internal fun InboxNotificationsFolderScreen(
         }
         HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
 
-        val systemSecurityItems: List<SystemNotificationUiModel> = if (folder == InboxNotificationFolder.SYSTEM) {
-            stateViewModel.systemNotifications
-        } else {
-            emptyList()
-        }
+        val systemSecurityItems: List<SystemNotificationUiModel> = stateViewModel.systemNotifications
         val feedPostsSnapshot = stateViewModel.feedPosts
         val videoPostIdsLower = remember(feedPostsSnapshot) {
             val ids = HashSet<String>()

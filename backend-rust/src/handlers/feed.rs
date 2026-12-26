@@ -2445,13 +2445,18 @@ pub async fn list_comments(
     let _ = ensure_post_accessible(&state, post_id, auth.user_id).await?;
 
     let rows = sqlx::query(
-        "SELECT c.id, c.post_id, c.author_id, c.content, c.parent_id, c.created_at, \
-                u.username, u.display_name, u.avatar_url, u.is_verified_real_user \
-         FROM post_comments c \
-         INNER JOIN users u ON u.id = c.author_id \
-         WHERE c.post_id = $1 \
-         ORDER BY c.created_at ASC, c.id ASC \
-         LIMIT 200",
+        "SELECT id, post_id, author_id, content, parent_id, created_at, \
+                username, display_name, avatar_url, is_verified_real_user \
+         FROM ( \
+             SELECT c.id, c.post_id, c.author_id, c.content, c.parent_id, c.created_at, \
+                    u.username, u.display_name, u.avatar_url, u.is_verified_real_user \
+             FROM post_comments c \
+             INNER JOIN users u ON u.id = c.author_id \
+             WHERE c.post_id = $1 \
+             ORDER BY c.created_at DESC, c.id DESC \
+             LIMIT 200 \
+         ) sub \
+         ORDER BY sub.created_at ASC, sub.id ASC",
     )
     .bind(post_id)
     .fetch_all(&state.db.pg_pool)

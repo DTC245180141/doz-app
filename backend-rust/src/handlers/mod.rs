@@ -14,6 +14,7 @@ pub mod location;
 pub mod market;
 pub mod media;
 pub mod messages;
+pub mod moments;
 pub mod music;
 #[allow(clippy::too_many_arguments)]
 pub mod notifications;
