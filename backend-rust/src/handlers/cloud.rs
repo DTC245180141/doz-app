@@ -48,6 +48,35 @@ fn resolve_chat_disk_path(upload_dir: &std::path::Path, text: &str) -> Option<Pa
     None
 }
 
+fn build_cloud_status_response(row: &sqlx::postgres::PgRow) -> CloudStatusResponse {
+    let enabled: bool = row.try_get("cloud_backup_enabled").unwrap_or(true);
+    let used_bytes: i64 = row.try_get("cloud_storage_used_bytes").unwrap_or(0);
+    let chat_key_salt: Option<String> = row
+        .try_get::<Option<String>, _>("chat_key_salt")
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let chat_key_verifier: Option<String> = row
+        .try_get::<Option<String>, _>("chat_key_verifier")
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let active_device_id: Option<String> = row.try_get("active_device_id").ok().flatten();
+    let has_chat_key = chat_key_salt.is_some() && chat_key_verifier.is_some();
+
+    CloudStatusResponse {
+        enabled,
+        used_bytes,
+        quota_bytes: CLOUD_QUOTA_BYTES,
+        has_chat_key,
+        active_device_id,
+        chat_key_salt,
+        chat_key_verifier,
+    }
+}
+
 /// GET /api/v1/cloud/status
 pub async fn get_cloud_status(
     State(state): State<AppState>,
@@ -65,28 +94,9 @@ pub async fn get_cloud_status(
         return Err(AppError::NotFound("User not found".to_string()));
     };
 
-    let enabled: bool = row.try_get("cloud_backup_enabled").unwrap_or(true);
-    let used_bytes: i64 = row.try_get("cloud_storage_used_bytes").unwrap_or(0);
-    let chat_key_salt: Option<String> = row.try_get("chat_key_salt").ok().flatten();
-    let chat_key_verifier: Option<String> = row.try_get("chat_key_verifier").ok().flatten();
-    let active_device_id: Option<String> = row.try_get("active_device_id").ok().flatten();
-
-    let has_chat_key = chat_key_salt
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
-        && chat_key_verifier
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-
     Ok((
         StatusCode::OK,
-        Json(ApiResponse::ok(CloudStatusResponse {
-            enabled,
-            used_bytes,
-            quota_bytes: CLOUD_QUOTA_BYTES,
-            has_chat_key,
-            active_device_id,
-        })),
+        Json(ApiResponse::ok(build_cloud_status_response(&row))),
     ))
 }
 
@@ -116,28 +126,9 @@ pub async fn update_cloud_settings(
         return Err(AppError::NotFound("User not found".to_string()));
     };
 
-    let enabled: bool = row.try_get("cloud_backup_enabled").unwrap_or(true);
-    let used_bytes: i64 = row.try_get("cloud_storage_used_bytes").unwrap_or(0);
-    let chat_key_salt: Option<String> = row.try_get("chat_key_salt").ok().flatten();
-    let chat_key_verifier: Option<String> = row.try_get("chat_key_verifier").ok().flatten();
-    let active_device_id: Option<String> = row.try_get("active_device_id").ok().flatten();
-
-    let has_chat_key = chat_key_salt
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
-        && chat_key_verifier
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-
     Ok((
         StatusCode::OK,
-        Json(ApiResponse::ok(CloudStatusResponse {
-            enabled,
-            used_bytes,
-            quota_bytes: CLOUD_QUOTA_BYTES,
-            has_chat_key,
-            active_device_id,
-        })),
+        Json(ApiResponse::ok(build_cloud_status_response(&row))),
     ))
 }
 

@@ -89,8 +89,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -2670,147 +2668,27 @@ class SoulLinkStateViewModel(
         likedPosts = syncList(likedPosts)
     }
 
-    // TODO(network-ssl-pinning): Yêu cầu GET không kèm body đã được định tuyến qua Rust Core (SSL Pinning).
-    // Các method POST/PUT/PATCH/DELETE (hoặc GET có body) tạm còn dùng HttpURLConnection — cần bổ sung
-    // helper signed HTTP tổng quát (method, path, body) trong Rust Core UniFFI.
     suspend fun sendSignedApiRequest(
         method: String,
         path: String,
         jsonBody: String? = null,
     ): JSONObject = withContext(Dispatchers.IO) {
         val upperMethod = method.trim().uppercase()
-        val isIdempotent = upperMethod == "GET" || upperMethod == "HEAD"
-        val maxAttempts = if (isIdempotent) 3 else 2
-        var didRefreshToken = false
-        var didResyncClock = false
-        var lastException: Exception? = null
-
-        // GET không body -> dùng Rust Core client đã bật SSL Certificate Pinning.
-        if (upperMethod == "GET" && jsonBody == null) {
-            for (attempt in 0 until maxAttempts) {
-                try {
-                    val rawBytes = engine.fetchProtectedMediaBytes(path)
-                    val respText = rawBytes.toString(Charsets.UTF_8)
-                    withContext(Dispatchers.Main.immediate) {
-                        clearNetworkError()
-                    }
-                    return@withContext JSONObject(respText)
-                } catch (e: Exception) {
-                    lastException = e
-                    val isTransientNetwork = e is java.net.SocketTimeoutException ||
-                        e is java.net.ConnectException ||
-                        e is java.net.UnknownHostException ||
-                        e.message?.contains("timeout", ignoreCase = true) == true
-                    if (isTransientNetwork && attempt + 1 < maxAttempts) {
-                        val delayMs = if (attempt == 0) 800L else 1500L
-                        delay(delayMs)
-                        continue
-                    }
-                    throw e
-                }
+        try {
+            val respText = engine.sendSignedApiRequest(upperMethod, path, jsonBody)
+            withContext(Dispatchers.Main.immediate) {
+                clearNetworkError()
             }
-            throw lastException ?: IllegalStateException("Request failed after retries")
-        }
-
-        for (attempt in 0 until maxAttempts) {
-            try {
-                val attemptStartedAtMs = System.currentTimeMillis()
-                val auth = engine.getMediaAuthHeaders(path)
-                val signed = if (upperMethod == "GET" && jsonBody == null) {
-                    null
-                } else {
-                    engine.signZeroTrustRequest(upperMethod, path, jsonBody ?: "")
-                }
-                val url = URL(auth.fullUrl)
-                val conn = url.openConnection() as HttpURLConnection
-                try {
-                    conn.requestMethod = upperMethod
-                    conn.connectTimeout = 15000
-                    conn.readTimeout = 30000
-                    // Chặn tự động follow redirect để không rò rỉ Authorization/HMAC header sang origin khác.
-                    conn.instanceFollowRedirects = false
-                    conn.setRequestProperty("Authorization", auth.authorization)
-                    conn.setRequestProperty("x-device-id", signed?.deviceId ?: auth.deviceId)
-                    conn.setRequestProperty("x-timestamp", signed?.timestamp ?: auth.timestamp)
-                    conn.setRequestProperty("x-nonce", signed?.nonce ?: auth.nonce)
-                    conn.setRequestProperty("x-signature", signed?.signature ?: auth.signature)
-                    conn.setRequestProperty("x-app-version-code", BuildConfig.VERSION_CODE.toString())
-                    conn.setRequestProperty("x-app-version", BuildConfig.VERSION_NAME)
-                    conn.setRequestProperty("x-platform", "android")
-                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                    conn.setRequestProperty("Accept", "application/json")
-
-                    if (jsonBody != null) {
-                        conn.doOutput = true
-                        conn.outputStream.use { os ->
-                            os.write(jsonBody.toByteArray(Charsets.UTF_8))
-                        }
-                    }
-
-                    val statusCode = conn.responseCode
-                    if (statusCode in 300..399) {
-                        throw IllegalStateException("Yêu cầu bị chuyển hướng bất thường (HTTP $statusCode).")
-                    }
-                    if (isIdempotent && statusCode in listOf(408, 429, 500, 502, 503, 504) && attempt + 1 < maxAttempts) {
-                        val delayMs = if (attempt == 0) 800L else 1500L
-                        delay(delayMs)
-                        continue
-                    }
-
-                    val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
-                    val respText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    if (statusCode !in 200..299) {
-                        val errJson = runCatching { JSONObject(respText) }.getOrNull()
-                        val errorCode = errJson?.optString("error_code").orEmpty()
-                        val rawMsg = errJson?.optString("message")?.takeIf { it.isNotBlank() }
-                            ?: "HTTP $statusCode: $respText"
-
-                        if (!didResyncClock && statusCode == 401 && errorCode == "ERR_TIMESTAMP_EXPIRED") {
-                            didResyncClock = true
-                            if (runCatching { engine.syncServerClock() }.isSuccess) {
-                                continue
-                            }
-                        }
-
-                        if (!didRefreshToken && (statusCode == 401 || errorCode == "ERR_TOKEN_EXPIRED")) {
-                            didRefreshToken = true
-                            val refreshed = refreshSessionTokenLocked(engine, attemptStartedAtMs)
-                            if (refreshed.isSuccess) {
-                                continue
-                            }
-                            throw IllegalStateException("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.")
-                        }
-
-                        if (statusCode == 401 || errorCode == "ERR_TOKEN_EXPIRED" || errorCode == "ERR_SESSION_EXPIRED") {
-                            throw IllegalStateException("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.")
-                        }
-                        if (rawMsg.contains("Invalid Signature", ignoreCase = true)) {
-                            throw IllegalStateException("Không thể xác thực yêu cầu (chữ ký không khớp), vui lòng thử lại.")
-                        }
-                        throw IllegalStateException(rawMsg)
-                    }
-                    withContext(Dispatchers.Main.immediate) {
-                        clearNetworkError()
-                    }
-                    return@withContext JSONObject(respText)
-                } finally {
-                    conn.disconnect()
-                }
-            } catch (e: Exception) {
-                lastException = e
-                val isTransientNetwork = e is java.net.SocketTimeoutException ||
-                    e is java.net.ConnectException ||
-                    e is java.net.UnknownHostException ||
-                    e.message?.contains("timeout", ignoreCase = true) == true
-                if (isIdempotent && isTransientNetwork && attempt + 1 < maxAttempts) {
-                    val delayMs = if (attempt == 0) 800L else 1500L
-                    delay(delayMs)
-                    continue
-                }
-                throw e
+            JSONObject(respText)
+        } catch (e: uniffi.soullink_core.SoulLinkException.Api) {
+            if (e.code == "ERR_SESSION_EXPIRED" || e.code == "ERR_TOKEN_EXPIRED" || e.code == "ERR_UNAUTHORIZED") {
+                throw IllegalStateException("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.", e)
             }
+            if (e.code == "ERR_INVALID_SIGNATURE" || e.detail.contains("Invalid Signature", ignoreCase = true)) {
+                throw IllegalStateException("Không thể xác thực yêu cầu (chữ ký không khớp), vui lòng thử lại.", e)
+            }
+            throw IllegalStateException(e.detail.ifBlank { e.message ?: "Yêu cầu API thất bại" }, e)
         }
-        throw lastException ?: IllegalStateException("Request failed after retries")
     }
 
     suspend fun reactToPost(post: FeedPostUiModel, reactionKey: String?): Result<FeedPostUiModel> = withContext(Dispatchers.IO) {

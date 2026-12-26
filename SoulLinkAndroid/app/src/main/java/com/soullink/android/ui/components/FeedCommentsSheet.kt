@@ -576,7 +576,7 @@ internal fun CommentsBottomSheet(
         }.toImmutableList()
 
         scope.launch(Dispatchers.IO) {
-            val res = onReactComment?.invoke(comment, reaction.key)
+            val res = onReactComment?.invoke(comment, nextReaction)
             withContext(Dispatchers.Main) {
                 comments = comments.map {
                     if (it.id == comment.id) (res ?: comment) else it
@@ -595,15 +595,18 @@ internal fun CommentsBottomSheet(
             }
             .groupBy({ it.first }, { it.second })
 
+        val visitedIds = HashSet<String>(comments.size)
         fun addChildren(parentId: String, currentDepth: Int) {
             val children = childCommentsByParent[parentId] ?: return
             for (child in children) {
+                if (!visitedIds.add(child.id)) continue
                 result.add(child to currentDepth)
                 addChildren(child.id, currentDepth + 1)
             }
         }
 
         for (root in rootComments) {
+            if (!visitedIds.add(root.id)) continue
             result.add(root to 0)
             addChildren(root.id, 1)
         }
@@ -809,10 +812,11 @@ internal fun CommentsBottomSheet(
                                                         color = MaterialTheme.colorScheme.onSurface,
                                                     )
                                                 }
+                                                val fallbackTimeLabel = remember(comment.createdAt) {
+                                                    uniffi.soullink_core.formatRelativeTimeViShared(comment.createdAt)
+                                                }
                                                 val commentTimeLabel = comment.relativeTimeLabel.ifBlank {
-                                                    remember(comment.createdAt) {
-                                                        uniffi.soullink_core.formatRelativeTimeViShared(comment.createdAt)
-                                                    }
+                                                    fallbackTimeLabel
                                                 }
                                                 Text(
                                                     text = "@${comment.authorUsername} · $commentTimeLabel",
@@ -878,14 +882,14 @@ internal fun CommentsBottomSheet(
                                                 )
                                             }
 
+                                            val topCommentEmojis = remember(comment.reactionsCount, comment.userReaction) {
+                                                FeedReaction.topReactionEmojis(
+                                                    reactionsCount = comment.reactionsCount,
+                                                    fallbackReaction = comment.userReaction,
+                                                    maxCount = 3,
+                                                )
+                                            }
                                             if (comment.likesCount > 0) {
-                                                val topCommentEmojis = remember(comment.reactionsCount, comment.userReaction) {
-                                                    FeedReaction.topReactionEmojis(
-                                                        reactionsCount = comment.reactionsCount,
-                                                        fallbackReaction = comment.userReaction,
-                                                        maxCount = 3,
-                                                    )
-                                                }
                                                 Spacer(modifier = Modifier.weight(1f))
                                                 Surface(
                                                     shape = RoundedCornerShape(999.dp),

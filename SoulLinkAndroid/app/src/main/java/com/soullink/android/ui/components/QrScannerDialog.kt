@@ -103,7 +103,7 @@ fun extractDoffZuckUserHandleFromQr(raw: String): String? {
     if (lower.startsWith("https://") || lower.startsWith("http://")) {
         val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
         val host = uri.host?.lowercase().orEmpty()
-        val isDoffZuckHost = host.contains("duanlqd.tech") || host.contains("soullink") || host.contains("doffzuck")
+        val isDoffZuckHost = host == "duanlqd.tech" || host.endsWith(".duanlqd.tech")
         if (!isDoffZuckHost) return null
         val segments = uri.pathSegments.filter { it.isNotBlank() }
         if (segments.size >= 2 && (segments[0].equals("user", ignoreCase = true) || segments[0].equals("u", ignoreCase = true))) {

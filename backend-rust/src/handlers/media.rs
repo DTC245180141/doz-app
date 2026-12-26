@@ -2673,7 +2673,7 @@ pub async fn refresh_signed_url(
         ));
     }
 
-    // Kiểm tra quyền truy cập bắt buộc theo từng namespace
+    // Kiểm tra quyền truy cập bắt buộc theo từng namespace (mặc định từ chối / default-deny)
     if let Some(rest) = object_key.strip_prefix("uploads/couple/") {
         ensure_couple_media_accessible(&state, auth.user_id, rest).await?;
     } else if let Some(rest) = object_key.strip_prefix("uploads/files/") {
@@ -2682,6 +2682,10 @@ pub async fn refresh_signed_url(
         ensure_video_accessible(&state, auth.user_id, rest).await?;
     } else if let Some(rest) = object_key.strip_prefix("uploads/posts/") {
         crate::handlers::feed::ensure_post_image_accessible(&state, auth.user_id, rest).await?;
+    } else {
+        return Err(AppError::Forbidden(
+            "Không có quyền cấp lại URL ký cho namespace media này".to_string(),
+        ));
     }
 
     if !state.media_storage.exists(&object_key).await? {

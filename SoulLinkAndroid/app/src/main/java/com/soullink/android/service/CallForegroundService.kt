@@ -131,7 +131,13 @@ class CallForegroundService : Service() {
                     startForeground(NOTIFICATION_ID, notification, fgsType)
                 } catch (err: Exception) {
                     Log.e(TAG, "Failed to promote CallForegroundService to foreground: ${err.message}", err)
-                    clearSessionAndStop(startId)
+                    // Fallback trên Android 14+: vẫn hiển thị Notification trực tiếp để không làm rớt cuộc gọi
+                    runCatching {
+                        getSystemService(NotificationManager::class.java)
+                            ?.notify(NOTIFICATION_ID, notification)
+                    }
+                    releaseCallWakeLock()
+                    stopSelf(startId)
                 }
             }
         }

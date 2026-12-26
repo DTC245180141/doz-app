@@ -1188,6 +1188,7 @@ pub async fn get_nearby_users(
          FROM user_locations ul \
          INNER JOIN users u ON u.id = ul.user_id \
          WHERE ul.is_sharing_enabled = TRUE \
+           AND COALESCE(u.is_private, FALSE) = FALSE \
            AND u.id <> $1 \
            AND NOT EXISTS ( \
                SELECT 1 FROM user_blocks b \
@@ -1236,6 +1237,10 @@ pub async fn get_nearby_users(
 
         let distance_label = crate::handlers::location::format_distance_label(distance_km);
 
+        // Làm tròn tọa độ (~1.1 km) để không lộ raw latitude/longitude chính xác cho người lạ
+        let coarse_lat = (lat * 100.0).round() / 100.0;
+        let coarse_lng = (lng * 100.0).round() / 100.0;
+
         users.push(NearbyUserDto {
             user_id: uid,
             username: row.try_get("username")?,
@@ -1243,8 +1248,8 @@ pub async fn get_nearby_users(
             avatar_url: row.try_get("avatar_url").ok(),
             is_online: online_flags.get(idx).copied().unwrap_or(false),
             is_verified_real_user: row.try_get("is_verified_real_user").unwrap_or(false),
-            latitude: lat,
-            longitude: lng,
+            latitude: coarse_lat,
+            longitude: coarse_lng,
             city_district,
             region_name: effective_region,
             country_code,

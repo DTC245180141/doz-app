@@ -1006,6 +1006,7 @@ pub async fn repost_story(
     let existing = sqlx::query(
         "SELECT s.author_id, s.media_type, s.media_url, s.thumbnail_url, \
                 s.caption, s.caption_color_argb, s.music_track_id, \
+                COALESCE(s.visibility, 'PUBLIC') AS visibility, \
                 u.username, u.display_name, u.avatar_url, \
                 COALESCE(u.is_verified_real_user, FALSE) AS is_verified_real_user \
          FROM stories s \
@@ -1031,6 +1032,8 @@ pub async fn repost_story(
     let caption: String = existing.try_get("caption")?;
     let caption_color_argb: i64 = existing.try_get("caption_color_argb")?;
     let music_track_id: Option<String> = existing.try_get("music_track_id")?;
+    let visibility_raw: String = existing.try_get("visibility")?;
+    let visibility = normalize_story_visibility(Some(visibility_raw.as_str()));
 
     let new_story_id = Uuid::now_v7();
     let now = Utc::now();
@@ -1038,8 +1041,8 @@ pub async fn repost_story(
 
     sqlx::query(
         "INSERT INTO stories \
-         (id, author_id, media_type, media_url, thumbnail_url, caption, caption_color_argb, music_track_id, is_archived, expires_at, created_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9, $10)",
+         (id, author_id, media_type, media_url, thumbnail_url, caption, caption_color_argb, music_track_id, visibility, is_archived, expires_at, created_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, TRUE, $10, $11)",
     )
     .bind(new_story_id)
     .bind(auth.user_id)
@@ -1049,6 +1052,7 @@ pub async fn repost_story(
     .bind(&caption)
     .bind(caption_color_argb)
     .bind(&music_track_id)
+    .bind(visibility)
     .bind(expires_at)
     .bind(now)
     .execute(&state.db.pg_pool)

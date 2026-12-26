@@ -768,10 +768,11 @@ internal fun FeedPostCard(
                 }
             }
 
+            val fallbackVideoUrl = remember(resolvedVideoPath, engine) {
+                resolvedVideoPath?.let { engine.resolveServerUrl(it) } ?: ""
+            }
             if (shouldRenderVideo && !resolvedVideoPath.isNullOrBlank()) {
-                val fullVideoUrl = preResolvedVideoUrl ?: remember(resolvedVideoPath, engine) {
-                    engine.resolveServerUrl(resolvedVideoPath)
-                }
+                val fullVideoUrl = preResolvedVideoUrl ?: fallbackVideoUrl
                 FeedAutoPlayVideoCard(
                     videoUrl = fullVideoUrl,
                     thumbnailMediaId = post.videoThumbnailMediaId,
@@ -1152,20 +1153,17 @@ internal fun FeedAuthorAvatar(
     val liveRed = Color(0xFFFF1744)
     val context = LocalContext.current
     val isLowEnd = remember(context) { PerformanceConfig.detect(context).isLowEndDevice }
-    val pulseAlpha = if (isLive && !isLowEnd) {
-        val transition = rememberInfiniteTransition(label = "live_ring_pulse")
-        transition.animateFloat(
-            initialValue = 0.6f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 900),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "live_ring_alpha",
-        ).value
-    } else {
-        1.0f
-    }
+    val transition = rememberInfiniteTransition(label = "live_ring_pulse")
+    val animatedPulseAlpha = transition.animateFloat(
+        initialValue = 0.6f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "live_ring_alpha",
+    ).value
+    val pulseAlpha = if (isLive && !isLowEnd) animatedPulseAlpha else 1.0f
 
     val effectiveHasRing = isLive || showOnlineRing
     val effectiveRingColor = if (isLive) liveRed.copy(alpha = pulseAlpha) else onlineRingColor

@@ -718,43 +718,51 @@ fun MediaEditorOverlay(
                 photoWithMusicProgress = 0f
                 photoWithMusicStage = "Đang chuẩn bị ảnh & nhạc..."
                 editorScope.launch {
+                    val appContext = context.applicationContext
                     var tempPhotoFile: File? = null
                     try {
                         val renderedFile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            val baseBmp = sourcePhotoBitmap
-                                ?: ImageFilterProcessor.loadPreviewBitmap(context, draft.uri, maxDimension = 1440)
+                            val baseBmp = ImageFilterProcessor.loadPreviewBitmap(appContext, draft.uri, maxDimension = 1440)
+                                ?.takeIf { !it.isRecycled }
                                 ?: error("Không thể đọc dữ liệu ảnh để ghép nhạc")
-                            val transformed = ImageFilterProcessor.applyPhotoTransformForPreview(
-                                source = baseBmp,
-                                rotationDegrees = spec.rotationDegrees,
-                                cropAspect = spec.cropAspect,
-                                cropRect = spec.cropRect,
-                            )
-                            val filtered = if (spec.filter == SoulLinkFilterPreset.ORIGINAL) {
-                                transformed
-                            } else {
-                                ImageFilterProcessor.applyColorMatrixToBitmap(transformed, spec.filter)
-                            }
-                            val mutableBmp = filtered.copy(Bitmap.Config.ARGB_8888, true)
-                            if (activeTextOverlays.isNotEmpty()) {
-                                val canvas = android.graphics.Canvas(mutableBmp)
-                                TextOverlayRenderer.drawOverlaysOnCanvas(
-                                    canvas = canvas,
-                                    targetWidth = mutableBmp.width,
-                                    targetHeight = mutableBmp.height,
-                                    overlays = activeTextOverlays,
+                            var transformed: Bitmap? = null
+                            var filtered: Bitmap? = null
+                            var mutableBmp: Bitmap? = null
+                            try {
+                                transformed = ImageFilterProcessor.applyPhotoTransformForPreview(
+                                    source = baseBmp,
+                                    rotationDegrees = spec.rotationDegrees,
+                                    cropAspect = spec.cropAspect,
+                                    cropRect = spec.cropRect,
                                 )
+                                filtered = if (spec.filter == SoulLinkFilterPreset.ORIGINAL) {
+                                    transformed
+                                } else {
+                                    ImageFilterProcessor.applyColorMatrixToBitmap(transformed, spec.filter)
+                                }
+                                mutableBmp = filtered.copy(Bitmap.Config.ARGB_8888, true)
+                                if (activeTextOverlays.isNotEmpty()) {
+                                    val canvas = android.graphics.Canvas(mutableBmp)
+                                    TextOverlayRenderer.drawOverlaysOnCanvas(
+                                        canvas = canvas,
+                                        targetWidth = mutableBmp.width,
+                                        targetHeight = mutableBmp.height,
+                                        overlays = activeTextOverlays,
+                                    )
+                                }
+                                val outDir = VideoProcessor.getTranscodeOutDir(appContext)
+                                val jpgFile = File(outDir, "edited_photo_${java.util.UUID.randomUUID()}.jpg")
+                                tempPhotoFile = jpgFile
+                                jpgFile.outputStream().use { out ->
+                                    mutableBmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                                }
+                                jpgFile
+                            } finally {
+                                if (mutableBmp != null && mutableBmp !== filtered && !mutableBmp.isRecycled) mutableBmp.recycle()
+                                if (filtered != null && filtered !== transformed && !filtered.isRecycled) filtered.recycle()
+                                if (transformed != null && transformed !== baseBmp && !transformed.isRecycled) transformed.recycle()
+                                if (!baseBmp.isRecycled) baseBmp.recycle()
                             }
-                            val outDir = VideoProcessor.getTranscodeOutDir(context)
-                            val jpgFile = File(outDir, "edited_photo_${java.util.UUID.randomUUID()}.jpg")
-                            jpgFile.outputStream().use { out ->
-                                mutableBmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
-                            }
-                            if (mutableBmp !== filtered) mutableBmp.recycle()
-                            if (filtered !== transformed) filtered.recycle()
-                            if (transformed !== baseBmp) transformed.recycle()
-                            if (baseBmp !== sourcePhotoBitmap) baseBmp.recycle()
-                            jpgFile
                         }
                         tempPhotoFile = renderedFile
 
@@ -824,52 +832,70 @@ fun MediaEditorOverlay(
                 photoWithMusicProgress = 0f
                 photoWithMusicStage = "Đang lưu lớp chữ lên ảnh..."
                 editorScope.launch {
+                    val appContext = context.applicationContext
+                    var tempPhotoFile: File? = null
+                    var handedOffToExport = false
                     try {
                         val renderedFile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            val baseBmp = sourcePhotoBitmap
-                                ?: ImageFilterProcessor.loadPreviewBitmap(context, draft.uri, maxDimension = 1440)
+                            val baseBmp = ImageFilterProcessor.loadPreviewBitmap(appContext, draft.uri, maxDimension = 1440)
+                                ?.takeIf { !it.isRecycled }
                                 ?: error("Không thể đọc dữ liệu ảnh")
-                            val transformed = ImageFilterProcessor.applyPhotoTransformForPreview(
-                                source = baseBmp,
-                                rotationDegrees = spec.rotationDegrees,
-                                cropAspect = spec.cropAspect,
-                                cropRect = spec.cropRect,
-                            )
-                            val filtered = if (spec.filter == SoulLinkFilterPreset.ORIGINAL) {
-                                transformed
-                            } else {
-                                ImageFilterProcessor.applyColorMatrixToBitmap(transformed, spec.filter)
+                            var transformed: Bitmap? = null
+                            var filtered: Bitmap? = null
+                            var mutableBmp: Bitmap? = null
+                            try {
+                                transformed = ImageFilterProcessor.applyPhotoTransformForPreview(
+                                    source = baseBmp,
+                                    rotationDegrees = spec.rotationDegrees,
+                                    cropAspect = spec.cropAspect,
+                                    cropRect = spec.cropRect,
+                                )
+                                filtered = if (spec.filter == SoulLinkFilterPreset.ORIGINAL) {
+                                    transformed
+                                } else {
+                                    ImageFilterProcessor.applyColorMatrixToBitmap(transformed, spec.filter)
+                                }
+                                mutableBmp = filtered.copy(Bitmap.Config.ARGB_8888, true)
+                                val canvas = android.graphics.Canvas(mutableBmp)
+                                TextOverlayRenderer.drawOverlaysOnCanvas(
+                                    canvas = canvas,
+                                    targetWidth = mutableBmp.width,
+                                    targetHeight = mutableBmp.height,
+                                    overlays = activeTextOverlays,
+                                )
+                                val outDir = VideoProcessor.getTranscodeOutDir(appContext)
+                                val jpgFile = File(outDir, "edited_photo_${java.util.UUID.randomUUID()}.jpg")
+                                tempPhotoFile = jpgFile
+                                jpgFile.outputStream().use { out ->
+                                    mutableBmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                                }
+                                jpgFile
+                            } finally {
+                                if (mutableBmp != null && mutableBmp !== filtered && !mutableBmp.isRecycled) mutableBmp.recycle()
+                                if (filtered != null && filtered !== transformed && !filtered.isRecycled) filtered.recycle()
+                                if (transformed != null && transformed !== baseBmp && !transformed.isRecycled) transformed.recycle()
+                                if (!baseBmp.isRecycled) baseBmp.recycle()
                             }
-                            val mutableBmp = filtered.copy(Bitmap.Config.ARGB_8888, true)
-                            val canvas = android.graphics.Canvas(mutableBmp)
-                            TextOverlayRenderer.drawOverlaysOnCanvas(
-                                canvas = canvas,
-                                targetWidth = mutableBmp.width,
-                                targetHeight = mutableBmp.height,
-                                overlays = activeTextOverlays,
-                            )
-                            val outDir = VideoProcessor.getTranscodeOutDir(context)
-                            val jpgFile = File(outDir, "edited_photo_${java.util.UUID.randomUUID()}.jpg")
-                            jpgFile.outputStream().use { out ->
-                                mutableBmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
-                            }
-                            if (mutableBmp !== filtered) mutableBmp.recycle()
-                            if (filtered !== transformed) filtered.recycle()
-                            if (transformed !== baseBmp) transformed.recycle()
-                            if (baseBmp !== sourcePhotoBitmap) baseBmp.recycle()
-                            jpgFile
                         }
+                        tempPhotoFile = renderedFile
                         isExportingPhotoWithMusic = false
+                        handedOffToExport = true
                         MediaTaskCoordinator.startEditorExport(
-                            context = context,
+                            context = appContext,
                             editorKey = editorKey,
                             isVideo = false,
                             sourceUri = Uri.fromFile(renderedFile),
                             photoSpec = PhotoEditSpec(),
                             videoSpec = null,
                             musicTrackId = chosenTrack?.id,
-                            onCompletedHaptic = { haptics.onPinUnlockSuccess() },
-                            onFailedHaptic = { haptics.onPinUnlockError() },
+                            onCompletedHaptic = {
+                                VideoProcessor.cleanupTranscodeTempFile(renderedFile)
+                                haptics.onPinUnlockSuccess()
+                            },
+                            onFailedHaptic = {
+                                VideoProcessor.cleanupTranscodeTempFile(renderedFile)
+                                haptics.onPinUnlockError()
+                            },
                         )
                     } catch (err: Throwable) {
                         isExportingPhotoWithMusic = false
@@ -878,6 +904,10 @@ fun MediaEditorOverlay(
                             featureName = "Photo_Text_Export",
                             endpointOrSource = "TextOverlayRenderer",
                         )
+                    } finally {
+                        if (!handedOffToExport) {
+                            VideoProcessor.cleanupTranscodeTempFile(tempPhotoFile)
+                        }
                     }
                 }
             } else {
@@ -3771,8 +3801,8 @@ private fun AllowDownloadSettingRow(
     onToggle: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val effectiveChecked = allowDownload
-    val effectiveEnabled = enabled
+    val effectiveChecked = allowDownload && !hasSelectedMusic
+    val effectiveEnabled = enabled && !hasSelectedMusic
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -3798,10 +3828,10 @@ private fun AllowDownloadSettingRow(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = if (effectiveChecked) {
-                        "Người xem có thể lưu về thư viện máy"
-                    } else {
-                        "Đã tắt quyền tải về đối với bài viết này"
+                    text = when {
+                        hasSelectedMusic -> "Bài viết có nhạc nền hệ thống sẽ tự động khóa tải về"
+                        effectiveChecked -> "Người xem có thể lưu về thư viện máy"
+                        else -> "Đã tắt quyền tải về đối với bài viết này"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

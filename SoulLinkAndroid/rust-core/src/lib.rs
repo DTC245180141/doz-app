@@ -182,6 +182,8 @@ pub struct CloudStatusRecord {
     pub quota_bytes: i64,
     pub has_chat_key: bool,
     pub active_device_id: Option<String>,
+    pub chat_key_salt: Option<String>,
+    pub chat_key_verifier: Option<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -450,6 +452,20 @@ pub struct MediaAuthHeadersDto {
     pub timestamp: String,
     pub nonce: String,
     pub signature: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ProtectedMediaRangeResult {
+    pub status_code: u16,
+    pub content_range: Option<String>,
+    pub content_type: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HealthProbeResult {
+    pub status_code: u16,
+    pub rtt_ms: u64,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1313,6 +1329,45 @@ impl SoulLinkEngine {
         self.http_ctx
             .fetch_external_or_protected_to_file(&url_or_path, std::path::Path::new(dest_path.trim()))
             .await
+    }
+
+    pub async fn fetch_protected_media_range(
+        &self,
+        url_or_path: String,
+        start_byte: u64,
+        end_byte: u64,
+    ) -> Result<Vec<u8>, AppError> {
+        let (clean_url, _) = split_e2ee_fragment(url_or_path.trim());
+        self.http_ctx
+            .fetch_external_or_protected_range(clean_url, start_byte, end_byte)
+            .await
+    }
+
+    pub async fn fetch_protected_media_range_with_meta(
+        &self,
+        url_or_path: String,
+        start_byte: u64,
+        end_byte: Option<u64>,
+    ) -> Result<ProtectedMediaRangeResult, AppError> {
+        let (clean_url, _) = split_e2ee_fragment(url_or_path.trim());
+        self.http_ctx
+            .fetch_external_or_protected_range_with_meta(clean_url, start_byte, end_byte)
+            .await
+    }
+
+    pub async fn send_signed_api_request(
+        &self,
+        method: String,
+        path: String,
+        json_body: Option<String>,
+    ) -> Result<String, AppError> {
+        self.http_ctx
+            .send_signed_api_request(&method, &path, json_body.as_deref())
+            .await
+    }
+
+    pub async fn probe_health_latency(&self) -> Result<HealthProbeResult, AppError> {
+        self.http_ctx.probe_health_latency().await
     }
 
     pub fn get_core_status(&self) -> CoreStatusDto {
@@ -3584,14 +3639,8 @@ impl SoulLinkEngine {
             .http_ctx
             .fetch_external_or_protected_bytes(clean_url)
             .await?;
-        if bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_EPH)
-            && let Some(eph_sec) = eph_secret_opt
-        {
-            return domain::crypto::IdentityKeyPair::decrypt_ephemeral_e2ee_bytes(
-                eph_sec, &bytes,
-            );
-        }
-        Ok(bytes)
+        self.decrypt_fetched_media_bytes(clean_url, eph_secret_opt, bytes)
+            .await
     }
 
     pub async fn track_feed_events(&self, events_json: String) -> Result<u32, AppError> {
@@ -5370,6 +5419,172 @@ impl SoulLinkEngine {
         }
     }
 
+    async fn decrypt_fetched_media_bytes(
+        &self,
+        clean_url: &str,
+        eph_secret_opt: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Result<Vec<u8>, AppError> {
+        if bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_EPH)
+            || bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_EPH_V2)
+        {
+            let Some(eph_sec) = eph_secret_opt else {
+                return Err(AppError::Crypto {
+                    reason: "Thiếu khóa giải mã ephemeral (#k=) cho tệp đính kèm E2EE".to_string(),
+                });
+            };
+            let eph_sec_owned = eph_sec.to_string();
+            return tokio::task::spawn_blocking(move || {
+                IdentityKeyPair::decrypt_ephemeral_e2ee_bytes(&eph_sec_owned, &bytes)
+            })
+            .await
+            .map_err(|err| AppError::Crypto {
+                reason: format!("Luồng giải mã tệp E2EE gặp sự cố: {err}"),
+            })?;
+        }
+        if bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_PEER)
+            || bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_PEER_V2)
+        {
+            return self.decrypt_peer_e2ee_media_bytes(clean_url, bytes).await;
+        }
+        Ok(bytes)
+    }
+
+    async fn decrypt_peer_e2ee_media_bytes(
+        &self,
+        clean_url: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Vec<u8>, AppError> {
+        let bytes_arc = Arc::new(bytes);
+        let mut tried_pks = std::collections::HashSet::new();
+
+        for pid in self.collect_direct_peer_ids_for_media_url(clean_url) {
+            if let Some((_, cached_pk)) = self.local_cache.get_friend_contact(&pid)
+                && domain::crypto::is_valid_x25519_public_key_b64(&cached_pk)
+                && tried_pks.insert(cached_pk.clone())
+                && let Ok(plain) = Self::try_decrypt_peer_e2ee_blocking(
+                    Arc::clone(&self.identity),
+                    cached_pk,
+                    Arc::clone(&bytes_arc),
+                )
+                .await
+            {
+                return Ok(plain);
+            }
+
+            if let Ok(fresh) = self.chat_service.fetch_and_cache_peer_contact(&pid).await
+                && domain::crypto::is_valid_x25519_public_key_b64(&fresh.public_key_x25519)
+                && tried_pks.insert(fresh.public_key_x25519.clone())
+                && let Ok(plain) = Self::try_decrypt_peer_e2ee_blocking(
+                    Arc::clone(&self.identity),
+                    fresh.public_key_x25519,
+                    Arc::clone(&bytes_arc),
+                )
+                .await
+            {
+                return Ok(plain);
+            }
+        }
+
+        let mut fallback_pks = self.collect_cached_friend_public_keys();
+        fallback_pks.push(self.identity.public_key_b64());
+        for pk in fallback_pks {
+            if domain::crypto::is_valid_x25519_public_key_b64(&pk)
+                && tried_pks.insert(pk.clone())
+                && let Ok(plain) = Self::try_decrypt_peer_e2ee_blocking(
+                    Arc::clone(&self.identity),
+                    pk,
+                    Arc::clone(&bytes_arc),
+                )
+                .await
+            {
+                return Ok(plain);
+            }
+        }
+
+        Err(AppError::Crypto {
+            reason: "Không thể giải mã tệp đính kèm E2EE (khóa không khớp hoặc thiếu ngữ cảnh người gửi)".to_string(),
+        })
+    }
+
+    async fn try_decrypt_peer_e2ee_blocking(
+        identity: Arc<IdentityKeyPair>,
+        peer_pk: String,
+        bytes: Arc<Vec<u8>>,
+    ) -> Result<Vec<u8>, AppError> {
+        tokio::task::spawn_blocking(move || identity.decrypt_e2ee_bytes(&peer_pk, &bytes))
+            .await
+            .map_err(|err| AppError::Crypto {
+                reason: format!("Luồng giải mã tệp E2EE gặp sự cố: {err}"),
+            })?
+    }
+
+    fn collect_direct_peer_ids_for_media_url(&self, clean_url: &str) -> Vec<String> {
+        let needle = extract_media_lookup_needle(clean_url);
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let pattern = format!("%{}%", escape_sqlite_like(&needle));
+        let my_id = self.http_ctx.current_user_id();
+        let Ok(conn) = self.local_cache.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT target_id, sender_id
+             FROM messages
+             WHERE UPPER(conv_type) = 'DIRECT'
+               AND (
+                   content LIKE ?1 ESCAPE '\\'
+                   OR COALESCE(video_url, '') LIKE ?1 ESCAPE '\\'
+                   OR image_media_ids_json LIKE ?1 ESCAPE '\\'
+               )
+             ORDER BY sent_at DESC
+             LIMIT 8",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(rusqlite::params![pattern], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) else {
+            return Vec::new();
+        };
+
+        let mut peer_ids = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (target_id, sender_id) in rows.flatten() {
+            for candidate in [target_id, sender_id] {
+                let clean = candidate.trim().to_string();
+                if clean.is_empty()
+                    || (!my_id.trim().is_empty() && clean.eq_ignore_ascii_case(my_id.trim()))
+                {
+                    continue;
+                }
+                let dedup_key = clean.to_lowercase();
+                if seen.insert(dedup_key) {
+                    peer_ids.push(clean);
+                }
+            }
+        }
+        peer_ids
+    }
+
+    fn collect_cached_friend_public_keys(&self) -> Vec<String> {
+        let Ok(conn) = self.local_cache.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT DISTINCT TRIM(public_key_x25519)
+             FROM cached_friends
+             WHERE TRIM(public_key_x25519) <> ''",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
+
     async fn reconcile_identity_after_auth(&self, user_id: &str, server_public_key_x25519: &str) {
         use crate::domain::crypto::ReconcileIdentityStatus;
         match self.identity.switch_or_reconcile_for_user(
@@ -5478,6 +5693,28 @@ fn split_e2ee_fragment(url_or_path: &str) -> (&str, Option<&str>) {
 fn attach_e2ee_fragment(url: &str, eph_secret_b64: &str) -> String {
     let base = url.split('#').next().unwrap_or(url);
     format!("{base}#k={eph_secret_b64}")
+}
+
+fn extract_media_lookup_needle(url_or_path: &str) -> String {
+    let without_query = url_or_path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url_or_path)
+        .trim();
+    if let Some(after_scheme) = without_query
+        .strip_prefix("https://")
+        .or_else(|| without_query.strip_prefix("http://"))
+        && let Some(slash_idx) = after_scheme.find('/')
+    {
+        return after_scheme[slash_idx..].to_string();
+    }
+    without_query.to_string()
+}
+
+fn escape_sqlite_like(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 fn percent_encode_query_value(input: &str) -> String {
@@ -5717,6 +5954,8 @@ impl SoulLinkEngine {
             quota_bytes: resp.quota_bytes,
             has_chat_key: resp.has_chat_key,
             active_device_id: resp.active_device_id,
+            chat_key_salt: resp.chat_key_salt,
+            chat_key_verifier: resp.chat_key_verifier,
         })
     }
 
@@ -5746,6 +5985,8 @@ impl SoulLinkEngine {
             quota_bytes: resp.quota_bytes,
             has_chat_key: resp.has_chat_key,
             active_device_id: resp.active_device_id,
+            chat_key_salt: resp.chat_key_salt,
+            chat_key_verifier: resp.chat_key_verifier,
         })
     }
 
@@ -6244,6 +6485,113 @@ mod tests {
         let memories = engine.get_cached_journal_memories();
         assert_eq!(memories.len(), 1);
         assert_eq!(memories[0].title, "Chuyến đi Đà Lạt");
+
+        let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[tokio::test]
+    async fn decrypt_fetched_media_bytes_supports_peer_and_ephemeral_v1_v2_and_fails_closed() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("sl_media_decrypt_{}", Uuid::new_v4()));
+        let engine = SoulLinkEngine::new(
+            temp_dir.to_string_lossy().to_string(),
+            "https://api.duanlqd.tech".to_string(),
+        )
+        .expect("engine init");
+
+        let peer_dir = temp_dir.join("peer");
+        let stranger_dir = temp_dir.join("stranger");
+        let peer_id = Uuid::new_v4().to_string();
+        let peer_keys = IdentityKeyPair::load_or_create(&peer_dir).expect("peer identity");
+        let sample_url = "/api/v1/media/files/sample-doc.pdf";
+        let plaintext = b"%PDF-1.7 Meyin E2EE media payload".to_vec();
+
+        // Cache peer public key and a DIRECT message referencing the attachment
+        engine.local_cache.upsert_friend_public_key(
+            &peer_id,
+            "peer_user",
+            "Peer User",
+            &peer_keys.public_key_b64(),
+        );
+        let msg = MessageRecord {
+            id: Uuid::new_v4().to_string(),
+            message_type: "TEXT".to_string(),
+            sender_id: peer_id.clone(),
+            sender_name: "Peer User".to_string(),
+            content: format!("[[SOULLINK_FILE]]{{\"type\":\"file\",\"file_url\":\"{sample_url}\"}}"),
+            reply_to_id: None,
+            reply_preview: None,
+            reply_to_story_json: None,
+            image_media_ids: Vec::new(),
+            video_url: None,
+            video_thumbnail_media_id: None,
+            memory_title: None,
+            memory_date: None,
+            is_mine: false,
+            is_liked: false,
+            is_recalled: false,
+            sent_at: "2026-01-01T10:00:00Z".to_string(),
+            is_encrypted: true,
+            decrypt_error: None,
+            delivery_status: "SENT".to_string(),
+        };
+        engine
+            .local_cache
+            .upsert_messages("DIRECT", &peer_id, &[msg])
+            .expect("upsert direct message");
+
+        // 1. Peer v2 (SLE2EE3\0) encrypted by peer for engine's public key
+        let enc_peer_v2 = peer_keys
+            .encrypt_e2ee_bytes(&engine.identity.public_key_b64(), &plaintext)
+            .expect("encrypt peer v2");
+        assert!(enc_peer_v2.starts_with(domain::crypto::CHAT_FILE_MAGIC_PEER_V2));
+        let dec_peer_v2 = engine
+            .decrypt_fetched_media_bytes(
+                "https://api.duanlqd.tech/api/v1/media/files/sample-doc.pdf?exp=123",
+                None,
+                enc_peer_v2,
+            )
+            .await
+            .expect("decrypt peer v2");
+        assert_eq!(dec_peer_v2, plaintext);
+
+        // 2. Ephemeral v2 (SLE2EE4\0)
+        let (enc_eph_v2, eph_sec) =
+            IdentityKeyPair::encrypt_ephemeral_e2ee_bytes(&plaintext).expect("encrypt eph v2");
+        assert!(enc_eph_v2.starts_with(domain::crypto::CHAT_FILE_MAGIC_EPH_V2));
+        let dec_eph_v2 = engine
+            .decrypt_fetched_media_bytes(sample_url, Some(&eph_sec), enc_eph_v2.clone())
+            .await
+            .expect("decrypt eph v2");
+        assert_eq!(dec_eph_v2, plaintext);
+
+        // Missing fragment key for ephemeral blob must fail closed
+        assert!(
+            engine
+                .decrypt_fetched_media_bytes(sample_url, None, enc_eph_v2)
+                .await
+                .is_err()
+        );
+
+        // 3. Peer blob from unknown sender key must fail closed (never return raw ciphertext)
+        let stranger_keys = IdentityKeyPair::load_or_create(&stranger_dir).expect("stranger identity");
+        let enc_stranger = stranger_keys
+            .encrypt_e2ee_bytes(&engine.identity.public_key_b64(), &plaintext)
+            .expect("encrypt stranger");
+        assert!(
+            engine
+                .decrypt_fetched_media_bytes("/api/v1/media/files/unknown.pdf", None, enc_stranger)
+                .await
+                .is_err()
+        );
+
+        // 4. Plain non-E2EE bytes pass through unchanged
+        let plain_json = br#"{"ok":true}"#.to_vec();
+        let passthrough = engine
+            .decrypt_fetched_media_bytes("/api/v1/calls/ice-servers", None, plain_json.clone())
+            .await
+            .expect("plain passthrough");
+        assert_eq!(passthrough, plain_json);
 
         let _ = fs::remove_dir_all(temp_dir);
     }

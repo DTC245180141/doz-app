@@ -3,6 +3,7 @@ package com.soullink.android.ui.components
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import java.io.ByteArrayOutputStream
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -121,6 +122,8 @@ private val OTHER_REPORT_REASONS = listOf(
     ),
 )
 
+private const val MAX_EVIDENCE_BYTES = 10L * 1024L * 1024L
+
 private fun readEvidencePayload(
     context: Context,
     uri: Uri,
@@ -128,16 +131,45 @@ private fun readEvidencePayload(
     val resolver = context.contentResolver
     val mimeType = resolver.getType(uri)?.trim().orEmpty().ifEmpty { "application/octet-stream" }
     var fileName = "evidence_${System.currentTimeMillis()}"
-    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+    var reportedSize = -1L
+    resolver.query(
+        uri,
+        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+        null,
+        null,
+        null,
+    )?.use { cursor ->
         if (cursor.moveToFirst()) {
-            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0) {
-                cursor.getString(idx)?.trim()?.takeIf { it.isNotEmpty() }?.let { fileName = it }
+            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (nameIdx >= 0) {
+                cursor.getString(nameIdx)?.trim()?.takeIf { it.isNotEmpty() }?.let { fileName = it }
+            }
+            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                reportedSize = cursor.getLong(sizeIdx)
             }
         }
     }
-    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-        ?: error("Không thể đọc tệp bằng chứng đã chọn.")
+    if (reportedSize > MAX_EVIDENCE_BYTES) {
+        throw IllegalArgumentException("Tệp bằng chứng vượt quá giới hạn 10 MB.")
+    }
+    val bytes = resolver.openInputStream(uri)?.use { input ->
+        val buffer = ByteArray(8192)
+        val out = ByteArrayOutputStream(
+            if (reportedSize in 1L..MAX_EVIDENCE_BYTES) reportedSize.toInt() else 16_384,
+        )
+        var totalRead = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            totalRead += read
+            if (totalRead > MAX_EVIDENCE_BYTES) {
+                throw IllegalArgumentException("Tệp bằng chứng vượt quá giới hạn 10 MB.")
+            }
+            out.write(buffer, 0, read)
+        }
+        out.toByteArray()
+    } ?: error("Không thể đọc tệp bằng chứng đã chọn.")
     return Triple(fileName, mimeType, bytes)
 }
 

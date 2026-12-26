@@ -1258,7 +1258,7 @@ pub async fn get_feed(
         // Home Feed Ranking: 70% Friend/Self (newest first) / 30% Discovery (hot score, <=72h priority, 5% weight if already interacted)
         let friend_quota = ((limit_usize * 7) + 5) / 10;
         let discover_quota = limit_usize.saturating_sub(friend_quota);
-        let raw_offset = query.offset.unwrap_or(0).max(0);
+        let raw_offset = query.offset.unwrap_or(0).clamp(0, 100_000);
         let is_fresh_page =
             query.before_ts.is_none() && query.before_id.is_none() && raw_offset == 0;
 
@@ -1286,12 +1286,16 @@ pub async fn get_feed(
         }
 
         let friend_offset = if query.before_ts.is_none() {
-            (raw_offset * i64::try_from(friend_quota).unwrap_or(10)) / limit.max(1)
+            let quota_i64 = i64::try_from(friend_quota).unwrap_or(10);
+            let computed = i128::from(raw_offset)
+                .saturating_mul(i128::from(quota_i64))
+                / i128::from(limit.max(1));
+            i64::try_from(computed).unwrap_or(raw_offset).clamp(0, raw_offset)
         } else {
             0
         };
         let discover_offset = if query.before_ts.is_none() {
-            raw_offset - friend_offset
+            raw_offset.saturating_sub(friend_offset)
         } else {
             0
         };
@@ -1987,6 +1991,12 @@ pub async fn get_my_bookmarks(
                p.visibility = 'PUBLIC' \
                OR (p.visibility = 'COUPLE' AND (p.author_id = $1 OR p.author_id = $2)) \
            ) \
+           AND COALESCE(p.is_hidden, FALSE) = FALSE \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM user_blocks b \
+               WHERE (b.blocker_id = $1 AND b.blocked_id = p.author_id) \
+                  OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
+           ) \
          ORDER BY pb.created_at DESC, p.id DESC \
          LIMIT 100",
     )
@@ -2019,6 +2029,12 @@ pub async fn get_my_likes(
                p.visibility = 'PUBLIC' \
                OR (p.visibility = 'COUPLE' AND (p.author_id = $1 OR p.author_id = $2)) \
            ) \
+           AND COALESCE(p.is_hidden, FALSE) = FALSE \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM user_blocks b \
+               WHERE (b.blocker_id = $1 AND b.blocked_id = p.author_id) \
+                  OR (b.blocked_id = $1 AND b.blocker_id = p.author_id) \
+           ) \
          ORDER BY pr.created_at DESC, p.id DESC \
          LIMIT 100",
     )
@@ -2039,30 +2055,18 @@ fn parse_requested_reaction(
     reaction_type: Option<&str>,
     reaction: Option<&str>,
 ) -> AppResult<ReactionType> {
-    if reaction_type.map(str::trim) == Some("LOVE") {
-        return Ok(ReactionType::Love);
-    }
     let raw_opt = reaction_type
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or_else(|| reaction.map(str::trim).filter(|s| !s.is_empty()));
 
-    let normalized = raw_opt
-        .map(|s| s.to_lowercase())
-        .unwrap_or_else(default_reaction_type);
-
-    match normalized.as_str() {
-        "heart" => Ok(ReactionType::Love),
-        "like" => Ok(ReactionType::Like),
-        "haha" => Ok(ReactionType::Haha),
-        "love" | "care" => Ok(ReactionType::Care),
-        "angry" => Ok(ReactionType::Angry),
-        "rage" => Ok(ReactionType::Rage),
-        "sad" => Ok(ReactionType::Sad),
-        _ => Err(AppError::BadRequest(
-            "Invalid reaction_type. Supported: heart, like, haha, love, angry, rage".to_string(),
-        )),
-    }
+    let raw = raw_opt.unwrap_or("heart");
+    ReactionType::from_wire_or_db(raw).ok_or_else(|| {
+        AppError::BadRequest(
+            "Invalid reaction_type. Supported: heart, love, like, haha, care, sad, angry, rage"
+                .to_string(),
+        )
+    })
 }
 
 pub async fn react_post(

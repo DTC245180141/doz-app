@@ -1994,13 +1994,13 @@ private fun MarryConfirmationDialog(
                     if (usePinMode) {
                         val eng = SoulLinkEngineProvider.get(context)
                         val pinState = runCatching { eng.getPinSecurityState() }.getOrNull()
-                        val pinOk = if (pinState?.hasPin == true) {
-                            runCatching { eng.verifyPin(trimmed) }.getOrDefault(false)
-                        } else {
-                            trimmed == "1234"
+                        if (pinState == null || !pinState.hasPin) {
+                            localError = "Bạn chưa thiết lập mã PIN bảo mật"
+                            return@Button
                         }
+                        val pinOk = runCatching { eng.verifyPin(trimmed) }.getOrDefault(false)
                         if (!pinOk) {
-                            localError = "Mã PIN không chính xác (mặc định nếu chưa đổi là 1234)"
+                            localError = "Mã PIN không chính xác"
                             return@Button
                         }
                         onConfirm(null, true, requirePartnerConfirm)

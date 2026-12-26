@@ -34,6 +34,13 @@ import com.soullink.android.BuildConfig
 import com.soullink.android.service.ForceUpdateState
 import com.soullink.android.ui.theme.IosDivider
 
+internal fun isAllowedUpdateUrl(rawUrl: String): Boolean {
+    val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
+    if (!uri.scheme.equals("https", ignoreCase = true)) return false
+    val host = uri.host?.lowercase().orEmpty()
+    return host == "duanlqd.tech" || host.endsWith(".duanlqd.tech")
+}
+
 /**
  * Màn hình khóa cứng toàn bộ giao diện khi phiên bản ứng dụng quá cũ (cách hơn 5 bản cập nhật).
  * Sử dụng bề mặt phẳng Material 3 tiêu chuẩn (Light/Dark Mode), không dùng hiệu ứng Liquid Glass.
@@ -151,6 +158,7 @@ fun ForceUpdateBlockingScreen(
                         val targetUrl = state.updateUrl.trim().ifEmpty {
                             "https://api.duanlqd.tech/download/SoulLink-Share.apk"
                         }
+                        if (!isAllowedUpdateUrl(targetUrl)) return@Button
                         runCatching {
                             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

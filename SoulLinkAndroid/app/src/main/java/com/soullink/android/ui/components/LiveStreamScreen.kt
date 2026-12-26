@@ -101,15 +101,28 @@ import com.soullink.android.ui.SoulLinkStateViewModel
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import com.soullink.android.ui.media.PerformanceConfig
 import com.soullink.android.ui.model.LiveRoomUiModel
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
@@ -252,10 +265,69 @@ fun LiveStreamScreen(
     val liveReplayFile = remember(room.id) {
         File(context.cacheDir, "live_replay_${room.id}.mp4")
     }
+    val replaySegments = remember(room.id) {
+        Collections.synchronizedList(mutableListOf<File>())
+    }
+    val segmentSeq = remember(room.id) { AtomicInteger(0) }
     val hasEndedLiveRef = remember(room.id) { AtomicBoolean(false) }
     var isEndingLive by remember(room.id) { mutableStateOf(false) }
     var activeRecording by remember(room.id) { mutableStateOf<Recording?>(null) }
     var recordingFinalized by remember(room.id) { mutableStateOf<CompletableDeferred<File?>?>(null) }
+
+    suspend fun finalizeReplaySegments(): File? {
+        val snapshot = synchronized(replaySegments) { replaySegments.toList() }
+        val validSegments = snapshot.filter { it.exists() && it.length() > 10_240L }
+        val invalidSegments = snapshot.filter { it !in validSegments }
+        invalidSegments.forEach { runCatching { it.delete() } }
+
+        if (validSegments.isEmpty()) {
+            return liveReplayFile.takeIf { it.exists() && it.length() > 10_240L }
+        }
+        if (validSegments.size == 1) {
+            val single = validSegments.first()
+            if (single.absolutePath != liveReplayFile.absolutePath) {
+                runCatching { liveReplayFile.delete() }
+                if (!single.renameTo(liveReplayFile)) {
+                    runCatching {
+                        single.copyTo(liveReplayFile, overwrite = true)
+                        single.delete()
+                    }
+                }
+            }
+            return liveReplayFile.takeIf { it.exists() && it.length() > 10_240L }
+        }
+
+        val mergedOk = mergeReplaySegmentsWithTransformer(
+            context = context.applicationContext,
+            segments = validSegments,
+            outputFile = liveReplayFile,
+        )
+        if (mergedOk && liveReplayFile.exists() && liveReplayFile.length() > 10_240L) {
+            validSegments.forEach { seg ->
+                if (seg.absolutePath != liveReplayFile.absolutePath) {
+                    runCatching { seg.delete() }
+                }
+            }
+            return liveReplayFile
+        }
+
+        val largest = validSegments.maxByOrNull { it.length() }
+        validSegments.forEach { seg ->
+            if (seg !== largest && seg.absolutePath != liveReplayFile.absolutePath) {
+                runCatching { seg.delete() }
+            }
+        }
+        if (largest != null && largest.absolutePath != liveReplayFile.absolutePath) {
+            runCatching { liveReplayFile.delete() }
+            if (!largest.renameTo(liveReplayFile)) {
+                runCatching {
+                    largest.copyTo(liveReplayFile, overwrite = true)
+                    largest.delete()
+                }
+            }
+        }
+        return liveReplayFile.takeIf { it.exists() && it.length() > 10_240L }
+    }
 
     fun finishHostLiveAndClose() {
         if (!isHost) {
@@ -268,11 +340,10 @@ fun LiveStreamScreen(
         val finalizedDeferred = recordingFinalized
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             runCatching { rec?.stop() }
-            val readyFile = if (finalizedDeferred != null) {
+            if (finalizedDeferred != null) {
                 withTimeoutOrNull(1800L) { finalizedDeferred.await() }
-            } else {
-                liveReplayFile.takeIf { it.exists() && it.length() > 10_240L }
             }
+            val readyFile = finalizeReplaySegments()
             stateViewModel.endLiveRoomAndClear(
                 context = context,
                 engine = engine,
@@ -294,11 +365,20 @@ fun LiveStreamScreen(
             if (isHost && hasEndedLiveRef.compareAndSet(false, true)) {
                 val rec = activeRecording
                 runCatching { rec?.stop() }
+                val snapshot = synchronized(replaySegments) { replaySegments.toList() }
+                val validSegments = snapshot.filter { it.exists() && it.length() > 10_240L }
+                val fallbackBest = validSegments.maxByOrNull { it.length() }
+                    ?: liveReplayFile.takeIf { it.exists() && it.length() > 10_240L }
+                snapshot.forEach { seg ->
+                    if (seg !== fallbackBest) {
+                        runCatching { seg.delete() }
+                    }
+                }
                 stateViewModel.endLiveRoomAndClear(
                     context = context,
                     engine = engine,
                     roomId = room.id,
-                    recordedVideoFile = liveReplayFile.takeIf { it.exists() && it.length() > 10_240L },
+                    recordedVideoFile = fallbackBest,
                     liveTitle = stateViewModel.activeLiveRoom?.title ?: room.title,
                 )
             }
@@ -336,6 +416,18 @@ fun LiveStreamScreen(
         hostAudioSource?.let { peerFactory.createAudioTrack("LIVE_A_${room.id}", it) }
     }
     val peerConnections = remember { ConcurrentHashMap<String, PeerConnection>() }
+    var activeRenderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+
+    fun releaseRendererSafely(renderer: SurfaceViewRenderer?) {
+        renderer ?: return
+        val binding = renderer.tag as? RendererTrackBinding
+        runCatching { binding?.track?.removeSink(renderer) }
+        binding?.track = null
+        if (binding == null || binding.released.compareAndSet(false, true)) {
+            runCatching { renderer.clearImage() }
+            runCatching { renderer.release() }
+        }
+    }
 
     LaunchedEffect(micMuted, hostAudioTrack) {
         hostAudioTrack?.setEnabled(!micMuted)
@@ -343,7 +435,15 @@ fun LiveStreamScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            peerConnections.values.forEach { pc -> runCatching { pc.close(); pc.dispose() } }
+            releaseRendererSafely(activeRenderer)
+            activeRenderer = null
+            remoteVideoTrack = null
+            peerConnections.values.forEach { pc ->
+                runCatching {
+                    pc.senders.forEach { sender -> runCatching { sender.setTrack(null, false) } }
+                }
+                runCatching { pc.close(); pc.dispose() }
+            }
             peerConnections.clear()
             runCatching { hostVideoTrack?.dispose() }
             runCatching { hostAudioTrack?.dispose() }
@@ -491,9 +591,11 @@ fun LiveStreamScreen(
                 if (hasCamAudioPerms) {
                     HostCameraXLivePreview(
                         lifecycleOwner = lifecycleOwner,
+                        roomId = room.id,
                         useFrontCamera = useFrontCamera,
                         videoSource = hostVideoSource,
-                        replayOutputFile = liveReplayFile,
+                        replaySegments = replaySegments,
+                        segmentSeq = segmentSeq,
                         onRecordingChanged = { rec, deferred ->
                             activeRecording = rec
                             recordingFinalized = deferred
@@ -532,22 +634,30 @@ fun LiveStreamScreen(
                                 init(eglBase.eglBaseContext, null)
                                 setMirror(false)
                                 setEnableHardwareScaler(true)
-                                remoteVideoTrack?.addSink(this)
-                                tag = remoteVideoTrack?.id()
+                                val track = remoteVideoTrack
+                                track?.addSink(this)
+                                tag = RendererTrackBinding(track)
+                                activeRenderer = this
                             }
                         },
                         update = { view ->
+                            activeRenderer = view
+                            val binding = (view.tag as? RendererTrackBinding)
+                                ?: RendererTrackBinding(null).also { view.tag = it }
                             val currentTrack = remoteVideoTrack
-                            val attachedId = view.tag as? String
-                            val nextId = currentTrack?.id()
-                            if (attachedId != nextId) {
-                                currentTrack?.addSink(view)
-                                view.tag = nextId
+                            if (binding.track !== currentTrack) {
+                                runCatching { binding.track?.removeSink(view) }
+                                if (!binding.released.get()) {
+                                    currentTrack?.addSink(view)
+                                }
+                                binding.track = currentTrack
                             }
                         },
                         onRelease = { view ->
-                            runCatching { remoteVideoTrack?.removeSink(view) }
-                            runCatching { view.release() }
+                            releaseRendererSafely(view)
+                            if (activeRenderer === view) {
+                                activeRenderer = null
+                            }
                         },
                     )
                 } else {
@@ -850,9 +960,11 @@ private fun FloatingLiveHeart(keyId: Long) {
 @Composable
 private fun HostCameraXLivePreview(
     lifecycleOwner: androidx.lifecycle.LifecycleOwner,
+    roomId: String,
     useFrontCamera: Boolean,
     videoSource: VideoSource?,
-    replayOutputFile: File,
+    replaySegments: MutableList<File>,
+    segmentSeq: AtomicInteger,
     onRecordingChanged: (Recording?, CompletableDeferred<File?>?) -> Unit,
 ) {
     val context = LocalContext.current
@@ -862,18 +974,34 @@ private fun HostCameraXLivePreview(
         PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
     }
     var currentRecording by remember { mutableStateOf<Recording?>(null) }
+    var currentFinalizedDeferred by remember { mutableStateOf<CompletableDeferred<File?>?>(null) }
+    var boundCameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var boundAnalysis by remember { mutableStateOf<ImageAnalysis?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
             runCatching { currentRecording?.stop() }
+            runCatching { boundAnalysis?.clearAnalyzer() }
+            runCatching { boundCameraProvider?.unbindAll() }
             runCatching { analysisExecutor.shutdown() }
         }
     }
 
     LaunchedEffect(useFrontCamera) {
+        val prevRec = currentRecording
+        val prevDeferred = currentFinalizedDeferred
+        if (prevRec != null) {
+            runCatching { prevRec.stop() }
+            currentRecording = null
+            if (prevDeferred != null) {
+                withTimeoutOrNull(1500L) { prevDeferred.await() }
+            }
+        }
+
         val cameraProvider = withContext(Dispatchers.IO) {
             runCatching { ProcessCameraProvider.getInstance(context).get() }.getOrNull()
         } ?: return@LaunchedEffect
+        boundCameraProvider = cameraProvider
 
         val selector = if (useFrontCamera) {
             CameraSelector.DEFAULT_FRONT_CAMERA
@@ -886,6 +1014,7 @@ private fun HostCameraXLivePreview(
         val analysis = ImageAnalysis.Builder()
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
+        boundAnalysis = analysis
 
         analysis.setAnalyzer(analysisExecutor) { imageProxy ->
             runCatching {
@@ -941,21 +1070,26 @@ private fun HostCameraXLivePreview(
         val videoCapture = VideoCapture.withOutput(recorder)
 
         runCatching {
-            runCatching { currentRecording?.stop() }
             cameraProvider.unbindAll()
             cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, analysis, videoCapture)
 
-            val outputOptions = FileOutputOptions.Builder(replayOutputFile).build()
+            val segFile = File(
+                context.cacheDir,
+                "live_replay_${roomId}_seg_${segmentSeq.getAndIncrement()}.mp4",
+            )
+            synchronized(replaySegments) { replaySegments.add(segFile) }
+            val outputOptions = FileOutputOptions.Builder(segFile).build()
             val finalizedDeferred = CompletableDeferred<File?>()
+            currentFinalizedDeferred = finalizedDeferred
             val startedRecording = videoCapture.output
                 .prepareRecording(context, outputOptions)
                 .withAudioEnabled()
                 .start(ContextCompat.getMainExecutor(context)) { event ->
                     if (event is VideoRecordEvent.Finalize) {
-                        if (event.hasError() && (!replayOutputFile.exists() || replayOutputFile.length() <= 10_240L)) {
+                        if (event.hasError() && (!segFile.exists() || segFile.length() <= 10_240L)) {
                             finalizedDeferred.complete(null)
                         } else {
-                            finalizedDeferred.complete(replayOutputFile)
+                            finalizedDeferred.complete(segFile)
                         }
                     }
                 }
@@ -968,6 +1102,54 @@ private fun HostCameraXLivePreview(
         modifier = Modifier.fillMaxSize(),
         factory = { previewView },
     )
+}
+
+private class RendererTrackBinding(
+    var track: VideoTrack?,
+    val released: AtomicBoolean = AtomicBoolean(false),
+)
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private suspend fun mergeReplaySegmentsWithTransformer(
+    context: Context,
+    segments: List<File>,
+    outputFile: File,
+): Boolean = withContext(Dispatchers.Main) {
+    runCatching { outputFile.delete() }
+    val editedItems = segments.map { file ->
+        EditedMediaItem.Builder(MediaItem.fromUri(android.net.Uri.fromFile(file))).build()
+    }
+    val sequence = EditedMediaItemSequence.Builder(
+        setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO),
+    ).apply {
+        editedItems.forEach { addItem(it) }
+    }.build()
+    val composition = Composition.Builder(sequence).build()
+    suspendCancellableCoroutine { cont ->
+        val transformer = Transformer.Builder(context)
+            .addListener(object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    if (cont.isActive) cont.resume(true)
+                }
+
+                override fun onError(
+                    composition: Composition,
+                    exportResult: ExportResult,
+                    exportException: ExportException,
+                ) {
+                    if (cont.isActive) cont.resume(false)
+                }
+            })
+            .build()
+        cont.invokeOnCancellation {
+            runCatching { transformer.cancel() }
+        }
+        runCatching {
+            transformer.start(composition, outputFile.absolutePath)
+        }.onFailure {
+            if (cont.isActive) cont.resume(false)
+        }
+    }
 }
 
 private class PlaneCopyScratch {

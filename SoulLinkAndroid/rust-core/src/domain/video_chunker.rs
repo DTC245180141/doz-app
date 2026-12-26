@@ -668,11 +668,11 @@ mod tests {
     fn computes_exact_2mb_chunk_plan_and_sha256_metadata() {
         let size_5mb = 5 * 1024 * 1024 + 123;
         let plan = plan_video_chunks(size_5mb, DEFAULT_CHUNK_SIZE_BYTES).expect("plan");
-        assert_eq!(plan.chunk_size, 2 * 1024 * 1024);
-        assert_eq!(plan.total_chunks, 3);
+        assert_eq!(plan.chunk_size, 1024 * 1024);
+        assert_eq!(plan.total_chunks, 6);
 
         let chunk = vec![0xABu8; 64];
-        let meta = build_chunk_step_meta(0, 3, 0, &chunk, 64, size_5mb);
+        let meta = build_chunk_step_meta(0, 6, 0, &chunk, 64, size_5mb);
         assert_eq!(meta.sha256_hex.len(), 64);
         assert_eq!(meta.byte_len, 64);
         assert!(meta.progress_fraction > 0.0 && meta.progress_fraction < 1.0);

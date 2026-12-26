@@ -291,7 +291,6 @@ object WebRtcCallManager {
     private val iceLock = Any()
     private val sinkLock = Any()
     private const val SIGNAL_TYPE_ICE_RESTART = "call_ice_restart"
-    private const val SINK_TEARDOWN_TIMEOUT_MS = 300L
 
     private data class RegisteredVideoSink(
         val sink: VideoSink,
@@ -1185,29 +1184,35 @@ object WebRtcCallManager {
         }
         if (snapshot.isEmpty()) return
 
-        val detachAction = {
-            snapshot.forEach { (track, sinks) ->
+        // Gỡ ngay sink khỏi native VideoTrack trước khi giải phóng SurfaceViewRenderer trên main thread
+        snapshot.forEach { (track, sinks) ->
+            sinks.forEach { entry ->
+                runCatching { track.removeSink(entry.sink) }
+            }
+        }
+
+        val releaseAction = {
+            snapshot.forEach { (_, sinks) ->
                 sinks.forEach { entry ->
-                    runCatching { track.removeSink(entry.sink) }
                     runCatching { entry.onReleaseBeforeDispose?.invoke() }
                 }
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            detachAction()
+            releaseAction()
         } else {
             val latch = CountDownLatch(1)
             val posted = mainHandler.post {
                 try {
-                    detachAction()
+                    releaseAction()
                 } finally {
                     latch.countDown()
                 }
             }
             if (posted) {
-                runCatching { latch.await(SINK_TEARDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+                runCatching { latch.await() }
             } else {
-                detachAction()
+                releaseAction()
             }
         }
     }

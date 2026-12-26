@@ -1577,13 +1577,14 @@ fn normalize_bg_theme_type(raw: &str) -> Result<&'static str, AppError> {
 /// GET /api/v1/conversations/{conv_id}/background
 pub async fn get_conversation_background(
     State(state): State<AppState>,
-    Extension(_auth): Extension<AuthenticatedUser>,
+    Extension(auth): Extension<AuthenticatedUser>,
     Path(conv_id): Path<String>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<ConversationBackgroundResponse>>)> {
     let conv_id = conv_id.trim().to_string();
     if conv_id.is_empty() || conv_id.len() > 128 {
         return Err(AppError::BadRequest("conversation_id không hợp lệ".to_string()));
     }
+    let (conv_id, _, _) = resolve_conversation_membership(&state, auth.user_id, &conv_id).await?;
 
     let row: Option<(String, Option<String>, Option<Uuid>, Option<String>, i64)> = sqlx::query_as(
         "SELECT cb.theme_type, cb.image_url, cb.updated_by, \
@@ -1637,6 +1638,7 @@ pub async fn set_conversation_background(
     if conv_id.is_empty() || conv_id.len() > 128 {
         return Err(AppError::BadRequest("conversation_id không hợp lệ".to_string()));
     }
+    let (conv_id, _, _) = resolve_conversation_membership(&state, auth.user_id, &conv_id).await?;
     let theme_type = normalize_bg_theme_type(&payload.theme_type)?;
     let image_url = if theme_type == "IMAGE" {
         payload.image_url.filter(|s| !s.trim().is_empty())
@@ -1698,6 +1700,7 @@ pub async fn upload_conversation_background(
     if conv_id.is_empty() || conv_id.len() > 128 {
         return Err(AppError::BadRequest("conversation_id không hợp lệ".to_string()));
     }
+    let (conv_id, _, _) = resolve_conversation_membership(&state, auth.user_id, &conv_id).await?;
 
     let mut file_bytes: Option<Vec<u8>> = None;
     let mut ext = "jpg".to_string();

@@ -101,7 +101,7 @@ object SoulLinkNotificationHelper {
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
                 description = "Chuông ngắn và trả lời nhanh khi có tin nhắn mới"
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0L, 180L, 80L, 180L)
                 enableLights(true)
@@ -428,8 +428,11 @@ object SoulLinkNotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(category)
             .setVisibility(
-                if (channelId == CHANNEL_ID_SECURITY) NotificationCompat.VISIBILITY_PRIVATE
-                else NotificationCompat.VISIBILITY_PUBLIC
+                if (channelId == CHANNEL_ID_SECURITY || channelId == CHANNEL_ID_MESSAGES) {
+                    NotificationCompat.VISIBILITY_PRIVATE
+                } else {
+                    NotificationCompat.VISIBILITY_PUBLIC
+                }
             )
             .setDefaults(NotificationCompat.DEFAULT_LIGHTS or NotificationCompat.DEFAULT_VIBRATE)
             .setAutoCancel(true)

@@ -431,8 +431,20 @@ impl AppConfig {
             ));
         }
 
+        const MIN_JWT_SECRET_LEN: usize = 32;
         let jwt_secret = std::env::var("JWT_SECRET")
-            .map_err(|_| fatal_config_error("JWT_SECRET must be set"))?;
+            .map_err(|_| fatal_config_error("JWT_SECRET must be set"))?
+            .trim()
+            .to_string();
+        if jwt_secret.is_empty() {
+            return Err(fatal_config_error("JWT_SECRET must not be empty"));
+        }
+        if jwt_secret.len() < MIN_JWT_SECRET_LEN {
+            return Err(fatal_config_error(format!(
+                "JWT_SECRET must be at least {MIN_JWT_SECRET_LEN} characters long (got {})",
+                jwt_secret.len()
+            )));
+        }
 
         let workspace_env = workspace_root_dir().join(".env");
         let crate_env = Path::new(env!("CARGO_MANIFEST_DIR")).join(".env");

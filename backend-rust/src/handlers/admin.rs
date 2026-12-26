@@ -1,8 +1,9 @@
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     net::SocketAddr,
     path::{Path as StdPath, PathBuf},
     sync::atomic::Ordering,
+    time::{Duration, SystemTime},
 };
 
 use axum::{
@@ -12,6 +13,7 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, Utc};
+use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use shared_types::{ApiResponse, NotificationItemDto, NotificationKind, PostAuthorDto, WsEvent};
@@ -1513,9 +1515,77 @@ pub async fn admin_delete_story(
     ))
 }
 
+const ORPHAN_MEDIA_GRACE_AGE_SECS: u64 = 2 * 3600;
+const MAX_ORPHAN_CANDIDATES_PER_RUN: usize = 50_000;
+
+fn is_eligible_orphan_file_age(now: SystemTime, modified: SystemTime, grace_age: Duration) -> bool {
+    match now.duration_since(modified) {
+        Ok(age) => age >= grace_age,
+        Err(_) => false,
+    }
+}
+
+fn mark_referenced_url(
+    upload_dir: &StdPath,
+    url: &str,
+    candidates: &mut HashMap<PathBuf, u64>,
+) {
+    if let Some(p) = resolve_media_disk_path(upload_dir, url) {
+        candidates.remove(&p);
+    }
+}
+
+async fn mark_referenced_single_col_stream(
+    pool: &sqlx::PgPool,
+    sql: &str,
+    col: &str,
+    upload_dir: &StdPath,
+    candidates: &mut HashMap<PathBuf, u64>,
+) -> AppResult<()> {
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let mut rows = sqlx::query(sql).fetch(pool);
+    while let Some(row) = rows.try_next().await? {
+        if let Ok(Some(val)) = row.try_get::<Option<String>, _>(col) {
+            mark_referenced_url(upload_dir, &val, candidates);
+        } else if let Ok(val) = row.try_get::<String, _>(col) {
+            mark_referenced_url(upload_dir, &val, candidates);
+        }
+        if candidates.is_empty() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+async fn mark_referenced_json_array_stream(
+    pool: &sqlx::PgPool,
+    sql: &str,
+    col: &str,
+    upload_dir: &StdPath,
+    candidates: &mut HashMap<PathBuf, u64>,
+) -> AppResult<()> {
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let mut rows = sqlx::query(sql).fetch(pool);
+    while let Some(row) = rows.try_next().await? {
+        if let Ok(urls) = row.try_get::<SqlxJson<Vec<String>>, _>(col) {
+            for u in &urls.0 {
+                mark_referenced_url(upload_dir, u, candidates);
+            }
+        }
+        if candidates.is_empty() {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// `POST /api/admin/moderation/cleanup`:
 /// Dọn dẹp story quá hạn chưa lưu trữ (`expires_at <= NOW() AND is_archived = FALSE`),
-/// file media mồ côi trong `posts/` & `videos/` và file tạm `.part`/`.json` cũ trong `tmp/`.
+/// file media mồ côi trong `posts/` & `videos/` (có ngưỡng grace age 2 giờ) và file tạm `.part`/`.json` cũ trong `tmp/`.
 pub async fn admin_cleanup_media(
     State(state): State<AppState>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -1528,115 +1598,252 @@ pub async fn admin_cleanup_media(
             .await?;
     let deleted_expired_stories = i64::try_from(expired_res.rows_affected()).unwrap_or(0);
 
-    // 2. Thu thập toàn bộ đường dẫn media còn đang được tham chiếu trong DB
-    let mut referenced_paths: HashSet<PathBuf> = HashSet::new();
-
-    let post_rows = sqlx::query("SELECT image_urls, video_url, video_thumbnail_url FROM posts")
-        .fetch_all(&state.db.pg_pool)
-        .await?;
-    for row in post_rows {
-        let imgs: SqlxJson<Vec<String>> = row.try_get("image_urls")?;
-        for u in &imgs.0 {
-            if let Some(p) = resolve_media_disk_path(&state.config.upload_dir, u) {
-                referenced_paths.insert(p);
-            }
-        }
-        if let Ok(Some(v)) = row.try_get::<Option<String>, _>("video_url")
-            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &v) {
-                referenced_paths.insert(p);
-            }
-        if let Ok(Some(t)) = row.try_get::<Option<String>, _>("video_thumbnail_url")
-            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &t) {
-                referenced_paths.insert(p);
-            }
-    }
-
-    let story_rows = sqlx::query("SELECT media_url, thumbnail_url FROM stories")
-        .fetch_all(&state.db.pg_pool)
-        .await?;
-    for row in story_rows {
-        let m: String = row.try_get("media_url")?;
-        if let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &m) {
-            referenced_paths.insert(p);
-        }
-        if let Ok(Some(t)) = row.try_get::<Option<String>, _>("thumbnail_url")
-            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &t) {
-                referenced_paths.insert(p);
-            }
-    }
-
-    let group_rows = sqlx::query(
-        "SELECT image_urls, video_url, video_thumbnail_url, file_url FROM group_messages_or_posts",
-    )
-    .fetch_all(&state.db.pg_pool)
-    .await?;
-    for row in group_rows {
-        let imgs: SqlxJson<Vec<String>> = row.try_get("image_urls")?;
-        for u in &imgs.0 {
-            if let Some(p) = resolve_media_disk_path(&state.config.upload_dir, u) {
-                referenced_paths.insert(p);
-            }
-        }
-        if let Ok(Some(v)) = row.try_get::<Option<String>, _>("video_url")
-            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &v) {
-                referenced_paths.insert(p);
-            }
-        if let Ok(Some(t)) = row.try_get::<Option<String>, _>("video_thumbnail_url")
-            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &t) {
-                referenced_paths.insert(p);
-            }
-        if let Ok(Some(f)) = row.try_get::<Option<String>, _>("file_url")
-            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &f) {
-                referenced_paths.insert(p);
-            }
-    }
-
-    let message_rows = sqlx::query(
-        "SELECT file_url, ciphertext, encrypted_payload FROM messages \
-         WHERE file_url IS NOT NULL \
-            OR encrypted_payload IS NOT NULL \
-            OR ciphertext LIKE '%uploads/%' \
-            OR ciphertext LIKE '%/media/%'",
-    )
-    .fetch_all(&state.db.pg_pool)
-    .await?;
-    for row in message_rows {
-        if let Ok(Some(f)) = row.try_get::<Option<String>, _>("file_url")
-            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &f) {
-                referenced_paths.insert(p);
-            }
-        if let Ok(ct) = row.try_get::<String, _>("ciphertext")
-            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &ct) {
-                referenced_paths.insert(p);
-            }
-        if let Ok(Some(ep)) = row.try_get::<Option<String>, _>("encrypted_payload")
-            && let Some(p) = resolve_media_disk_path(&state.config.upload_dir, &ep) {
-                referenced_paths.insert(p);
-            }
-    }
-
-    // 3. Quét thư mục posts/ và videos/ để xóa các file không còn tham chiếu
-    let mut deleted_orphan_files = 0_usize;
-    let mut freed_bytes = 0_u64;
+    // 2. Thu thập các file trên đĩa đủ ngưỡng grace age (tránh xóa file mới upload chưa kịp gắn record)
+    let now = SystemTime::now();
+    let grace_age = Duration::from_secs(ORPHAN_MEDIA_GRACE_AGE_SECS);
+    let mut orphan_candidates: HashMap<PathBuf, u64> = HashMap::new();
 
     for sub in ["posts", "videos"] {
         let dir = state.config.upload_dir.join(sub);
         if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
             while let Ok(Some(entry)) = entries.next_entry().await {
+                if orphan_candidates.len() >= MAX_ORPHAN_CANDIDATES_PER_RUN {
+                    break;
+                }
                 let path = entry.path();
                 if let Ok(meta) = entry.metadata().await
-                    && meta.is_file() && !referenced_paths.contains(&path) {
-                        let file_len = meta.len();
-                        if tokio::fs::remove_file(&path).await.is_ok() {
-                            deleted_orphan_files += 1;
-                            freed_bytes = freed_bytes.saturating_add(file_len);
-                        }
-                    }
+                    && meta.is_file()
+                    && let Ok(modified) = meta.modified()
+                    && is_eligible_orphan_file_age(now, modified, grace_age)
+                {
+                    orphan_candidates.insert(path, meta.len());
+                }
             }
         }
     }
 
-    // 4. Dọn thêm file chunk tạm quá hạn
+    // 3. Stream từng bảng tham chiếu (không dùng fetch_all không giới hạn vào RAM) để loại trừ file đang dùng
+    let upload_dir = &state.config.upload_dir;
+
+    if !orphan_candidates.is_empty() {
+        let mut post_rows = sqlx::query(
+            "SELECT image_urls, video_url, video_thumbnail_url \
+             FROM posts \
+             WHERE video_url IS NOT NULL \
+                OR video_thumbnail_url IS NOT NULL \
+                OR (jsonb_typeof(image_urls) = 'array' AND jsonb_array_length(image_urls) > 0)",
+        )
+        .fetch(&state.db.pg_pool);
+        while let Some(row) = post_rows.try_next().await? {
+            if let Ok(imgs) = row.try_get::<SqlxJson<Vec<String>>, _>("image_urls") {
+                for u in &imgs.0 {
+                    mark_referenced_url(upload_dir, u, &mut orphan_candidates);
+                }
+            }
+            if let Ok(Some(v)) = row.try_get::<Option<String>, _>("video_url") {
+                mark_referenced_url(upload_dir, &v, &mut orphan_candidates);
+            }
+            if let Ok(Some(t)) = row.try_get::<Option<String>, _>("video_thumbnail_url") {
+                mark_referenced_url(upload_dir, &t, &mut orphan_candidates);
+            }
+            if orphan_candidates.is_empty() {
+                break;
+            }
+        }
+    }
+
+    if !orphan_candidates.is_empty() {
+        let mut story_rows = sqlx::query(
+            "SELECT media_url, thumbnail_url FROM stories \
+             WHERE media_url <> '' OR thumbnail_url IS NOT NULL",
+        )
+        .fetch(&state.db.pg_pool);
+        while let Some(row) = story_rows.try_next().await? {
+            if let Ok(m) = row.try_get::<String, _>("media_url") {
+                mark_referenced_url(upload_dir, &m, &mut orphan_candidates);
+            }
+            if let Ok(Some(t)) = row.try_get::<Option<String>, _>("thumbnail_url") {
+                mark_referenced_url(upload_dir, &t, &mut orphan_candidates);
+            }
+            if orphan_candidates.is_empty() {
+                break;
+            }
+        }
+    }
+
+    if !orphan_candidates.is_empty() {
+        let mut group_msg_rows = sqlx::query(
+            "SELECT image_urls, video_url, video_thumbnail_url, file_url \
+             FROM group_messages_or_posts \
+             WHERE video_url IS NOT NULL \
+                OR video_thumbnail_url IS NOT NULL \
+                OR file_url IS NOT NULL \
+                OR (jsonb_typeof(image_urls) = 'array' AND jsonb_array_length(image_urls) > 0)",
+        )
+        .fetch(&state.db.pg_pool);
+        while let Some(row) = group_msg_rows.try_next().await? {
+            if let Ok(imgs) = row.try_get::<SqlxJson<Vec<String>>, _>("image_urls") {
+                for u in &imgs.0 {
+                    mark_referenced_url(upload_dir, u, &mut orphan_candidates);
+                }
+            }
+            if let Ok(Some(v)) = row.try_get::<Option<String>, _>("video_url") {
+                mark_referenced_url(upload_dir, &v, &mut orphan_candidates);
+            }
+            if let Ok(Some(t)) = row.try_get::<Option<String>, _>("video_thumbnail_url") {
+                mark_referenced_url(upload_dir, &t, &mut orphan_candidates);
+            }
+            if let Ok(Some(f)) = row.try_get::<Option<String>, _>("file_url") {
+                mark_referenced_url(upload_dir, &f, &mut orphan_candidates);
+            }
+            if orphan_candidates.is_empty() {
+                break;
+            }
+        }
+    }
+
+    if !orphan_candidates.is_empty() {
+        let mut message_rows = sqlx::query(
+            "SELECT file_url, ciphertext, encrypted_payload FROM messages \
+             WHERE file_url IS NOT NULL \
+                OR encrypted_payload IS NOT NULL \
+                OR ciphertext LIKE '%uploads/%' \
+                OR ciphertext LIKE '%/media/%'",
+        )
+        .fetch(&state.db.pg_pool);
+        while let Some(row) = message_rows.try_next().await? {
+            if let Ok(Some(f)) = row.try_get::<Option<String>, _>("file_url") {
+                mark_referenced_url(upload_dir, &f, &mut orphan_candidates);
+            }
+            if let Ok(ct) = row.try_get::<String, _>("ciphertext") {
+                mark_referenced_url(upload_dir, &ct, &mut orphan_candidates);
+            }
+            if let Ok(Some(ep)) = row.try_get::<Option<String>, _>("encrypted_payload") {
+                mark_referenced_url(upload_dir, &ep, &mut orphan_candidates);
+            }
+            if orphan_candidates.is_empty() {
+                break;
+            }
+        }
+    }
+
+    // Các bảng/cột tham chiếu bổ sung: moments, market_items, conversation_background_images,
+    // conversation_backgrounds, user_reports, users (avatar_url, cover_url), groups (avatar_url), couple_memories/shared_memories.
+    mark_referenced_single_col_stream(
+        &state.db.pg_pool,
+        "SELECT image_url FROM moments WHERE image_url <> ''",
+        "image_url",
+        upload_dir,
+        &mut orphan_candidates,
+    )
+    .await?;
+
+    mark_referenced_json_array_stream(
+        &state.db.pg_pool,
+        "SELECT media_urls FROM market_items \
+         WHERE jsonb_typeof(media_urls) = 'array' AND jsonb_array_length(media_urls) > 0",
+        "media_urls",
+        upload_dir,
+        &mut orphan_candidates,
+    )
+    .await?;
+
+    if !orphan_candidates.is_empty() {
+        let mut bg_rows = sqlx::query(
+            "SELECT image_url, file_path FROM conversation_background_images \
+             WHERE image_url <> '' OR file_path <> ''",
+        )
+        .fetch(&state.db.pg_pool);
+        while let Some(row) = bg_rows.try_next().await? {
+            if let Ok(url) = row.try_get::<String, _>("image_url") {
+                mark_referenced_url(upload_dir, &url, &mut orphan_candidates);
+            }
+            if let Ok(fp) = row.try_get::<String, _>("file_path") {
+                mark_referenced_url(upload_dir, &fp, &mut orphan_candidates);
+            }
+            if orphan_candidates.is_empty() {
+                break;
+            }
+        }
+    }
+
+    mark_referenced_single_col_stream(
+        &state.db.pg_pool,
+        "SELECT image_url FROM conversation_backgrounds WHERE image_url IS NOT NULL AND image_url <> ''",
+        "image_url",
+        upload_dir,
+        &mut orphan_candidates,
+    )
+    .await?;
+
+    mark_referenced_json_array_stream(
+        &state.db.pg_pool,
+        "SELECT evidence_urls FROM user_reports \
+         WHERE jsonb_typeof(evidence_urls) = 'array' AND jsonb_array_length(evidence_urls) > 0",
+        "evidence_urls",
+        upload_dir,
+        &mut orphan_candidates,
+    )
+    .await?;
+
+    if !orphan_candidates.is_empty() {
+        let mut user_rows = sqlx::query(
+            "SELECT avatar_url, cover_url FROM users \
+             WHERE avatar_url IS NOT NULL OR cover_url IS NOT NULL",
+        )
+        .fetch(&state.db.pg_pool);
+        while let Some(row) = user_rows.try_next().await? {
+            if let Ok(Some(a)) = row.try_get::<Option<String>, _>("avatar_url") {
+                mark_referenced_url(upload_dir, &a, &mut orphan_candidates);
+            }
+            if let Ok(Some(c)) = row.try_get::<Option<String>, _>("cover_url") {
+                mark_referenced_url(upload_dir, &c, &mut orphan_candidates);
+            }
+            if orphan_candidates.is_empty() {
+                break;
+            }
+        }
+    }
+
+    mark_referenced_single_col_stream(
+        &state.db.pg_pool,
+        "SELECT avatar_url FROM groups WHERE avatar_url IS NOT NULL AND avatar_url <> ''",
+        "avatar_url",
+        upload_dir,
+        &mut orphan_candidates,
+    )
+    .await?;
+
+    mark_referenced_single_col_stream(
+        &state.db.pg_pool,
+        "SELECT image_url FROM couple_memories WHERE image_url IS NOT NULL AND image_url <> ''",
+        "image_url",
+        upload_dir,
+        &mut orphan_candidates,
+    )
+    .await?;
+
+    mark_referenced_single_col_stream(
+        &state.db.pg_pool,
+        "SELECT image_url FROM shared_memories WHERE image_url IS NOT NULL AND image_url <> ''",
+        "image_url",
+        upload_dir,
+        &mut orphan_candidates,
+    )
+    .await?;
+
+    // 4. Xóa các file mồ côi đã qua ngưỡng grace age
+    let mut deleted_orphan_files = 0_usize;
+    let mut freed_bytes = 0_u64;
+
+    for (path, file_len) in orphan_candidates {
+        if tokio::fs::remove_file(&path).await.is_ok() {
+            deleted_orphan_files += 1;
+            freed_bytes = freed_bytes.saturating_add(file_len);
+        }
+    }
+
+    // 5. Dọn thêm file chunk tạm quá hạn
     let deleted_tmp_files = purge_stale_video_upload_parts(&state).await.unwrap_or(0);
 
     let admin_ip = extract_client_ip(&headers, connect_info.as_ref().map(|Extension(ci)| ci));
@@ -2261,4 +2468,44 @@ pub async fn revoke_pro_seller(
             "seller_tier": "personal"
         }))),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orphan_cleanup_grace_age_and_mark_referenced_url() {
+        let now = SystemTime::now();
+        let grace = Duration::from_secs(ORPHAN_MEDIA_GRACE_AGE_SECS);
+        let fresh = now - Duration::from_secs(60);
+        let old = now - Duration::from_secs(ORPHAN_MEDIA_GRACE_AGE_SECS + 60);
+        let future = now + Duration::from_secs(60);
+
+        assert!(!is_eligible_orphan_file_age(now, fresh, grace));
+        assert!(!is_eligible_orphan_file_age(now, future, grace));
+        assert!(is_eligible_orphan_file_age(now, old, grace));
+
+        let upload_dir = StdPath::new("/tmp/uploads");
+        let kept_post = upload_dir.join("posts").join("avatar_1.webp");
+        let kept_video = upload_dir.join("videos").join("clip_1.mp4");
+        let orphan_post = upload_dir.join("posts").join("orphan.webp");
+
+        let mut candidates = HashMap::from([
+            (kept_post.clone(), 128_u64),
+            (kept_video.clone(), 2048_u64),
+            (orphan_post.clone(), 512_u64),
+        ]);
+
+        mark_referenced_url(upload_dir, "/uploads/posts/avatar_1.webp", &mut candidates);
+        mark_referenced_url(
+            upload_dir,
+            "https://api.duanlqd.tech/api/v1/media/video/clip_1.mp4?exp=123",
+            &mut candidates,
+        );
+
+        assert!(!candidates.contains_key(&kept_post));
+        assert!(!candidates.contains_key(&kept_video));
+        assert!(candidates.contains_key(&orphan_post));
+    }
 }

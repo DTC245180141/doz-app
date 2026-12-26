@@ -457,6 +457,7 @@ fun SoulLinkApp(
                     incomingOpenGroupId = incomingOpenGroupId,
                     onConsumeIncomingOpenGroupId = onConsumeIncomingOpenGroupId,
                     isInPictureInPictureMode = isInPictureInPictureMode,
+                    isDeviceBanned = deviceBannedReason != null,
                     onRefreshStatus = { refreshCoreStatusAsync() },
                     onLoggedOut = {
                         appScope.launch {
@@ -1667,6 +1668,7 @@ private fun MainHomeScreen(
     incomingOpenGroupId: String? = null,
     onConsumeIncomingOpenGroupId: () -> Unit = {},
     isInPictureInPictureMode: Boolean = false,
+    isDeviceBanned: Boolean = false,
     onRefreshStatus: () -> Unit,
     onLoggedOut: () -> Unit,
 ) {
@@ -1943,9 +1945,11 @@ private fun MainHomeScreen(
         }
     }
 
-    // Hoãn xin quyền thông báo khi app đang khóa để không cướp tiêu điểm (window focus) của BiometricPrompt
-    LaunchedEffect(isAppLocked, hasNotificationPermission) {
-        if (!isAppLocked &&
+    // Hoãn xin quyền thông báo khi app đang khóa hoặc chưa kiểm tra xong cold-lock để không cướp tiêu điểm của BiometricPrompt
+    LaunchedEffect(isAppLocked, hasCheckedInitialColdLock, isDeviceBanned, hasNotificationPermission) {
+        if (hasCheckedInitialColdLock &&
+            !isAppLocked &&
+            !isDeviceBanned &&
             !hasRequestedNotificationPermission &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !hasNotificationPermission
@@ -3476,8 +3480,17 @@ private fun MainHomeScreen(
                             },
                         )
 
-                        // Tab 2: Ô giữa tạm thời "A" (chặn điều hướng, chỉ hiện Toast "Đang phát triển")
-                        2 -> Unit
+                        // Tab 2: Ô giữa tạm thời "A" (bị khóa ở 5-tab bar; nếu lỡ điều hướng tới thì tự chuyển về Tab 0)
+                        2 -> Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Đang phát triển",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
 
                         // Tab 3: Không gian Meyc (MomentScreen được giữ sống ở Box cha phía trên; Tin nhắn xử lý qua meycSubTab == 1)
                         3 -> Unit
@@ -3809,7 +3822,15 @@ private fun MainHomeScreen(
         }
 
         val activeGroupInvite = pendingGroupInviteCode
-        if (!isAppLocked && !activeGroupInvite.isNullOrBlank()) {
+        val isSecurityOverlayBlocking = isAppLocked || isDeviceBanned || !hasCheckedInitialColdLock
+
+        LaunchedEffect(selectedTab) {
+            if (selectedTab == 2) {
+                stateViewModel.selectTab(0)
+            }
+        }
+
+        if (!isSecurityOverlayBlocking && !activeGroupInvite.isNullOrBlank()) {
             val displayInviteCode = remember(activeGroupInvite) {
                 val parsed = runCatching { android.net.Uri.parse(activeGroupInvite) }.getOrNull()
                 parsed?.lastPathSegment?.trim()?.takeIf { it.isNotEmpty() }
@@ -3901,7 +3922,7 @@ private fun MainHomeScreen(
             )
         }
 
-        if (!isAppLocked && hasConnectionFailure && !isConnectionDialogDismissed) {
+        if (!isSecurityOverlayBlocking && hasConnectionFailure && !isConnectionDialogDismissed) {
             AlertDialog(
                 onDismissRequest = { isConnectionDialogDismissed = true },
                 containerColor = MaterialTheme.colorScheme.surface,
@@ -4010,7 +4031,7 @@ private fun MainHomeScreen(
                     }
                 }
             }
-        } else if (!isAppLocked &&
+        } else if (!isSecurityOverlayBlocking &&
             hasNotificationPermission &&
             !isIgnoringBatteryOptimizations &&
             !isBatteryBannerDismissed
@@ -4210,7 +4231,7 @@ private fun MainHomeScreen(
                 )
             }
         }
-        if (!isAppLocked) {
+        if (!isSecurityOverlayBlocking) {
             GlobalVideoDownloadBarHost(
                 bottomPadding = navBottomPadding + if (isBottomNavCurrentlyVisible) 84.dp else 14.dp,
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -4284,10 +4305,24 @@ private fun MainHomeScreen(
                     }
                 },
             )
+        } else if (!hasCheckedInitialColdLock) {
+            // Che UI nhạy cảm trong lúc cold start chờ kiểm tra trạng thái khóa PIN từ Rust Core
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            )
         }
     }
 
-    if (couplePairingDialogOpen) {
+    val allowForegroundModals = !isAppLocked && !isDeviceBanned && hasCheckedInitialColdLock
+
+    if (allowForegroundModals && couplePairingDialogOpen) {
         CouplePairingDialog(
             engine = engine,
             myUsername = profile.username,
@@ -4305,7 +4340,7 @@ private fun MainHomeScreen(
         )
     }
 
-    if (showCreateE2eePinBackupSheet) {
+    if (allowForegroundModals && showCreateE2eePinBackupSheet) {
         CreateE2eePinBackupSheet(
             engine = engine,
             onDismiss = { showCreateE2eePinBackupSheet = false },
@@ -4313,7 +4348,7 @@ private fun MainHomeScreen(
         )
     }
 
-    if (showRestoreE2eePinBackupDialog) {
+    if (allowForegroundModals && showRestoreE2eePinBackupDialog) {
         RestoreE2eePinBackupDialog(
             engine = engine,
             onDismissSkip = { showRestoreE2eePinBackupDialog = false },

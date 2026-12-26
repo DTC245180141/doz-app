@@ -1040,7 +1040,7 @@ impl ReactionCountsDto {
             map.insert("haha".to_string(), self.haha);
         }
         if self.care > 0 {
-            map.insert("love".to_string(), self.care);
+            map.insert("care".to_string(), self.care);
         }
         if self.angry > 0 {
             map.insert("angry".to_string(), self.angry);
@@ -1658,7 +1658,7 @@ impl MessageType {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ReactionType {
     Like,
@@ -1668,6 +1668,18 @@ pub enum ReactionType {
     Sad,
     Angry,
     Rage,
+}
+
+impl<'de> Deserialize<'de> for ReactionType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::from_wire_or_db(&raw).ok_or_else(|| {
+            serde::de::Error::custom(format!("unknown reaction type: {raw}"))
+        })
+    }
 }
 
 impl ReactionType {
@@ -1688,7 +1700,7 @@ impl ReactionType {
             Self::Love => "heart",
             Self::Like => "like",
             Self::Haha => "haha",
-            Self::Care => "love",
+            Self::Care => "care",
             Self::Sad => "sad",
             Self::Angry => "angry",
             Self::Rage => "rage",
@@ -2691,6 +2703,10 @@ pub struct CloudStatusResponse {
     pub has_chat_key: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_key_salt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_key_verifier: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]

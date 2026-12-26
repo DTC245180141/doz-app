@@ -349,6 +349,10 @@ internal fun AppInfoDialog(
                     Button(
                         onClick = {
                             haptics.onSegmentTick()
+                            if (!isAllowedUpdateUrl(downloadUrl)) {
+                                updateErrorText = "Đường dẫn cập nhật không hợp lệ."
+                                return@Button
+                            }
                             runCatching {
                                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).apply {
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

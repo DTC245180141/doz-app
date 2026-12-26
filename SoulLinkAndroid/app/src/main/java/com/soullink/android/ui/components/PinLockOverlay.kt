@@ -608,7 +608,7 @@ fun VerifyOwnerResetPinBottomSheet(
         suggestedUsername.trim().trimStart('@').trim()
     }
     var usernameInput by rememberSaveable { mutableStateOf("") }
-    var passwordInput by rememberSaveable { mutableStateOf("") }
+    var passwordInput by remember { mutableStateOf("") }
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }

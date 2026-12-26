@@ -91,10 +91,11 @@ object ChatBackupKeyManager {
         }
     }
 
-    private fun computeVerifierB64(keyBytes: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(keyBytes)
-        return Base64.encodeToString(digest, Base64.NO_WRAP)
-    }
+    private fun computeVerifierDigest(keyBytes: ByteArray): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(keyBytes)
+
+    private fun computeVerifierB64(keyBytes: ByteArray): String =
+        Base64.encodeToString(computeVerifierDigest(keyBytes), Base64.NO_WRAP)
 
     fun deriveAndSaveKey(
         context: Context,
@@ -104,39 +105,72 @@ object ChatBackupKeyManager {
         val salt = ByteArray(16)
         SecureRandom().nextBytes(salt)
         val keyBytes = deriveKeyBytes(passphrase, salt)
-        val saltB64 = Base64.encodeToString(salt, Base64.NO_WRAP)
-        val verifierB64 = computeVerifierB64(keyBytes)
+        try {
+            val saltB64 = Base64.encodeToString(salt, Base64.NO_WRAP)
+            val verifierB64 = computeVerifierB64(keyBytes)
 
-        val userKey = normalizeUserKey(userId)
-        val wrapped = wrapWithKeystore(keyBytes)
-        prefs(context).edit()
-            .putString(KEY_PREFIX_DEK + userKey, wrapped)
-            .putString(KEY_PREFIX_SALT + userKey, saltB64)
-            .apply()
+            val userKey = normalizeUserKey(userId)
+            val wrapped = wrapWithKeystore(keyBytes)
+            prefs(context).edit()
+                .putString(KEY_PREFIX_DEK + userKey, wrapped)
+                .putString(KEY_PREFIX_SALT + userKey, saltB64)
+                .apply()
 
-        return DerivedKeyBundle(saltB64 = saltB64, verifierB64 = verifierB64)
+            return DerivedKeyBundle(saltB64 = saltB64, verifierB64 = verifierB64)
+        } finally {
+            keyBytes.fill(0)
+        }
     }
 
+    /**
+     * Derives the backup key from the server-provided salt and verifies it against
+     * [expectedVerifierB64] in constant time BEFORE persisting anything locally.
+     * Existing local DEK and salt are never overwritten when verification fails.
+     */
     fun unlockWithPassphrase(
         context: Context,
         userId: String,
         passphrase: String,
-        saltB64: String? = null,
-    ): DerivedKeyBundle? = runCatching {
-        val userKey = normalizeUserKey(userId)
-        val effectiveSaltB64 = saltB64?.takeIf { it.isNotBlank() }
-            ?: prefs(context).getString(KEY_PREFIX_SALT + userKey, null)
-            ?: return@runCatching null
-        val salt = Base64.decode(effectiveSaltB64, Base64.NO_WRAP)
+        saltB64: String,
+        expectedVerifierB64: String,
+    ): Result<DerivedKeyBundle> = runCatching {
+        require(passphrase.isNotBlank()) { "Vui lòng nhập Mã khóa đoạn chat." }
+        val cleanSaltB64 = saltB64.trim()
+        val cleanExpectedVerifier = expectedVerifierB64.trim()
+        require(cleanSaltB64.isNotEmpty() && cleanExpectedVerifier.isNotEmpty()) {
+            "Thiếu salt hoặc mã xác minh từ máy chủ."
+        }
+
+        val salt = runCatching { Base64.decode(cleanSaltB64, Base64.DEFAULT) }
+            .getOrElse { throw IllegalArgumentException("Salt khóa sao lưu không hợp lệ.") }
+        require(salt.isNotEmpty()) { "Salt khóa sao lưu không hợp lệ." }
+
+        val expectedVerifierBytes = runCatching { Base64.decode(cleanExpectedVerifier, Base64.DEFAULT) }
+            .getOrElse { throw IllegalArgumentException("Mã xác minh khóa sao lưu không hợp lệ.") }
+        require(expectedVerifierBytes.size == 32) { "Mã xác minh khóa sao lưu không hợp lệ." }
+
         val keyBytes = deriveKeyBytes(passphrase, salt)
-        val verifierB64 = computeVerifierB64(keyBytes)
-        val wrapped = wrapWithKeystore(keyBytes)
-        prefs(context).edit()
-            .putString(KEY_PREFIX_DEK + userKey, wrapped)
-            .putString(KEY_PREFIX_SALT + userKey, effectiveSaltB64)
-            .apply()
-        DerivedKeyBundle(saltB64 = effectiveSaltB64, verifierB64 = verifierB64)
-    }.getOrNull()
+        try {
+            val computedDigest = computeVerifierDigest(keyBytes)
+            if (!MessageDigest.isEqual(computedDigest, expectedVerifierBytes)) {
+                throw IllegalArgumentException(
+                    "Mã khóa đoạn chat không đúng. Khóa hiện tại trên thiết bị vẫn được giữ nguyên."
+                )
+            }
+
+            val verifierB64 = Base64.encodeToString(computedDigest, Base64.NO_WRAP)
+            val userKey = normalizeUserKey(userId)
+            val wrapped = wrapWithKeystore(keyBytes)
+            prefs(context).edit()
+                .putString(KEY_PREFIX_DEK + userKey, wrapped)
+                .putString(KEY_PREFIX_SALT + userKey, cleanSaltB64)
+                .apply()
+
+            DerivedKeyBundle(saltB64 = cleanSaltB64, verifierB64 = verifierB64)
+        } finally {
+            keyBytes.fill(0)
+        }
+    }
 
     fun hasLocalKey(context: Context, userId: String): Boolean {
         val userKey = normalizeUserKey(userId)

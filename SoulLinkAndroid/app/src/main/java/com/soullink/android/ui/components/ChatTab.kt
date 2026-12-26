@@ -857,6 +857,16 @@ fun MessagesScreen(
             val listBottomPadding = navClearingImeDp + composerClearanceDp
             val isDarkChatTheme = LocalLiquidGlassDarkTheme.current
             val baseBgColor = if (isDarkChatTheme) Color(0xFF000000) else Color(0xFFF8F9FA)
+            val effectiveBgColor = if (validActiveTarget != null) {
+                when (chatBgTheme) {
+                    "LOVE" -> if (isDarkChatTheme) Color(0xFF2A1019) else Color(0xFFFCE4EC)
+                    "SKY" -> if (isDarkChatTheme) Color(0xFF0D1F2D) else Color(0xFFE3F2FD)
+                    "BLACK" -> Color(0xFF000000)
+                    else -> baseBgColor
+                }
+            } else {
+                baseBgColor
+            }
 
             Box(
                 modifier = Modifier
@@ -868,8 +878,28 @@ fun MessagesScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .liquidGlassBackdropSource(chatBackdropState)
-                        .background(baseBgColor),
+                        .background(effectiveBgColor),
                 ) {
+                    if (validActiveTarget != null && chatBgTheme == "IMAGE" && !chatBgImageUri.isNullOrBlank()) {
+                        AsyncImage(
+                            model = chatBgImageUri,
+                            imageLoader = imageLoader,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    if (isDarkChatTheme) {
+                                        Color.Black.copy(alpha = 0.35f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.25f)
+                                    },
+                                ),
+                        )
+                    }
                     val selectedNotificationFolder = activeNotificationFolder
                     when {
                         validActiveTarget == null && selectedNotificationFolder != null -> {
@@ -2402,12 +2432,29 @@ fun MessagesScreen(
                             unlockKeyError = null
                             val res = withContext(Dispatchers.IO) {
                                 runCatching {
-                                    val bundle = com.soullink.android.security.ChatBackupKeyManager.deriveAndSaveKey(
-                                        context = context,
-                                        userId = currentUserId,
-                                        passphrase = unlockKeyPassphrase.trim(),
-                                    )
                                     val status = engine.fetchCloudStatus()
+                                    if (!status.hasChatKey) {
+                                        throw IllegalStateException(
+                                            "Tài khoản chưa thiết lập Mã khóa đoạn chat trên máy chủ."
+                                        )
+                                    }
+                                    val serverSalt = status.chatKeySalt?.trim()?.takeIf { it.isNotEmpty() }
+                                        ?: throw IllegalStateException(
+                                            "Không lấy được salt khóa sao lưu từ máy chủ."
+                                        )
+                                    val serverVerifier = status.chatKeyVerifier?.trim()?.takeIf { it.isNotEmpty() }
+                                        ?: throw IllegalStateException(
+                                            "Không lấy được mã xác minh khóa sao lưu từ máy chủ."
+                                        )
+                                    val bundle = com.soullink.android.security.ChatBackupKeyManager
+                                        .unlockWithPassphrase(
+                                            context = context,
+                                            userId = currentUserId,
+                                            passphrase = unlockKeyPassphrase.trim(),
+                                            saltB64 = serverSalt,
+                                            expectedVerifierB64 = serverVerifier,
+                                        )
+                                        .getOrThrow()
                                     engine.updateCloudSettings(
                                         cloudBackupEnabled = status.enabled,
                                         chatKeySalt = null,

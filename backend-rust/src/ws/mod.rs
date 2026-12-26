@@ -13,6 +13,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use shared_types::{
     conversation_redis_channel, direct_conversation_id, group_conversation_id,
     CreateGroupFeedEntryRequest, EncryptedPacket, EncryptionAlgorithm, GroupEntryKind, MessageType,
@@ -493,7 +494,7 @@ async fn handle_socket(
             }
         }
 
-        let mut recent_payloads: VecDeque<(Instant, String)> = VecDeque::with_capacity(64);
+        let mut recent_payload_hashes: VecDeque<(Instant, [u8; 32])> = VecDeque::with_capacity(64);
         let mut keepalive_interval =
             tokio::time::interval(Duration::from_secs(WS_PING_INTERVAL_SECS));
         keepalive_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -557,20 +558,21 @@ async fn handle_socket(
                                         return;
                                     }
                                     let now = Instant::now();
-                                    while let Some((ts, _)) = recent_payloads.front() {
+                                    while let Some((ts, _)) = recent_payload_hashes.front() {
                                         if now.duration_since(*ts) >= Duration::from_millis(500) {
-                                            recent_payloads.pop_front();
+                                            recent_payload_hashes.pop_front();
                                         } else {
                                             break;
                                         }
                                     }
-                                    if recent_payloads.iter().any(|(_, seen)| seen == &payload) {
+                                    let payload_hash: [u8; 32] = Sha256::digest(payload.as_bytes()).into();
+                                    if recent_payload_hashes.iter().any(|(_, seen)| *seen == payload_hash) {
                                         continue;
                                     }
-                                    if recent_payloads.len() >= 64 {
-                                        recent_payloads.pop_front();
+                                    if recent_payload_hashes.len() >= 64 {
+                                        recent_payload_hashes.pop_front();
                                     }
-                                    recent_payloads.push_back((now, payload.clone()));
+                                    recent_payload_hashes.push_back((now, payload_hash));
 
                                     if ws_sender.send(Message::Text(payload.into())).await.is_err() {
                                         return;

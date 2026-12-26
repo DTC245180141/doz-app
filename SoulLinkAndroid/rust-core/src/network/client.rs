@@ -1803,6 +1803,17 @@ impl CoreHttpContext {
         url_or_path: &str,
         request_timeout: Duration,
     ) -> Result<(reqwest::Response, String), SoulLinkError> {
+        self.send_external_or_protected_get_with_range(url_or_path, request_timeout, None, false)
+            .await
+    }
+
+    async fn send_external_or_protected_get_with_range(
+        &self,
+        url_or_path: &str,
+        request_timeout: Duration,
+        range_header: Option<&str>,
+        allow_non_success: bool,
+    ) -> Result<(reqwest::Response, String), SoulLinkError> {
         let (parsed_target, is_protected) = self.resolve_external_or_protected_target(url_or_path)?;
 
         if !is_protected {
@@ -1810,13 +1821,11 @@ impl CoreHttpContext {
             let target_url = parsed_target.as_str().to_string();
             let max_external_attempts = 3usize;
             for attempt in 0..max_external_attempts {
-                let resp = match self
-                    .http
-                    .get(&target_url)
-                    .timeout(request_timeout)
-                    .send()
-                    .await
-                {
+                let mut req = self.http.get(&target_url).timeout(request_timeout);
+                if let Some(range_val) = range_header {
+                    req = req.header(reqwest::header::RANGE, range_val);
+                }
+                let resp = match req.send().await {
                     Ok(r) => r,
                     Err(err) => {
                         let mapped = SoulLinkError::Network {
@@ -1836,7 +1845,7 @@ impl CoreHttpContext {
                     tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                     continue;
                 }
-                if !status.is_success() {
+                if !allow_non_success && !status.is_success() {
                     return Err(SoulLinkError::Api {
                         code: format!("HTTP_{}", status.as_u16()),
                         detail: format!("Tải tệp thất bại (HTTP {}) từ {target_url}", status.as_u16()),
@@ -1873,14 +1882,16 @@ impl CoreHttpContext {
                 Some(&token),
             )?;
 
-            let resp = match self
+            let mut req = self
                 .http
                 .get(&target_url)
                 .timeout(request_timeout)
-                .headers(headers)
-                .send()
-                .await
-            {
+                .headers(headers);
+            if let Some(range_val) = range_header {
+                req = req.header(reqwest::header::RANGE, range_val);
+            }
+
+            let resp = match req.send().await {
                 Ok(r) => r,
                 Err(err) => {
                     let mapped = SoulLinkError::Network {
@@ -1951,7 +1962,7 @@ impl CoreHttpContext {
                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                 continue;
             }
-            if !status.is_success() {
+            if !allow_non_success && !status.is_success() {
                 return Err(SoulLinkError::Api {
                     code: format!("HTTP_{}", status.as_u16()),
                     detail: format!(
@@ -2071,6 +2082,210 @@ impl CoreHttpContext {
             .await?;
         let bytes = read_body_limited(resp, MAX_MEDIA_BODY_BYTES, &target_url).await?;
         Ok(bytes)
+    }
+
+    /// Tải một dải byte (`Range: bytes=start-end`) qua client có SSL Pinning, kèm metadata response.
+    pub async fn fetch_external_or_protected_range_with_meta(
+        &self,
+        url_or_path: &str,
+        start_byte: u64,
+        end_byte: Option<u64>,
+    ) -> Result<crate::ProtectedMediaRangeResult, SoulLinkError> {
+        if let Some(end) = end_byte {
+            if end < start_byte {
+                return Err(SoulLinkError::InvalidInput {
+                    reason: format!("Khoảng byte không hợp lệ ({start_byte}..={end})"),
+                });
+            }
+            let span = end.saturating_sub(start_byte).saturating_add(1);
+            if span > MAX_MEDIA_BODY_BYTES as u64 {
+                return Err(SoulLinkError::InvalidInput {
+                    reason: format!("Khoảng byte vượt giới hạn ({span} bytes)"),
+                });
+            }
+        }
+        let range_header = match end_byte {
+            Some(end) => format!("bytes={start_byte}-{end}"),
+            None => format!("bytes={start_byte}-"),
+        };
+        let (resp, target_url) = self
+            .send_external_or_protected_get_with_range(
+                url_or_path,
+                Duration::from_secs(25),
+                Some(&range_header),
+                true,
+            )
+            .await?;
+        let status_code = resp.status().as_u16();
+        let content_range = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string);
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string);
+        let bytes = if (200..300).contains(&status_code) {
+            read_body_limited(resp, MAX_MEDIA_BODY_BYTES, &target_url).await?
+        } else {
+            Vec::new()
+        };
+        Ok(crate::ProtectedMediaRangeResult {
+            status_code,
+            content_range,
+            content_type,
+            bytes,
+        })
+    }
+
+    /// Tải một dải byte (`Range: bytes=start-end`) qua client có SSL Pinning và báo lỗi nếu HTTP không thành công.
+    pub async fn fetch_external_or_protected_range(
+        &self,
+        url_or_path: &str,
+        start_byte: u64,
+        end_byte: u64,
+    ) -> Result<Vec<u8>, SoulLinkError> {
+        let res = self
+            .fetch_external_or_protected_range_with_meta(url_or_path, start_byte, Some(end_byte))
+            .await?;
+        if !(200..300).contains(&res.status_code) {
+            return Err(SoulLinkError::Api {
+                code: format!("HTTP_{}", res.status_code),
+                detail: format!("Tải dải dữ liệu thất bại (HTTP {})", res.status_code),
+            });
+        }
+        Ok(res.bytes)
+    }
+
+    /// Gửi request API tổng quát (GET/POST/PUT/PATCH/DELETE) có ký Zero-Trust HMAC + SSL Pinning,
+    /// trả về nguyên JSON response body dạng chuỗi.
+    pub async fn send_signed_api_request(
+        &self,
+        method: &str,
+        path: &str,
+        json_body: Option<&str>,
+    ) -> Result<String, SoulLinkError> {
+        let upper_method = method.trim().to_ascii_uppercase();
+        let parsed_method = match upper_method.as_str() {
+            "GET" => reqwest::Method::GET,
+            "HEAD" => reqwest::Method::HEAD,
+            "POST" => reqwest::Method::POST,
+            "PUT" => reqwest::Method::PUT,
+            "PATCH" => reqwest::Method::PATCH,
+            "DELETE" => reqwest::Method::DELETE,
+            _ => {
+                return Err(SoulLinkError::InvalidInput {
+                    reason: format!("HTTP method không được hỗ trợ: {method}"),
+                });
+            }
+        };
+
+        let (_, is_protected) = self.resolve_external_or_protected_target(path)?;
+        if !is_protected {
+            return Err(SoulLinkError::InvalidInput {
+                reason: "Không cho phép gửi Auth/HMAC header tới domain ngoài máy chủ Meyin"
+                    .to_string(),
+            });
+        }
+        let (parsed_target, _) = self.resolve_external_or_protected_target(path)?;
+        let clean_path = Self::canonical_sign_path_from_url(&parsed_target);
+
+        let token = self
+            .current_bearer_token()
+            .ok_or_else(|| self.missing_token_error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."))?;
+
+        let (body_bytes, content_type) = match json_body {
+            Some(raw) => (raw.as_bytes().to_vec(), Some("application/json")),
+            None => (Vec::new(), None),
+        };
+
+        let outcome = self
+            .send_signed_raw::<serde_json::Value>(
+                parsed_method.clone(),
+                &clean_path,
+                body_bytes.clone(),
+                content_type,
+                Some(&token),
+            )
+            .await?;
+
+        let is_sig_or_clock_error = matches!(
+            outcome.response.error_code.as_deref(),
+            Some("ERR_INVALID_SIGNATURE" | "ERR_TIMESTAMP_EXPIRED" | "ERR_REQUEST_EXPIRED")
+        );
+        let final_outcome = if !is_sig_or_clock_error
+            && (outcome.status == reqwest::StatusCode::UNAUTHORIZED
+                || (outcome.response.data.is_none()
+                    && outcome.response.error_code.as_deref() == Some("ERR_TOKEN_EXPIRED")))
+        {
+            let new_token = self.try_refresh_access_token(Some(&token)).await?;
+            self.send_signed_raw::<serde_json::Value>(
+                parsed_method,
+                &clean_path,
+                body_bytes,
+                content_type,
+                Some(&new_token),
+            )
+            .await?
+        } else {
+            outcome
+        };
+
+        if !final_outcome.status.is_success() {
+            let err_code = final_outcome
+                .response
+                .error_code
+                .clone()
+                .unwrap_or_else(|| format!("HTTP_{}", final_outcome.status.as_u16()));
+            let detail = final_outcome
+                .response
+                .message
+                .clone()
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| format!("Yêu cầu API thất bại (HTTP {})", final_outcome.status.as_u16()));
+            return Err(SoulLinkError::Api {
+                code: err_code,
+                detail,
+            });
+        }
+
+        serde_json::to_string(&final_outcome.response).map_err(|err| SoulLinkError::InvalidInput {
+            reason: format!("Không thể serialize JSON phản hồi: {err}"),
+        })
+    }
+
+    /// Đo độ trễ nhẹ tới `/api/v1/health` qua `reqwest::Client` đã bật SSL Pinning (không gửi Auth/HMAC).
+    pub async fn probe_health_latency(&self) -> Result<crate::HealthProbeResult, SoulLinkError> {
+        let probe_url = self.full_endpoint_url(obfstr!("/api/v1/health"));
+        let started = std::time::Instant::now();
+        let mut resp = self
+            .http
+            .get(&probe_url)
+            .timeout(Duration::from_secs(4))
+            .header(reqwest::header::ACCEPT, "application/json")
+            .header(reqwest::header::RANGE, "bytes=0-16383")
+            .header(reqwest::header::CONNECTION, "close")
+            .send()
+            .await
+            .map_err(|err| SoulLinkError::Network {
+                reason: format_reqwest_error(&err, &probe_url),
+            })?;
+
+        let status_code = resp.status().as_u16();
+        let mut read_bytes = 0usize;
+        while let Ok(Some(chunk)) = resp.chunk().await {
+            read_bytes = read_bytes.saturating_add(chunk.len());
+            if read_bytes >= 16 * 1024 {
+                break;
+            }
+        }
+        let rtt_ms = started.elapsed().as_millis().max(1) as u64;
+        Ok(crate::HealthProbeResult {
+            status_code,
+            rtt_ms,
+        })
     }
 
     pub async fn submit_device_telemetry(
