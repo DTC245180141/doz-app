@@ -383,7 +383,6 @@ fun FeedTabContent(
         }
         videoPosts = computed
     }
-    var isReelsTabOpen by rememberSaveable { mutableStateOf(false) }
 
     var isLoadingFeed by rememberSaveable { mutableStateOf(false) }
     val draftContent = stateViewModel.feedDraftContent
@@ -488,7 +487,6 @@ fun FeedTabContent(
         showInAppCamera ||
         viewerTarget != null ||
         fullScreenVideoTarget != null ||
-        isReelsTabOpen ||
         commentingPost != null ||
         isSearchSheetOpen ||
         isComposerDialogOpen ||
@@ -750,7 +748,7 @@ fun FeedTabContent(
                         if (
                             VideoProcessor.tryDisableAudioTrackAndReprepare(
                                 player = player,
-                                logTag = "SoulLinkFeedVideo",
+                                logTag = "MeyinFeedVideo",
                                 sourceLabel = targetUrl,
                                 error = error,
                             )
@@ -765,7 +763,7 @@ fun FeedTabContent(
                     }
                     if (!preferSoftware && VideoProcessor.isVideoDecodingError(error)) {
                         Log.w(
-                            "SoulLinkFeedVideo",
+                            "MeyinFeedVideo",
                             "Hardware video decoder failed (${error.errorCodeName}) on Feed [${targetUrl.substringBefore('?')}]; falling back to standard Android software decoder",
                             error,
                         )
@@ -803,7 +801,7 @@ fun FeedTabContent(
                     }
                     if (VideoProcessor.isVideoNotFoundError(error)) {
                         Log.w(
-                            "SoulLinkFeedVideo",
+                            "MeyinFeedVideo",
                             "Video trên Feed trả về 404/410 [$targetUrl]: ${error.message}",
                         )
                         isFeedVideoBuffering = false
@@ -814,7 +812,7 @@ fun FeedTabContent(
                         return
                     }
                     Log.e(
-                        "SoulLinkFeedVideo",
+                        "MeyinFeedVideo",
                         "Lỗi phát video trên Feed (mã=${error.errorCodeName}): ${error.message}",
                         error,
                     )
@@ -2433,38 +2431,6 @@ fun FeedTabContent(
                     isFeedVideoManuallyPaused = false
                 }
                 fullScreenVideoTarget = null
-            },
-        )
-    }
-
-    if (isReelsTabOpen) {
-        ReelsTabScreen(
-            videoPosts = videoPosts.toImmutableList(),
-            currentUserId = currentUserId,
-            currentUserUsername = currentUserUsername,
-            isDeletingPost = isDeletingPost,
-            engine = engine,
-            imageLoader = imageLoader,
-            onToggleLike = { postItem -> toggleFeedPostLike(postItem) },
-            onSelectReaction = { postItem, rx -> selectFeedPostReaction(postItem, rx) },
-            onToggleBookmark = { postItem -> toggleFeedPostBookmark(postItem) },
-            onOpenComments = { postItem ->
-                haptics.onSegmentTick()
-                commentingPost = postItem
-            },
-            onSharePost = { postItem ->
-                haptics.onSegmentTick()
-                sharingPost = postItem
-            },
-            onAuthorClick = { uid ->
-                isReelsTabOpen = false
-                onOpenUserProfile(uid)
-            },
-            onDeletePost = { postItem ->
-                deletePost(postItem)
-            },
-            onDismiss = {
-                isReelsTabOpen = false
             },
         )
     }

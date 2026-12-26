@@ -168,7 +168,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.soullink_core.SoulLinkEngine
 import kotlin.math.roundToInt
 
-private const val FULLSCREEN_VIDEO_TAG = "SoulLinkFullScreenVideo"
+private const val FULLSCREEN_VIDEO_TAG = "MeyinFullScreenVideo"
 private const val SEEK_STEP_MS = 10_000L
 
 /**

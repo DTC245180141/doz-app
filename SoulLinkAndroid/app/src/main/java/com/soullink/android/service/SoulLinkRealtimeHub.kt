@@ -173,19 +173,19 @@ object SoulLinkRealtimeHub {
                                     _wsState.value = event.state
                                     when (val st = event.state) {
                                         is WsConnectionState.Connected ->
-                                            Log.i("SoulLinkWS", "Connected to ${st.endpoint}")
+                                            Log.i("MeyinWS", "Connected to ${st.endpoint}")
                                         is WsConnectionState.Connecting ->
-                                            Log.d("SoulLinkWS", "Connecting to ${st.endpoint}")
+                                            Log.d("MeyinWS", "Connecting to ${st.endpoint}")
                                         is WsConnectionState.Reconnecting ->
-                                            Log.w("SoulLinkWS", "Reconnecting (${st.attempt}, ${st.backoffMs}ms) ${st.endpoint}: ${st.reason}")
+                                            Log.w("MeyinWS", "Reconnecting (${st.attempt}, ${st.backoffMs}ms) ${st.endpoint}: ${st.reason}")
                                         is WsConnectionState.Disconnected ->
-                                            Log.w("SoulLinkWS", "Disconnected ${st.endpoint}: ${st.reason}")
+                                            Log.w("MeyinWS", "Disconnected ${st.endpoint}: ${st.reason}")
                                     }
                                 }
                                 is CoreEvent.DiagnosticErrorRaised -> {
                                     if (event.error.scope == uniffi.soullink_core.DiagnosticScope.WEB_SOCKET) {
                                         Log.w(
-                                            "SoulLinkWS",
+                                            "MeyinWS",
                                             "WS Diagnostic [${event.error.errorCode}] status=${event.error.httpStatus} at ${event.error.endpointUrl}: ${event.error.rawDetail}",
                                         )
                                     }

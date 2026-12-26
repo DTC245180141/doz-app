@@ -133,7 +133,7 @@ pub async fn start_live_room(
 ) -> AppResult<(StatusCode, Json<ApiResponse<LiveRoomDto>>)> {
     let clean_title: String = payload.title.trim().chars().take(120).collect();
     let final_title = if clean_title.is_empty() {
-        "Phát trực tiếp trên DoffZuck".to_string()
+        "Phát trực tiếp trên Meyin".to_string()
     } else {
         clean_title
     };

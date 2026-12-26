@@ -174,7 +174,6 @@ fun ReelsTabContent(
     var sharingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
     var reportingPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
     var reportSuccessNotice by remember { mutableStateOf<String?>(null) }
-    var isSearchSheetOpen by remember { mutableStateOf(false) }
     var isGridMode by remember { mutableStateOf(false) }
     var isInlineSearchActive by remember { mutableStateOf(false) }
     var inlineSearchQuery by remember { mutableStateOf("") }
@@ -613,28 +612,6 @@ fun ReelsTabContent(
                     Text("Đóng")
                 }
             },
-        )
-    }
-
-    if (isSearchSheetOpen) {
-        PostSearchBottomSheet(
-            stateViewModel = stateViewModel,
-            engine = engine,
-            imageLoader = imageLoader,
-            initialTab = PostSearchTab.VIDEO,
-            onOpenVideo = { videoPost, allVideos ->
-                isSearchSheetOpen = false
-                searchVideoTarget = videoPost to allVideos.ifEmpty { listOf(videoPost) }
-            },
-            onOpenPost = { postItem ->
-                isSearchSheetOpen = false
-                if (postItem.imageUrls.isNotEmpty()) {
-                    searchImagePost = postItem
-                } else {
-                    commentingPost = postItem
-                }
-            },
-            onDismiss = { isSearchSheetOpen = false },
         )
     }
 

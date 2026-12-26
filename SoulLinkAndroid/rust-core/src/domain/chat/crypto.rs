@@ -1,4 +1,4 @@
-﻿use super::*;
+use super::*;
 
 impl ChatDomainService {
     pub fn redecrypt_undecryptable_messages(&self) -> usize {
@@ -90,7 +90,7 @@ impl ChatDomainService {
 
     /// Fetches the peer's latest profile & X25519 public key directly from the server
     /// and updates the local SQLite `cached_friends` table when valid.
-
+    #[allow(clippy::too_many_arguments)]
     pub fn decode_direct_message_record(
         &self,
         id: String,

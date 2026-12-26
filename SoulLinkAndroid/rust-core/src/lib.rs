@@ -1010,7 +1010,7 @@ impl SoulLinkEngine {
                             .map(ToString::to_string)
                     })
                     .unwrap_or_else(|| {
-                        "Thiết bị này đã bị khóa vĩnh viễn do vi phạm nghiêm trọng chính sách của DoffZuck.".to_string()
+                        "Thiết bị này đã bị khóa vĩnh viễn do vi phạm nghiêm trọng chính sách của Meyin.".to_string()
                     });
                 let _ = self.logout();
                 self.event_bus.emit(events::CoreEvent::DeviceBanned {

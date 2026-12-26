@@ -48,21 +48,21 @@ pub fn extract_initials(raw_name: &str) -> String {
         .filter(|s| !s.is_empty())
         .collect();
     match parts.len() {
-        0 => "SL".to_string(),
+        0 => "MY".to_string(),
         1 => parts[0]
             .chars()
             .next()
             .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_else(|| "SL".to_string()),
+            .unwrap_or_else(|| "MY".to_string()),
         _ => {
             let first = parts
                 .first()
                 .and_then(|s| s.chars().next())
-                .unwrap_or('S');
+                .unwrap_or('M');
             let last = parts
                 .last()
                 .and_then(|s| s.chars().next())
-                .unwrap_or('L');
+                .unwrap_or('Y');
             format!("{}{}", first.to_uppercase(), last.to_uppercase())
         }
     }
@@ -94,7 +94,7 @@ pub fn build_widget_snapshot(
         .map(|target| (target - effective_days).max(0));
 
     let display_headline = if !dashboard.is_paired {
-        "Ghép đôi trên Soul-Link".to_string()
+        "Ghép đôi trên Meyin".to_string()
     } else if dashboard.couple_status == "BREAKUP_PENDING" {
         format!("Tạm đóng băng • {effective_days} ngày")
     } else if dashboard.couple_status == "MARRIED" {
@@ -137,7 +137,7 @@ pub fn cached_widget_to_snapshot(cached: &CachedCoupleWidgetRecord) -> CoupleWid
         .next_milestone_days
         .map(|target| (target - effective_days).max(0));
     let display_headline = if !cached.is_paired {
-        "Ghép đôi trên Soul-Link".to_string()
+        "Ghép đôi trên Meyin".to_string()
     } else if cached.couple_status == "BREAKUP_PENDING" {
         format!("Tạm đóng băng • {effective_days} ngày")
     } else if cached.couple_status == "MARRIED" {

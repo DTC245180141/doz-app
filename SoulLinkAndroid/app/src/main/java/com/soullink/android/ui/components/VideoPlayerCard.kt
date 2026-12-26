@@ -93,7 +93,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import uniffi.soullink_core.SoulLinkEngine
 
-private const val VIDEO_LOG_TAG = "SoulLinkVideoPlayer"
+private const val VIDEO_LOG_TAG = "MeyinVideoPlayer"
 internal const val VIDEO_PROGRESS_POLL_INTERVAL_MS = 250L
 internal const val VIDEO_CONTROLS_AUTO_HIDE_MS = 2500L
 

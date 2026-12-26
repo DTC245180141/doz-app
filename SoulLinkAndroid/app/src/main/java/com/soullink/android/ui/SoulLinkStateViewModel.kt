@@ -539,7 +539,7 @@ class SoulLinkStateViewModel(
                         }
                     }
                 } catch (e: Exception) {
-                    Log.w("SoulLinkLive", "Auto-save live replay post failed: ${e.message}")
+                    Log.w("MeyinLive", "Auto-save live replay post failed: ${e.message}")
                 } finally {
                     runCatching { recordedVideoFile.delete() }
                 }

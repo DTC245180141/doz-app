@@ -1804,19 +1804,19 @@ async fn send_forgot_password_otp_email(
 
     let body = format!(
         "Xin chào,\n\n\
-        Chúng tôi đã nhận được yêu cầu đặt lại mật khẩu cho tài khoản Soul-Link của bạn.\n\n\
+        Chúng tôi đã nhận được yêu cầu đặt lại mật khẩu cho tài khoản Meyin của bạn.\n\n\
         Mã xác nhận OTP của bạn là: {otp_code}\n\n\
         Mã này có hiệu lực trong vòng 10 phút.\n\
         Vui lòng KHÔNG chia sẻ mã này cho bất kỳ ai để đảm bảo an toàn cho tài khoản của bạn.\n\n\
         Nếu bạn không thực hiện yêu cầu này, vui lòng bỏ qua email này.\n\n\
         Trân trọng,\n\
-        Đội ngũ Soul-Link"
+        Đội ngũ Meyin"
     );
 
     let email = Message::builder()
         .from(from_mailbox)
         .to(to_mailbox)
-        .subject("[Soul-Link] Mã xác nhận đặt lại mật khẩu của bạn")
+        .subject("[Meyin] Mã xác nhận đặt lại mật khẩu của bạn")
         .body(body)
         .map_err(|err| format!("Failed to build email message: {err}"))?;
 

@@ -1,4 +1,4 @@
-﻿use super::*;
+use super::*;
 
 impl ChatDomainService {
     pub fn get_thread_state(
@@ -102,7 +102,6 @@ impl ChatDomainService {
 
     /// Loads authoritative direct message history, decrypts inside Rust, persists to SQLite WAL,
     /// pushes ChatThreadUpdated + E2EE diagnostic if any message failed decryption.
-
     pub(super) fn touch_thread_lru_and_evict(&self, guard: &mut HashMap<String, Vec<ChatMessageItem>>, key: &str) {
         if let Ok(mut lru) = self.thread_lru.write() {
             if let Some(pos) = lru.iter().position(|k| k == key) {
@@ -250,7 +249,6 @@ impl ChatDomainService {
     }
 
     /// Calls server recall API, updates SQLite WAL, updates in-memory thread, and pushes CoreEvents.
-
     pub(super) fn apply_recall_in_ram(&self, msg_id: &str, conv_hint: Option<(String, String)>) {
         let mut affected: Option<(String, String, Vec<ChatMessageItem>)> = None;
 

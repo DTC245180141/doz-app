@@ -511,7 +511,7 @@ object SoulLinkNotificationHelper {
         // Giữ CPU tỉnh ngắn (tối đa 4 giây) để đảm bảo Pixel 4 rung/phát âm/nổ Heads-up khi tắt màn hình
         val pm = appContext.getSystemService(PowerManager::class.java)
         val wakeLock = runCatching {
-            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SoulLink:HeadsUpNotifyLock")?.apply {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Meyin:HeadsUpNotifyLock")?.apply {
                 setReferenceCounted(false)
                 acquire(4_000L)
             }

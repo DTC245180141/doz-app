@@ -105,7 +105,6 @@ impl ChatDomainService {
     }
 
     #[allow(clippy::too_many_arguments)]
-
     pub async fn fetch_direct_messages(
         &self,
         peer_id: &str,

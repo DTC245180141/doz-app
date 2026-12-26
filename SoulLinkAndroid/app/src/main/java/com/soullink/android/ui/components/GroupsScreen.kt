@@ -2270,7 +2270,7 @@ private fun GroupQrCameraPreview(
 
 private fun saveGroupQrToGallery(context: Context, pngBytes: ByteArray, inviteCode: String) {
     val safeCode = inviteCode.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "group" }
-    val filename = "SoulLink_Group_${safeCode}_${System.currentTimeMillis()}.png"
+    val filename = "Meyin_Group_${safeCode}_${System.currentTimeMillis()}.png"
     val values = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, filename)
         put(MediaStore.Images.Media.MIME_TYPE, "image/png")

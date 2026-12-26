@@ -98,7 +98,7 @@ impl ZeroTrustDebugTrace {
         );
         if cfg!(target_os = "ios") {
             eprintln!(
-                "[SoulLink ZeroTrust DEBUG] {} {} (body_bytes={}, secret_fp={})\nheaders: x-device-id={} | x-timestamp={} | x-nonce={} | x-signature={}\ncanonical:\n{}",
+                "[Meyin ZeroTrust DEBUG] {} {} (body_bytes={}, secret_fp={})\nheaders: x-device-id={} | x-timestamp={} | x-nonce={} | x-signature={}\ncanonical:\n{}",
                 self.method,
                 self.sign_path,
                 self.body_len,
@@ -139,7 +139,7 @@ impl ZeroTrustDebugTrace {
             );
             if cfg!(target_os = "ios") {
                 eprintln!(
-                    "[SoulLink ZeroTrust ERR_INVALID_SIGNATURE] {} (body_bytes={}, secret_fp={})\nheaders: x-device-id={} | x-timestamp={} | x-nonce={} | x-signature={}\ncanonical:\n{}",
+                    "[Meyin ZeroTrust ERR_INVALID_SIGNATURE] {} (body_bytes={}, secret_fp={})\nheaders: x-device-id={} | x-timestamp={} | x-nonce={} | x-signature={}\ncanonical:\n{}",
                     url,
                     self.body_len,
                     self.secret_fp,
@@ -800,7 +800,7 @@ impl CoreHttpContext {
                             })
                     })
                     .unwrap_or_else(|| {
-                        "Thiết bị này đã bị khóa vĩnh viễn do vi phạm nghiêm trọng chính sách của DoffZuck.".to_string()
+                        "Thiết bị này đã bị khóa vĩnh viễn do vi phạm nghiêm trọng chính sách của Meyin.".to_string()
                     });
                 self.reset_login_grace_window();
                 self.clear_session_and_run_cleanup();

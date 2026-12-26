@@ -532,7 +532,7 @@ impl AppConfig {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .or_else(|| read_nonempty_key_from_dotenv(&dotenv_path, "SMTP_FROM_NAME"))
-            .unwrap_or_else(|| "Soul-Link".to_string());
+            .unwrap_or_else(|| "Meyin".to_string());
 
         let latest_app_version_code = match std::env::var("LATEST_APP_VERSION_CODE")
             .ok()

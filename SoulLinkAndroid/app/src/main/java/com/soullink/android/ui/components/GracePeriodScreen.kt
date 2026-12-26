@@ -207,7 +207,7 @@ fun GracePeriodScreen(
 
                                 val exportDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "exports")
                                 exportDir.mkdirs()
-                                val outFile = File(exportDir, "soullink_backup_${System.currentTimeMillis()}.json")
+                                val outFile = File(exportDir, "meyin_backup_${System.currentTimeMillis()}.json")
                                 outFile.writeText(exportedArray.toString(2), Charsets.UTF_8)
                                 outFile.absolutePath to exportedArray.length()
                             }

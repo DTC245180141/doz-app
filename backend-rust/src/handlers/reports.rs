@@ -429,7 +429,7 @@ pub async fn check_device(
 
     if is_banned {
         let reason_text = ban_reason.unwrap_or_else(|| {
-            "Thiết bị này đã bị khóa vĩnh viễn do vi phạm nghiêm trọng chính sách của DoffZuck."
+            "Thiết bị này đã bị khóa vĩnh viễn do vi phạm nghiêm trọng chính sách của Meyin."
                 .to_string()
         });
         return Ok((

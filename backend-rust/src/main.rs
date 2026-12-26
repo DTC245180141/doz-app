@@ -1039,27 +1039,14 @@ async fn run() -> AppResult<()> {
             post(admin::send_test_notification),
         )
         // Tab 5: Quản lý Bán chuyên (Pro Shop)
-        .route("/api/admin/pro-sellers", get(admin::list_admin_pro_sellers))
         .route("/api/v1/admin/pro-sellers", get(admin::list_admin_pro_sellers))
-        .route(
-            "/api/admin/pro-sellers/{application_id}/approve",
-            post(admin::approve_pro_seller),
-        )
         .route(
             "/api/v1/admin/pro-sellers/{application_id}/approve",
             post(admin::approve_pro_seller),
         )
         .route(
-            "/api/admin/pro-sellers/{application_id}/reject",
-            post(admin::reject_pro_seller),
-        )
-        .route(
             "/api/v1/admin/pro-sellers/{application_id}/reject",
             post(admin::reject_pro_seller),
-        )
-        .route(
-            "/api/admin/pro-sellers/{user_id}/revoke",
-            post(admin::revoke_pro_seller),
         )
         .route(
             "/api/v1/admin/pro-sellers/{user_id}/revoke",

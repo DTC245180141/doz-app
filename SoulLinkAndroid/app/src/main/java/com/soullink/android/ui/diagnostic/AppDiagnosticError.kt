@@ -20,7 +20,7 @@ data class AppDiagnosticError(
         "reason=$reason tại $endpointOrSource: $rawDetail"
 
     fun formatClipboardDump(): String = buildString {
-        appendLine("[SoulLink Diagnostic Error]")
+        appendLine("[Meyin Diagnostic Error]")
         appendLine("featureName=$featureName")
         appendLine("reason=$reason")
         appendLine("endpointOrSource=$endpointOrSource")

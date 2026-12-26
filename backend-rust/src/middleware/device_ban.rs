@@ -251,10 +251,10 @@ pub async fn require_unbanned_device(
                     .ok()
                     .flatten()
                     .unwrap_or_else(|| {
-                        "Thiết bị này đã bị khóa vĩnh viễn do vi phạm nghiêm trọng chính sách của DoffZuck.".to_string()
+                        "Thiết bị này đã bị khóa vĩnh viễn do vi phạm nghiêm trọng chính sách của Meyin.".to_string()
                     })
                 } else {
-                    "Tài khoản hoặc thiết bị đã bị khóa vĩnh viễn khỏi DoffZuck.".to_string()
+                    "Tài khoản hoặc thiết bị đã bị khóa vĩnh viễn khỏi Meyin.".to_string()
                 };
                 tracing::warn!(
                     device_id = ?device_id,

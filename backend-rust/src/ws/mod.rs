@@ -108,7 +108,6 @@ fn verify_call_session_peers(
 #[derive(Debug, Default, Deserialize)]
 pub struct WsChatQuery {
     pub conversation_id: Option<String>,
-    pub token: Option<String>,
 }
 
 enum WriterCommand {
@@ -1604,7 +1603,7 @@ async fn handle_call_invite(
         .and_then(|r| r.try_get::<String, _>("display_name").ok())
         .filter(|s| !s.trim().is_empty())
         .or(fallback_caller_name)
-        .unwrap_or_else(|| "Người dùng SoulLink".to_string());
+        .unwrap_or_else(|| "Người dùng Meyin".to_string());
     let resolved_avatar = caller_row
         .as_ref()
         .and_then(|r| r.try_get::<Option<String>, _>("avatar_url").ok())

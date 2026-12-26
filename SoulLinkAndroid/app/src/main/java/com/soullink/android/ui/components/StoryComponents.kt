@@ -3089,7 +3089,7 @@ fun StoryViewerDialog(
                         if (
                             VideoProcessor.tryDisableAudioTrackAndReprepare(
                                 player = this@apply,
-                                logTag = "SoulLinkStoryVideo",
+                                logTag = "MeyinStoryVideo",
                                 sourceLabel = videoMediaUri.toString(),
                                 error = error,
                             )
@@ -3100,7 +3100,7 @@ fun StoryViewerDialog(
                     }
                     if (!preferSoftwareStoryDecoder && VideoProcessor.isVideoDecodingError(error)) {
                         Log.w(
-                            "SoulLinkStoryVideo",
+                            "MeyinStoryVideo",
                             "Hardware video decoder failed (${error.errorCodeName}) for Story [$videoMediaUri]; falling back to standard Android software decoder",
                             error,
                         )
@@ -3128,12 +3128,12 @@ fun StoryViewerDialog(
                         return
                     }
                     if (VideoProcessor.isVideoNotFoundError(error)) {
-                        Log.w("SoulLinkStoryVideo", "Story video 404/410 [$videoMediaUri]: ${error.message}")
+                        Log.w("MeyinStoryVideo", "Story video 404/410 [$videoMediaUri]: ${error.message}")
                         storyVideoErrorMessage = "Video Story này không còn tồn tại hoặc đã bị xóa"
                         return
                     }
                     Log.e(
-                        "SoulLinkStoryVideo",
+                        "MeyinStoryVideo",
                         "Lỗi phát video Story [$videoMediaUri] (${error.errorCodeName}): ${error.message}",
                         error,
                     )

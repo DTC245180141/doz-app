@@ -1190,7 +1190,7 @@ internal fun ShareProfileBottomSheet(
 
 internal fun saveQrPngToGallery(context: Context, pngBytes: ByteArray, handle: String) {
     val safeHandle = handle.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "profile" }
-    val filename = "SoulLink_QR_${safeHandle}_${System.currentTimeMillis()}.png"
+    val filename = "Meyin_QR_${safeHandle}_${System.currentTimeMillis()}.png"
     val values = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, filename)
         put(MediaStore.Images.Media.MIME_TYPE, "image/png")

@@ -61,7 +61,7 @@ class SoulLinkSyncService : Service() {
         if (stage == "MAIN") {
             val pm = getSystemService(PowerManager::class.java)
             val wakeLock = runCatching {
-                pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SoulLink:TaskRemovedSync")?.apply {
+                pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Meyin:TaskRemovedSync")?.apply {
                     setReferenceCounted(false)
                     acquire(3_000L)
                 }
@@ -118,7 +118,7 @@ class SoulLinkSyncService : Service() {
     }
 
     companion object {
-        private const val TAG = "SoulLinkSyncService"
+        private const val TAG = "MeyinSyncService"
         private const val ACTION_START = "com.soullink.android.service.ACTION_START_SYNC"
         private const val ACTION_STOP = "com.soullink.android.service.ACTION_STOP_SYNC"
 

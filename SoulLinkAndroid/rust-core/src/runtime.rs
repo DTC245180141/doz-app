@@ -18,7 +18,7 @@ pub fn core_runtime() -> Result<&'static tokio::runtime::Runtime, AppError> {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(workers)
             .max_blocking_threads(8)
-            .thread_name("soullink-core")
+            .thread_name("meyin-core")
             .enable_all()
             .build()
             .map_err(|err| err.to_string())
@@ -27,7 +27,7 @@ pub fn core_runtime() -> Result<&'static tokio::runtime::Runtime, AppError> {
     match result {
         Ok(rt) => Ok(rt),
         Err(reason) => {
-            tracing::error!("Failed to initialize global SoulLink Tokio runtime: {reason}");
+            tracing::error!("Failed to initialize global Meyin Tokio runtime: {reason}");
             Err(AppError::Storage {
                 reason: format!("Không thể khởi tạo Tokio runtime toàn cục: {reason}"),
             })

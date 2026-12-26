@@ -508,7 +508,7 @@ internal fun saveImageBytesToGallery(context: Context, bytes: ByteArray) {
         else -> "image/webp" to "webp"
     }
 
-    val filename = "SoulLink_${System.currentTimeMillis()}.$ext"
+    val filename = "Meyin_${System.currentTimeMillis()}.$ext"
     val values = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, filename)
         put(MediaStore.Images.Media.MIME_TYPE, mimeType)

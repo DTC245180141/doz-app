@@ -133,16 +133,16 @@ async fn process_inactivity_warnings_and_locks(state: &AppState) {
             if let Some(to_email) = email.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
                 let body = format!(
                     "Xin chào {username},\n\n\
-                    Tài khoản Soul-Link của bạn đã không hoạt động trong thời gian dài.\n\
+                    Tài khoản Meyin của bạn đã không hoạt động trong thời gian dài.\n\
                     Nếu không có hoạt động đăng nhập mới, tài khoản sẽ tự động chuyển sang trạng thái khóa tạm thời sau 7 ngày nữa (mốc {lock_days} ngày không hoạt động).\n\n\
-                    Vui lòng mở ứng dụng Soul-Link và đăng nhập để duy trì tài khoản.\n\n\
+                    Vui lòng mở ứng dụng Meyin và đăng nhập để duy trì tài khoản.\n\n\
                     Trân trọng,\n\
-                    Đội ngũ Soul-Link"
+                    Đội ngũ Meyin"
                 );
                 if let Err(err) = send_lifecycle_email(
                     &state.config,
                     to_email,
-                    "[Soul-Link] Cảnh báo tài khoản sắp bị khóa do không hoạt động",
+                    "[Meyin] Cảnh báo tài khoản sắp bị khóa do không hoạt động",
                     body,
                 )
                 .await
@@ -182,16 +182,16 @@ async fn process_inactivity_warnings_and_locks(state: &AppState) {
             if let Some(to_email) = email.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
                 let body = format!(
                     "Xin chào {username},\n\n\
-                    Tài khoản Soul-Link của bạn đã chuyển sang trạng thái khóa tạm thời do không hoạt động.\n\
+                    Tài khoản Meyin của bạn đã chuyển sang trạng thái khóa tạm thời do không hoạt động.\n\
                     Bạn có 7 ngày ân hạn để đăng nhập lại, tải về bản sao lưu tin nhắn/media hoặc kích hoạt lại tài khoản.\n\
                     Sau 7 ngày ân hạn, toàn bộ dữ liệu tài khoản sẽ bị xóa vĩnh viễn.\n\n\
                     Trân trọng,\n\
-                    Đội ngũ Soul-Link"
+                    Đội ngũ Meyin"
                 );
                 if let Err(err) = send_lifecycle_email(
                     &state.config,
                     to_email,
-                    "[Soul-Link] Tài khoản đã bị khóa tạm thời - Thời gian ân hạn 7 ngày",
+                    "[Meyin] Tài khoản đã bị khóa tạm thời - Thời gian ân hạn 7 ngày",
                     body,
                 )
                 .await

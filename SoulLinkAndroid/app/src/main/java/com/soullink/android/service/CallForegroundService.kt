@@ -197,7 +197,7 @@ class CallForegroundService : Service() {
         runCatching {
             wakeLock = pm.newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK,
-                "SoulLink:CallForegroundWakeLock",
+                "Meyin:CallForegroundWakeLock",
             ).apply {
                 setReferenceCounted(false)
                 acquire(MAX_CALL_WAKELOCK_MS)

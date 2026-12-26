@@ -196,7 +196,7 @@ pub(crate) async fn create_and_push_system_notification(
         None => PostAuthorDto {
             id: recipient_id,
             username: "system".to_string(),
-            display_name: "Hệ thống DoffZuck".to_string(),
+            display_name: "Hệ thống Meyin".to_string(),
             avatar_url: None,
             is_verified_real_user: true,
             is_live: false,

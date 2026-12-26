@@ -1586,7 +1586,8 @@ pub async fn get_conversation_background(
     }
     let (conv_id, _, _) = resolve_conversation_membership(&state, auth.user_id, &conv_id).await?;
 
-    let row: Option<(String, Option<String>, Option<Uuid>, Option<String>, i64)> = sqlx::query_as(
+    type ConversationBgRow = (String, Option<String>, Option<Uuid>, Option<String>, i64);
+    let row: Option<ConversationBgRow> = sqlx::query_as(
         "SELECT cb.theme_type, cb.image_url, cb.updated_by, \
                 COALESCE(NULLIF(u.display_name, ''), u.handle, u.username) AS updated_by_name, \
                 (EXTRACT(EPOCH FROM cb.updated_at) * 1000)::BIGINT AS updated_at_ms \
@@ -1711,12 +1712,10 @@ pub async fn upload_conversation_background(
         .map_err(|e| AppError::BadRequest(format!("Multipart error: {e}")))?
     {
         if field.name() == Some("file") || field.name() == Some("image") {
-            if let Some(fname) = field.file_name() {
-                if let Some(raw_ext) = fname.rsplit('.').next() {
-                    let clean = raw_ext.trim().to_ascii_lowercase();
-                    if matches!(clean.as_str(), "jpg" | "jpeg" | "png" | "webp") {
-                        ext = clean;
-                    }
+            if let Some(raw_ext) = field.file_name().and_then(|fname| fname.rsplit('.').next()) {
+                let clean = raw_ext.trim().to_ascii_lowercase();
+                if matches!(clean.as_str(), "jpg" | "jpeg" | "png" | "webp") {
+                    ext = clean;
                 }
             }
             let data = field
