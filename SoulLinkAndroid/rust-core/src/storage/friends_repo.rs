@@ -365,10 +365,6 @@ impl LocalCacheDb {
         Ok(items)
     }
 
-    pub fn get_friend_public_key(&self, user_id: &str) -> Option<String> {
-        self.get_friend_contact(user_id).map(|(_, pk)| pk)
-    }
-
     pub fn get_friend_contact(&self, user_id: &str) -> Option<(String, String)> {
         let conn = self.conn.lock().ok()?;
         let row: Option<(String, String)> = conn
@@ -554,27 +550,6 @@ impl LocalCacheDb {
                  cached_at = excluded.cached_at",
             params![user_id.trim(), username, display_name, public_key.trim(), now],
         );
-    }
-
-    /// Updates `public_key_x25519` for an already-cached friend without overwriting their
-    /// `username` or `display_name`. Returns `true` if a row existed and was updated.
-    pub fn update_friend_public_key_if_present(&self, user_id: &str, public_key: &str) -> bool {
-        let clean_pk = public_key.trim();
-        if clean_pk.is_empty() {
-            return false;
-        }
-        let Ok(conn) = self.conn.lock() else {
-            return false;
-        };
-        let now = Utc::now().to_rfc3339();
-        conn.execute(
-            "UPDATE cached_friends
-             SET public_key_x25519 = ?1, cached_at = ?2
-             WHERE LOWER(user_id) = LOWER(?3)",
-            params![clean_pk, now, user_id.trim()],
-        )
-        .map(|rows| rows > 0)
-        .unwrap_or(false)
     }
 
     pub fn replace_friends_moods(

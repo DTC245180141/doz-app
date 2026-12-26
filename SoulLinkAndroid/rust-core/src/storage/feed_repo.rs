@@ -408,53 +408,6 @@ impl LocalCacheDb {
         Ok(ids)
     }
 
-    pub fn upsert_cached_video_meta(&self, meta: &CachedVideoMetaRecord) -> Result<(), SoulLinkError> {
-        let clean_url = meta.video_url.trim();
-        if clean_url.is_empty() {
-            return Err(SoulLinkError::InvalidInput {
-                reason: "video_url cannot be empty".to_string(),
-            });
-        }
-        let now = if meta.last_accessed_at.trim().is_empty() {
-            Utc::now().to_rfc3339()
-        } else {
-            meta.last_accessed_at.clone()
-        };
-        let conn = self.conn.lock().map_err(|_| SoulLinkError::Storage {
-            reason: "SQLite mutex poisoned".to_string(),
-        })?;
-        conn.execute(
-            "INSERT INTO cached_video_meta (
-                 video_url, video_id, thumb_media_id, width, height, duration_ms,
-                 size_bytes, partition, last_accessed_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(video_url) DO UPDATE SET
-                 video_id = CASE WHEN excluded.video_id <> '' THEN excluded.video_id ELSE cached_video_meta.video_id END,
-                 thumb_media_id = COALESCE(excluded.thumb_media_id, cached_video_meta.thumb_media_id),
-                 width = CASE WHEN excluded.width > 0 THEN excluded.width ELSE cached_video_meta.width END,
-                 height = CASE WHEN excluded.height > 0 THEN excluded.height ELSE cached_video_meta.height END,
-                 duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE cached_video_meta.duration_ms END,
-                 size_bytes = CASE WHEN excluded.size_bytes > 0 THEN excluded.size_bytes ELSE cached_video_meta.size_bytes END,
-                 partition = excluded.partition,
-                 last_accessed_at = excluded.last_accessed_at",
-            params![
-                clean_url,
-                meta.video_id,
-                meta.thumb_media_id,
-                i64::from(meta.width),
-                i64::from(meta.height),
-                i64::try_from(meta.duration_ms).unwrap_or(0),
-                i64::try_from(meta.size_bytes).unwrap_or(0),
-                meta.partition,
-                now,
-            ],
-        )
-        .map_err(|err| SoulLinkError::Storage {
-            reason: format!("Failed to upsert cached_video_meta: {err}"),
-        })?;
-        Ok(())
-    }
-
     pub fn get_cached_video_meta(
         &self,
         video_url: &str,

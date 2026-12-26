@@ -3629,72 +3629,6 @@ impl SoulLinkEngine {
         Ok(u32::try_from(resp.processed).unwrap_or(u32::MAX))
     }
 
-    pub async fn fetch_and_decrypt_chat_file_to_file(
-        &self,
-        peer_id: Option<String>,
-        path_or_url: String,
-        file_path: String,
-    ) -> Result<u64, AppError> {
-        let clean_dest = file_path.trim();
-        if clean_dest.is_empty() {
-            return Err(AppError::InvalidInput {
-                reason: "Đường dẫn đích lưu tệp trống".to_string(),
-            });
-        }
-        let (clean_url, eph_secret_opt) = split_e2ee_fragment(path_or_url.trim());
-        let has_peer = peer_id
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|s| !s.is_empty());
-        if !has_peer && eph_secret_opt.is_none() {
-            return self
-                .http_ctx
-                .fetch_external_or_protected_to_file(clean_url, std::path::Path::new(clean_dest))
-                .await;
-        }
-
-        let tmp_dir = self.active_media_cache_dir();
-        let tmp_enc_path = tmp_dir.join(format!("dl_enc_{}.tmp", Uuid::new_v4().simple()));
-        let downloaded = self
-            .http_ctx
-            .fetch_external_or_protected_to_file(clean_url, &tmp_enc_path)
-            .await;
-        if let Err(err) = downloaded {
-            let _ = tokio::fs::remove_file(&tmp_enc_path).await;
-            return Err(err);
-        }
-
-        let raw_bytes = match tokio::fs::read(&tmp_enc_path).await {
-            Ok(b) => b,
-            Err(err) => {
-                let _ = tokio::fs::remove_file(&tmp_enc_path).await;
-                return Err(AppError::Storage {
-                    reason: format!("Không thể đọc tệp tạm đã tải: {err}"),
-                });
-            }
-        };
-        let _ = tokio::fs::remove_file(&tmp_enc_path).await;
-
-        let decrypted = self
-            .decrypt_chat_attachment_if_needed(peer_id.as_deref(), eph_secret_opt, raw_bytes)
-            .await?;
-        let dest = PathBuf::from(clean_dest);
-        if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|err| AppError::Storage {
-                    reason: format!("Không thể tạo thư mục đích {}: {err}", parent.display()),
-                })?;
-        }
-        let out_len = u64::try_from(decrypted.len()).unwrap_or(0);
-        tokio::fs::write(&dest, &decrypted)
-            .await
-            .map_err(|err| AppError::Storage {
-                reason: format!("Không thể lưu tệp đã giải mã {}: {err}", dest.display()),
-            })?;
-        Ok(out_len)
-    }
-
     pub async fn fetch_feed_posts(&self) -> Result<Vec<FeedPostRecord>, AppError> {
         network::endpoints::fetch_feed_posts(&self.http_ctx, &self.feed_store).await
     }
@@ -5654,42 +5588,6 @@ impl SoulLinkEngine {
             .disk_cache_key
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    async fn decrypt_chat_attachment_if_needed(
-        &self,
-        peer_id: Option<&str>,
-        eph_secret_opt: Option<&str>,
-        raw_bytes: Vec<u8>,
-    ) -> Result<Vec<u8>, AppError> {
-        if raw_bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_EPH_V2)
-            || raw_bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_EPH)
-        {
-            let Some(eph_sec) = eph_secret_opt else {
-                return Err(AppError::Crypto {
-                    reason: "Thiếu khóa giải mã tệp đính kèm E2EE".to_string(),
-                });
-            };
-            return domain::crypto::IdentityKeyPair::decrypt_ephemeral_e2ee_bytes(
-                eph_sec,
-                &raw_bytes,
-            );
-        }
-        if raw_bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_PEER_V2)
-            || raw_bytes.starts_with(domain::crypto::CHAT_FILE_MAGIC_PEER)
-        {
-            let clean_peer = peer_id
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| AppError::Crypto {
-                    reason: "Thiếu peer_id để giải mã tệp đính kèm E2EE".to_string(),
-                })?;
-            let peer_contact = self.chat_service.resolve_peer_contact(clean_peer).await?;
-            return self
-                .identity
-                .decrypt_e2ee_bytes(&peer_contact.public_key_x25519, &raw_bytes);
-        }
-        Ok(raw_bytes)
     }
 
     async fn upload_video_file_internal(

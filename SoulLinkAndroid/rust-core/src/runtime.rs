@@ -35,16 +35,6 @@ pub fn core_runtime() -> Result<&'static tokio::runtime::Runtime, AppError> {
     }
 }
 
-/// Returns a `Handle` to the global Tokio runtime (falling back to current handle if inside a test runtime).
-pub fn runtime_handle() -> Result<tokio::runtime::Handle, AppError> {
-    if let Ok(rt) = core_runtime() {
-        return Ok(rt.handle().clone());
-    }
-    tokio::runtime::Handle::try_current().map_err(|err| AppError::Storage {
-        reason: format!("Không có Tokio runtime handle khả dụng: {err}"),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

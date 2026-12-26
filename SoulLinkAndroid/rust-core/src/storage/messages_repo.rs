@@ -631,34 +631,6 @@ impl LocalCacheDb {
         Ok(())
     }
 
-    pub fn get_undecryptable_message_ids(
-        &self,
-        conv_type: &str,
-        target_id: &str,
-    ) -> Result<std::collections::HashSet<String>, AppError> {
-        let conv_id = Self::make_conv_id(conv_type, target_id);
-        let conn = self.conn.lock().map_err(|_| AppError::Storage {
-            reason: "SQLite mutex poisoned".to_string(),
-        })?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id FROM messages WHERE conv_id = ?1 AND COALESCE(is_undecryptable, 0) = 1",
-            )
-            .map_err(|err| AppError::Storage {
-                reason: format!("Failed to prepare undecryptable ids query: {err}"),
-            })?;
-        let rows = stmt
-            .query_map(params![conv_id], |row| row.get::<_, String>(0))
-            .map_err(|err| AppError::Storage {
-                reason: format!("Failed to query undecryptable ids: {err}"),
-            })?;
-        let mut ids = std::collections::HashSet::new();
-        for id in rows.flatten() {
-            ids.insert(id);
-        }
-        Ok(ids)
-    }
-
     pub fn get_cached_messages_for_conversation(
         &self,
         conv_type: &str,
@@ -1304,20 +1276,5 @@ impl LocalCacheDb {
             reason: format!("Failed to delete pending_ws_outbox item: {err}"),
         })?;
         Ok(())
-    }
-
-    pub fn purge_exhausted_ws_outbox(&self, max_retries: i32) -> Result<usize, AppError> {
-        let conn = self.conn.lock().map_err(|_| AppError::Storage {
-            reason: "SQLite mutex poisoned".to_string(),
-        })?;
-        let deleted = conn
-            .execute(
-                "DELETE FROM pending_ws_outbox WHERE retry_count >= ?1",
-                params![max_retries.max(1)],
-            )
-            .map_err(|err| AppError::Storage {
-                reason: format!("Failed to purge exhausted pending_ws_outbox items: {err}"),
-            })?;
-        Ok(deleted)
     }
 }

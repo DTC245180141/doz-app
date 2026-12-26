@@ -524,10 +524,6 @@ impl IdentityKeyPair {
         self.needs_key_backup.load(Ordering::Acquire)
     }
 
-    pub fn set_needs_key_backup(&self, value: bool) {
-        self.needs_key_backup.store(value, Ordering::Release);
-    }
-
     /// Current X25519 public key (Base64). Reflects an imported backup immediately.
     pub fn public_key_b64(&self) -> String {
         self.read_keys().public_key_b64.clone()

@@ -259,31 +259,6 @@ fn validate_cccd_components(
     })
 }
 
-/// Chuẩn hóa mã QR hoặc liên kết mời kết bạn (`soullink://add?...`, URL, `@username`, UUID).
-pub fn normalize_qr_invite_payload(raw_qr: &str) -> Result<String, SoulLinkError> {
-    let clean = raw_qr.trim();
-    if clean.is_empty() {
-        return Err(SoulLinkError::InvalidInput {
-            reason: "Mã QR hoặc liên kết không được để trống".to_string(),
-        });
-    }
-    if let Some(query_idx) = clean.find("token=") {
-        let rest = &clean[query_idx + 6..];
-        let token = rest.split('&').next().unwrap_or("").trim();
-        if !token.is_empty() {
-            return Ok(clean.to_string());
-        }
-    }
-    if let Some(u_idx) = clean.find("u=") {
-        let rest = &clean[u_idx + 2..];
-        let handle = rest.split('&').next().unwrap_or("").trim();
-        if !handle.is_empty() {
-            return Ok(clean.to_string());
-        }
-    }
-    Ok(clean.to_string())
-}
-
 // =========================================================================
 // ISO/IEC 18004 QR Code Matrix Generator (Byte Mode, Error Correction M)
 // =========================================================================

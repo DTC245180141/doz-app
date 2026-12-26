@@ -82,12 +82,6 @@ impl ChatDomainService {
         }
     }
 
-    pub fn set_chat_media_dir(&self, dir: PathBuf) {
-        if let Ok(mut guard) = self.chat_media_dir.write() {
-            *guard = dir;
-        }
-    }
-
     pub fn current_chat_media_dir(&self) -> PathBuf {
         self.chat_media_dir
             .read()
