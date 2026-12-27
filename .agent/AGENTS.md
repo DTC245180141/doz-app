@@ -1,10 +1,10 @@
 # AGENTS.md — DoffZuck System Architecture, Performance, UI & Security Constitution
 
 > **Project Identity:** **DoffZuck** (formerly Soul-Link, package `com.soullink.android`) — Closed-source, high-performance Mobile Social & Real-Time Encrypted Messaging Application.
-> **Scope:** Mandatory for ALL coding, debugging, refactoring, and review sessions across `SoulLinkAndroid/`, `shared-types/`, and `backend-rust/`. (`client-tauri/` is retained strictly as a legacy desktop reference — all active mobile development targets `SoulLinkAndroid/`.)
+> **Scope:** Mandatory for ALL coding, debugging, refactoring, and review sessions across `SoulLinkAndroid/`, `SoulLinkIOS/`, `shared-types/`, and `backend-rust/`. (`client-tauri/` is retained strictly as a legacy desktop reference.)
 > **Backend Endpoint:** Self-hosted Windows 11 Docker + Cloudflare Named Tunnel (`https://api.duanlqd.tech` / `wss://api.duanlqd.tech`).
-> **Host & Test Environment:** Windows 11 PowerShell + physical **Google Pixel 4** via ADB (USB / Wireless ADB).
-> **Platform Policy:** **Native Android only** (`minSdk = 33` / Android 13+). iOS development is **paused/archived** — do NOT modify iOS targets or block existing iOS test builds unless explicitly instructed.
+> **Host & Test Environment:** Windows 11 PowerShell + physical **Google Pixel 4** via ADB (USB / Wireless ADB) + GitHub Actions macOS build (`.github/workflows/build-ios.yml`).
+> **Platform Policy (Dual-Platform Parity — ACTIVE):** Both **Native Android** (`minSdk = 33` / Android 13+) and **Native iOS** (`iOS 16.0+`, `SoulLinkIOS/`) are **ACTIVE**. Every new feature, bug fix, or API/DTO/Auth change MUST be applied to BOTH Android and iOS in lockstep (unless the user explicitly restricts scope to one platform), while keeping platform force-update/version gates independent (`MIN_SUPPORTED_VERSION_IOS` is never bumped merely because Android `versionCode` increased). When editing `SoulLinkIOS/`, strictly follow root `AGENTS.md` Section 7 (SwiftUI Type-Check Protection).
 
 ---
 

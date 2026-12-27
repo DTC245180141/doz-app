@@ -272,6 +272,18 @@ struct ProfileView: View {
     }
 
     var body: some View {
+        let base = profileMainScrollView
+        let withLifecycle = attachProfileLifecycle(to: base)
+        let withMediaPickers = attachProfileMediaPickers(to: withLifecycle)
+        let withAccountSheets = attachProfileAccountSheets(to: withMediaPickers)
+        let withSecuritySheets = attachProfileSecuritySheets(to: withAccountSheets)
+        let withMoreSheets = attachProfileMoreSheets(to: withSecuritySheets)
+        let withNavigation = attachProfileNavigation(to: withMoreSheets)
+        return attachProfileAlertsAndComments(to: withNavigation)
+    }
+
+    @MainActor
+    private var profileMainScrollView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 profileCoverAndAvatarHeader
@@ -285,239 +297,412 @@ struct ProfileView: View {
         .ignoresSafeArea(edges: .top)
         .background(AppPalette.canvas.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .refreshable {
+    }
+
+    @MainActor
+    private func attachProfileLifecycle<Content: View>(to content: Content) -> some View {
+        content
+            .refreshable {
+                await handleProfileRefresh()
+            }
+            .task {
+                await handleProfileInitialTask()
+            }
+            .onChange(of: openCccdOnAppear) { shouldOpen in
+                handleOpenCccdOnAppearChange(shouldOpen)
+            }
+    }
+
+    @MainActor
+    private func attachProfileMediaPickers<Content: View>(to content: Content) -> some View {
+        content
+            .sheet(isPresented: $showProfileMenuSheet) {
+                profileMenuBottomSheet
+            }
+            .onChange(of: pickedAvatarItem) { newItem in
+                loadSelectedAvatar(newItem)
+            }
+            .sheet(item: $pendingAvatarCrop) { payload in
+                avatarCropSheet(payload: payload)
+            }
+            .onChange(of: pickedCoverItem) { newItem in
+                loadSelectedCover(newItem)
+            }
+    }
+
+    @MainActor
+    private func attachProfileAccountSheets<Content: View>(to content: Content) -> some View {
+        content
+            .sheet(isPresented: $showCccdSheet) {
+                cccdVerificationSheetContent
+            }
+            .sheet(isPresented: $showRevokeCccdSheet) {
+                revokeCccdSheetContent
+            }
+            .sheet(isPresented: $showEditProfileSheet) {
+                editProfileSheetContent
+            }
+            .sheet(isPresented: $showChangeHandleSheet) {
+                changeHandleSheetContent
+            }
+            .sheet(isPresented: $showAccountSwitcherSheet) {
+                accountSwitcherSheetContent
+            }
+    }
+
+    @MainActor
+    private func attachProfileSecuritySheets<Content: View>(to content: Content) -> some View {
+        content
+            .sheet(isPresented: $showChangePasswordSheet) {
+                changePasswordSheetContent
+            }
+            .sheet(isPresented: $showMyQrSheet) {
+                myQrInviteSheetContent
+            }
+            .sheet(isPresented: $showE2eeKeysSheet) {
+                e2eeKeysSheetContent
+            }
+            .sheet(isPresented: $showActiveDevicesSheet) {
+                activeDevicesSheetContent
+            }
+    }
+
+    @MainActor
+    private func attachProfileMoreSheets<Content: View>(to content: Content) -> some View {
+        content
+            .sheet(isPresented: $showAppInfoSheet) {
+                appInfoSheetContent
+            }
+            .sheet(isPresented: $showStoryArchiveSheet) {
+                storyArchiveSheetContent
+            }
+            .sheet(isPresented: $showProSellerSheet) {
+                proSellerSheetContent
+            }
+            .sheet(isPresented: $showBugReportSheet) {
+                bugReportSheetContent
+            }
+            .sheet(isPresented: $showDataQualitySheet) {
+                dataQualitySheetContent
+            }
+    }
+
+    @MainActor
+    private func attachProfileNavigation<Content: View>(to content: Content) -> some View {
+        content
+            .navigationDestination(isPresented: $showPublicSelfProfile) {
+                publicSelfProfileDestination
+            }
+            .navigationDestination(isPresented: $showSavedAndLiked) {
+                savedAndLikedDestination
+            }
+            .navigationDestination(isPresented: activeChatPresentedBinding) {
+                activeChatDestination
+            }
+    }
+
+    @MainActor
+    private func attachProfileAlertsAndComments<Content: View>(to content: Content) -> some View {
+        content
+            .alert("Đăng xuất khỏi Meyin?", isPresented: $showLogoutConfirm) {
+                logoutConfirmAlertActions
+            } message: {
+                logoutConfirmAlertMessage
+            }
+            .alert("Bảo vệ thiết bị mới", isPresented: $showSensitiveLockAlert) {
+                Button("Đã hiểu", role: .cancel) {}
+            } message: {
+                Text(verbatim: sensitiveChangeLockText)
+            }
+            .sheet(item: selectedProfilePostBinding) { box in
+                profilePostCommentsSheet(for: box)
+            }
+    }
+
+    // MARK: - Profile Lifecycle & Callback Handlers
+
+    @MainActor
+    private func handleProfileRefresh() async {
+        await vm.refreshMyProfile(using: engineManager)
+        await loadExtendedProfileData()
+    }
+
+    @MainActor
+    private func handleProfileInitialTask() async {
+        if engineManager.currentProfile == nil {
             await vm.refreshMyProfile(using: engineManager)
-            await loadExtendedProfileData()
+        } else {
+            await engineManager.fetchHandleMetadata()
         }
-        .task {
-            if engineManager.currentProfile == nil {
-                await vm.refreshMyProfile(using: engineManager)
-            } else {
-                await engineManager.fetchHandleMetadata()
-            }
-            await loadExtendedProfileData()
-            if openCccdOnAppear {
-                openCccdOnAppear = false
-                onOpenSettings()
-            }
+        await loadExtendedProfileData()
+        if openCccdOnAppear {
+            openCccdOnAppear = false
+            onOpenSettings()
         }
-        .onChange(of: openCccdOnAppear) { shouldOpen in
-            if shouldOpen {
-                openCccdOnAppear = false
-                onOpenSettings()
-            }
+    }
+
+    @MainActor
+    private func handleOpenCccdOnAppearChange(_ shouldOpen: Bool) {
+        if shouldOpen {
+            openCccdOnAppear = false
+            onOpenSettings()
         }
-        .sheet(isPresented: $showProfileMenuSheet) {
-            profileMenuBottomSheet
+    }
+
+    private static func copyProfile(
+        _ current: UserProfileRecord,
+        isVerifiedRealUser: Bool
+    ) -> UserProfileRecord {
+        UserProfileRecord(
+            id: current.id,
+            username: current.username,
+            displayName: current.displayName,
+            avatarUrl: current.avatarUrl,
+            coverUrl: current.coverUrl,
+            bio: current.bio,
+            moodStatus: current.moodStatus,
+            nicknameForPartner: current.nicknameForPartner,
+            birthday: current.birthday,
+            gender: current.gender,
+            profileTheme: current.profileTheme,
+            isOnline: current.isOnline,
+            isVerifiedRealUser: isVerifiedRealUser,
+            isPrivate: current.isPrivate,
+            lastSeenAt: current.lastSeenAt,
+            createdAt: current.createdAt
+        )
+    }
+
+    @MainActor
+    private func applyOptimisticCccdStatus(isVerified: Bool, message: String) {
+        vm.bannerIsError = false
+        vm.bannerText = message
+        if let current = engineManager.currentProfile {
+            let optimistic = Self.copyProfile(current, isVerifiedRealUser: isVerified)
+            engineManager.currentProfile = optimistic
+            engineManager.syncCurrentAccountSlot(profile: optimistic)
         }
-        .onChange(of: pickedAvatarItem) { newItem in
-            loadSelectedAvatar(newItem)
-        }
-        .sheet(item: $pendingAvatarCrop) { payload in
-            avatarCropSheet(payload: payload)
-        }
-        .onChange(of: pickedCoverItem) { newItem in
-            loadSelectedCover(newItem)
-        }
-        .sheet(isPresented: $showCccdSheet) {
-            CccdVerificationSheet(
-                onVerified: { msg in
-                    vm.bannerIsError = false
-                    vm.bannerText = msg
-                    if let current = engineManager.currentProfile {
-                        let optimistic = UserProfileRecord(
-                            id: current.id,
-                            username: current.username,
-                            displayName: current.displayName,
-                            avatarUrl: current.avatarUrl,
-                            coverUrl: current.coverUrl,
-                            bio: current.bio,
-                            moodStatus: current.moodStatus,
-                            nicknameForPartner: current.nicknameForPartner,
-                            birthday: current.birthday,
-                            gender: current.gender,
-                            profileTheme: current.profileTheme,
-                            isOnline: current.isOnline,
-                            isVerifiedRealUser: true,
-                            isPrivate: current.isPrivate,
-                            lastSeenAt: current.lastSeenAt,
-                            createdAt: current.createdAt
-                        )
-                        engineManager.currentProfile = optimistic
-                        engineManager.syncCurrentAccountSlot(profile: optimistic)
-                    }
-                    Task { await vm.refreshMyProfile(using: engineManager) }
-                }
-            )
-            .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showRevokeCccdSheet) {
-            RevokeCccdSheet(
-                onRevoked: { msg in
-                    vm.bannerIsError = false
-                    vm.bannerText = msg
-                    if let current = engineManager.currentProfile {
-                        let optimistic = UserProfileRecord(
-                            id: current.id,
-                            username: current.username,
-                            displayName: current.displayName,
-                            avatarUrl: current.avatarUrl,
-                            coverUrl: current.coverUrl,
-                            bio: current.bio,
-                            moodStatus: current.moodStatus,
-                            nicknameForPartner: current.nicknameForPartner,
-                            birthday: current.birthday,
-                            gender: current.gender,
-                            profileTheme: current.profileTheme,
-                            isOnline: current.isOnline,
-                            isVerifiedRealUser: false,
-                            isPrivate: current.isPrivate,
-                            lastSeenAt: current.lastSeenAt,
-                            createdAt: current.createdAt
-                        )
-                        engineManager.currentProfile = optimistic
-                        engineManager.syncCurrentAccountSlot(profile: optimistic)
-                    }
-                    Task { await vm.refreshMyProfile(using: engineManager) }
-                }
-            )
-            .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showAppInfoSheet) {
-            AppInfoSheetView()
-                .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showEditProfileSheet) {
-            EditProfileSheet(
-                initialProfile: profile,
-                onSaved: { updated in
-                    engineManager.currentProfile = updated
-                    engineManager.syncCurrentAccountSlot(profile: updated)
-                    vm.bannerIsError = false
-                    vm.bannerText = "Đã lưu thay đổi hồ sơ."
-                }
-            )
-            .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showChangeHandleSheet) {
-            ChangeHandleSheet(
-                currentHandle: resolvedPublicHandle,
-                onUpdated: { (newHandle: String) in
-                    vm.bannerIsError = false
-                    let handleDisplay: String = newHandle
-                    vm.bannerText = "Đã cập nhật @handle công khai thành @" + handleDisplay + "."
-                }
-            )
-            .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showAccountSwitcherSheet) {
-            AccountSwitcherSheet(
-                onNotice: { msg, isErr in
-                    vm.bannerIsError = isErr
-                    vm.bannerText = msg
-                }
-            )
-            .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showChangePasswordSheet) {
-            ChangePasswordSheet(
-                onChanged: {
-                    vm.bannerIsError = false
-                    vm.bannerText = "Đã đổi mật khẩu tài khoản thành công."
-                }
-            )
-            .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showMyQrSheet) {
-            myQrInviteSheetContent
-        }
-        .navigationDestination(isPresented: $showPublicSelfProfile) {
-            if let uid = profile?.id, !uid.isEmpty {
-                PublicUserProfileView(
-                    userId: uid,
-                    onOpenDirectChat: { target in
-                        showPublicSelfProfile = false
-                        activeChatTarget = target
-                    }
-                )
-                .environmentObject(engineManager)
-                .environmentObject(layoutMetrics)
-                .toolbar(.visible, for: .navigationBar)
-                .toolbar(.hidden, for: .tabBar)
-            }
-        }
-        .navigationDestination(isPresented: $showSavedAndLiked) {
-            SavedAndLikedView()
-                .environmentObject(engineManager)
-                .toolbar(.visible, for: .navigationBar)
-                .toolbar(.hidden, for: .tabBar)
-        }
-        .navigationDestination(isPresented: Binding(
+        Task { await vm.refreshMyProfile(using: engineManager) }
+    }
+
+    @MainActor
+    private func handleProfileUpdated(_ updated: UserProfileRecord) {
+        engineManager.currentProfile = updated
+        engineManager.syncCurrentAccountSlot(profile: updated)
+        vm.bannerIsError = false
+        vm.bannerText = "Đã lưu thay đổi hồ sơ."
+    }
+
+    @MainActor
+    private func handlePublicHandleUpdated(_ newHandle: String) {
+        vm.bannerIsError = false
+        vm.bannerText = "Đã cập nhật @handle công khai thành @" + newHandle + "."
+    }
+
+    @MainActor
+    private func handleAccountSwitcherNotice(message: String, isError: Bool) {
+        vm.bannerIsError = isError
+        vm.bannerText = message
+    }
+
+    @MainActor
+    private func handlePasswordChanged() {
+        vm.bannerIsError = false
+        vm.bannerText = "Đã đổi mật khẩu tài khoản thành công."
+    }
+
+    @MainActor
+    private func handleProSellerSubmitted(_ nextTier: String) {
+        proSellerTier = nextTier
+        vm.bannerIsError = false
+        vm.bannerText = "Đã gửi hồ sơ đăng ký Bán chuyên Meyin!"
+    }
+
+    @MainActor
+    private func handleStoryArchiveChanged() {
+        Task { await loadExtendedProfileData() }
+    }
+
+    private var activeChatPresentedBinding: Binding<Bool> {
+        Binding(
             get: { activeChatTarget != nil },
-            set: { if !$0 { activeChatTarget = nil } }
-        )) {
-            if let target = activeChatTarget {
-                ChatThreadView(target: target)
-                    .environmentObject(engineManager)
-                    .environmentObject(layoutMetrics)
-                    .toolbar(.visible, for: .navigationBar)
-                    .toolbar(.hidden, for: .tabBar)
+            set: { isPresented in
+                if !isPresented {
+                    activeChatTarget = nil
+                }
             }
+        )
+    }
+
+    // MARK: - Profile Sheet & Destination Builders
+
+    @MainActor
+    @ViewBuilder
+    private var cccdVerificationSheetContent: some View {
+        CccdVerificationSheet { msg in
+            applyOptimisticCccdStatus(isVerified: true, message: msg)
         }
-        .alert("Đăng xuất khỏi Meyin?", isPresented: $showLogoutConfirm) {
-            logoutConfirmAlertActions
-        } message: {
-            Text("Chọn lưu tài khoản để đăng nhập nhanh 1 chạm lần sau, hoặc đăng xuất hẳn khỏi thiết bị này.")
+        .environmentObject(engineManager)
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var revokeCccdSheetContent: some View {
+        RevokeCccdSheet { msg in
+            applyOptimisticCccdStatus(isVerified: false, message: msg)
         }
-        .sheet(isPresented: $showStoryArchiveSheet) {
-            StoryArchiveSheetView {
-                Task { await loadExtendedProfileData() }
-            }
+        .environmentObject(engineManager)
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var appInfoSheetContent: some View {
+        AppInfoSheetView()
+            .environmentObject(engineManager)
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var editProfileSheetContent: some View {
+        EditProfileSheet(initialProfile: profile) { updated in
+            handleProfileUpdated(updated)
+        }
+        .environmentObject(engineManager)
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var changeHandleSheetContent: some View {
+        ChangeHandleSheet(currentHandle: resolvedPublicHandle) { newHandle in
+            handlePublicHandleUpdated(newHandle)
+        }
+        .environmentObject(engineManager)
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var accountSwitcherSheetContent: some View {
+        AccountSwitcherSheet { msg, isErr in
+            handleAccountSwitcherNotice(message: msg, isError: isErr)
+        }
+        .environmentObject(engineManager)
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var changePasswordSheetContent: some View {
+        ChangePasswordSheet {
+            handlePasswordChanged()
+        }
+        .environmentObject(engineManager)
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var storyArchiveSheetContent: some View {
+        StoryArchiveSheetView {
+            handleStoryArchiveChanged()
+        }
+        .environmentObject(engineManager)
+        .environmentObject(layoutMetrics)
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var e2eeKeysSheetContent: some View {
+        E2eeKeyManagementSheet()
+            .environmentObject(engineManager)
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var activeDevicesSheetContent: some View {
+        ActiveSessionsSheetView()
             .environmentObject(engineManager)
             .environmentObject(layoutMetrics)
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var proSellerSheetContent: some View {
+        ProSellerApplySheetView(currentTier: proSellerTier) { nextTier in
+            handleProSellerSubmitted(nextTier)
         }
-        .sheet(isPresented: $showE2eeKeysSheet) {
-            E2eeKeyManagementSheet()
-                .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showActiveDevicesSheet) {
-            ActiveSessionsSheetView()
-                .environmentObject(engineManager)
-                .environmentObject(layoutMetrics)
-        }
-        .sheet(isPresented: $showProSellerSheet) {
-            ProSellerApplySheetView(currentTier: proSellerTier) { nextTier in
-                proSellerTier = nextTier
-                vm.bannerIsError = false
-                vm.bannerText = "Đã gửi hồ sơ đăng ký Bán chuyên Meyin!"
-            }
+        .environmentObject(engineManager)
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var bugReportSheetContent: some View {
+        BugReportSheetView()
             .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showBugReportSheet) {
-            BugReportSheetView()
-                .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showDataQualitySheet) {
-            DataQualitySettingsSheetView()
-                .environmentObject(engineManager)
-        }
-        .alert("Bảo vệ thiết bị mới", isPresented: $showSensitiveLockAlert) {
-            Button("Đã hiểu", role: .cancel) {}
-        } message: {
-            Text(verbatim: sensitiveChangeLockText)
-        }
-        .sheet(item: selectedProfilePostBinding) { box in
-            CommentsSheetView(
-                post: box.record,
-                onCommentAdded: {
-                    updateProfilePostCommentCount(postId: box.record.id, newCount: Int(box.record.commentsCount) + 1)
-                },
-                onCommentsCountSynced: { syncedCount in
-                    updateProfilePostCommentCount(postId: box.record.id, newCount: Int(syncedCount))
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var dataQualitySheetContent: some View {
+        DataQualitySettingsSheetView()
+            .environmentObject(engineManager)
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var publicSelfProfileDestination: some View {
+        if let uid = profile?.id, !uid.isEmpty {
+            PublicUserProfileView(
+                userId: uid,
+                onOpenDirectChat: { target in
+                    showPublicSelfProfile = false
+                    activeChatTarget = target
                 }
             )
             .environmentObject(engineManager)
+            .environmentObject(layoutMetrics)
+            .toolbar(.visible, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
         }
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var savedAndLikedDestination: some View {
+        SavedAndLikedView()
+            .environmentObject(engineManager)
+            .toolbar(.visible, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var activeChatDestination: some View {
+        if let target = activeChatTarget {
+            ChatThreadView(target: target)
+                .environmentObject(engineManager)
+                .environmentObject(layoutMetrics)
+                .toolbar(.visible, for: .navigationBar)
+                .toolbar(.hidden, for: .tabBar)
+        }
+    }
+
+    private var logoutConfirmAlertMessage: some View {
+        Text("Chọn lưu tài khoản để đăng nhập nhanh 1 chạm lần sau, hoặc đăng xuất hẳn khỏi thiết bị này.")
+    }
+
+    @MainActor
+    @ViewBuilder
+    private func profilePostCommentsSheet(for box: IdentifiablePostBox) -> some View {
+        let postId = box.record.id
+        let nextCount = Int(box.record.commentsCount) + 1
+        CommentsSheetView(
+            post: box.record,
+            onCommentAdded: {
+                updateProfilePostCommentCount(postId: postId, newCount: nextCount)
+            },
+            onCommentsCountSynced: { (syncedCount: Int64) in
+                updateProfilePostCommentCount(postId: postId, newCount: Int(syncedCount))
+            }
+        )
+        .environmentObject(engineManager)
     }
 
     @ViewBuilder
@@ -613,151 +798,181 @@ struct ProfileView: View {
     private var profileCoverAndAvatarHeader: some View {
         let coverHeight: CGFloat = 212
         let avatarSize: CGFloat = 84
-        let isUploading: Bool = vm.isUploadingMedia
-        let coverButtonTitle: String = isUploading ? "Đang tải..." : "Đổi ảnh bìa"
+        return VStack(alignment: .leading, spacing: 0) {
+            profileCoverBanner(height: coverHeight)
+            profileAvatarAndIdentityRow(avatarSize: avatarSize)
+        }
+    }
+
+    @MainActor
+    private func profileCoverBanner(height coverHeight: CGFloat) -> some View {
+        ZStack(alignment: .topTrailing) {
+            profileCoverImageLayer(height: coverHeight)
+            profileCoverTopScrim
+            profileCoverTopActions
+            profileCoverPickerOverlay(height: coverHeight)
+        }
+        .frame(height: coverHeight)
+        .clipShape(ProfileBottomRoundedShape(radius: 18))
+    }
+
+    private func profileCoverImageLayer(height coverHeight: CGFloat) -> some View {
+        GeometryReader { geo in
+            let cover = profile?.coverUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !cover.isEmpty {
+                ProtectedAsyncImage(urlOrPath: cover, contentMode: .fill)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+            } else {
+                LinearGradient(
+                    colors: [
+                        MeyinAccent.violet.opacity(0.32),
+                        MeyinAccent.pink.opacity(0.24),
+                        AppPalette.surfaceElevated,
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
+        }
+        .frame(height: coverHeight)
+        .clipped()
+    }
+
+    private var profileCoverTopScrim: some View {
+        LinearGradient(
+            colors: [Color.black.opacity(0.34), .clear],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .frame(height: 92)
+        .allowsHitTesting(false)
+    }
+
+    private var profileCoverTopActions: some View {
+        HStack(spacing: 8) {
+            Button {
+                HapticFeedback.light()
+                showStoryArchiveSheet = true
+            } label: {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .frame(width: 40, height: 40)
+                    .background(AppPalette.surface.opacity(0.92))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Lịch sử hoạt động & Story")
+
+            Button {
+                HapticFeedback.light()
+                showProfileMenuSheet = true
+            } label: {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .frame(width: 40, height: 40)
+                    .background(AppPalette.surface.opacity(0.92))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Mở Menu & Tiện ích")
+        }
+        .padding(.top, 52)
+        .padding(.trailing, 14)
+    }
+
+    @MainActor
+    private func profileCoverPickerOverlay(height coverHeight: CGFloat) -> some View {
+        let isUploading = vm.isUploadingMedia
+        let coverButtonTitle = isUploading ? "Đang tải..." : "Đổi ảnh bìa"
+        return VStack {
+            Spacer()
+            HStack {
+                Spacer()
+                PhotosPicker(selection: $pickedCoverItem, matching: .images) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "camera.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(verbatim: coverButtonTitle)
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Color.black.opacity(0.68))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 0.8))
+                }
+                .disabled(isUploading)
+            }
+            .padding(.trailing, 14)
+            .padding(.bottom, 12)
+        }
+        .frame(height: coverHeight)
+    }
+
+    private var profileHeaderSubtitleText: String {
         let subtitleParts = [
             resolvedPublicHandle.isEmpty ? "" : "@\(resolvedPublicHandle)",
             profile?.moodStatus.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
         ].filter { !$0.isEmpty }
-        let subtitleText = subtitleParts.joined(separator: " • ")
+        return subtitleParts.joined(separator: " • ")
+    }
 
-        return VStack(alignment: .leading, spacing: 0) {
-            ZStack(alignment: .topTrailing) {
-                GeometryReader { geo in
-                    let cover = profile?.coverUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    if !cover.isEmpty {
-                        ProtectedAsyncImage(urlOrPath: cover, contentMode: .fill)
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .clipped()
-                    } else {
-                        LinearGradient(
-                            colors: [
-                                MeyinAccent.violet.opacity(0.32),
-                                MeyinAccent.pink.opacity(0.24),
-                                AppPalette.surfaceElevated,
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
+    @MainActor
+    private func profileAvatarAndIdentityRow(avatarSize: CGFloat) -> some View {
+        let subtitleText = profileHeaderSubtitleText
+        return HStack(alignment: .top, spacing: 14) {
+            profileAvatarPickerBadge(avatarSize: avatarSize)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(verbatim: resolvedDisplayName)
+                        .font(.title3.bold())
+                        .foregroundColor(AppPalette.textPrimary)
+                        .lineLimit(1)
+                    if profile?.isVerifiedRealUser == true {
+                        VerifiedRealUserStarBadge(compact: true)
                     }
                 }
-                .frame(height: coverHeight)
-                .clipped()
-
-                LinearGradient(
-                    colors: [Color.black.opacity(0.34), .clear],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 92)
-                .allowsHitTesting(false)
-
-                HStack(spacing: 8) {
-                    Button {
-                        HapticFeedback.light()
-                        showStoryArchiveSheet = true
-                    } label: {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundColor(AppPalette.textPrimary)
-                            .frame(width: 40, height: 40)
-                            .background(AppPalette.surface.opacity(0.92))
-                            .clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Lịch sử hoạt động & Story")
-
-                    Button {
-                        HapticFeedback.light()
-                        showProfileMenuSheet = true
-                    } label: {
-                        Image(systemName: "line.3.horizontal")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundColor(AppPalette.textPrimary)
-                            .frame(width: 40, height: 40)
-                            .background(AppPalette.surface.opacity(0.92))
-                            .clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Mở Menu & Tiện ích")
+                if !subtitleText.isEmpty {
+                    Text(verbatim: subtitleText)
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(AppPalette.primary)
+                        .lineLimit(1)
                 }
-                .padding(.top, 52)
-                .padding(.trailing, 14)
-
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        PhotosPicker(selection: $pickedCoverItem, matching: .images) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "camera.fill")
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text(verbatim: coverButtonTitle)
-                                    .font(.caption2.weight(.semibold))
-                            }
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(Color.black.opacity(0.68))
-                            .clipShape(Capsule())
-                            .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 0.8))
-                        }
-                        .disabled(isUploading)
-                    }
-                    .padding(.trailing, 14)
-                    .padding(.bottom, 12)
-                }
-                .frame(height: coverHeight)
             }
-            .frame(height: coverHeight)
-            .clipShape(ProfileBottomRoundedShape(radius: 18))
-
-            HStack(alignment: .top, spacing: 14) {
-                ZStack(alignment: .bottomTrailing) {
-                    AvatarCircleView(
-                        avatarUrl: profile?.avatarUrl,
-                        displayName: resolvedDisplayName,
-                        size: avatarSize
-                    )
-                    .overlay(Circle().stroke(AppPalette.canvas, lineWidth: 3))
-
-                    PhotosPicker(selection: $pickedAvatarItem, matching: .images) {
-                        Image(systemName: "camera.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(.white)
-                            .frame(width: 26, height: 26)
-                            .background(MeyinAccent.pink)
-                            .clipShape(Circle())
-                            .overlay(Circle().stroke(AppPalette.canvas, lineWidth: 2))
-                    }
-                    .disabled(isUploading)
-                }
-                .offset(y: -(avatarSize / 2))
-                .padding(.bottom, -(avatarSize / 2))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(resolvedDisplayName)
-                            .font(.title3.bold())
-                            .foregroundColor(AppPalette.textPrimary)
-                            .lineLimit(1)
-                        if profile?.isVerifiedRealUser == true {
-                            VerifiedRealUserStarBadge(compact: true)
-                        }
-                    }
-                    if !subtitleText.isEmpty {
-                        Text(verbatim: subtitleText)
-                            .font(.caption.weight(.medium))
-                            .foregroundColor(AppPalette.primary)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.top, 10)
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 16)
+    }
+
+    @MainActor
+    private func profileAvatarPickerBadge(avatarSize: CGFloat) -> some View {
+        let isUploading = vm.isUploadingMedia
+        return ZStack(alignment: .bottomTrailing) {
+            AvatarCircleView(
+                avatarUrl: profile?.avatarUrl,
+                displayName: resolvedDisplayName,
+                size: avatarSize
+            )
+            .overlay(Circle().stroke(AppPalette.canvas, lineWidth: 3))
+
+            PhotosPicker(selection: $pickedAvatarItem, matching: .images) {
+                Image(systemName: "camera.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 26, height: 26)
+                    .background(MeyinAccent.pink)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(AppPalette.canvas, lineWidth: 2))
+            }
+            .disabled(isUploading)
+        }
+        .offset(y: -(avatarSize / 2))
+        .padding(.bottom, -(avatarSize / 2))
     }
 
     private var profileStatsAndEditSection: some View {
@@ -880,62 +1095,67 @@ struct ProfileView: View {
 
         return VStack(alignment: .leading, spacing: 18) {
             if posts.isEmpty {
-                Text(emptyText)
+                Text(verbatim: emptyText)
                     .font(.caption)
                     .foregroundColor(AppPalette.textSecondary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 36)
             } else {
-                // Bài đăng (x) — horizontal swipe cards
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Bài đăng (\(regularPosts.count))")
-                        .font(.subheadline.bold())
-                        .foregroundColor(AppPalette.textPrimary)
-                        .padding(.horizontal, 16)
-
-                    if regularPosts.isEmpty {
-                        Text("Chưa có bài đăng nào.")
-                            .font(.caption)
-                            .foregroundColor(AppPalette.textSecondary)
-                            .padding(.horizontal, 16)
-                    } else {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
-                                ForEach(regularPosts, id: \.id) { post in
-                                    profileTextPostCard(post)
-                                }
-                            }
-                            .padding(.horizontal, 16)
-                        }
-                    }
-                }
-
-                // Video (x) — horizontal vertical thumbnails
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Video (\(videoPosts.count))")
-                        .font(.subheadline.bold())
-                        .foregroundColor(AppPalette.textPrimary)
-                        .padding(.horizontal, 16)
-
-                    if videoPosts.isEmpty {
-                        Text("Chưa có video nào.")
-                            .font(.caption)
-                            .foregroundColor(AppPalette.textSecondary)
-                            .padding(.horizontal, 16)
-                    } else {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
-                                ForEach(videoPosts, id: \.id) { video in
-                                    profileVideoThumbnailCard(video)
-                                }
-                            }
-                            .padding(.horizontal, 16)
-                        }
-                    }
-                }
+                profileRegularPostsCarousel(regularPosts)
+                profileVideoPostsCarousel(videoPosts)
             }
         }
         .padding(.vertical, 14)
+    }
+
+    private func profileRegularPostsCarousel(_ regularPosts: [FeedPostRecord]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: "Bài đăng (\(regularPosts.count))")
+                .font(.subheadline.bold())
+                .foregroundColor(AppPalette.textPrimary)
+                .padding(.horizontal, 16)
+
+            if regularPosts.isEmpty {
+                Text("Chưa có bài đăng nào.")
+                    .font(.caption)
+                    .foregroundColor(AppPalette.textSecondary)
+                    .padding(.horizontal, 16)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(regularPosts, id: \.id) { post in
+                            profileTextPostCard(post)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+        }
+    }
+
+    private func profileVideoPostsCarousel(_ videoPosts: [FeedPostRecord]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: "Video (\(videoPosts.count))")
+                .font(.subheadline.bold())
+                .foregroundColor(AppPalette.textPrimary)
+                .padding(.horizontal, 16)
+
+            if videoPosts.isEmpty {
+                Text("Chưa có video nào.")
+                    .font(.caption)
+                    .foregroundColor(AppPalette.textSecondary)
+                    .padding(.horizontal, 16)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(videoPosts, id: \.id) { video in
+                            profileVideoThumbnailCard(video)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+        }
     }
 
     private func profileTextPostCard(_ post: FeedPostRecord) -> some View {
@@ -1038,33 +1258,39 @@ struct ProfileView: View {
         } else {
             VStack(spacing: 8) {
                 ForEach(myMarketItems) { item in
-                    HStack(spacing: 12) {
-                        if let thumb = item.mediaUrls.first {
-                            ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
-                                .frame(width: 54, height: 54)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        } else {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(AppPalette.surfaceElevated)
-                                .frame(width: 54, height: 54)
-                                .overlay(Image(systemName: "bag.fill").foregroundColor(AppPalette.textSecondary))
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                            Text(MarketCategoryOption.formatVndPrice(item.price))
-                                .font(.caption.bold())
-                                .foregroundColor(AppPalette.primary)
-                        }
-                        Spacer()
-                    }
-                    .padding(12)
-                    .background(AppPalette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppPalette.border, lineWidth: 0.6))
+                    profileMarketItemRow(item)
                 }
             }
             .padding(16)
         }
+    }
+
+    private func profileMarketItemRow(_ item: MarketItemModel) -> some View {
+        HStack(spacing: 12) {
+            if let thumb = item.mediaUrls.first {
+                ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
+                    .frame(width: 54, height: 54)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(AppPalette.surfaceElevated)
+                    .frame(width: 54, height: 54)
+                    .overlay(Image(systemName: "bag.fill").foregroundColor(AppPalette.textSecondary))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: item.title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Text(verbatim: MarketCategoryOption.formatVndPrice(item.price))
+                    .font(.caption.bold())
+                    .foregroundColor(AppPalette.primary)
+            }
+            Spacer()
+        }
+        .padding(12)
+        .background(AppPalette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppPalette.border, lineWidth: 0.6))
     }
 
     private var profileMenuBottomSheet: some View {
@@ -1139,196 +1365,26 @@ struct ProfileView: View {
 
     // MARK: - Legacy Helpers (kept for compatibility)
 
+    @MainActor
     private var profileHeaderCard: some View {
         VStack(spacing: 0) {
-            ZStack(alignment: .topTrailing) {
-                if let cover = profile?.coverUrl, !cover.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    ProtectedAsyncImage(urlOrPath: cover, contentMode: .fill)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 120)
-                        .clipped()
-                } else {
-                    Rectangle()
-                        .fill(AppPalette.primarySoft)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 120)
-                }
-
-                PhotosPicker(selection: $pickedCoverItem, matching: .images) {
-                    Label("Ảnh bìa", systemImage: "camera.fill")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.68))
-                        .clipShape(Capsule())
-                }
-                .padding(10)
-                .disabled(vm.isUploadingMedia)
-            }
-
+            legacyProfileCoverBanner
             VStack(spacing: 10) {
-                ZStack(alignment: .bottomTrailing) {
-                    AvatarCircleView(
-                        avatarUrl: profile?.avatarUrl,
-                        displayName: resolvedDisplayName,
-                        size: 80
-                    )
-                    .overlay(Circle().stroke(AppPalette.surface, lineWidth: 3))
-
-                    PhotosPicker(selection: $pickedAvatarItem, matching: .images) {
-                        Image(systemName: "camera.fill")
-                            .font(.caption2.bold())
-                            .foregroundColor(.white)
-                            .frame(width: 26, height: 26)
-                            .background(AppPalette.primary)
-                            .clipShape(Circle())
-                            .overlay(Circle().stroke(AppPalette.surface, lineWidth: 2))
-                    }
-                    .disabled(vm.isUploadingMedia)
-                }
-                .offset(y: -36)
-                .padding(.bottom, -30)
-
-                HStack(spacing: 6) {
-                    Text(resolvedDisplayName)
-                        .font(.title3.bold())
-                        .foregroundColor(AppPalette.textPrimary)
-                    if profile?.isVerifiedRealUser == true {
-                        VerifiedRealUserStarBadge(compact: false)
-                    }
-                }
-
+                legacyProfileAvatarBadge
+                legacyProfileNameRow
                 if !resolvedPublicHandle.isEmpty {
-                    HStack(spacing: 8) {
-                        Text("@\(resolvedPublicHandle)")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(AppPalette.primary)
-
-                        Button {
-                            UIPasteboard.general.string = "@\(resolvedPublicHandle)"
-                            HapticFeedback.success()
-                            vm.bannerIsError = false
-                            vm.bannerText = "Đã sao chép @\(resolvedPublicHandle)."
-                        } label: {
-                            Image(systemName: "doc.on.doc")
-                                .font(.caption)
-                                .foregroundColor(AppPalette.textSecondary)
-                                .padding(6)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Sao chép @handle")
-
-                        Button {
-                            HapticFeedback.light()
-                            if isSensitiveChangeLocked {
-                                showSensitiveLockAlert = true
-                            } else {
-                                showChangeHandleSheet = true
-                            }
-                        } label: {
-                            Label("Đổi @handle", systemImage: isSensitiveChangeLocked ? "lock.fill" : "pencil")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundColor(isSensitiveChangeLocked ? AppPalette.warning : AppPalette.primary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(isSensitiveChangeLocked ? AppPalette.warningSoft : AppPalette.primarySoft)
-                                .clipShape(Capsule())
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
+                    legacyProfileHandleRow
                 }
-
                 if profile?.isVerifiedRealUser == true {
-                    HStack(spacing: 5) {
-                        VerifiedRealUserStarBadge(compact: true)
-                        Text("Người dùng thực (Đã xác thực CCCD)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(Color(red: 0.08, green: 0.52, blue: 0.78))
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(Color(red: 0.22, green: 0.74, blue: 0.97).opacity(0.14))
-                    .clipShape(Capsule())
+                    legacyProfileVerifiedBadge
                 }
-
                 if let bio = profile?.bio, !bio.isEmpty {
-                    Text(bio)
+                    Text(verbatim: bio)
                         .font(.footnote)
                         .foregroundColor(AppPalette.textSecondary)
                         .multilineTextAlignment(.center)
                 }
-
-                HStack(spacing: layoutMetrics.isCompact ? 6 : 8) {
-                    Button {
-                        HapticFeedback.light()
-                        showEditProfileSheet = true
-                    } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: "pencil")
-                                .font(.caption.weight(.bold))
-                            Text("Sửa hồ sơ")
-                                .font(.caption2.weight(.semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.78)
-                        }
-                        .foregroundColor(AppPalette.primary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 9)
-                        .background(AppPalette.primarySoft)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        HapticFeedback.light()
-                        showMyQrSheet = true
-                    } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: "qrcode")
-                                .font(.caption.weight(.bold))
-                            Text("QR cá nhân")
-                                .font(.caption2.weight(.semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.78)
-                        }
-                        .foregroundColor(AppPalette.textPrimary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 9)
-                        .background(AppPalette.surfaceElevated)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        HapticFeedback.light()
-                        showPublicSelfProfile = true
-                    } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: "person.crop.rectangle")
-                                .font(.caption.weight(.bold))
-                            Text("Công khai")
-                                .font(.caption2.weight(.semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.78)
-                        }
-                        .foregroundColor(AppPalette.textPrimary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 9)
-                        .background(AppPalette.surfaceElevated)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.top, 4)
+                legacyProfileActionButtons
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
@@ -1339,6 +1395,188 @@ struct ProfileView: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
         )
+    }
+
+    @MainActor
+    private var legacyProfileCoverBanner: some View {
+        ZStack(alignment: .topTrailing) {
+            if let cover = profile?.coverUrl, !cover.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ProtectedAsyncImage(urlOrPath: cover, contentMode: .fill)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 120)
+                    .clipped()
+            } else {
+                Rectangle()
+                    .fill(AppPalette.primarySoft)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 120)
+            }
+
+            PhotosPicker(selection: $pickedCoverItem, matching: .images) {
+                Label("Ảnh bìa", systemImage: "camera.fill")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.68))
+                    .clipShape(Capsule())
+            }
+            .padding(10)
+            .disabled(vm.isUploadingMedia)
+        }
+    }
+
+    @MainActor
+    private var legacyProfileAvatarBadge: some View {
+        ZStack(alignment: .bottomTrailing) {
+            AvatarCircleView(
+                avatarUrl: profile?.avatarUrl,
+                displayName: resolvedDisplayName,
+                size: 80
+            )
+            .overlay(Circle().stroke(AppPalette.surface, lineWidth: 3))
+
+            PhotosPicker(selection: $pickedAvatarItem, matching: .images) {
+                Image(systemName: "camera.fill")
+                    .font(.caption2.bold())
+                    .foregroundColor(.white)
+                    .frame(width: 26, height: 26)
+                    .background(AppPalette.primary)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(AppPalette.surface, lineWidth: 2))
+            }
+            .disabled(vm.isUploadingMedia)
+        }
+        .offset(y: -36)
+        .padding(.bottom, -30)
+    }
+
+    private var legacyProfileNameRow: some View {
+        HStack(spacing: 6) {
+            Text(verbatim: resolvedDisplayName)
+                .font(.title3.bold())
+                .foregroundColor(AppPalette.textPrimary)
+            if profile?.isVerifiedRealUser == true {
+                VerifiedRealUserStarBadge(compact: false)
+            }
+        }
+    }
+
+    @MainActor
+    private var legacyProfileHandleRow: some View {
+        let handle = resolvedPublicHandle
+        return HStack(spacing: 8) {
+            Text(verbatim: "@\(handle)")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(AppPalette.primary)
+
+            Button {
+                UIPasteboard.general.string = "@\(handle)"
+                HapticFeedback.success()
+                vm.bannerIsError = false
+                vm.bannerText = "Đã sao chép @\(handle)."
+            } label: {
+                Image(systemName: "doc.on.doc")
+                    .font(.caption)
+                    .foregroundColor(AppPalette.textSecondary)
+                    .padding(6)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Sao chép @handle")
+
+            Button {
+                HapticFeedback.light()
+                if isSensitiveChangeLocked {
+                    showSensitiveLockAlert = true
+                } else {
+                    showChangeHandleSheet = true
+                }
+            } label: {
+                Label("Đổi @handle", systemImage: isSensitiveChangeLocked ? "lock.fill" : "pencil")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(isSensitiveChangeLocked ? AppPalette.warning : AppPalette.primary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(isSensitiveChangeLocked ? AppPalette.warningSoft : AppPalette.primarySoft)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var legacyProfileVerifiedBadge: some View {
+        HStack(spacing: 5) {
+            VerifiedRealUserStarBadge(compact: true)
+            Text("Người dùng thực (Đã xác thực CCCD)")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(Color(red: 0.08, green: 0.52, blue: 0.78))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(Color(red: 0.22, green: 0.74, blue: 0.97).opacity(0.14))
+        .clipShape(Capsule())
+    }
+
+    private var legacyProfileActionButtons: some View {
+        HStack(spacing: layoutMetrics.isCompact ? 6 : 8) {
+            legacyProfileActionTile(
+                icon: "pencil",
+                title: "Sửa hồ sơ",
+                foreground: AppPalette.primary,
+                background: AppPalette.primarySoft
+            ) {
+                showEditProfileSheet = true
+            }
+            legacyProfileActionTile(
+                icon: "qrcode",
+                title: "QR cá nhân",
+                foreground: AppPalette.textPrimary,
+                background: AppPalette.surfaceElevated
+            ) {
+                showMyQrSheet = true
+            }
+            legacyProfileActionTile(
+                icon: "person.crop.rectangle",
+                title: "Công khai",
+                foreground: AppPalette.textPrimary,
+                background: AppPalette.surfaceElevated
+            ) {
+                showPublicSelfProfile = true
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    private func legacyProfileActionTile(
+        icon: String,
+        title: String,
+        foreground: Color,
+        background: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            HapticFeedback.light()
+            action()
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.bold))
+                Text(verbatim: title)
+                    .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
+            }
+            .foregroundColor(foreground)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 9)
+            .background(background)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - CCCD Verification Card
@@ -1527,14 +1765,7 @@ struct ProfileView: View {
     }
 
     private var profileStatsAndTabsCard: some View {
-        let publicPosts = myPosts.filter {
-            $0.visibility.caseInsensitiveCompare("COUPLE") != .orderedSame
-        }
-        let couplePosts = myPosts.filter {
-            $0.visibility.caseInsensitiveCompare("COUPLE") == .orderedSame
-        }
-
-        return VStack(spacing: 12) {
+        VStack(spacing: 12) {
             HStack {
                 statPill(value: "\(myPosts.count)", label: "Bài đăng")
                 Divider().frame(height: 26)
@@ -1553,47 +1784,64 @@ struct ProfileView: View {
             }
             .pickerStyle(.segmented)
 
-            switch selectedContentTab {
-            case 0:
-                compactPostList(publicPosts, emptyText: "Chưa có bài đăng công khai nào.")
-            case 1:
-                if myMarketItems.isEmpty {
-                    Text("Chưa có sản phẩm nào trong cửa hàng.")
-                        .font(.caption)
-                        .foregroundColor(AppPalette.textSecondary)
-                        .padding(.vertical, 12)
-                } else {
-                    ForEach(myMarketItems.prefix(6)) { item in
-                        HStack(spacing: 10) {
-                            if let thumb = item.mediaUrls.first {
-                                ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
-                                    .frame(width: 44, height: 44)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.title)
-                                    .font(.caption.weight(.bold))
-                                    .lineLimit(1)
-                                Text(MarketCategoryOption.formatVndPrice(item.price))
-                                    .font(.caption2.weight(.heavy))
-                                    .foregroundColor(AppPalette.primary)
-                            }
-                            Spacer()
-                        }
-                        .padding(8)
-                        .background(AppPalette.surfaceElevated)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                }
-            case 2:
-                compactPostList(couplePosts, emptyText: "Chưa có bài viết Couple nào.")
-            case 3:
-                compactPostList(savedPosts, emptyText: "Chưa có nội dung đã lưu.")
-            default:
-                compactPostList(likedPosts, emptyText: "Chưa có nội dung đã thích.")
-            }
+            legacySelectedTabContent
         }
         .solidCard()
+    }
+
+    @ViewBuilder
+    private var legacySelectedTabContent: some View {
+        let publicPosts = myPosts.filter {
+            $0.visibility.caseInsensitiveCompare("COUPLE") != .orderedSame
+        }
+        let couplePosts = myPosts.filter {
+            $0.visibility.caseInsensitiveCompare("COUPLE") == .orderedSame
+        }
+
+        switch selectedContentTab {
+        case 0:
+            compactPostList(publicPosts, emptyText: "Chưa có bài đăng công khai nào.")
+        case 1:
+            legacyMarketItemsList
+        case 2:
+            compactPostList(couplePosts, emptyText: "Chưa có bài viết Couple nào.")
+        case 3:
+            compactPostList(savedPosts, emptyText: "Chưa có nội dung đã lưu.")
+        default:
+            compactPostList(likedPosts, emptyText: "Chưa có nội dung đã thích.")
+        }
+    }
+
+    @ViewBuilder
+    private var legacyMarketItemsList: some View {
+        if myMarketItems.isEmpty {
+            Text("Chưa có sản phẩm nào trong cửa hàng.")
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+                .padding(.vertical, 12)
+        } else {
+            ForEach(myMarketItems.prefix(6)) { item in
+                HStack(spacing: 10) {
+                    if let thumb = item.mediaUrls.first {
+                        ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
+                            .frame(width: 44, height: 44)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: item.title)
+                            .font(.caption.weight(.bold))
+                            .lineLimit(1)
+                        Text(verbatim: MarketCategoryOption.formatVndPrice(item.price))
+                            .font(.caption2.weight(.heavy))
+                            .foregroundColor(AppPalette.primary)
+                    }
+                    Spacer()
+                }
+                .padding(8)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
     }
 
     private func statPill(value: String, label: String) -> some View {
@@ -1675,77 +1923,17 @@ struct ProfileView: View {
                 .font(.subheadline.weight(.bold))
                 .foregroundColor(AppPalette.textPrimary)
 
-            TextField("Số điện thoại (+84..., 0084..., 0...)", text: $phoneInput)
-                .keyboardType(.phonePad)
-                .onChange(of: phoneInput) { _ in
-                    contactFeedback = nil
-                }
-                .padding(10)
-                .background(AppPalette.surfaceElevated)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-            if !trimmedPhone.isEmpty {
-                if let err = phoneResult.error {
-                    Text(err)
-                        .font(.caption2)
-                        .foregroundColor(AppPalette.danger)
-                } else if let hint = phoneResult.countryHint {
-                    Text("Nhận diện: \(hint) · Chuẩn hóa: \(phoneResult.normalized)")
-                        .font(.caption2)
-                        .foregroundColor(AppPalette.textSecondary)
-                }
-            }
-
-            TextField("Email liên hệ", text: $emailInput)
-                .keyboardType(.emailAddress)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .onChange(of: emailInput) { _ in
-                    contactFeedback = nil
-                }
-                .padding(10)
-                .background(AppPalette.surfaceElevated)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-            if !trimmedEmail.isEmpty, let err = emailResult.error {
-                Text(err)
-                    .font(.caption2)
-                    .foregroundColor(AppPalette.danger)
-            }
+            contactPhoneFieldSection
+            contactEmailFieldSection
 
             if let contactFeedback, !contactFeedback.isEmpty {
-                Text(contactFeedback)
+                Text(verbatim: contactFeedback)
                     .font(.caption)
                     .foregroundColor(contactFeedbackIsError ? AppPalette.danger : AppPalette.success)
             }
 
             Button {
-                guard hasAnyInput else {
-                    contactFeedbackIsError = true
-                    contactFeedback = "Vui lòng nhập Số điện thoại hoặc Email liên hệ."
-                    HapticFeedback.error()
-                    return
-                }
-                guard phoneResult.isValid && emailResult.isValid else {
-                    contactFeedbackIsError = true
-                    contactFeedback = phoneResult.error ?? emailResult.error ?? "Vui lòng kiểm tra lại định dạng Số điện thoại hoặc Email."
-                    HapticFeedback.error()
-                    return
-                }
-                guard let uid = profile?.id, !uid.isEmpty else { return }
-                do {
-                    let finalPhone = trimmedPhone.isEmpty ? "" : phoneResult.normalized
-                    let saved = try engineManager.setUserContactMetadata(userId: uid, phone: finalPhone, email: trimmedEmail)
-                    phoneInput = saved.phoneNumber
-                    emailInput = saved.email
-                    contactFeedbackIsError = false
-                    contactFeedback = "Đã lưu thông tin liên hệ an toàn trên thiết bị!"
-                    HapticFeedback.success()
-                } catch {
-                    contactFeedbackIsError = true
-                    contactFeedback = EngineManager.formatCoreError(error)
-                    HapticFeedback.error()
-                }
+                saveContactMetadata()
             } label: {
                 Text("Lưu thông tin liên hệ")
             }
@@ -1753,6 +1941,92 @@ struct ProfileView: View {
             .opacity(canSave ? 1.0 : 0.6)
         }
         .solidCard()
+    }
+
+    @ViewBuilder
+    private var contactPhoneFieldSection: some View {
+        let trimmedPhone = phoneInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let phoneResult = Self.validateInternationalPhone(trimmedPhone)
+
+        TextField("Số điện thoại (+84..., 0084..., 0...)", text: $phoneInput)
+            .keyboardType(.phonePad)
+            .onChange(of: phoneInput) { _ in
+                contactFeedback = nil
+            }
+            .padding(10)
+            .background(AppPalette.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+        if !trimmedPhone.isEmpty {
+            if let err = phoneResult.error {
+                Text(verbatim: err)
+                    .font(.caption2)
+                    .foregroundColor(AppPalette.danger)
+            } else if let hint = phoneResult.countryHint {
+                Text(verbatim: "Nhận diện: \(hint) · Chuẩn hóa: \(phoneResult.normalized)")
+                    .font(.caption2)
+                    .foregroundColor(AppPalette.textSecondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var contactEmailFieldSection: some View {
+        let trimmedEmail = emailInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let emailResult = Self.validateStrictEmail(trimmedEmail)
+
+        TextField("Email liên hệ", text: $emailInput)
+            .keyboardType(.emailAddress)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .onChange(of: emailInput) { _ in
+                contactFeedback = nil
+            }
+            .padding(10)
+            .background(AppPalette.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+        if !trimmedEmail.isEmpty, let err = emailResult.error {
+            Text(verbatim: err)
+                .font(.caption2)
+                .foregroundColor(AppPalette.danger)
+        }
+    }
+
+    @MainActor
+    private func saveContactMetadata() {
+        let trimmedPhone = phoneInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedEmail = emailInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let phoneResult = Self.validateInternationalPhone(trimmedPhone)
+        let emailResult = Self.validateStrictEmail(trimmedEmail)
+        let hasAnyInput = !trimmedPhone.isEmpty || !trimmedEmail.isEmpty
+
+        guard hasAnyInput else {
+            contactFeedbackIsError = true
+            contactFeedback = "Vui lòng nhập Số điện thoại hoặc Email liên hệ."
+            HapticFeedback.error()
+            return
+        }
+        guard phoneResult.isValid && emailResult.isValid else {
+            contactFeedbackIsError = true
+            contactFeedback = phoneResult.error ?? emailResult.error ?? "Vui lòng kiểm tra lại định dạng Số điện thoại hoặc Email."
+            HapticFeedback.error()
+            return
+        }
+        guard let uid = profile?.id, !uid.isEmpty else { return }
+        do {
+            let finalPhone = trimmedPhone.isEmpty ? "" : phoneResult.normalized
+            let saved = try engineManager.setUserContactMetadata(userId: uid, phone: finalPhone, email: trimmedEmail)
+            phoneInput = saved.phoneNumber
+            emailInput = saved.email
+            contactFeedbackIsError = false
+            contactFeedback = "Đã lưu thông tin liên hệ an toàn trên thiết bị!"
+            HapticFeedback.success()
+        } catch {
+            contactFeedbackIsError = true
+            contactFeedback = EngineManager.formatCoreError(error)
+            HapticFeedback.error()
+        }
     }
 
     private static func validateStrictEmail(_ raw: String) -> (isValid: Bool, error: String?) {
@@ -1897,144 +2171,18 @@ struct CccdVerificationSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            VerifiedRealUserStarBadge(compact: false)
-                            Text("Xác thực Người dùng thực")
-                                .font(.headline)
-                                .foregroundColor(AppPalette.textPrimary)
-                        }
-                        Text("Dữ liệu mã QR/CCCD được kiểm tra cấu trúc cục bộ ngay trên RAM bằng Rust Core trước khi gửi xác thực định danh.")
-                            .font(.caption)
-                            .foregroundColor(AppPalette.textSecondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .solidCard()
-
-                    Picker("Phương thức", selection: $mode) {
-                        Text("Quét QR CCCD").tag(VerifyMode.qrScan)
-                        Text("Nhập số CCCD").tag(VerifyMode.manual)
-                    }
-                    .pickerStyle(.segmented)
-                    .onChange(of: mode) { _ in
-                        parsedPreview = nil
-                        errorMessage = nil
-                    }
-
+                    cccdIntroCard
+                    cccdModePicker
                     if mode == .qrScan {
-                        VStack(spacing: 12) {
-                            CameraQrScannerView(
-                                isPaused: isSubmitting || parsedPreview != nil,
-                                onDetected: { raw in
-                                    rawQrInput = raw
-                                    validateQrLocally(raw)
-                                },
-                                onError: { err in
-                                    errorMessage = err
-                                }
-                            )
-                            .frame(height: 220)
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-                            TextField("Hoặc dán chuỗi QR CCCD gắn chip (cccd|cmnd|họ tên|...)...", text: $rawQrInput)
-                                .font(.caption)
-                                .padding(12)
-                                .background(AppPalette.surfaceElevated)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .onChange(of: rawQrInput) { _ in
-                                    parsedPreview = nil
-                                    errorMessage = nil
-                                }
-
-                            Button("Kiểm tra chuỗi QR trên RAM") {
-                                validateQrLocally(rawQrInput)
-                            }
-                            .buttonStyle(SolidSecondaryButtonStyle())
-                            .disabled(rawQrInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                        .solidCard()
+                        cccdQrScanCard
                     } else {
-                        VStack(alignment: .leading, spacing: 10) {
-                            TextField("Số CCCD (đúng 12 chữ số)", text: $manualNumber)
-                                .keyboardType(.numberPad)
-                                .padding(12)
-                                .background(AppPalette.surfaceElevated)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .onChange(of: manualNumber) { val in
-                                    parsedPreview = nil
-                                    let digits = String(val.filter { $0.isNumber }.prefix(12))
-                                    if digits != val { manualNumber = digits }
-                                }
-
-                            TextField("Năm sinh (tùy chọn, VD: 2001)", text: $manualBirthYear)
-                                .keyboardType(.numberPad)
-                                .padding(12)
-                                .background(AppPalette.surfaceElevated)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .onChange(of: manualBirthYear) { val in
-                                    parsedPreview = nil
-                                    let digits = String(val.filter { $0.isNumber }.prefix(4))
-                                    if digits != val { manualBirthYear = digits }
-                                }
-
-                            Button("Kiểm tra hợp lệ CCCD") {
-                                validateManualLocally()
-                            }
-                            .buttonStyle(SolidSecondaryButtonStyle())
-                            .disabled(manualNumber.count != 12)
-                        }
-                        .solidCard()
+                        cccdManualInputCard
                     }
-
                     if let preview = parsedPreview {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Label("Dữ liệu CCCD hợp lệ", systemImage: "checkmark.seal.fill")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundColor(AppPalette.success)
-                            LabeledContent("Số CCCD", value: preview.cccdNumber)
-                                .font(.caption.monospaced())
-                            if let name = preview.fullName, !name.isEmpty {
-                                LabeledContent("Họ và tên", value: name)
-                                    .font(.caption)
-                            }
-                            if let dob = preview.dobFormatted, !dob.isEmpty {
-                                LabeledContent("Ngày sinh", value: dob)
-                                    .font(.caption)
-                            } else if let yr = preview.birthYear {
-                                LabeledContent("Năm sinh", value: "\(yr)")
-                                    .font(.caption)
-                            }
-                            if let gender = preview.gender, !gender.isEmpty {
-                                LabeledContent("Giới tính", value: gender)
-                                    .font(.caption)
-                            }
-                        }
-                        .solidCard()
+                        cccdPreviewCard(preview)
                     }
-
-                    if let errorMessage, !errorMessage.isEmpty {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundColor(AppPalette.danger)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(AppPalette.dangerSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-
-                    Button {
-                        Task { await submitVerification() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isSubmitting {
-                                MeyinLoadingView()
-                                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                            }
-                            Text(isSubmitting ? "Đang xác thực..." : "Gửi xác thực nhận ngôi sao xanh")
-                        }
-                    }
-                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSubmitting || parsedPreview == nil))
-                    .disabled(isSubmitting || parsedPreview == nil)
+                    cccdErrorBanner
+                    cccdSubmitButton
                 }
                 .padding(16)
             }
@@ -2048,6 +2196,156 @@ struct CccdVerificationSheet: View {
                 }
             }
         }
+    }
+
+    private var cccdIntroCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                VerifiedRealUserStarBadge(compact: false)
+                Text("Xác thực Người dùng thực")
+                    .font(.headline)
+                    .foregroundColor(AppPalette.textPrimary)
+            }
+            Text("Dữ liệu mã QR/CCCD được kiểm tra cấu trúc cục bộ ngay trên RAM bằng Rust Core trước khi gửi xác thực định danh.")
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .solidCard()
+    }
+
+    private var cccdModePicker: some View {
+        Picker("Phương thức", selection: $mode) {
+            Text("Quét QR CCCD").tag(VerifyMode.qrScan)
+            Text("Nhập số CCCD").tag(VerifyMode.manual)
+        }
+        .pickerStyle(.segmented)
+        .onChange(of: mode) { _ in
+            parsedPreview = nil
+            errorMessage = nil
+        }
+    }
+
+    private var cccdQrScanCard: some View {
+        VStack(spacing: 12) {
+            CameraQrScannerView(
+                isPaused: isSubmitting || parsedPreview != nil,
+                onDetected: { raw in
+                    rawQrInput = raw
+                    validateQrLocally(raw)
+                },
+                onError: { err in
+                    errorMessage = err
+                }
+            )
+            .frame(height: 220)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            TextField("Hoặc dán chuỗi QR CCCD gắn chip (cccd|cmnd|họ tên|...)...", text: $rawQrInput)
+                .font(.caption)
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .onChange(of: rawQrInput) { _ in
+                    parsedPreview = nil
+                    errorMessage = nil
+                }
+
+            Button("Kiểm tra chuỗi QR trên RAM") {
+                validateQrLocally(rawQrInput)
+            }
+            .buttonStyle(SolidSecondaryButtonStyle())
+            .disabled(rawQrInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .solidCard()
+    }
+
+    private var cccdManualInputCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("Số CCCD (đúng 12 chữ số)", text: $manualNumber)
+                .keyboardType(.numberPad)
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .onChange(of: manualNumber) { val in
+                    parsedPreview = nil
+                    let digits = String(val.filter { $0.isNumber }.prefix(12))
+                    if digits != val { manualNumber = digits }
+                }
+
+            TextField("Năm sinh (tùy chọn, VD: 2001)", text: $manualBirthYear)
+                .keyboardType(.numberPad)
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .onChange(of: manualBirthYear) { val in
+                    parsedPreview = nil
+                    let digits = String(val.filter { $0.isNumber }.prefix(4))
+                    if digits != val { manualBirthYear = digits }
+                }
+
+            Button("Kiểm tra hợp lệ CCCD") {
+                validateManualLocally()
+            }
+            .buttonStyle(SolidSecondaryButtonStyle())
+            .disabled(manualNumber.count != 12)
+        }
+        .solidCard()
+    }
+
+    private func cccdPreviewCard(_ preview: ParsedCccdQr) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Dữ liệu CCCD hợp lệ", systemImage: "checkmark.seal.fill")
+                .font(.subheadline.weight(.bold))
+                .foregroundColor(AppPalette.success)
+            LabeledContent("Số CCCD", value: preview.cccdNumber)
+                .font(.caption.monospaced())
+            if let name = preview.fullName, !name.isEmpty {
+                LabeledContent("Họ và tên", value: name)
+                    .font(.caption)
+            }
+            if let dob = preview.dobFormatted, !dob.isEmpty {
+                LabeledContent("Ngày sinh", value: dob)
+                    .font(.caption)
+            } else if let yr = preview.birthYear {
+                LabeledContent("Năm sinh", value: "\(yr)")
+                    .font(.caption)
+            }
+            if let gender = preview.gender, !gender.isEmpty {
+                LabeledContent("Giới tính", value: gender)
+                    .font(.caption)
+            }
+        }
+        .solidCard()
+    }
+
+    @ViewBuilder
+    private var cccdErrorBanner: some View {
+        if let errorMessage, !errorMessage.isEmpty {
+            Text(verbatim: errorMessage)
+                .font(.caption)
+                .foregroundColor(AppPalette.danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(AppPalette.dangerSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    private var cccdSubmitButton: some View {
+        Button {
+            Task { await submitVerification() }
+        } label: {
+            HStack(spacing: 8) {
+                if isSubmitting {
+                    MeyinLoadingView()
+                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                }
+                Text(isSubmitting ? "Đang xác thực..." : "Gửi xác thực nhận ngôi sao xanh")
+            }
+        }
+        .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSubmitting || parsedPreview == nil))
+        .disabled(isSubmitting || parsedPreview == nil)
     }
 
     private func validateQrLocally(_ raw: String) {
@@ -2360,82 +2658,9 @@ struct ChangeHandleSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("@handle hiển thị công khai")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundColor(AppPalette.textPrimary)
-
-                        Text("@handle dùng để hiển thị trên hồ sơ, bài viết và tìm kiếm (3–15 ký tự: a-z, 0-9, _). Tên đăng nhập riêng tư của bạn vẫn giữ nguyên không thay đổi.")
-                            .font(.caption)
-                            .foregroundColor(AppPalette.textSecondary)
-
-                        HStack(spacing: 6) {
-                            Text("@")
-                                .font(.headline)
-                                .foregroundColor(AppPalette.primary)
-                            TextField("handle_cua_ban", text: $handleInput)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .keyboardType(.asciiCapable)
-                                .disabled(isSaving || isCooldownActive)
-                                .onChange(of: handleInput) { raw in
-                                    let filtered = EngineManager.normalizePublicHandle(raw)
-                                    if filtered != raw {
-                                        handleInput = filtered
-                                    }
-                                    errorMessage = nil
-                                }
-                            Text("\(normalizedInput.count)/15")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundColor(AppPalette.textSecondary)
-                        }
-                        .padding(12)
-                        .background(AppPalette.surfaceElevated)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                        Text("Giới hạn đổi @handle: tối đa 7 ngày một lần.")
-                            .font(.caption2)
-                            .foregroundColor(AppPalette.textSecondary)
-
-                        if isCooldownActive, let formatted = nextAvailableFormatted {
-                            HStack(spacing: 6) {
-                                Image(systemName: "clock.fill")
-                                    .foregroundColor(AppPalette.warning)
-                                Text("Bạn có thể đổi lại @handle vào: \(formatted)")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundColor(AppPalette.warning)
-                            }
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(AppPalette.warningSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                    }
-                    .solidCard()
-
-                    if let errorMessage, !errorMessage.isEmpty {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundColor(AppPalette.danger)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(AppPalette.dangerSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-
-                    Button {
-                        Task { await submitHandle() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isSaving {
-                                MeyinLoadingView()
-                                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                            }
-                            Text(isSaving ? "Đang cập nhật..." : "Lưu @handle mới")
-                        }
-                    }
-                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: !isValidToSubmit))
-                    .disabled(!isValidToSubmit)
+                    handleInputCard
+                    handleErrorBanner
+                    handleSaveButton
                 }
                 .padding(16)
             }
@@ -2455,6 +2680,98 @@ struct ChangeHandleSheet: View {
                 await engineManager.fetchHandleMetadata()
             }
         }
+    }
+
+    private var handleInputCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("@handle hiển thị công khai")
+                .font(.subheadline.weight(.bold))
+                .foregroundColor(AppPalette.textPrimary)
+
+            Text("@handle dùng để hiển thị trên hồ sơ, bài viết và tìm kiếm (3–15 ký tự: a-z, 0-9, _). Tên đăng nhập riêng tư của bạn vẫn giữ nguyên không thay đổi.")
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+
+            handleTextFieldRow
+
+            Text("Giới hạn đổi @handle: tối đa 7 ngày một lần.")
+                .font(.caption2)
+                .foregroundColor(AppPalette.textSecondary)
+
+            if isCooldownActive, let formatted = nextAvailableFormatted {
+                handleCooldownBanner(formatted)
+            }
+        }
+        .solidCard()
+    }
+
+    private var handleTextFieldRow: some View {
+        HStack(spacing: 6) {
+            Text("@")
+                .font(.headline)
+                .foregroundColor(AppPalette.primary)
+            TextField("handle_cua_ban", text: $handleInput)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.asciiCapable)
+                .disabled(isSaving || isCooldownActive)
+                .onChange(of: handleInput) { raw in
+                    let filtered = EngineManager.normalizePublicHandle(raw)
+                    if filtered != raw {
+                        handleInput = filtered
+                    }
+                    errorMessage = nil
+                }
+            Text(verbatim: "\(normalizedInput.count)/15")
+                .font(.caption2.monospacedDigit())
+                .foregroundColor(AppPalette.textSecondary)
+        }
+        .padding(12)
+        .background(AppPalette.surfaceElevated)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func handleCooldownBanner(_ formatted: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "clock.fill")
+                .foregroundColor(AppPalette.warning)
+            Text(verbatim: "Bạn có thể đổi lại @handle vào: \(formatted)")
+                .font(.caption.weight(.medium))
+                .foregroundColor(AppPalette.warning)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppPalette.warningSoft)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var handleErrorBanner: some View {
+        if let errorMessage, !errorMessage.isEmpty {
+            Text(verbatim: errorMessage)
+                .font(.caption)
+                .foregroundColor(AppPalette.danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(AppPalette.dangerSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    private var handleSaveButton: some View {
+        Button {
+            Task { await submitHandle() }
+        } label: {
+            HStack(spacing: 8) {
+                if isSaving {
+                    MeyinLoadingView()
+                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                }
+                Text(isSaving ? "Đang cập nhật..." : "Lưu @handle mới")
+            }
+        }
+        .buttonStyle(SolidPrimaryButtonStyle(isDisabled: !isValidToSubmit))
+        .disabled(!isValidToSubmit)
     }
 
     private func submitHandle() async {
@@ -2502,119 +2819,7 @@ private struct AccountSwitcherSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Label(
-                                "Tài khoản trên thiết bị (\(slots.count)/\(KeychainStore.maxSavedAccountSlots))",
-                                systemImage: "person.2.fill"
-                            )
-                            .font(.subheadline.weight(.bold))
-                            .foregroundColor(AppPalette.textPrimary)
-                            Spacer()
-                        }
-
-                        Text("Lưu tối đa 3 phiên tài khoản trong iOS Keychain để chuyển đổi qua lại 1 chạm không cần gõ lại mật khẩu.")
-                            .font(.caption)
-                            .foregroundColor(AppPalette.textSecondary)
-
-                        ForEach(slots) { slot in
-                            let currentId = engineManager.currentProfile?.id ?? ""
-                            let currentHandle = engineManager.publicHandle.isEmpty
-                                ? (engineManager.currentProfile?.username ?? "")
-                                : engineManager.publicHandle
-                            let isCurrent = (!currentId.isEmpty && slot.userId.caseInsensitiveCompare(currentId) == .orderedSame) ||
-                                (!currentHandle.isEmpty && slot.username.caseInsensitiveCompare(currentHandle) == .orderedSame)
-                            let displayLabel = slot.displayName.isEmpty ? slot.username : slot.displayName
-
-                            HStack(spacing: 12) {
-                                Button {
-                                    guard !isCurrent && !isSwitching else { return }
-                                    Task { await switchTo(slot) }
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        AvatarCircleView(
-                                            avatarUrl: slot.avatarUrl,
-                                            displayName: displayLabel,
-                                            size: 40
-                                        )
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            HStack(spacing: 5) {
-                                                Text(displayLabel)
-                                                    .font(.subheadline.weight(.semibold))
-                                                    .foregroundColor(AppPalette.textPrimary)
-                                                    .lineLimit(1)
-                                                if slot.isVerifiedRealUser {
-                                                    VerifiedRealUserStarBadge(compact: true)
-                                                }
-                                            }
-                                            Text("@\(slot.username)" + (isCurrent ? " · Đang sử dụng" : " · Chạm để chuyển"))
-                                                .font(.caption)
-                                                .foregroundColor(isCurrent ? AppPalette.primary : AppPalette.textSecondary)
-                                                .lineLimit(1)
-                                        }
-                                        Spacer()
-                                    }
-                                }
-                                .disabled(isCurrent || isSwitching)
-
-                                if isCurrent {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.title3)
-                                        .foregroundColor(AppPalette.primary)
-                                } else {
-                                    Button {
-                                        HapticFeedback.light()
-                                        engineManager.removeSavedQuickAccount(slot)
-                                        localIsError = false
-                                        localMessage = "Đã xóa @\(slot.username) khỏi thiết bị."
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                            .font(.caption.bold())
-                                            .foregroundColor(AppPalette.textSecondary)
-                                            .padding(8)
-                                    }
-                                    .disabled(isSwitching)
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(isCurrent ? AppPalette.primarySoft : AppPalette.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .stroke(isCurrent ? AppPalette.primary : AppPalette.border.opacity(0.4), lineWidth: isCurrent ? 1.2 : 0.75)
-                            )
-                        }
-
-                        Button {
-                            guard canAddMore && !isSwitching else { return }
-                            HapticFeedback.light()
-                            dismiss()
-                            engineManager.beginAddAnotherAccount()
-                        } label: {
-                            Label(
-                                canAddMore
-                                    ? "Thêm tài khoản (\(slots.count)/\(KeychainStore.maxSavedAccountSlots))"
-                                    : "Đã đạt giới hạn 3/3 tài khoản",
-                                systemImage: "plus.circle.fill"
-                            )
-                        }
-                        .buttonStyle(SolidSecondaryButtonStyle())
-                        .disabled(!canAddMore || isSwitching)
-
-                        if !canAddMore {
-                            Text("Thiết bị đã lưu tối đa 3/3 tài khoản. Hãy bấm nút X để xóa bớt trước khi thêm tài khoản mới.")
-                                .font(.caption2)
-                                .foregroundColor(AppPalette.danger)
-                        }
-
-                        if let localMessage, !localMessage.isEmpty {
-                            Text(localMessage)
-                                .font(.caption)
-                                .foregroundColor(localIsError ? AppPalette.danger : AppPalette.primary)
-                        }
-                    }
-                    .solidCard()
+                    accountListCard
                 }
                 .padding(16)
             }
@@ -2628,6 +2833,141 @@ private struct AccountSwitcherSheet: View {
                 }
             }
         }
+    }
+
+    private var accountListCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(
+                    "Tài khoản trên thiết bị (\(slots.count)/\(KeychainStore.maxSavedAccountSlots))",
+                    systemImage: "person.2.fill"
+                )
+                .font(.subheadline.weight(.bold))
+                .foregroundColor(AppPalette.textPrimary)
+                Spacer()
+            }
+
+            Text("Lưu tối đa 3 phiên tài khoản trong iOS Keychain để chuyển đổi qua lại 1 chạm không cần gõ lại mật khẩu.")
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+
+            ForEach(slots) { slot in
+                accountSlotRow(slot)
+            }
+
+            addAccountButton
+
+            if !canAddMore {
+                Text("Thiết bị đã lưu tối đa 3/3 tài khoản. Hãy bấm nút X để xóa bớt trước khi thêm tài khoản mới.")
+                    .font(.caption2)
+                    .foregroundColor(AppPalette.danger)
+            }
+
+            if let localMessage, !localMessage.isEmpty {
+                Text(verbatim: localMessage)
+                    .font(.caption)
+                    .foregroundColor(localIsError ? AppPalette.danger : AppPalette.primary)
+            }
+        }
+        .solidCard()
+    }
+
+    private func isSlotCurrent(_ slot: SavedAccountSlot) -> Bool {
+        let currentId = engineManager.currentProfile?.id ?? ""
+        let currentHandle = engineManager.publicHandle.isEmpty
+            ? (engineManager.currentProfile?.username ?? "")
+            : engineManager.publicHandle
+        let idMatches = !currentId.isEmpty && slot.userId.caseInsensitiveCompare(currentId) == .orderedSame
+        let handleMatches = !currentHandle.isEmpty && slot.username.caseInsensitiveCompare(currentHandle) == .orderedSame
+        return idMatches || handleMatches
+    }
+
+    private func accountSlotRow(_ slot: SavedAccountSlot) -> some View {
+        let isCurrent = isSlotCurrent(slot)
+        let displayLabel = slot.displayName.isEmpty ? slot.username : slot.displayName
+        return HStack(spacing: 12) {
+            accountSlotSelectButton(slot: slot, displayLabel: displayLabel, isCurrent: isCurrent)
+            accountSlotTrailingControl(slot: slot, isCurrent: isCurrent)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(isCurrent ? AppPalette.primarySoft : AppPalette.surfaceElevated)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(isCurrent ? AppPalette.primary : AppPalette.border.opacity(0.4), lineWidth: isCurrent ? 1.2 : 0.75)
+        )
+    }
+
+    private func accountSlotSelectButton(slot: SavedAccountSlot, displayLabel: String, isCurrent: Bool) -> some View {
+        Button {
+            guard !isCurrent && !isSwitching else { return }
+            Task { await switchTo(slot) }
+        } label: {
+            HStack(spacing: 12) {
+                AvatarCircleView(
+                    avatarUrl: slot.avatarUrl,
+                    displayName: displayLabel,
+                    size: 40
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(verbatim: displayLabel)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                            .lineLimit(1)
+                        if slot.isVerifiedRealUser {
+                            VerifiedRealUserStarBadge(compact: true)
+                        }
+                    }
+                    let statusSuffix = isCurrent ? " · Đang sử dụng" : " · Chạm để chuyển"
+                    Text(verbatim: "@\(slot.username)\(statusSuffix)")
+                        .font(.caption)
+                        .foregroundColor(isCurrent ? AppPalette.primary : AppPalette.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+        }
+        .disabled(isCurrent || isSwitching)
+    }
+
+    @ViewBuilder
+    private func accountSlotTrailingControl(slot: SavedAccountSlot, isCurrent: Bool) -> some View {
+        if isCurrent {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.title3)
+                .foregroundColor(AppPalette.primary)
+        } else {
+            Button {
+                HapticFeedback.light()
+                engineManager.removeSavedQuickAccount(slot)
+                localIsError = false
+                localMessage = "Đã xóa @\(slot.username) khỏi thiết bị."
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.bold())
+                    .foregroundColor(AppPalette.textSecondary)
+                    .padding(8)
+            }
+            .disabled(isSwitching)
+        }
+    }
+
+    private var addAccountButton: some View {
+        let title = canAddMore
+            ? "Thêm tài khoản (\(slots.count)/\(KeychainStore.maxSavedAccountSlots))"
+            : "Đã đạt giới hạn 3/3 tài khoản"
+        return Button {
+            guard canAddMore && !isSwitching else { return }
+            HapticFeedback.light()
+            dismiss()
+            engineManager.beginAddAnotherAccount()
+        } label: {
+            Label(title, systemImage: "plus.circle.fill")
+        }
+        .buttonStyle(SolidSecondaryButtonStyle())
+        .disabled(!canAddMore || isSwitching)
     }
 
     private func switchTo(_ slot: SavedAccountSlot) async {
@@ -2872,68 +3212,7 @@ struct ActiveSessionsSheetView: View {
     var body: some View {
         NavigationStack {
             List {
-                if let errorMessage, !errorMessage.isEmpty {
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundColor(AppPalette.danger)
-                }
-
-                if isLoading && sessions.isEmpty {
-                    ProgressView("Đang tải phiên đăng nhập...")
-                } else if sessions.isEmpty {
-                    Text("Không có thiết bị nào khác đang đăng nhập.")
-                        .font(.caption)
-                        .foregroundColor(AppPalette.textSecondary)
-                } else {
-                    ForEach(sessions, id: \.id) { session in
-                        HStack(alignment: .top, spacing: 12) {
-                            Image(systemName: session.isCurrent ? "iphone.radiowaves.left.and.right" : "desktopcomputer")
-                                .font(.title3)
-                                .foregroundColor(session.isCurrent ? AppPalette.primary : AppPalette.textSecondary)
-                                .padding(.top, 2)
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Text(resolvedDeviceTitle(for: session))
-                                        .font(.subheadline.weight(.bold))
-                                    if session.isCurrent {
-                                        Text("Hiện tại")
-                                            .font(.caption2.bold())
-                                            .foregroundColor(AppPalette.success)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(AppPalette.successSoft)
-                                            .clipShape(Capsule())
-                                    }
-                                }
-
-                                if session.isCurrent {
-                                    Text("\(UIDevice.current.systemName) \(UIDevice.current.systemVersion) · \(appVersionSummary)")
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundColor(AppPalette.textSecondary)
-                                }
-
-                                Text("\(locationLabel(for: session.ipAddress)) · IP: \(session.ipAddress.isEmpty ? "—" : session.ipAddress)")
-                                    .font(.caption2)
-                                    .foregroundColor(AppPalette.textSecondary)
-
-                                Text(session.isCurrent
-                                     ? "Đang hoạt động · \(VietnameseTimeFormatter.relative(from: session.lastActiveAt))"
-                                     : "Hoạt động gần nhất · \(VietnameseTimeFormatter.relative(from: session.lastActiveAt))")
-                                    .font(.caption2)
-                                    .foregroundColor(session.isCurrent ? AppPalette.success : AppPalette.textSecondary)
-                            }
-                            Spacer()
-                            if !session.isCurrent {
-                                Button("Đăng xuất") {
-                                    Task { await revoke(session.id) }
-                                }
-                                .font(.caption.weight(.bold))
-                                .foregroundColor(AppPalette.danger)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                }
+                sessionsListContent
             }
             .navigationTitle("Thiết bị đang đăng nhập")
             .navigationBarTitleDisplayMode(.inline)
@@ -2946,6 +3225,80 @@ struct ActiveSessionsSheetView: View {
                 await loadSessions()
             }
         }
+    }
+
+    @ViewBuilder
+    private var sessionsListContent: some View {
+        if let errorMessage, !errorMessage.isEmpty {
+            Text(verbatim: errorMessage)
+                .font(.caption)
+                .foregroundColor(AppPalette.danger)
+        }
+
+        if isLoading && sessions.isEmpty {
+            ProgressView("Đang tải phiên đăng nhập...")
+        } else if sessions.isEmpty {
+            Text("Không có thiết bị nào khác đang đăng nhập.")
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+        } else {
+            ForEach(sessions, id: \.id) { session in
+                sessionRow(session)
+            }
+        }
+    }
+
+    private func sessionRow(_ session: ActiveSessionItemDto) -> some View {
+        let relativeTime = VietnameseTimeFormatter.relative(from: session.lastActiveAt)
+        let activeLabel = session.isCurrent
+            ? "Đang hoạt động · \(relativeTime)"
+            : "Hoạt động gần nhất · \(relativeTime)"
+        let ipText = session.ipAddress.isEmpty ? "—" : session.ipAddress
+
+        return HStack(alignment: .top, spacing: 12) {
+            Image(systemName: session.isCurrent ? "iphone.radiowaves.left.and.right" : "desktopcomputer")
+                .font(.title3)
+                .foregroundColor(session.isCurrent ? AppPalette.primary : AppPalette.textSecondary)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(verbatim: resolvedDeviceTitle(for: session))
+                        .font(.subheadline.weight(.bold))
+                    if session.isCurrent {
+                        Text("Hiện tại")
+                            .font(.caption2.bold())
+                            .foregroundColor(AppPalette.success)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(AppPalette.successSoft)
+                            .clipShape(Capsule())
+                    }
+                }
+
+                if session.isCurrent {
+                    Text(verbatim: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion) · \(appVersionSummary)")
+                        .font(.caption2.weight(.medium))
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+
+                Text(verbatim: "\(locationLabel(for: session.ipAddress)) · IP: \(ipText)")
+                    .font(.caption2)
+                    .foregroundColor(AppPalette.textSecondary)
+
+                Text(verbatim: activeLabel)
+                    .font(.caption2)
+                    .foregroundColor(session.isCurrent ? AppPalette.success : AppPalette.textSecondary)
+            }
+            Spacer()
+            if !session.isCurrent {
+                Button("Đăng xuất") {
+                    Task { await revoke(session.id) }
+                }
+                .font(.caption.weight(.bold))
+                .foregroundColor(AppPalette.danger)
+            }
+        }
+        .padding(.vertical, 4)
     }
 
     private func resolvedDeviceTitle(for session: ActiveSessionItemDto) -> String {
@@ -3063,61 +3416,7 @@ struct ProSellerApplySheetView: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
-                if currentTier == "pro" {
-                    Text("Tài khoản của bạn đã đạt cấp Bán chuyên (Pro Seller) trên Meyin Marketplace.")
-                        .font(.subheadline)
-                        .foregroundColor(AppPalette.success)
-                        .solidCard()
-                } else if currentTier == "pending_pro" {
-                    Text("Hồ sơ đăng ký Bán chuyên của bạn đang chờ quản trị viên phê duyệt.")
-                        .font(.subheadline)
-                        .foregroundColor(AppPalette.warning)
-                        .solidCard()
-                } else {
-                    Text("Tài khoản đã xác thực CCCD có thể đăng ký huy hiệu Bán chuyên để tăng độ tin cậy khi đăng bán sản phẩm.")
-                        .font(.caption)
-                        .foregroundColor(AppPalette.textSecondary)
-
-                    TextField("Tên cửa hàng / Shop (1–100 ký tự, VD: Meyin Studio)", text: $shopName)
-                        .padding(12)
-                        .background(AppPalette.surfaceElevated)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .onChange(of: shopName) { val in
-                            if val.count > 100 { shopName = String(val.prefix(100)) }
-                        }
-
-                    TextField("Danh mục kinh doanh (1–60 ký tự, VD: Thời trang, Phụ kiện)", text: $shopCategory)
-                        .padding(12)
-                        .background(AppPalette.surfaceElevated)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .onChange(of: shopCategory) { val in
-                            if val.count > 60 { shopCategory = String(val.prefix(60)) }
-                        }
-
-                    TextField("Mô tả cửa hàng & mặt hàng kinh doanh (bắt buộc, 1–2000 ký tự)", text: $note, axis: .vertical)
-                        .lineLimit(3...5)
-                        .padding(12)
-                        .background(AppPalette.surfaceElevated)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .onChange(of: note) { val in
-                            if val.count > 2000 { note = String(val.prefix(2000)) }
-                        }
-
-                    if let errorMessage, !errorMessage.isEmpty {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundColor(AppPalette.danger)
-                    }
-
-                    Button {
-                        Task { await applyPro() }
-                    } label: {
-                        Text(isSubmitting ? "Đang gửi..." : "Gửi đăng ký Bán chuyên")
-                    }
-                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSubmitting || !isFormValid))
-                    .disabled(isSubmitting || !isFormValid)
-                }
-
+                proSellerTierContent
                 Spacer()
             }
             .padding(20)
@@ -3130,6 +3429,69 @@ struct ProSellerApplySheetView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var proSellerTierContent: some View {
+        if currentTier == "pro" {
+            Text("Tài khoản của bạn đã đạt cấp Bán chuyên (Pro Seller) trên Meyin Marketplace.")
+                .font(.subheadline)
+                .foregroundColor(AppPalette.success)
+                .solidCard()
+        } else if currentTier == "pending_pro" {
+            Text("Hồ sơ đăng ký Bán chuyên của bạn đang chờ quản trị viên phê duyệt.")
+                .font(.subheadline)
+                .foregroundColor(AppPalette.warning)
+                .solidCard()
+        } else {
+            proSellerApplicationForm
+        }
+    }
+
+    @ViewBuilder
+    private var proSellerApplicationForm: some View {
+        Text("Tài khoản đã xác thực CCCD có thể đăng ký huy hiệu Bán chuyên để tăng độ tin cậy khi đăng bán sản phẩm.")
+            .font(.caption)
+            .foregroundColor(AppPalette.textSecondary)
+
+        TextField("Tên cửa hàng / Shop (1–100 ký tự, VD: Meyin Studio)", text: $shopName)
+            .padding(12)
+            .background(AppPalette.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .onChange(of: shopName) { val in
+                if val.count > 100 { shopName = String(val.prefix(100)) }
+            }
+
+        TextField("Danh mục kinh doanh (1–60 ký tự, VD: Thời trang, Phụ kiện)", text: $shopCategory)
+            .padding(12)
+            .background(AppPalette.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .onChange(of: shopCategory) { val in
+                if val.count > 60 { shopCategory = String(val.prefix(60)) }
+            }
+
+        TextField("Mô tả cửa hàng & mặt hàng kinh doanh (bắt buộc, 1–2000 ký tự)", text: $note, axis: .vertical)
+            .lineLimit(3...5)
+            .padding(12)
+            .background(AppPalette.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .onChange(of: note) { val in
+                if val.count > 2000 { note = String(val.prefix(2000)) }
+            }
+
+        if let errorMessage, !errorMessage.isEmpty {
+            Text(verbatim: errorMessage)
+                .font(.caption)
+                .foregroundColor(AppPalette.danger)
+        }
+
+        Button {
+            Task { await applyPro() }
+        } label: {
+            Text(isSubmitting ? "Đang gửi..." : "Gửi đăng ký Bán chuyên")
+        }
+        .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSubmitting || !isFormValid))
+        .disabled(isSubmitting || !isFormValid)
     }
 
     private func applyPro() async {

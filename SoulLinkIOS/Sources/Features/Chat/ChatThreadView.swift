@@ -1120,329 +1120,437 @@ struct ChatThreadView: View {
     }
 
     var body: some View {
+        let base = chatStyledContent
+        let withLifecycle = attachChatLifecycle(to: base)
+        let withPickers = attachChatPickers(to: withLifecycle)
+        let withMediaModals = attachChatMediaModals(to: withPickers)
+        return attachChatDialogsAndSheets(to: withMediaModals)
+    }
+
+    @MainActor
+    private var chatStyledContent: some View {
+        chatMainVStack
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { chatToolbarContent }
+    }
+
+    @MainActor
+    private var chatMainVStack: some View {
         VStack(spacing: 0) {
             if engineManager.isNetworkOffline || !engineManager.isWsConnected {
                 connectionBanner
             }
-
             if let until = vm.spamBlockedUntil {
                 spamCooldownBanner(until: until)
             }
-
             if let errorMsg = vm.errorMessage, !errorMsg.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundColor(AppPalette.danger)
-                    Text(errorMsg)
-                        .font(.caption)
-                        .foregroundColor(AppPalette.danger)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Thử lại") {
-                        HapticFeedback.light()
-                        Task { await vm.start(using: engineManager) }
-                    }
-                    .font(.caption.weight(.bold))
-                    .foregroundColor(AppPalette.primary)
-                    Button {
-                        vm.errorMessage = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption2.bold())
-                            .foregroundColor(AppPalette.danger)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(AppPalette.dangerSoft)
+                chatErrorBanner(errorMsg)
             }
-
             messagesScrollArea
-
             if let typingLabel = vm.typingLabel {
-                HStack(spacing: 6) {
-                    MeyinLoadingView()
-                        .scaleEffect(0.7)
-                    Text(typingLabel)
-                        .font(.caption)
-                        .foregroundColor(AppPalette.textSecondary)
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-                .background(AppPalette.background)
+                chatTypingBanner(typingLabel)
             }
-
             Divider()
             replyPreviewBanner
             composerBar
         }
-        .background(AppPalette.background.ignoresSafeArea())
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                HStack(spacing: 8) {
-                    AvatarCircleView(avatarUrl: vm.target.avatarUrl, displayName: vm.target.title, size: 30)
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 4) {
-                            Text(vm.target.title)
-                                .font(.subheadline.weight(.bold))
-                                .foregroundColor(AppPalette.textPrimary)
-                                .lineLimit(1)
-                            if vm.target.isVerified {
-                                VerifiedRealUserStarBadge(compact: true)
-                            }
-                        }
-                        HStack(spacing: 4) {
-                            if vm.target.kind == .direct {
-                                Circle()
-                                    .fill(vm.isPeerOnline ? AppPalette.success : AppPalette.textSecondary.opacity(0.5))
-                                    .frame(width: 6, height: 6)
-                                Text(vm.isPeerOnline ? "Đang hoạt động · E2EE" : "Ngoại tuyến · E2EE")
-                                    .font(.caption2)
-                                    .foregroundColor(AppPalette.textSecondary)
-                            } else {
-                                Text(vm.target.subtitle)
-                                    .font(.caption2)
-                                    .foregroundColor(AppPalette.textSecondary)
-                            }
-                        }
-                    }
-                }
+    }
+
+    @MainActor
+    private func chatErrorBanner(_ errorMsg: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(AppPalette.danger)
+            Text(verbatim: errorMsg)
+                .font(.caption)
+                .foregroundColor(AppPalette.danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Thử lại") {
+                HapticFeedback.light()
+                Task { await vm.start(using: engineManager) }
             }
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if vm.target.kind == .direct {
-                    Button {
-                        HapticFeedback.light()
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                        CallSessionManager.shared.startOutgoingCall(
-                            peerId: vm.target.targetId,
-                            peerName: vm.target.title,
-                            peerAvatar: vm.target.avatarUrl,
-                            isVideo: false
-                        )
-                    } label: {
-                        Image(systemName: "phone.fill")
-                            .font(.subheadline)
-                            .foregroundColor(AppPalette.primary)
-                    }
-                    .accessibilityLabel("Gọi thoại")
-
-                    Button {
-                        HapticFeedback.light()
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                        CallSessionManager.shared.startOutgoingCall(
-                            peerId: vm.target.targetId,
-                            peerName: vm.target.title,
-                            peerAvatar: vm.target.avatarUrl,
-                            isVideo: true
-                        )
-                    } label: {
-                        Image(systemName: "video.fill")
-                            .font(.subheadline)
-                            .foregroundColor(AppPalette.primary)
-                    }
-                    .accessibilityLabel("Gọi video")
-                }
-
-                Menu {
-                    if vm.target.kind == .direct {
-                        Button {
-                            showPeerProfile = true
-                        } label: {
-                            Label("Xem trang cá nhân", systemImage: "person.crop.circle")
-                        }
-                    }
-                    Button {
-                        showClearConversationDialog = true
-                    } label: {
-                        Label("Xóa lịch sử trò chuyện", systemImage: "trash")
-                    }
-                    if vm.target.kind == .group {
-                        Button {
-                            showLeaveGroupDialog = true
-                        } label: {
-                            Label("Rời nhóm", systemImage: "rectangle.portrait.and.arrow.right")
-                        }
-                        Button(role: .destructive) {
-                            showDeleteGroupDialog = true
-                        } label: {
-                            Label("Xóa nhóm", systemImage: "trash.fill")
-                        }
-                    }
-                    if vm.target.kind == .direct {
-                        Button(role: .destructive) {
-                            showReportSheet = true
-                        } label: {
-                            Label("Báo cáo người dùng", systemImage: "flag")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.subheadline)
-                        .foregroundColor(AppPalette.textPrimary)
-                }
+            .font(.caption.weight(.bold))
+            .foregroundColor(AppPalette.primary)
+            Button {
+                vm.errorMessage = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.bold())
+                    .foregroundColor(AppPalette.danger)
             }
         }
-        .onAppear {
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(AppPalette.dangerSoft)
+    }
+
+    private func chatTypingBanner(_ typingLabel: String) -> some View {
+        HStack(spacing: 6) {
+            MeyinLoadingView()
+                .scaleEffect(0.7)
+            Text(verbatim: typingLabel)
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(AppPalette.background)
+    }
+
+    @ToolbarContentBuilder
+    private var chatToolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            chatHeaderPrincipal
+        }
+        ToolbarItemGroup(placement: .navigationBarTrailing) {
             if vm.target.kind == .direct {
-                PushNotificationManager.shared.activeDirectPeerId = vm.target.targetId
+                chatDirectCallButtons
             }
-            draftText = draftStore.draft(for: vm.target.conversationKey)
+            chatHeaderMenu
         }
-        .onDisappear {
-            if vm.target.kind == .direct,
-               PushNotificationManager.shared.activeDirectPeerId?.caseInsensitiveCompare(vm.target.targetId) == .orderedSame {
-                PushNotificationManager.shared.activeDirectPeerId = nil
+    }
+
+    private var chatHeaderPrincipal: some View {
+        HStack(spacing: 8) {
+            AvatarCircleView(avatarUrl: vm.target.avatarUrl, displayName: vm.target.title, size: 30)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Text(verbatim: vm.target.title)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(AppPalette.textPrimary)
+                        .lineLimit(1)
+                    if vm.target.isVerified {
+                        VerifiedRealUserStarBadge(compact: true)
+                    }
+                }
+                chatHeaderSubtitle
             }
-            highlightClearTask?.cancel()
-            draftStore.setDraft(draftText, for: vm.target.conversationKey)
-            vm.stop(using: engineManager)
         }
-        .task {
-            await vm.start(using: engineManager)
+    }
+
+    @ViewBuilder
+    private var chatHeaderSubtitle: some View {
+        HStack(spacing: 4) {
+            if vm.target.kind == .direct {
+                Circle()
+                    .fill(vm.isPeerOnline ? AppPalette.success : AppPalette.textSecondary.opacity(0.5))
+                    .frame(width: 6, height: 6)
+                Text(vm.isPeerOnline ? "Đang hoạt động · E2EE" : "Ngoại tuyến · E2EE")
+                    .font(.caption2)
+                    .foregroundColor(AppPalette.textSecondary)
+            } else {
+                Text(verbatim: vm.target.subtitle)
+                    .font(.caption2)
+                    .foregroundColor(AppPalette.textSecondary)
+            }
         }
-        .onChange(of: draftText) { newText in
-            draftStore.setDraft(newText, for: vm.target.conversationKey)
-            vm.notifyDraftChanged(newText, using: engineManager)
+    }
+
+    @ViewBuilder
+    private var chatDirectCallButtons: some View {
+        Button {
+            startChatCall(isVideo: false)
+        } label: {
+            Image(systemName: "phone.fill")
+                .font(.subheadline)
+                .foregroundColor(AppPalette.primary)
         }
-        .onChange(of: pickedPhotoItems) { newItems in
-            guard !newItems.isEmpty else { return }
+        .accessibilityLabel("Gọi thoại")
+
+        Button {
+            startChatCall(isVideo: true)
+        } label: {
+            Image(systemName: "video.fill")
+                .font(.subheadline)
+                .foregroundColor(AppPalette.primary)
+        }
+        .accessibilityLabel("Gọi video")
+    }
+
+    private var chatHeaderMenu: some View {
+        Menu {
+            if vm.target.kind == .direct {
+                Button {
+                    showPeerProfile = true
+                } label: {
+                    Label("Xem trang cá nhân", systemImage: "person.crop.circle")
+                }
+            }
+            Button {
+                showClearConversationDialog = true
+            } label: {
+                Label("Xóa lịch sử trò chuyện", systemImage: "trash")
+            }
+            if vm.target.kind == .group {
+                Button {
+                    showLeaveGroupDialog = true
+                } label: {
+                    Label("Rời nhóm", systemImage: "rectangle.portrait.and.arrow.right")
+                }
+                Button(role: .destructive) {
+                    showDeleteGroupDialog = true
+                } label: {
+                    Label("Xóa nhóm", systemImage: "trash.fill")
+                }
+            }
+            if vm.target.kind == .direct {
+                Button(role: .destructive) {
+                    showReportSheet = true
+                } label: {
+                    Label("Báo cáo người dùng", systemImage: "flag")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.subheadline)
+                .foregroundColor(AppPalette.textPrimary)
+        }
+    }
+
+    @MainActor
+    private func startChatCall(isVideo: Bool) {
+        HapticFeedback.light()
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        CallSessionManager.shared.startOutgoingCall(
+            peerId: vm.target.targetId,
+            peerName: vm.target.title,
+            peerAvatar: vm.target.avatarUrl,
+            isVideo: isVideo
+        )
+    }
+
+    @MainActor
+    private func attachChatLifecycle<Content: View>(to content: Content) -> some View {
+        content
+            .onAppear { handleChatAppear() }
+            .onDisappear { handleChatDisappear() }
+            .task { await vm.start(using: engineManager) }
+            .onChange(of: draftText) { newText in handleDraftTextChanged(newText) }
+    }
+
+    @MainActor
+    private func attachChatPickers<Content: View>(to content: Content) -> some View {
+        content
+            .onChange(of: pickedPhotoItems) { newItems in
+                handlePickedPhotoItems(newItems)
+            }
+            .fileImporter(
+                isPresented: $showFileImporter,
+                allowedContentTypes: [.item],
+                allowsMultipleSelection: true
+            ) { result in
+                handleFileImportResult(result)
+            }
+    }
+
+    @MainActor
+    private func attachChatMediaModals<Content: View>(to content: Content) -> some View {
+        content
+            .fullScreenCover(isPresented: previewImagePresentedBinding) {
+                previewImageCoverContent
+            }
+            .fullScreenCover(item: $viewingReplyStory) { story in
+                ChatStoryReplyPreviewSheet(story: story)
+                    .environmentObject(engineManager)
+            }
+            .sheet(isPresented: sharedFilePresentedBinding) {
+                sharedFileSheetContent
+            }
+    }
+
+    @MainActor
+    private func attachChatDialogsAndSheets<Content: View>(to content: Content) -> some View {
+        content
+            .confirmationDialog(
+                "Xóa lịch sử cuộc trò chuyện?",
+                isPresented: $showClearConversationDialog,
+                titleVisibility: .visible
+            ) {
+                clearConversationDialogActions
+            } message: {
+                Text("Tin nhắn sẽ bị xóa khỏi đoạn chat này.")
+            }
+            .alert("Rời nhóm?", isPresented: $showLeaveGroupDialog) {
+                Button("Rời nhóm", role: .destructive) {
+                    Task { await performLeaveGroup() }
+                }
+                Button("Hủy", role: .cancel) {}
+            } message: {
+                Text(verbatim: "Bạn có chắc muốn rời nhóm \(vm.target.title)?")
+            }
+            .alert("Xóa vĩnh viễn nhóm?", isPresented: $showDeleteGroupDialog) {
+                Button("Xóa nhóm", role: .destructive) {
+                    Task { await performDeleteGroup() }
+                }
+                Button("Hủy", role: .cancel) {}
+            } message: {
+                Text(verbatim: "Nhóm \(vm.target.title) sẽ bị xóa cho tất cả thành viên.")
+            }
+            .sheet(isPresented: $showReportSheet) {
+                chatReportSheetContent
+            }
+            .sheet(isPresented: $showPeerProfile) {
+                chatPeerProfileSheetContent
+            }
+    }
+
+    @MainActor
+    private func handleChatAppear() {
+        if vm.target.kind == .direct {
+            PushNotificationManager.shared.activeDirectPeerId = vm.target.targetId
+        }
+        draftText = draftStore.draft(for: vm.target.conversationKey)
+    }
+
+    @MainActor
+    private func handleChatDisappear() {
+        if vm.target.kind == .direct,
+           PushNotificationManager.shared.activeDirectPeerId?.caseInsensitiveCompare(vm.target.targetId) == .orderedSame {
+            PushNotificationManager.shared.activeDirectPeerId = nil
+        }
+        highlightClearTask?.cancel()
+        draftStore.setDraft(draftText, for: vm.target.conversationKey)
+        vm.stop(using: engineManager)
+    }
+
+    @MainActor
+    private func handleDraftTextChanged(_ newText: String) {
+        draftStore.setDraft(newText, for: vm.target.conversationKey)
+        vm.notifyDraftChanged(newText, using: engineManager)
+    }
+
+    @MainActor
+    private func handlePickedPhotoItems(_ newItems: [PhotosPickerItem]) {
+        guard !newItems.isEmpty else { return }
+        Task {
+            var imagesData: [Data] = []
+            imagesData.reserveCapacity(newItems.count)
+            for item in newItems.prefix(10) {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    imagesData.append(data)
+                }
+            }
+            if !imagesData.isEmpty {
+                let sent = await vm.sendPhotos(
+                    imagesData: imagesData,
+                    caption: draftText,
+                    replyTo: replyingTo,
+                    using: engineManager
+                )
+                if sent {
+                    draftText = ""
+                    replyingTo = nil
+                }
+            }
+            pickedPhotoItems = []
+        }
+    }
+
+    @MainActor
+    private func handleFileImportResult(_ result: Result<[URL], Error>) {
+        if case .success(let urls) = result, !urls.isEmpty {
             Task {
-                var imagesData: [Data] = []
-                imagesData.reserveCapacity(newItems.count)
-                for item in newItems.prefix(10) {
-                    if let data = try? await item.loadTransferable(type: Data.self) {
-                        imagesData.append(data)
+                let currentReply = replyingTo
+                var anySent = false
+                for url in urls.prefix(5) {
+                    if await vm.sendFile(fileUrl: url, replyTo: currentReply, using: engineManager) {
+                        anySent = true
                     }
                 }
-                if !imagesData.isEmpty {
-                    let sent = await vm.sendPhotos(
-                        imagesData: imagesData,
-                        caption: draftText,
-                        replyTo: replyingTo,
-                        using: engineManager
-                    )
-                    if sent {
-                        draftText = ""
-                        replyingTo = nil
-                    }
-                }
-                pickedPhotoItems = []
-            }
-        }
-        .fileImporter(
-            isPresented: $showFileImporter,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            if case .success(let urls) = result, !urls.isEmpty {
-                Task {
-                    let currentReply = replyingTo
-                    var anySent = false
-                    for url in urls.prefix(5) {
-                        if await vm.sendFile(fileUrl: url, replyTo: currentReply, using: engineManager) {
-                            anySent = true
-                        }
-                    }
-                    if anySent {
-                        replyingTo = nil
-                    }
+                if anySent {
+                    replyingTo = nil
                 }
             }
         }
-        .fullScreenCover(isPresented: Binding(
+    }
+
+    private var previewImagePresentedBinding: Binding<Bool> {
+        Binding(
             get: { previewImagePath != nil },
-            set: { if !$0 { previewImagePath = nil } }
-        )) {
-            if let path = previewImagePath {
-                ZStack(alignment: .topTrailing) {
-                    Color.black.ignoresSafeArea()
-                    ProtectedAsyncImage(urlOrPath: path, contentMode: .fit)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    Button {
-                        previewImagePath = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.headline.bold())
-                            .foregroundColor(.white)
-                            .frame(width: 38, height: 38)
-                            .background(Color.black.opacity(0.65))
-                            .clipShape(Circle())
-                    }
-                    .padding(18)
-                }
+            set: { isPresented in
+                if !isPresented { previewImagePath = nil }
             }
-        }
-        .fullScreenCover(item: $viewingReplyStory) { story in
-            ChatStoryReplyPreviewSheet(story: story)
-                .environmentObject(engineManager)
-        }
-        .sheet(isPresented: Binding(
+        )
+    }
+
+    private var sharedFilePresentedBinding: Binding<Bool> {
+        Binding(
             get: { sharedFileUrl != nil },
-            set: {
-                if !$0 {
+            set: { isPresented in
+                if !isPresented {
                     if let url = sharedFileUrl {
                         try? FileManager.default.removeItem(at: url)
                     }
                     sharedFileUrl = nil
                 }
             }
-        )) {
-            if let url = sharedFileUrl {
-                ChatFileShareSheet(items: [url])
-            }
-        }
-        .confirmationDialog(
-            "Xóa lịch sử cuộc trò chuyện?",
-            isPresented: $showClearConversationDialog,
-            titleVisibility: .visible
-        ) {
-            Button("Chỉ xóa ở phía tôi", role: .destructive) {
-                Task { _ = await vm.clearConversation(scope: "ME", using: engineManager) }
-            }
-            if vm.target.kind == .direct {
-                Button("Xóa với cả hai người", role: .destructive) {
-                    Task { _ = await vm.clearConversation(scope: "EVERYONE", using: engineManager) }
+        )
+    }
+
+    @ViewBuilder
+    private var previewImageCoverContent: some View {
+        if let path = previewImagePath {
+            ZStack(alignment: .topTrailing) {
+                Color.black.ignoresSafeArea()
+                ProtectedAsyncImage(urlOrPath: path, contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Button {
+                    previewImagePath = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.headline.bold())
+                        .foregroundColor(.white)
+                        .frame(width: 38, height: 38)
+                        .background(Color.black.opacity(0.65))
+                        .clipShape(Circle())
                 }
+                .padding(18)
             }
-            Button("Hủy", role: .cancel) {}
-        } message: {
-            Text("Tin nhắn sẽ bị xóa khỏi đoạn chat này.")
         }
-        .alert("Rời nhóm?", isPresented: $showLeaveGroupDialog) {
-            Button("Rời nhóm", role: .destructive) {
-                Task { await performLeaveGroup() }
+    }
+
+    @ViewBuilder
+    private var sharedFileSheetContent: some View {
+        if let url = sharedFileUrl {
+            ChatFileShareSheet(items: [url])
+        }
+    }
+
+    @ViewBuilder
+    private var clearConversationDialogActions: some View {
+        Button("Chỉ xóa ở phía tôi", role: .destructive) {
+            Task { _ = await vm.clearConversation(scope: "ME", using: engineManager) }
+        }
+        if vm.target.kind == .direct {
+            Button("Xóa với cả hai người", role: .destructive) {
+                Task { _ = await vm.clearConversation(scope: "EVERYONE", using: engineManager) }
             }
-            Button("Hủy", role: .cancel) {}
-        } message: {
-            Text(verbatim: "Bạn có chắc muốn rời nhóm \(vm.target.title)?")
         }
-        .alert("Xóa vĩnh viễn nhóm?", isPresented: $showDeleteGroupDialog) {
-            Button("Xóa nhóm", role: .destructive) {
-                Task { await performDeleteGroup() }
+        Button("Hủy", role: .cancel) {}
+    }
+
+    @MainActor
+    private var chatReportSheetContent: some View {
+        ReportSheetView(
+            reportedUserId: vm.target.targetId,
+            reportedDisplayName: vm.target.title,
+            targetType: "private_chat"
+        )
+        .environmentObject(engineManager)
+    }
+
+    @MainActor
+    private var chatPeerProfileSheetContent: some View {
+        NavigationStack {
+            PublicUserProfileView(userId: vm.target.targetId) { _ in
+                showPeerProfile = false
             }
-            Button("Hủy", role: .cancel) {}
-        } message: {
-            Text(verbatim: "Nhóm \(vm.target.title) sẽ bị xóa cho tất cả thành viên.")
-        }
-        .sheet(isPresented: $showReportSheet) {
-            ReportSheetView(
-                reportedUserId: vm.target.targetId,
-                reportedDisplayName: vm.target.title,
-                targetType: "private_chat"
-            )
             .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showPeerProfile) {
-            NavigationStack {
-                PublicUserProfileView(userId: vm.target.targetId) { _ in
-                    showPeerProfile = false
-                }
-                .environmentObject(engineManager)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Đóng") { showPeerProfile = false }
-                    }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { showPeerProfile = false }
                 }
             }
         }

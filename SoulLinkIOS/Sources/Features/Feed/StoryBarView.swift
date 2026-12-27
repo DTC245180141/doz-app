@@ -174,167 +174,22 @@ struct CreateStorySheetView: View {
     ]
 
     var body: some View {
+        let stack = storyNavigationStack
+        return attachStorySheetModifiers(to: stack)
+    }
+
+    private var storyNavigationStack: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    PhotosPicker(
-                        selection: $selectedItem,
-                        matching: .any(of: [.images, .videos]),
-                        photoLibrary: .shared()
-                    ) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(AppPalette.surface)
-                                .frame(height: 260)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .stroke(AppPalette.border.opacity(0.5), lineWidth: 1)
-                                )
-
-                            if let imageData = selectedImageData, let uiImg = UIImage(data: imageData) {
-                                Color.clear
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 260)
-                                    .overlay(
-                                        Image(uiImage: uiImg)
-                                            .resizable()
-                                            .scaledToFill()
-                                    )
-                                    .clipped()
-                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            } else if let videoUrl = selectedVideoUrl {
-                                VStack(spacing: 10) {
-                                    Image(systemName: "video.fill")
-                                        .font(.system(size: 40))
-                                        .foregroundColor(AppPalette.primary)
-                                    Text("Đã chọn video: \(videoUrl.lastPathComponent)")
-                                        .font(.footnote.weight(.semibold))
-                                        .foregroundColor(AppPalette.textPrimary)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.center)
-                                        .padding(.horizontal, 16)
-                                }
-                            } else {
-                                VStack(spacing: 10) {
-                                    Image(systemName: "photo.on.rectangle.angled")
-                                        .font(.system(size: 38))
-                                        .foregroundColor(AppPalette.primary)
-                                    Text("Chọn ảnh hoặc video cho Khoảnh khắc 24h")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundColor(AppPalette.textPrimary)
-                                    Text("Tự động lưu vào Kho lưu trữ cá nhân sau 24 giờ")
-                                        .font(.caption)
-                                        .foregroundColor(AppPalette.textSecondary)
-                                }
-                            }
-                        }
-                    }
-                    .disabled(isUploading)
-
-                    HStack(spacing: 10) {
-                        Button {
-                            HapticFeedback.light()
-                            showInAppCamera = true
-                        } label: {
-                            Label("Chụp / Quay trực tiếp", systemImage: "camera.fill")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(AppPalette.textPrimary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(AppPalette.surface)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
-                                )
-                        }
-                        .disabled(isUploading)
-
-                        if selectedImageData != nil {
-                            Button {
-                                HapticFeedback.light()
-                                showPhotoFilterEditor = true
-                            } label: {
-                                Label("Bộ lọc màu", systemImage: "wand.and.stars")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(AppPalette.primary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                                    .background(AppPalette.primarySoft)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            }
-                            .disabled(isUploading)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Chú thích (tuỳ chọn)")
-                            .font(.caption.weight(.medium))
-                            .foregroundColor(AppPalette.textSecondary)
-                        TextField("Viết cảm nghĩ ngắn...", text: $caption, axis: .vertical)
-                            .lineLimit(2...4)
-                            .padding(12)
-                            .background(AppPalette.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                        HStack(spacing: 10) {
-                            Text("Màu chữ:")
-                                .font(.caption)
-                                .foregroundColor(AppPalette.textSecondary)
-                            ForEach(colorChoices, id: \.argb) { choice in
-                                Button {
-                                    selectedColorHex = choice.argb
-                                } label: {
-                                    Circle()
-                                        .fill(choice.color)
-                                        .frame(width: 24, height: 24)
-                                        .overlay(
-                                            Circle()
-                                                .stroke(
-                                                    selectedColorHex == choice.argb ? AppPalette.primary : AppPalette.border,
-                                                    lineWidth: selectedColorHex == choice.argb ? 2.5 : 1
-                                                )
-                                        )
-                                }
-                            }
-                        }
-                    }
-                    .solidCard()
-
+                    storyMediaPickerSection
+                    storyActionButtonsRow
+                    storyCaptionAndColorCard
                     if isUploading {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ProgressView(value: uploadProgress, total: 1.0)
-                                .tint(AppPalette.primary)
-                            Text(statusText ?? "Đang tải Story lên...")
-                                .font(.caption)
-                                .foregroundColor(AppPalette.textSecondary)
-                        }
-                        .solidCard()
+                        storyUploadProgressCard
                     }
-
-                    if let errorMessage, !errorMessage.isEmpty {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundColor(AppPalette.danger)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(AppPalette.dangerSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-
-                    Button {
-                        Task { await publishStory() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isUploading {
-                                MeyinLoadingView()
-                                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                            }
-                            Text(isUploading ? "Đang đăng Story..." : "Đăng Khoảnh khắc 24h")
-                        }
-                    }
-                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isPublishDisabled))
-                    .disabled(isPublishDisabled)
+                    storyErrorBanner
+                    storyPublishButton
                 }
                 .padding(20)
             }
@@ -347,32 +202,219 @@ struct CreateStorySheetView: View {
                         .disabled(isUploading)
                 }
             }
+        }
+    }
+
+    private var storyMediaPickerSection: some View {
+        PhotosPicker(
+            selection: $selectedItem,
+            matching: .any(of: [.images, .videos]),
+            photoLibrary: .shared()
+        ) {
+            storyMediaPickerPreview
+        }
+        .disabled(isUploading)
+    }
+
+    private var storyMediaPickerPreview: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(AppPalette.surface)
+                .frame(height: 260)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(AppPalette.border.opacity(0.5), lineWidth: 1)
+                )
+
+            if let imageData = selectedImageData, let uiImg = UIImage(data: imageData) {
+                Color.clear
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 260)
+                    .overlay(
+                        Image(uiImage: uiImg)
+                            .resizable()
+                            .scaledToFill()
+                    )
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            } else if let videoUrl = selectedVideoUrl {
+                VStack(spacing: 10) {
+                    Image(systemName: "video.fill")
+                        .font(.system(size: 40))
+                        .foregroundColor(AppPalette.primary)
+                    Text(verbatim: "Đã chọn video: \(videoUrl.lastPathComponent)")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(AppPalette.textPrimary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                }
+            } else {
+                VStack(spacing: 10) {
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.system(size: 38))
+                        .foregroundColor(AppPalette.primary)
+                    Text("Chọn ảnh hoặc video cho Khoảnh khắc 24h")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(AppPalette.textPrimary)
+                    Text("Tự động lưu vào Kho lưu trữ cá nhân sau 24 giờ")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+            }
+        }
+    }
+
+    private var storyActionButtonsRow: some View {
+        HStack(spacing: 10) {
+            Button {
+                HapticFeedback.light()
+                showInAppCamera = true
+            } label: {
+                Label("Chụp / Quay trực tiếp", systemImage: "camera.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(AppPalette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
+                    )
+            }
+            .disabled(isUploading)
+
+            if selectedImageData != nil {
+                Button {
+                    HapticFeedback.light()
+                    showPhotoFilterEditor = true
+                } label: {
+                    Label("Bộ lọc màu", systemImage: "wand.and.stars")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(AppPalette.primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(AppPalette.primarySoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .disabled(isUploading)
+            }
+        }
+    }
+
+    private var storyCaptionAndColorCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Chú thích (tuỳ chọn)")
+                .font(.caption.weight(.medium))
+                .foregroundColor(AppPalette.textSecondary)
+            TextField("Viết cảm nghĩ ngắn...", text: $caption, axis: .vertical)
+                .lineLimit(2...4)
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            HStack(spacing: 10) {
+                Text("Màu chữ:")
+                    .font(.caption)
+                    .foregroundColor(AppPalette.textSecondary)
+                ForEach(colorChoices, id: \.argb) { choice in
+                    Button {
+                        selectedColorHex = choice.argb
+                    } label: {
+                        Circle()
+                            .fill(choice.color)
+                            .frame(width: 24, height: 24)
+                            .overlay(
+                                Circle()
+                                    .stroke(
+                                        selectedColorHex == choice.argb ? AppPalette.primary : AppPalette.border,
+                                        lineWidth: selectedColorHex == choice.argb ? 2.5 : 1
+                                    )
+                            )
+                    }
+                }
+            }
+        }
+        .solidCard()
+    }
+
+    private var storyUploadProgressCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ProgressView(value: uploadProgress, total: 1.0)
+                .tint(AppPalette.primary)
+            Text(verbatim: statusText ?? "Đang tải Story lên...")
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+        }
+        .solidCard()
+    }
+
+    @ViewBuilder
+    private var storyErrorBanner: some View {
+        if let errorMessage, !errorMessage.isEmpty {
+            Text(verbatim: errorMessage)
+                .font(.caption)
+                .foregroundColor(AppPalette.danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(AppPalette.dangerSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    private var storyPublishButton: some View {
+        Button {
+            Task { await publishStory() }
+        } label: {
+            HStack(spacing: 8) {
+                if isUploading {
+                    MeyinLoadingView()
+                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                }
+                Text(isUploading ? "Đang đăng Story..." : "Đăng Khoảnh khắc 24h")
+            }
+        }
+        .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isPublishDisabled))
+        .disabled(isPublishDisabled)
+    }
+
+    private func attachStorySheetModifiers<Content: View>(to content: Content) -> some View {
+        content
             .onChange(of: selectedItem) { newItem in
                 Task { await loadPickedMedia(newItem) }
             }
             .fullScreenCover(isPresented: $showInAppCamera) {
-                InAppCameraSheetView(allowVideo: true) { captured in
-                    errorMessage = nil
-                    switch captured {
-                    case .photo(let data):
-                        cleanupTempVideo(at: selectedVideoUrl)
-                        selectedVideoUrl = nil
-                        selectedImageData = data
-                    case .video(let url):
-                        if selectedVideoUrl != url {
-                            cleanupTempVideo(at: selectedVideoUrl)
-                        }
-                        selectedImageData = nil
-                        selectedVideoUrl = url
-                    }
-                }
+                inAppCameraCoverContent
             }
             .sheet(isPresented: $showPhotoFilterEditor) {
-                if let imgData = selectedImageData {
-                    PhotoFilterEditorSheet(sourceImageData: imgData) { filtered in
-                        selectedImageData = filtered
-                    }
+                photoFilterSheetContent
+            }
+    }
+
+    private var inAppCameraCoverContent: some View {
+        InAppCameraSheetView(allowVideo: true) { captured in
+            errorMessage = nil
+            switch captured {
+            case .photo(let data):
+                cleanupTempVideo(at: selectedVideoUrl)
+                selectedVideoUrl = nil
+                selectedImageData = data
+            case .video(let url):
+                if selectedVideoUrl != url {
+                    cleanupTempVideo(at: selectedVideoUrl)
                 }
+                selectedImageData = nil
+                selectedVideoUrl = url
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var photoFilterSheetContent: some View {
+        if let imgData = selectedImageData {
+            PhotoFilterEditorSheet(sourceImageData: imgData) { filtered in
+                selectedImageData = filtered
             }
         }
     }

@@ -6,10 +6,11 @@
 
 ---
 
-## 0. iOS (`SoulLinkIOS`) — Trạng thái HOẠT ĐỘNG (ACTIVE)
+## 0. iOS (`SoulLinkIOS`) — Trạng thái HOẠT ĐỘNG (ACTIVE) & Đồng bộ đa nền tảng
 
 - Đã mở lại workflow GitHub Actions tại `.github/workflows/build-ios.yml` (chạy thủ công bằng `workflow_dispatch`).
-- Khi sửa code trong `SoulLinkIOS/`, tuân thủ quy tắc bảo vệ type-check SwiftUI tại mục 7.
+- **BẮT BUỘC đồng bộ Android + iOS (Dual-Platform Parity):** Mọi phiên **thêm chức năng mới, sửa bug logic/UI, hoặc thay đổi API/DTO/Auth** đều phải rà soát và cập nhật **đồng thời** cả `SoulLinkAndroid/` lẫn `SoulLinkIOS/` (cùng `backend-rust/` / `rust-core/` nếu liên quan), trừ khi người dùng chỉ định rõ chỉ làm trên 1 nền tảng. Nếu 1 nền tảng chưa có màn hình/route tương ứng, phải nêu rõ trong báo cáo.
+- Khi sửa code trong `SoulLinkIOS/`, tuân thủ nghiêm ngặt quy tắc bảo vệ type-check SwiftUI tại mục 7.
 - Luôn giữ `SOULLINK_HMAC_SECRET` trên GitHub Actions Secrets khớp với `.env` ở root workspace.
 
 ---
@@ -118,8 +119,11 @@ Before finishing any task, verify:
 
 ## 7. iOS SwiftUI Type-Check Protection (CI Release Build)
 
-Vì project phát triển trên Windows và build iOS Release (`-O -whole-module-optimization`) qua GitHub Actions (không có Xcode báo lỗi real-time), khi được yêu cầu sửa code trong `SoulLinkIOS/`:
+Vì project phát triển trên Windows và build iOS Release (`-O -whole-module-optimization`) qua GitHub Actions (không có Xcode báo lỗi real-time), khi tạo hoặc sửa code trong `SoulLinkIOS/`:
 
-- **DO** tách mọi section UI, `.alert`, `.sheet`, `.confirmationDialog` mới hoặc phức tạp (đặc biệt trong các file lớn như `ProfileView.swift`) thành `@ViewBuilder private var ...: some View` hoặc struct con riêng, và tách logic dài thành `private func`.
-- **DO** dùng `Text(verbatim:)` khi hiển thị biến `String` động trong `.alert` / `Text` để giảm tải suy luận kiểu cho Swift compiler.
+- **DO** giữ `var body: some View` ngắn gọn (mục tiêu ≤ 60–80 dòng, trần cứng ≤ 120 dòng). Nếu dài hơn, tách thành các `@ViewBuilder private var ...: some View` / `private func ...(...) -> some View` hoặc struct con riêng.
+- **DO** giới hạn mỗi chuỗi modifier (`.sheet`, `.fullScreenCover`, `.alert`, `.confirmationDialog`, `.navigationDestination`, `.onChange`, `.task`, `.refreshable`, `.fileImporter`) ở **tối đa 5–6 modifier liên tiếp**. Khi có nhiều modifier, gom vào các helper `@MainActor private func attach...<Content: View>(to content: Content) -> some View` và nối tuần tự bằng các biến `let` trong `body` (tạo ranh giới kiểu mờ `some View` để Swift constraint solver reset hoàn toàn).
+- **DO** tách toàn bộ logic dài (khởi tạo model nhiều tham số như `UserProfileRecord(...)`/`FeedPostRecord(...)`, khối `Task { ... }`, `Binding(get:set:)`, `.onChange` nhiều bước) ra `private func` / `private var` riêng; KHÔNG nhét trực tiếp vào closure của `.sheet`/`.alert`/`.onChange`.
+- **DO** gắn `@MainActor` cho helper view/callback truy cập `@StateObject` / `ObservableObject` `@MainActor` (như `ProfileViewModel`) và dùng `Text(verbatim:)` khi hiển thị biến `String` động trong `.alert` / `Text`.
+- **DO** kiểm tra kích thước `body` và số modifier chuỗi trên `SoulLinkIOS/Sources/` sau các đợt chỉnh sửa lớn; không để `body` vượt 120 dòng lọt lên GitHub Actions.
 - **DON'T** nhét trực tiếp nhiều `Button`, `if/else`, `.alert`, `.sheet`, `.confirmationDialog` hoặc logic khởi tạo model dài vào trong `var body: some View`, tránh gây lỗi `the compiler is unable to type-check this expression in reasonable time`.

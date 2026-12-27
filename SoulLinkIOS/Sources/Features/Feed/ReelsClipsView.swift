@@ -279,252 +279,350 @@ struct ReelsClipsView: View {
     }
 
     var body: some View {
+        let base = reelsMainZStack
+        let withLifecycle = attachReelsLifecycle(to: base)
+        return attachReelsSheets(to: withLifecycle)
+    }
+
+    @MainActor
+    private var reelsMainZStack: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-
-            if vm.isLoading && vm.clips.isEmpty {
-                VStack(spacing: 12) {
-                    MeyinLoadingView()
-                        .tint(.white)
-                    Text("Đang tải Reels / Video Clips...")
-                        .font(.footnote)
-                        .foregroundColor(.white.opacity(0.82))
-                }
-            } else if let error = vm.errorMessage, !error.isEmpty, vm.clips.isEmpty {
-                VStack(spacing: 14) {
-                    Image(systemName: "video.slash.fill")
-                        .font(.system(size: 38))
-                        .foregroundColor(AppPalette.warning)
-                    Text("Không thể tải Video Clips")
-                        .font(.headline)
-                        .foregroundColor(.white)
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundColor(.white.opacity(0.75))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 28)
-                    Button("Thử lại") {
-                        Task { await vm.fetchClips() }
-                    }
-                    .buttonStyle(SolidPrimaryButtonStyle())
-                    .padding(.horizontal, 48)
-                }
-            } else if vm.clips.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "film.stack")
-                        .font(.system(size: 40))
-                        .foregroundColor(.white.opacity(0.8))
-                    Text("Chưa có Video Clip nào")
-                        .font(.headline)
-                        .foregroundColor(.white)
-                    Text("Hãy đăng video ở chế độ Clip hoặc kéo xuống để làm mới.")
-                        .font(.footnote)
-                        .foregroundColor(.white.opacity(0.7))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 32)
-                    Button("Làm mới") {
-                        Task { await vm.fetchClips() }
-                    }
-                    .buttonStyle(SolidPrimaryButtonStyle())
-                    .padding(.horizontal, 48)
-                }
-            } else if isGridMode {
-                ReelsClipsGridOverlayView(
-                    clips: vm.clips,
-                    onSelectClip: { chosen in
-                        activePostId = chosen.id
-                        isGridMode = false
-                    }
-                )
-            } else {
-                GeometryReader { proxy in
-                    let width = proxy.size.width
-                    let height = proxy.size.height
-                    if width > 0 && height > 0 {
-                        TabView(selection: $activePostId) {
-                            ForEach(vm.clips, id: \.id) { clip in
-                                let isPageActive = (activePostId == clip.id)
-                                    && commentingClip == nil
-                                    && sharingClipTarget == nil
-                                    && reportingClipTarget == nil
-                                    && !showSearchSheet
-                                    && !showCreateClipSheet
-                                    && !isGridMode
-                                    && inspectingProfileUserId == nil
-                                ReelClipPageView(
-                                    clip: clip,
-                                    locationLabel: vm.locationByClipId[clip.id],
-                                    isActive: isPageActive,
-                                    isMuted: $isMuted,
-                                    bottomOverlayPadding: bottomOverlayPadding,
-                                    onDoubleTapLike: {
-                                        Task { await vm.toggleLike(for: clip, forceLike: true) }
-                                    },
-                                    onToggleLike: {
-                                        Task { await vm.toggleLike(for: clip) }
-                                    },
-                                    onOpenComments: {
-                                        HapticFeedback.light()
-                                        commentingClip = clip
-                                    },
-                                    onToggleBookmark: {
-                                        Task { await vm.toggleBookmark(for: clip) }
-                                    },
-                                    onDownload: {
-                                        VideoDownloadManager.shared.startDownload(clip: clip)
-                                    },
-                                    onShare: {
-                                        HapticFeedback.light()
-                                        FeedEventTracker.shared.trackShare(post: clip)
-                                        sharingClipTarget = clip
-                                    },
-                                    onOpenAuthorProfile: {
-                                        inspectingProfileUserId = clip.authorId
-                                    },
-                                    onInquireAttachedProduct: { product in
-                                        Task { await inquireProductFromClip(clip: clip, product: product) }
-                                    }
-                                )
-                                .frame(width: width, height: height)
-                                .rotationEffect(.degrees(-90))
-                                .frame(width: height, height: width)
-                                .tag(Optional(clip.id))
-                            }
-                        }
-                        .frame(width: height, height: width)
-                        .rotationEffect(.degrees(90), anchor: .topLeading)
-                        .offset(x: width)
-                        .tabViewStyle(.page(indexDisplayMode: .never))
-                    }
-                }
-            }
-
+            reelsStateContent
             VStack {
                 clipsTopOverlayBar
                 Spacer()
             }
-
             if let notice = vm.downloadNotice, !notice.isEmpty {
-                VStack {
-                    Text(notice)
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color.black.opacity(0.78))
-                        .clipShape(Capsule())
-                        .padding(.top, 14)
-                    Spacer()
-                }
-                .transition(.opacity)
-                .task(id: notice) {
-                    try? await Task.sleep(nanoseconds: 2_600_000_000)
-                    if vm.downloadNotice == notice {
-                        vm.downloadNotice = nil
-                    }
-                }
+                reelsDownloadNoticeBanner(notice)
             }
         }
-        .task {
-            FeedEventTracker.shared.startIfNeeded()
-            await vm.loadInitialIfNeeded()
-            if activePostId == nil, let first = vm.clips.first {
-                activePostId = first.id
-            }
-        }
-        .onChange(of: refreshTrigger) { _ in
-            activePostId = nil
-            previousActivePostId = nil
-            Task {
-                await vm.fetchClips()
-                if let first = vm.clips.first {
-                    withAnimation(.easeOut(duration: 0.25)) {
-                        activePostId = first.id
-                    }
-                }
-            }
-        }
-        .onChange(of: vm.clips.map(\.id)) { ids in
-            if let current = activePostId, ids.contains(current) {
-                return
-            }
-            activePostId = ids.first
-        }
-        .onChange(of: activePostId) { nextId in
-            if let prev = previousActivePostId, prev != nextId {
-                FeedEventTracker.shared.endImpression(postId: prev)
-            }
-            if let nextId, let clip = vm.clips.first(where: { $0.id == nextId }) {
-                FeedEventTracker.shared.beginImpression(post: clip)
-            }
-            previousActivePostId = nextId
-            vm.prefetchMoreIfNeeded(activeId: nextId)
-        }
-        .onDisappear {
-            FeedEventTracker.shared.endAllImpressions()
-            Task { await FeedEventTracker.shared.flushNow() }
-            previousActivePostId = nil
-        }
-        .sheet(item: $commentingClip) { clip in
-            CommentsSheetView(
-                post: clip,
-                onCommentAdded: {
-                    vm.incrementCommentCount(postId: clip.id)
-                    FeedEventTracker.shared.trackComment(post: clip)
-                },
-                onCommentsCountSynced: { syncedCount in
-                    vm.setCommentCount(postId: clip.id, count: syncedCount)
-                }
-            )
-            .environmentObject(engineManager)
-            .environmentObject(layoutMetrics)
-        }
-        .sheet(item: $sharingClipTarget) { target in
-            SharePostToFriendsSheet(post: target) {
-                reportingClipTarget = target
-            }
-            .environmentObject(engineManager)
-        }
-        .sheet(item: $reportingClipTarget) { target in
-            ReportSheetView(
-                reportedUserId: target.authorId,
-                reportedDisplayName: target.authorDisplayName.isEmpty ? target.authorUsername : target.authorDisplayName,
-                targetType: "public_video"
-            )
-            .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showSearchSheet) {
-            PostSearchSheetView(initialTab: .video, localPosts: vm.clips)
-                .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showCreateClipSheet) {
-            CreatePostSheetView { created in
-                if let vUrl = created.videoUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !vUrl.isEmpty {
-                    vm.clips.removeAll { $0.id == created.id }
-                    vm.clips.insert(created, at: 0)
-                    activePostId = created.id
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var reelsStateContent: some View {
+        if vm.isLoading && vm.clips.isEmpty {
+            reelsLoadingView
+        } else if let error = vm.errorMessage, !error.isEmpty, vm.clips.isEmpty {
+            reelsErrorView(error)
+        } else if vm.clips.isEmpty {
+            reelsEmptyView
+        } else if isGridMode {
+            ReelsClipsGridOverlayView(
+                clips: vm.clips,
+                onSelectClip: { chosen in
+                    activePostId = chosen.id
                     isGridMode = false
                 }
-            }
-            .environmentObject(engineManager)
-            .environmentObject(layoutMetrics)
+            )
+        } else {
+            reelsPagerView
         }
-        .sheet(isPresented: Binding(
-            get: { inspectingProfileUserId != nil },
-            set: { if !$0 { inspectingProfileUserId = nil } }
-        )) {
-            if let uid = inspectingProfileUserId {
-                NavigationStack {
-                    PublicUserProfileView(userId: uid) { target in
-                        inspectingProfileUserId = nil
-                        engineManager.activeChatSwitchTarget = target
+    }
+
+    private var reelsLoadingView: some View {
+        VStack(spacing: 12) {
+            MeyinLoadingView()
+                .tint(.white)
+            Text("Đang tải Reels / Video Clips...")
+                .font(.footnote)
+                .foregroundColor(.white.opacity(0.82))
+        }
+    }
+
+    @MainActor
+    private func reelsErrorView(_ error: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "video.slash.fill")
+                .font(.system(size: 38))
+                .foregroundColor(AppPalette.warning)
+            Text("Không thể tải Video Clips")
+                .font(.headline)
+                .foregroundColor(.white)
+            Text(verbatim: error)
+                .font(.footnote)
+                .foregroundColor(.white.opacity(0.75))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
+            Button("Thử lại") {
+                Task { await vm.fetchClips() }
+            }
+            .buttonStyle(SolidPrimaryButtonStyle())
+            .padding(.horizontal, 48)
+        }
+    }
+
+    @MainActor
+    private var reelsEmptyView: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "film.stack")
+                .font(.system(size: 40))
+                .foregroundColor(.white.opacity(0.8))
+            Text("Chưa có Video Clip nào")
+                .font(.headline)
+                .foregroundColor(.white)
+            Text("Hãy đăng video ở chế độ Clip hoặc kéo xuống để làm mới.")
+                .font(.footnote)
+                .foregroundColor(.white.opacity(0.7))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            Button("Làm mới") {
+                Task { await vm.fetchClips() }
+            }
+            .buttonStyle(SolidPrimaryButtonStyle())
+            .padding(.horizontal, 48)
+        }
+    }
+
+    @MainActor
+    private var reelsPagerView: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let height = proxy.size.height
+            if width > 0 && height > 0 {
+                TabView(selection: $activePostId) {
+                    ForEach(vm.clips, id: \.id) { clip in
+                        reelClipPage(for: clip, width: width, height: height)
                     }
+                }
+                .frame(width: height, height: width)
+                .rotationEffect(.degrees(90), anchor: .topLeading)
+                .offset(x: width)
+                .tabViewStyle(.page(indexDisplayMode: .never))
+            }
+        }
+    }
+
+    private func isClipPageActive(_ clipId: String) -> Bool {
+        activePostId == clipId
+            && commentingClip == nil
+            && sharingClipTarget == nil
+            && reportingClipTarget == nil
+            && !showSearchSheet
+            && !showCreateClipSheet
+            && !isGridMode
+            && inspectingProfileUserId == nil
+    }
+
+    @MainActor
+    private func reelClipPage(for clip: FeedPostRecord, width: CGFloat, height: CGFloat) -> some View {
+        ReelClipPageView(
+            clip: clip,
+            locationLabel: vm.locationByClipId[clip.id],
+            isActive: isClipPageActive(clip.id),
+            isMuted: $isMuted,
+            bottomOverlayPadding: bottomOverlayPadding,
+            onDoubleTapLike: {
+                Task { await vm.toggleLike(for: clip, forceLike: true) }
+            },
+            onToggleLike: {
+                Task { await vm.toggleLike(for: clip) }
+            },
+            onOpenComments: {
+                HapticFeedback.light()
+                commentingClip = clip
+            },
+            onToggleBookmark: {
+                Task { await vm.toggleBookmark(for: clip) }
+            },
+            onDownload: {
+                VideoDownloadManager.shared.startDownload(clip: clip)
+            },
+            onShare: {
+                HapticFeedback.light()
+                FeedEventTracker.shared.trackShare(post: clip)
+                sharingClipTarget = clip
+            },
+            onOpenAuthorProfile: {
+                inspectingProfileUserId = clip.authorId
+            },
+            onInquireAttachedProduct: { product in
+                Task { await inquireProductFromClip(clip: clip, product: product) }
+            }
+        )
+        .frame(width: width, height: height)
+        .rotationEffect(.degrees(-90))
+        .frame(width: height, height: width)
+        .tag(Optional(clip.id))
+    }
+
+    @MainActor
+    private func reelsDownloadNoticeBanner(_ notice: String) -> some View {
+        VStack {
+            Text(verbatim: notice)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.black.opacity(0.78))
+                .clipShape(Capsule())
+                .padding(.top, 14)
+            Spacer()
+        }
+        .transition(.opacity)
+        .task(id: notice) {
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            if vm.downloadNotice == notice {
+                vm.downloadNotice = nil
+            }
+        }
+    }
+
+    private var reelsClipIds: [String] {
+        vm.clips.map(\.id)
+    }
+
+    @MainActor
+    private func attachReelsLifecycle<Content: View>(to content: Content) -> some View {
+        content
+            .task { await handleReelsInitialTask() }
+            .onChange(of: refreshTrigger) { _ in handleReelsRefresh() }
+            .onChange(of: reelsClipIds) { ids in handleClipIdsChanged(ids) }
+            .onChange(of: activePostId) { nextId in handleActivePostChanged(nextId) }
+            .onDisappear { handleReelsDisappear() }
+    }
+
+    @MainActor
+    private func attachReelsSheets<Content: View>(to content: Content) -> some View {
+        content
+            .sheet(item: $commentingClip) { clip in
+                reelCommentsSheetContent(for: clip)
+            }
+            .sheet(item: $sharingClipTarget) { target in
+                SharePostToFriendsSheet(post: target) {
+                    reportingClipTarget = target
+                }
+                .environmentObject(engineManager)
+            }
+            .sheet(item: $reportingClipTarget) { target in
+                reelReportSheetContent(for: target)
+            }
+            .sheet(isPresented: $showSearchSheet) {
+                PostSearchSheetView(initialTab: .video, localPosts: vm.clips)
                     .environmentObject(engineManager)
-                    .environmentObject(layoutMetrics)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Đóng") { inspectingProfileUserId = nil }
-                        }
+            }
+            .sheet(isPresented: $showCreateClipSheet) {
+                reelCreateClipSheetContent
+            }
+            .sheet(isPresented: inspectingProfilePresentedBinding) {
+                reelInspectingProfileSheetContent
+            }
+    }
+
+    @MainActor
+    private func handleReelsInitialTask() async {
+        FeedEventTracker.shared.startIfNeeded()
+        await vm.loadInitialIfNeeded()
+        if activePostId == nil, let first = vm.clips.first {
+            activePostId = first.id
+        }
+    }
+
+    @MainActor
+    private func handleReelsRefresh() {
+        activePostId = nil
+        previousActivePostId = nil
+        Task {
+            await vm.fetchClips()
+            if let first = vm.clips.first {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    activePostId = first.id
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func handleClipIdsChanged(_ ids: [String]) {
+        if let current = activePostId, ids.contains(current) {
+            return
+        }
+        activePostId = ids.first
+    }
+
+    @MainActor
+    private func handleActivePostChanged(_ nextId: String?) {
+        if let prev = previousActivePostId, prev != nextId {
+            FeedEventTracker.shared.endImpression(postId: prev)
+        }
+        if let nextId, let clip = vm.clips.first(where: { $0.id == nextId }) {
+            FeedEventTracker.shared.beginImpression(post: clip)
+        }
+        previousActivePostId = nextId
+        vm.prefetchMoreIfNeeded(activeId: nextId)
+    }
+
+    @MainActor
+    private func handleReelsDisappear() {
+        FeedEventTracker.shared.endAllImpressions()
+        Task { await FeedEventTracker.shared.flushNow() }
+        previousActivePostId = nil
+    }
+
+    private var inspectingProfilePresentedBinding: Binding<Bool> {
+        Binding(
+            get: { inspectingProfileUserId != nil },
+            set: { isPresented in
+                if !isPresented { inspectingProfileUserId = nil }
+            }
+        )
+    }
+
+    @MainActor
+    private func reelCommentsSheetContent(for clip: FeedPostRecord) -> some View {
+        CommentsSheetView(
+            post: clip,
+            onCommentAdded: {
+                vm.incrementCommentCount(postId: clip.id)
+                FeedEventTracker.shared.trackComment(post: clip)
+            },
+            onCommentsCountSynced: { (syncedCount: Int64) in
+                vm.setCommentCount(postId: clip.id, count: syncedCount)
+            }
+        )
+        .environmentObject(engineManager)
+        .environmentObject(layoutMetrics)
+    }
+
+    @MainActor
+    private func reelReportSheetContent(for target: FeedPostRecord) -> some View {
+        ReportSheetView(
+            reportedUserId: target.authorId,
+            reportedDisplayName: target.authorDisplayName.isEmpty ? target.authorUsername : target.authorDisplayName,
+            targetType: "public_video"
+        )
+        .environmentObject(engineManager)
+    }
+
+    @MainActor
+    private var reelCreateClipSheetContent: some View {
+        CreatePostSheetView { created in
+            if let vUrl = created.videoUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !vUrl.isEmpty {
+                vm.clips.removeAll { $0.id == created.id }
+                vm.clips.insert(created, at: 0)
+                activePostId = created.id
+                isGridMode = false
+            }
+        }
+        .environmentObject(engineManager)
+        .environmentObject(layoutMetrics)
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var reelInspectingProfileSheetContent: some View {
+        if let uid = inspectingProfileUserId {
+            NavigationStack {
+                PublicUserProfileView(userId: uid) { target in
+                    inspectingProfileUserId = nil
+                    engineManager.activeChatSwitchTarget = target
+                }
+                .environmentObject(engineManager)
+                .environmentObject(layoutMetrics)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Đóng") { inspectingProfileUserId = nil }
                     }
                 }
             }
