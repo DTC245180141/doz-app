@@ -84,6 +84,8 @@ import com.soullink.android.ui.model.FeedPostUiModel
 import com.soullink.android.ui.model.PublicUserProfileUiModel
 import com.soullink.android.ui.model.toUiModel
 import com.soullink.android.ui.theme.LocalCouplePalette
+import com.soullink.android.ui.theme.LocalMeyinReducedMotion
+import com.soullink.android.ui.theme.MeyinMotion
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassMotionState
 import kotlinx.collections.immutable.toImmutableList
@@ -170,8 +172,12 @@ fun UserProfileScreen(
             ?: stateViewModel.feedPosts.firstOrNull { it.id == pid }
     }
 
+    val reducedMotion = LocalMeyinReducedMotion.current
     LaunchedEffect(userId, refreshNonce) {
-        if (profile == null) isLoading = true
+        if (profile == null) {
+            isLoading = true
+            MeyinMotion.awaitTransition(reducedMotion)
+        }
         errorMessage = null
         val res = withContext(Dispatchers.IO) {
             runCatching { engine.getPublicUserProfile(userId).toUiModel() }

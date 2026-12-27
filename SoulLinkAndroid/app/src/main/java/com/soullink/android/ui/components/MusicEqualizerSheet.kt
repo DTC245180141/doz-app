@@ -110,6 +110,7 @@ fun MusicEqualizerBottomSheet(
         sheetState = sheetState,
         containerColor = EqSheetBg,
         contentColor = Color.White,
+        scrimColor = Color.Black.copy(alpha = 0.56f),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
     ) {
         Column(

@@ -39,11 +39,14 @@ import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,9 +55,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -63,10 +68,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyRow
@@ -197,6 +205,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -267,9 +276,12 @@ import com.soullink.android.ui.theme.IosLabelSecondary
 import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.LocalAppDimens
 import com.soullink.android.ui.theme.LocalCouplePalette
+import com.soullink.android.ui.theme.LocalMeyinReducedMotion
+import com.soullink.android.ui.theme.MeyinMotion
 import com.soullink.android.ui.theme.OledBg
 import com.soullink.android.ui.theme.iosPress
 import com.soullink.android.ui.theme.iosPressEffect
+import com.soullink.android.ui.theme.meyinPressScale
 import com.soullink.android.ui.theme.oledBorder
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
@@ -477,10 +489,105 @@ internal fun FeedMenuHeaderButton(
 }
 
 @Composable
+internal fun FeedHomeDrawerOverlay(
+    isOpen: Boolean,
+    activeFeedMode: HomeFeedMode,
+    filterFriendsOnly: Boolean,
+    cacheSizeLabel: String? = null,
+    onDismiss: () -> Unit,
+    onOpenMusicPlayer: () -> Unit,
+    onSelectFeedFilter: (FeedDrawerFilter) -> Unit,
+    onOpenSavedPosts: () -> Unit,
+    onOpenNearbyFriends: () -> Unit,
+    onOpenStore: () -> Unit,
+    onOpenCoupleSubScreen: () -> Unit,
+    onClearCoilImageCache: () -> Unit,
+) {
+    val reducedMotion = LocalMeyinReducedMotion.current
+    val density = LocalDensity.current
+    val dismissThresholdPx = remember(density) { with(density) { 72.dp.toPx() } }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(isOpen) {
+        if (!isOpen) {
+            dragOffsetPx = 0f
+        }
+    }
+
+    val scrimAlpha by animateFloatAsState(
+        targetValue = if (isOpen) 1f else 0f,
+        animationSpec = MeyinMotion.drawerTween(reducedMotion = reducedMotion, opening = isOpen),
+        label = "meyinDrawerScrimAlpha",
+    )
+
+    BackHandler(enabled = isOpen) {
+        onDismiss()
+    }
+
+    if (isOpen || scrimAlpha > 0.001f) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Lớp nền dim tối đều phủ toàn màn hình (kể cả trên thanh bottom bar)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = scrimAlpha }
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = isOpen,
+                        onClick = onDismiss,
+                    ),
+            )
+
+            AnimatedVisibility(
+                visible = isOpen,
+                enter = MeyinMotion.drawerEnterTransition(reducedMotion),
+                exit = MeyinMotion.drawerExitTransition(reducedMotion),
+                modifier = Modifier.align(Alignment.CenterStart),
+            ) {
+                val dragState = rememberDraggableState { delta ->
+                    dragOffsetPx = (dragOffsetPx + delta).coerceAtMost(0f)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .offset { IntOffset(dragOffsetPx.roundToInt(), 0) }
+                        .draggable(
+                            state = dragState,
+                            orientation = Orientation.Horizontal,
+                            enabled = isOpen,
+                            onDragStopped = { velocity ->
+                                if (dragOffsetPx < -dismissThresholdPx || velocity < -900f) {
+                                    onDismiss()
+                                }
+                                dragOffsetPx = 0f
+                            },
+                        ),
+                ) {
+                    FeedHomeNavigationDrawerSheet(
+                        activeFeedMode = activeFeedMode,
+                        filterFriendsOnly = filterFriendsOnly,
+                        cacheSizeLabel = cacheSizeLabel,
+                        onOpenMusicPlayer = onOpenMusicPlayer,
+                        onSelectFeedFilter = onSelectFeedFilter,
+                        onOpenSavedPosts = onOpenSavedPosts,
+                        onOpenNearbyFriends = onOpenNearbyFriends,
+                        onOpenStore = onOpenStore,
+                        onOpenCoupleSubScreen = onOpenCoupleSubScreen,
+                        onClearCoilImageCache = onClearCoilImageCache,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun FeedHomeNavigationDrawerSheet(
     activeFeedMode: HomeFeedMode,
     filterFriendsOnly: Boolean,
-    bottomInsetPadding: androidx.compose.ui.unit.Dp,
+    bottomInsetPadding: androidx.compose.ui.unit.Dp = 0.dp,
     onOpenMusicPlayer: () -> Unit,
     onSelectFeedFilter: (FeedDrawerFilter) -> Unit,
     onOpenSavedPosts: () -> Unit,
@@ -494,39 +601,41 @@ internal fun FeedHomeNavigationDrawerSheet(
     val mediaState by DozMediaPlaybackController.state.collectAsState()
     val isDarkDrawer = LocalLiquidGlassDarkTheme.current
     val drawerBg = if (isDarkDrawer) OledBg else MaterialTheme.colorScheme.background
-    val drawerCard = if (isDarkDrawer) IosCardBg else MaterialTheme.colorScheme.surface
-    val drawerBorder = if (isDarkDrawer) oledBorder else MaterialTheme.colorScheme.outlineVariant
+    val drawerDivider = if (isDarkDrawer) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
     val drawerFg = MaterialTheme.colorScheme.onSurface
     val drawerSecondaryFg = MaterialTheme.colorScheme.onSurfaceVariant
+    val sheetShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp)
     val currentFilter = when {
         filterFriendsOnly -> FeedDrawerFilter.FRIENDS
         activeFeedMode == HomeFeedMode.NEARBY -> FeedDrawerFilter.NEARBY
         else -> FeedDrawerFilter.RECOMMENDED
     }
 
-    ModalDrawerSheet(
-        drawerContainerColor = drawerBg,
-        drawerContentColor = drawerFg,
-        drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+    Surface(
+        color = drawerBg,
+        contentColor = drawerFg,
+        shape = sheetShape,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
         modifier = Modifier
-            .width(304.dp)
-            .border(
-                width = 0.5.dp,
-                color = drawerBorder,
-                shape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
-            ),
+            .fillMaxHeight()
+            .fillMaxWidth(0.84f)
+            .widthIn(max = 320.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .navigationBarsPadding()
                 .padding(bottom = bottomInsetPadding)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
@@ -542,7 +651,8 @@ internal fun FeedHomeNavigationDrawerSheet(
                 )
             }
 
-            HorizontalDivider(thickness = 0.5.dp, color = drawerBorder)
+            Spacer(modifier = Modifier.height(6.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = drawerDivider)
 
             FeedDrawerMenuRow(
                 icon = Icons.Rounded.MusicNote,
@@ -558,48 +668,48 @@ internal fun FeedHomeNavigationDrawerSheet(
                 },
             )
 
-            Surface(
-                color = drawerCard,
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(0.5.dp, drawerBorder),
-                modifier = Modifier.fillMaxWidth(),
+            HorizontalDivider(thickness = 0.5.dp, color = drawerDivider)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = null,
-                            tint = drawerFg,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = "Lọc bảng tin",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = drawerFg,
-                        )
-                    }
-                    IosSegmentedControl(
-                        options = FeedDrawerFilter.entries.map { it.label },
-                        selectedIndex = FeedDrawerFilter.entries.indexOf(currentFilter).coerceAtLeast(0),
-                        onSelect = { idx ->
-                            val option = FeedDrawerFilter.entries.getOrNull(idx) ?: return@IosSegmentedControl
-                            haptics.onSegmentTick()
-                            onSelectFeedFilter(option)
-                        },
-                        height = 36.dp,
-                        cornerRadius = 10.dp,
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = null,
+                        tint = drawerFg,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "Lọc bảng tin",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = drawerFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+                IosSegmentedControl(
+                    options = FeedDrawerFilter.entries.map { it.label },
+                    selectedIndex = FeedDrawerFilter.entries.indexOf(currentFilter).coerceAtLeast(0),
+                    onSelect = { idx ->
+                        val option = FeedDrawerFilter.entries.getOrNull(idx) ?: return@IosSegmentedControl
+                        haptics.onSegmentTick()
+                        onSelectFeedFilter(option)
+                    },
+                    height = 36.dp,
+                    cornerRadius = 10.dp,
+                    showBorder = false,
+                )
             }
+
+            HorizontalDivider(thickness = 0.5.dp, color = drawerDivider)
 
             FeedDrawerMenuRow(
                 icon = Icons.Rounded.Storefront,
@@ -610,6 +720,8 @@ internal fun FeedHomeNavigationDrawerSheet(
                 },
             )
 
+            HorizontalDivider(thickness = 0.5.dp, color = drawerDivider)
+
             FeedDrawerMenuRow(
                 icon = Icons.Rounded.Bookmark,
                 title = "Bài viết đã lưu",
@@ -619,6 +731,8 @@ internal fun FeedHomeNavigationDrawerSheet(
                 },
             )
 
+            HorizontalDivider(thickness = 0.5.dp, color = drawerDivider)
+
             FeedDrawerMenuRow(
                 icon = Icons.Rounded.Explore,
                 title = "Tìm bạn quanh đây",
@@ -627,6 +741,8 @@ internal fun FeedHomeNavigationDrawerSheet(
                     onOpenNearbyFriends()
                 },
             )
+
+            HorizontalDivider(thickness = 0.5.dp, color = drawerDivider)
 
             FeedDrawerMenuRow(
                 icon = Icons.Rounded.Favorite,
@@ -638,7 +754,7 @@ internal fun FeedHomeNavigationDrawerSheet(
                 },
             )
 
-            HorizontalDivider(thickness = 0.5.dp, color = drawerBorder)
+            HorizontalDivider(thickness = 0.5.dp, color = drawerDivider)
 
             FeedDrawerMenuRow(
                 icon = Icons.Rounded.DeleteSweep,
@@ -662,65 +778,70 @@ internal fun FeedDrawerMenuRow(
     iconTint: Color? = null,
     onClick: () -> Unit,
 ) {
-    val isDarkDrawer = LocalLiquidGlassDarkTheme.current
-    val rowBg = if (isDarkDrawer) IosCardBg else MaterialTheme.colorScheme.surface
-    val rowBorder = if (isDarkDrawer) oledBorder else MaterialTheme.colorScheme.outlineVariant
     val rowFg = MaterialTheme.colorScheme.onSurface
     val rowSubFg = MaterialTheme.colorScheme.onSurfaceVariant
-    Surface(
-        color = rowBg,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(0.5.dp, rowBorder),
+    val interactionSource = remember { MutableInteractionSource() }
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint ?: rowFg,
-                modifier = Modifier.size(20.dp),
+            .defaultMinSize(minHeight = 52.dp)
+            .meyinPressScale(interactionSource = interactionSource)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
             )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
+            .padding(horizontal = 6.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint ?: rowFg,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = rowFg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
                 Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = rowFg,
-                )
-                if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = rowSubFg,
-                    )
-                }
-            }
-            if (!trailingText.isNullOrBlank()) {
-                Text(
-                    text = trailingText,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Medium,
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
                     color = rowSubFg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = Color(0xFF6E6E73),
+        }
+        if (!trailingText.isNullOrBlank()) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = trailingText,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = rowSubFg,
+                maxLines = 1,
+                softWrap = false,
             )
         }
+        Spacer(modifier = Modifier.width(4.dp))
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = Color(0xFF6E6E73),
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 

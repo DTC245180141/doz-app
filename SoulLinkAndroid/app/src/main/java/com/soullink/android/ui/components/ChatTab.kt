@@ -268,6 +268,8 @@ import com.soullink.android.ui.theme.IosGlassLightBorder
 import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.IosSheetBg
 import com.soullink.android.ui.theme.LocalCouplePalette
+import com.soullink.android.ui.theme.LocalMeyinReducedMotion
+import com.soullink.android.ui.theme.MeyinMotion
 import com.soullink.android.ui.theme.iosPressEffect
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidGlassMotionState
@@ -2058,10 +2060,11 @@ fun MessagesScreen(
             }
         }
 
+        val reducedMotion = LocalMeyinReducedMotion.current
         AnimatedVisibility(
             visible = previewTarget != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(MeyinMotion.sheetTween(reducedMotion, opening = true)),
+            exit = fadeOut(MeyinMotion.sheetTween(reducedMotion, opening = false)),
         ) {
             previewTarget?.let { target ->
                 FullscreenEncryptedImageViewer(

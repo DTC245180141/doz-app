@@ -2,9 +2,7 @@ package com.soullink.android.ui.theme
 
 import android.graphics.Color as AndroidColor
 import androidx.compose.animation.core.FiniteAnimationSpec
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -27,25 +25,21 @@ import androidx.core.view.WindowCompat
  * Quy chuẩn tỉ lệ thu nhỏ & độ mờ khi chạm (iOS Touch Down feedback).
  */
 object IosPressScale {
-    const val ICON_OR_SMALL = 0.92f
-    const val BUTTON = 0.95f
+    const val ICON_OR_SMALL = 0.94f
+    const val BUTTON = MeyinMotion.PRESS_SCALE
     const val CARD_OR_MEDIA = 0.98f
-    const val ALPHA_DOWN = 0.85f
+    const val ALPHA_DOWN = 0.88f
 }
 
 /**
- * Chuyển động lò xo mượt chuẩn iOS cho ModalBottomSheet (dampingRatio = 0.85f, stiffness = Low).
+ * Spec chuyển động dùng chung cho ModalBottomSheet (mượt, không nảy quá lâu).
  */
-val IosSheetSpringSpec: FiniteAnimationSpec<Float> = spring(
-    dampingRatio = 0.85f,
-    stiffness = Spring.StiffnessLow,
-)
+val IosSheetSpringSpec: FiniteAnimationSpec<Float> = MeyinMotion.sheetTween(opening = true)
 
 /**
- * Modifier phản hồi "Lún xuống" (Squish + Dim) chuẩn iOS:
+ * Modifier phản hồi nhấn lún cực nhẹ (scale về [scaleDown] trong 100ms):
  * - Tắt hoàn toàn Ripple của Material 3 (`indication = null`).
- * - Khi chạm xuống: thu nhỏ nhẹ về [scaleDown] và giảm opacity về [alphaDown],
- *   nảy lại mượt mà bằng lò xo `spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium)`.
+ * - Tôn trọng cài đặt giảm chuyển động của hệ thống.
  */
 @Composable
 fun Modifier.iosPress(
@@ -71,7 +65,7 @@ fun Modifier.iosPress(
     )
 
 /**
- * Modifier chỉ gắn hiệu ứng đồ họa "Lún xuống" từ một [InteractionSource] có sẵn
+ * Modifier chỉ gắn hiệu ứng đồ họa nhấn lún từ một [InteractionSource] có sẵn
  * (dành cho Material `Button`, `IconButton`, `Surface(onClick = ...)`, `selectable`, `combinedClickable`,
  * hoặc `pointerInput` tự quản lý `PressInteraction`).
  */
@@ -82,21 +76,16 @@ fun Modifier.iosPressEffect(
     alphaDown: Float = IosPressScale.ALPHA_DOWN,
     enabled: Boolean = true,
 ): Modifier {
+    val reducedMotion = LocalMeyinReducedMotion.current
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) scaleDown else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.7f,
-            stiffness = Spring.StiffnessMedium,
-        ),
+        targetValue = if (isPressed && enabled && !reducedMotion) scaleDown else 1f,
+        animationSpec = MeyinMotion.pressTween(reducedMotion),
         label = "iosPressScale",
     )
     val alpha by animateFloatAsState(
         targetValue = if (isPressed && enabled) alphaDown else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.7f,
-            stiffness = Spring.StiffnessMedium,
-        ),
+        animationSpec = MeyinMotion.pressTween(reducedMotion),
         label = "iosPressAlpha",
     )
     return this.graphicsLayer {

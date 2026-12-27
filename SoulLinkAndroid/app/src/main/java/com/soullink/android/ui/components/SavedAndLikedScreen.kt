@@ -70,6 +70,8 @@ import com.soullink.android.ui.media.rememberFeedCardImageRequest
 import com.soullink.android.ui.model.FeedPostUiModel
 import com.soullink.android.ui.model.toUiModel
 import com.soullink.android.ui.theme.LocalCouplePalette
+import com.soullink.android.ui.theme.LocalMeyinReducedMotion
+import com.soullink.android.ui.theme.MeyinMotion
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidTopAppBar
 import com.soullink.android.ui.theme.glass.rememberLiquidGlassMotionState
@@ -164,7 +166,11 @@ fun SavedAndLikedScreen(
         isLoading = false
     }
 
+    val reducedMotion = LocalMeyinReducedMotion.current
     LaunchedEffect(engine) {
+        if (!stateViewModel.hasLoadedSavedAndLikedOnce) {
+            MeyinMotion.awaitTransition(reducedMotion)
+        }
         refreshSavedAndLiked()
     }
 

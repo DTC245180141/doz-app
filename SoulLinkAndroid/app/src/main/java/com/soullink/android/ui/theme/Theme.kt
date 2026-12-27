@@ -1,8 +1,6 @@
 package com.soullink.android.ui.theme
 
 import androidx.compose.animation.core.FiniteAnimationSpec
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -168,36 +166,24 @@ val SoulLinkDarkSurface = IosDarkSurface
 val SoulLinkDarkSurfaceVariant = IosDarkSurfaceSecondary
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-private val SoulLinkMotionScheme = object : MotionScheme {
-    override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> = spring(
-        dampingRatio = 0.85f,
-        stiffness = Spring.StiffnessLow,
-    )
+private fun meyinMotionScheme(reducedMotion: Boolean): MotionScheme = object : MotionScheme {
+    override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> =
+        MeyinMotion.sheetTween(reducedMotion = reducedMotion, opening = true)
 
-    override fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> = spring(
-        dampingRatio = 0.7f,
-        stiffness = Spring.StiffnessMedium,
-    )
+    override fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> =
+        MeyinMotion.pressTween(reducedMotion = reducedMotion)
 
-    override fun <T> slowSpatialSpec(): FiniteAnimationSpec<T> = spring(
-        dampingRatio = 0.85f,
-        stiffness = Spring.StiffnessLow,
-    )
+    override fun <T> slowSpatialSpec(): FiniteAnimationSpec<T> =
+        MeyinMotion.screenTween(reducedMotion = reducedMotion, durationMillis = MeyinMotion.SCREEN_ENTER_MS)
 
-    override fun <T> defaultEffectsSpec(): FiniteAnimationSpec<T> = spring(
-        dampingRatio = 0.85f,
-        stiffness = Spring.StiffnessLow,
-    )
+    override fun <T> defaultEffectsSpec(): FiniteAnimationSpec<T> =
+        MeyinMotion.sheetTween(reducedMotion = reducedMotion, opening = true)
 
-    override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> = spring(
-        dampingRatio = 0.85f,
-        stiffness = Spring.StiffnessMediumLow,
-    )
+    override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> =
+        MeyinMotion.tabTween(reducedMotion = reducedMotion)
 
-    override fun <T> slowEffectsSpec(): FiniteAnimationSpec<T> = spring(
-        dampingRatio = 0.85f,
-        stiffness = Spring.StiffnessLow,
-    )
+    override fun <T> slowEffectsSpec(): FiniteAnimationSpec<T> =
+        MeyinMotion.screenTween(reducedMotion = reducedMotion, durationMillis = MeyinMotion.SCREEN_FADE_IN_MS)
 }
 
 private fun fallbackDarkScheme(accent: CoupleThemeAccent): ColorScheme = darkColorScheme(
@@ -343,6 +329,8 @@ fun SoulLinkTheme(
     }
 
     val hardwareProfile = rememberDeviceHardwareProfile()
+    val reducedMotion = rememberMeyinReducedMotion()
+    val motionScheme = remember(reducedMotion) { meyinMotionScheme(reducedMotion) }
     val glassTokens = remember(isDark) {
         liquidGlassTokens(isDark = isDark)
     }
@@ -353,11 +341,12 @@ fun SoulLinkTheme(
             LocalCouplePalette provides couplePalette,
             LocalLiquidGlassDarkTheme provides isDark,
             LocalLiquidGlassTokens provides glassTokens,
+            LocalMeyinReducedMotion provides reducedMotion,
             LocalRippleConfiguration provides null,
         ) {
             MaterialTheme(
                 colorScheme = colorScheme,
-                motionScheme = SoulLinkMotionScheme,
+                motionScheme = motionScheme,
                 typography = SoulLinkTypography,
                 content = content,
             )

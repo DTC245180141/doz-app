@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -118,6 +119,8 @@ import com.soullink.android.ui.media.PersonalMusicAlbum
 import com.soullink.android.ui.media.ProtectedRemoteImageModel
 import com.soullink.android.ui.media.rememberPerformanceProfile
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
+import com.soullink.android.ui.theme.LocalMeyinReducedMotion
+import com.soullink.android.ui.theme.MeyinMotion
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
@@ -138,6 +141,7 @@ fun MusicScreen(
     val haptics = LocalSoulLinkHaptics.current
     val perfProfile = rememberPerformanceProfile()
     val mediaState by DozMediaPlaybackController.state.collectAsState()
+    val reducedMotion = LocalMeyinReducedMotion.current
     val scope = rememberCoroutineScope()
 
     var catalogState by remember { mutableStateOf<MusicCatalogUiState>(MusicCatalogUiState.Loading) }
@@ -333,6 +337,8 @@ fun MusicScreen(
         personalAlbums = runCatching {
             LocalMusicLibraryStore.loadPersonalAlbums(context)
         }.getOrDefault(emptyList())
+        // Trì hoãn nạp danh sách nhạc & cache để transition mở màn hình không bị khựng frame đầu
+        MeyinMotion.awaitTransition(reducedMotion)
         loadLibrary()
     }
 
@@ -1293,7 +1299,11 @@ fun MusicScreen(
             }
         }
         // Compact Mini Player pinned at the bottom (auto-hidden while searching/typing)
-        if (!isSearching) {
+        AnimatedVisibility(
+            visible = !isSearching,
+            enter = MeyinMotion.bottomRevealEnterTransition(reducedMotion),
+            exit = MeyinMotion.bottomRevealExitTransition(reducedMotion),
+        ) {
             CompactNowPlayingCard(
                 state = mediaState,
                 imageLoader = imageLoader,
@@ -1328,6 +1338,7 @@ fun MusicScreen(
             shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
             containerColor = colorScheme.background,
             contentColor = colorScheme.onBackground,
+            scrimColor = Color.Black.copy(alpha = 0.56f),
         ) {
             NowPlayingOledCard(
                 state = mediaState,

@@ -44,7 +44,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -162,11 +164,16 @@ import com.soullink.android.ui.components.SavedAndLikedScreen
 import com.soullink.android.ui.components.CoupleTabContent
 import com.soullink.android.ui.components.DeviceBannedScreen
 import com.soullink.android.ui.components.DoffZuckSplashOverlay
+import com.soullink.android.ui.components.FeedDrawerFilter
+import com.soullink.android.ui.components.FeedHomeDrawerOverlay
 import com.soullink.android.ui.components.FeedTabContent
+import com.soullink.android.ui.components.MeyinCacheManagerSheet
 import com.soullink.android.ui.components.ForceUpdateBlockingScreen
 import com.soullink.android.ui.components.GlobalVideoDownloadBarHost
 import com.soullink.android.ui.components.InAppNotificationBannerHost
 import com.soullink.android.ui.components.FriendsAreaScreen
+import com.soullink.android.ui.components.formatMeyinCacheSize
+import com.soullink.android.ui.components.scanMeyinCacheSnapshot
 import com.soullink.android.ui.legal.TermsContent
 import com.soullink.android.ui.legal.TermsDetailBottomSheet
 import com.soullink.android.ui.components.GracePeriodScreen
@@ -192,6 +199,7 @@ import com.soullink.android.ui.diagnostic.toDiagnosticError
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import com.soullink.android.ui.media.ConnectionType
 import com.soullink.android.ui.media.ImageFilterProcessor
+import com.soullink.android.ui.media.LocalFeedImageLoader
 import com.soullink.android.ui.media.LocalSoulLinkImageLoader
 import com.soullink.android.ui.media.ManageImageMemoryLifecycle
 import com.soullink.android.ui.media.NetworkStateMonitor
@@ -200,6 +208,7 @@ import com.soullink.android.ui.media.VideoProcessor
 import com.soullink.android.ui.model.ActiveConversationTarget
 import com.soullink.android.ui.model.ChatPartnerUiModel
 import com.soullink.android.ui.model.GroupSummaryUiModel
+import com.soullink.android.ui.model.HomeFeedMode
 import com.soullink.android.ui.model.MessageUiModel
 import com.soullink.android.ui.model.MoodUiModel
 import com.soullink.android.ui.model.isAllowedNotificationType
@@ -210,6 +219,8 @@ import com.soullink.android.ui.model.toUiState
 import com.soullink.android.ui.preferences.SoulLinkPreferences
 import uniffi.soullink_core.PinAutoLockTimeout
 import com.soullink.android.ui.theme.CoupleThemeAccent
+import com.soullink.android.ui.theme.LocalMeyinReducedMotion
+import com.soullink.android.ui.theme.MeyinMotion
 import com.soullink.android.ui.theme.ThemeMode
 import com.soullink.android.ui.theme.IosDivider
 import com.soullink.android.ui.theme.glass.LiquidFloatingNavBar
@@ -1769,6 +1780,8 @@ private fun MainHomeScreen(
     val haptics = LocalSoulLinkHaptics.current
     val context = LocalContext.current
     val imageLoader = LocalSoulLinkImageLoader.current
+    val feedImageLoader = LocalFeedImageLoader.current
+    val reducedMotion = LocalMeyinReducedMotion.current
     val isAppInForeground = LocalAppInForeground.current
     val scope = rememberCoroutineScope()
 
@@ -1787,6 +1800,38 @@ private fun MainHomeScreen(
     val showFriendsScreen = stateViewModel.showFriendsScreen
     val showMusicScreen = stateViewModel.showMusicScreen
     var showStoreScreen by rememberSaveable { mutableStateOf(false) }
+    var isFeedDrawerOpen by rememberSaveable { mutableStateOf(false) }
+    var showFeedCacheManagerSheet by remember { mutableStateOf(false) }
+    var feedCacheSizeLabel by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(
+        selectedTab,
+        activeCommunityGroup,
+        showMusicScreen,
+        showSavedAndLiked,
+        showFriendsScreen,
+        showMessagesScreen,
+        showStoreScreen,
+    ) {
+        if (selectedTab != 0 ||
+            activeCommunityGroup != null ||
+            showMusicScreen ||
+            showSavedAndLiked ||
+            showFriendsScreen ||
+            showMessagesScreen ||
+            showStoreScreen
+        ) {
+            isFeedDrawerOpen = false
+        }
+    }
+
+    LaunchedEffect(isFeedDrawerOpen) {
+        if (isFeedDrawerOpen) {
+            MeyinMotion.awaitTransition(reducedMotion, MeyinMotion.DRAWER_OPEN_MS.toLong())
+            val snapshot = scanMeyinCacheSnapshot(context)
+            feedCacheSizeLabel = formatMeyinCacheSize(snapshot.totalBytes)
+        }
+    }
 
     // Badge chỉ tính thông báo từ Tim (POST_LIKE) và Bình luận (POST_COMMENT),
     // tuyệt đối không tính hành động Lưu bài viết.
@@ -2648,11 +2693,43 @@ private fun MainHomeScreen(
         NavHost(
             navController = navController,
             startDestination = "main",
+            enterTransition = { MeyinMotion.screenEnterTransition(reducedMotion) },
+            exitTransition = { MeyinMotion.screenExitTransition(reducedMotion) },
+            popEnterTransition = { MeyinMotion.screenPopEnterTransition(reducedMotion) },
+            popExitTransition = { MeyinMotion.screenPopExitTransition(reducedMotion) },
             modifier = Modifier.fillMaxSize(),
         ) {
             composable(route = "main") {
                 Box(modifier = Modifier.fillMaxSize()) {
                     // Clean solid Material 3 background (zero GPU backdrop recording or blur)
+                    val hasPushOverlay = activeCommunityGroup != null ||
+                        showMusicScreen ||
+                        showSavedAndLiked ||
+                        showFriendsScreen ||
+                        showMessagesScreen ||
+                        showStoreScreen
+                    val baseDepthProgress by animateFloatAsState(
+                        targetValue = if (hasPushOverlay) 1f else 0f,
+                        animationSpec = MeyinMotion.screenTween(
+                            reducedMotion = reducedMotion,
+                            durationMillis = if (hasPushOverlay) MeyinMotion.SCREEN_ENTER_MS else MeyinMotion.SCREEN_EXIT_MS,
+                        ),
+                        label = "mainBaseDepthProgress",
+                    )
+                    val lastCommunityGroupRef = remember { LastGroupHolder(null) }
+                    if (activeCommunityGroup != null) {
+                        lastCommunityGroupRef.value = activeCommunityGroup
+                    }
+                    val renderedCommunityGroup = activeCommunityGroup ?: lastCommunityGroupRef.value
+
+                    val lastMessagesWasPushRef = remember { BooleanRef(false) }
+                    if (showMessagesScreen) {
+                        lastMessagesWasPushRef.value = true
+                    } else if (selectedTab == 3 && meycSubTab == 1) {
+                        lastMessagesWasPushRef.value = false
+                    }
+                    val isMessagesOverlayVisible = showMessagesScreen || (selectedTab == 3 && meycSubTab == 1)
+
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -2673,6 +2750,388 @@ private fun MainHomeScreen(
                             meycSubTab == 0 &&
                             activeConversation == null &&
                             !showMessageArchive
+                        val momentAlpha by animateFloatAsState(
+                            targetValue = if (isMomentCameraActive) 1f else 0f,
+                            animationSpec = MeyinMotion.tabTween(reducedMotion),
+                            label = "momentCameraAlpha",
+                        )
+
+                        // Lớp nền chứa 5 tab chính: hơi dịch trái (-it/10) và mờ nhẹ khi có màn hình con đẩy đè lên
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    translationX = -size.width * 0.1f * baseDepthProgress
+                                    alpha = 1f - (0.22f * baseDepthProgress)
+                                },
+                        ) {
+                            Crossfade(
+                                targetState = selectedTab,
+                                animationSpec = MeyinMotion.tabTween(reducedMotion),
+                                label = "mainTabCrossfade",
+                            ) { currentTab ->
+                                tabSaveableStateHolder.SaveableStateProvider(key = currentTab) {
+                                    when (currentTab) {
+                                        // Tab 0: Trang chủ (mặc định khi mở app)
+                                        0 -> FeedTabContent(
+                                            stateViewModel = stateViewModel,
+                                            engine = engine,
+                                            contentPadding = feedEdgeToEdgePadding,
+                                            currentUserId = profile.id,
+                                            currentUserName = profile.displayName,
+                                            currentUserUsername = profile.username,
+                                            currentUserAvatarUrl = profile.avatarUrl,
+                                            onOpenCommunityGroup = { group ->
+                                                stateViewModel.updateActiveCommunityGroup(group)
+                                            },
+                                            onUserQuickMessage = { user ->
+                                                if (!user.id.equals(profile.id, ignoreCase = true)) {
+                                                    stateViewModel.updateActiveConversation(
+                                                        ActiveConversationTarget.Direct(
+                                                            ChatPartnerUiModel(
+                                                                userId = user.id,
+                                                                username = user.username,
+                                                                displayName = user.displayName,
+                                                                avatarUrl = user.avatarUrl,
+                                                                isOnline = user.isOnline,
+                                                                isVerifiedRealUser = user.isVerifiedRealUser,
+                                                                relationType = user.relationType ?: "friend",
+                                                                moodSummary = listOf(user.moodEmoji, user.moodText)
+                                                                    .filter { it.isNotBlank() }
+                                                                    .joinToString(" "),
+                                                            )
+                                                        )
+                                                    )
+                                                    stateViewModel.updateShowMessagesScreen(true)
+                                                }
+                                            },
+                                            onOpenQrOrLinkScanner = {
+                                                stateViewModel.updateShowFriendsScreen(true)
+                                            },
+                                            onOpenMessages = {
+                                                stateViewModel.updateShowMessageArchive(false)
+                                                stateViewModel.updateActiveConversation(null)
+                                                stateViewModel.updateShowMessagesScreen(true)
+                                                scope.launch { refreshDashboardAndFriends() }
+                                            },
+                                            onOpenFriendsTab = {
+                                                stateViewModel.updateShowFriendsScreen(true)
+                                                scope.launch { refreshDashboardAndFriends() }
+                                            },
+                                            onOpenStore = {
+                                                showStoreScreen = true
+                                            },
+                                            onOpenCoupleTab = {
+                                                stateViewModel.coupleSubScreenOriginTab = stateViewModel.selectedTab
+                                                stateViewModel.selectTab(4)
+                                                stateViewModel.updateShowCoupleSubScreen(true)
+                                                scope.launch { refreshDashboardAndFriends() }
+                                            },
+                                            onOpenSavedPosts = {
+                                                stateViewModel.updateShowSavedAndLiked(true)
+                                            },
+                                            onOpenMusicPlayer = {
+                                                stateViewModel.updateShowMusicScreen(true)
+                                            },
+                                            onOpenFeedDrawer = {
+                                                isFeedDrawerOpen = true
+                                            },
+                                            onOpenUserProfile = ::navigateToUserProfile,
+                                            onInquireAttachedProduct = { post ->
+                                                val product = post.attachedProduct
+                                                if (product != null && !post.authorId.equals(profile.id, ignoreCase = true)) {
+                                                    stateViewModel.updateActiveConversation(
+                                                        ActiveConversationTarget.Direct(
+                                                            ChatPartnerUiModel(
+                                                                userId = post.authorId,
+                                                                username = post.authorUsername,
+                                                                displayName = post.authorDisplayName.ifBlank { post.authorUsername },
+                                                                avatarUrl = post.authorAvatarUrl,
+                                                                isOnline = false,
+                                                                isVerifiedRealUser = post.authorIsVerifiedRealUser,
+                                                                relationType = "market",
+                                                            ),
+                                                        ),
+                                                    )
+                                                    stateViewModel.updateShowMessagesScreen(true)
+                                                    stateViewModel.inquireAttachedProduct(
+                                                        partnerId = post.authorId,
+                                                        product = product,
+                                                    )
+                                                }
+                                            },
+                                        )
+
+                                        // Tab 1: Video toàn màn hình kiểu TikTok
+                                        1 -> ReelsTabContent(
+                                            stateViewModel = stateViewModel,
+                                            engine = engine,
+                                            currentUserId = profile.id,
+                                            currentUserUsername = profile.username,
+                                            bottomBarClearance = navBottomPadding + 56.dp,
+                                            onOpenUserProfile = ::navigateToUserProfile,
+                                            onInquireAttachedProduct = { post ->
+                                                val product = post.attachedProduct
+                                                if (product != null && !post.authorId.equals(profile.id, ignoreCase = true)) {
+                                                    stateViewModel.updateActiveConversation(
+                                                        ActiveConversationTarget.Direct(
+                                                            ChatPartnerUiModel(
+                                                                userId = post.authorId,
+                                                                username = post.authorUsername,
+                                                                displayName = post.authorDisplayName.ifBlank { post.authorUsername },
+                                                                avatarUrl = post.authorAvatarUrl,
+                                                                isOnline = false,
+                                                                isVerifiedRealUser = post.authorIsVerifiedRealUser,
+                                                                relationType = "market",
+                                                            ),
+                                                        ),
+                                                    )
+                                                    stateViewModel.updateShowMessagesScreen(true)
+                                                    stateViewModel.inquireAttachedProduct(
+                                                        partnerId = post.authorId,
+                                                        product = product,
+                                                    )
+                                                }
+                                            },
+                                        )
+
+                                        // Tab 2: Ô giữa tạm thời "A" (bị khóa ở 5-tab bar; nếu lỡ điều hướng tới thì tự chuyển về Tab 0)
+                                        2 -> Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "Đang phát triển",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+
+                                        // Tab 3: Không gian Meyc (MomentScreen được giữ sống ở Box cha phía trên; Tin nhắn xử lý qua meycSubTab == 1)
+                                        3 -> Unit
+
+                                        // Tab 4: Hồ sơ (hiển thị tối giản), màn hình con "Cài đặt & Bảo mật" và "Kho lưu trữ Story"
+                                        else -> ProfileTabContent(
+                                            stateViewModel = stateViewModel,
+                                            engine = engine,
+                                            status = status,
+                                            profile = profile,
+                                            scaffoldInnerPadding = innerPadding,
+                                            themeMode = themeMode,
+                                            onThemeModeChange = onThemeModeChange,
+                                            showSettingsSubScreen = showProfileSettings,
+                                            onOpenSettingsSubScreen = {
+                                                stateViewModel.updateShowProfileSettings(true)
+                                            },
+                                            onCloseSettingsSubScreen = {
+                                                stateViewModel.updateShowProfileSettings(false)
+                                            },
+                                            showStoryArchiveSubScreen = showStoryArchive,
+                                            onOpenStoryArchiveSubScreen = {
+                                                stateViewModel.updateShowStoryArchive(true)
+                                            },
+                                            onCloseStoryArchiveSubScreen = {
+                                                stateViewModel.updateShowStoryArchive(false)
+                                            },
+                                            showCoupleSubScreen = showCoupleSubScreen,
+                                            onOpenCoupleSubScreen = {
+                                                stateViewModel.coupleSubScreenOriginTab = null
+                                                stateViewModel.updateShowCoupleSubScreen(true)
+                                                scope.launch { refreshDashboardAndFriends() }
+                                            },
+                                            onCloseCoupleSubScreen = {
+                                                stateViewModel.updateShowAlbumOverlay(false)
+                                                stateViewModel.updateShowCoupleSubScreen(false)
+                                                stateViewModel.coupleSubScreenOriginTab?.let { origin ->
+                                                    stateViewModel.selectTab(origin)
+                                                    stateViewModel.coupleSubScreenOriginTab = null
+                                                }
+                                            },
+                                            coupleSubScreenContent = { couplePadding ->
+                                                if (showAlbumOverlay) {
+                                                    BackHandler { stateViewModel.updateShowAlbumOverlay(false) }
+                                                    Box(modifier = Modifier.fillMaxSize()) {
+                                                        AlbumMemoriesTabContent(
+                                                            memories = albumMemories,
+                                                            contentPadding = PaddingValues(
+                                                                start = 16.dp,
+                                                                end = 16.dp,
+                                                                top = 56.dp,
+                                                                bottom = navBottomPadding + 36.dp,
+                                                            ),
+                                                            onToggleFavorite = { memId ->
+                                                                stateViewModel.albumMemories = stateViewModel.albumMemories.map { item ->
+                                                                    if (item.id == memId) item.copy(isFavorite = !item.isFavorite) else item
+                                                                }.toImmutableList()
+                                                            },
+                                                        )
+                                                        IconButton(
+                                                            onClick = { stateViewModel.updateShowAlbumOverlay(false) },
+                                                            modifier = Modifier
+                                                                .align(Alignment.TopStart)
+                                                                .statusBarsPadding()
+                                                                .padding(start = 8.dp, top = 4.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                                contentDescription = "Quay lại Couple",
+                                                            )
+                                                        }
+                                                    }
+                                                } else {
+                                                    CoupleTabContent(
+                                                        stateViewModel = stateViewModel,
+                                                        dashboard = coupleState,
+                                                        memories = albumMemories,
+                                                        contentPadding = couplePadding,
+                                                        coupleAccent = coupleAccent,
+                                                        dynamicColorEnabled = dynamicColorEnabled,
+                                                        onSelectMood = { preset ->
+                                                            val current = stateViewModel.coupleState.currentMood
+                                                            stateViewModel.coupleState = stateViewModel.coupleState.copy(
+                                                                currentMood = current?.copy(
+                                                                    emoji = preset.emoji,
+                                                                    statusText = preset.label,
+                                                                ) ?: MoodUiModel(
+                                                                    userId = profile.id,
+                                                                    emoji = preset.emoji,
+                                                                    statusText = preset.label,
+                                                                    updatedAt = "",
+                                                                ),
+                                                            )
+                                                            stateViewModel.profile =
+                                                                stateViewModel.profile.copy(moodStatus = "${preset.emoji} ${preset.label}")
+                                                            scope.launch(Dispatchers.IO) {
+                                                                runCatching { engine.updateMyMood(preset.emoji, preset.label) }
+                                                                    .onSuccess {
+                                                                        withContext(Dispatchers.Main) {
+                                                                            if (stateViewModel.coupleDiagnosticError?.featureName == "Couple_Mood") {
+                                                                                stateViewModel.coupleDiagnosticError = null
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    .onFailure { err ->
+                                                                        val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
+                                                                        withContext(Dispatchers.Main) {
+                                                                            stateViewModel.coupleDiagnosticError = err.toDiagnosticError(
+                                                                                featureName = "Couple_Mood",
+                                                                                endpointOrSource = "$baseUrl/api/v1/couple/mood",
+                                                                            )
+                                                                        }
+                                                                    }
+                                                            }
+                                                        },
+                                                        onSelectAccent = { accent ->
+                                                            onCoupleAccentChange(accent)
+                                                            stateViewModel.profile =
+                                                                stateViewModel.profile.copy(profileTheme = accent.id)
+                                                        },
+                                                        onToggleDynamicColor = onDynamicColorChange,
+                                                        onOpenPairByCodeDialog = {
+                                                            couplePairingDialogOpen = true
+                                                        },
+                                                        onFindInFriendsTab = {
+                                                            stateViewModel.coupleSubScreenOriginTab = null
+                                                            stateViewModel.updateShowCoupleSubScreen(false)
+                                                            stateViewModel.updateShowFriendsScreen(true)
+                                                        },
+                                                        onOpenPartnerChat = {
+                                                            val pid = coupleState.partnerId
+                                                            if (!pid.isNullOrBlank() && !pid.equals(profile.id, ignoreCase = true)) {
+                                                                stateViewModel.updateActiveConversation(
+                                                                    ActiveConversationTarget.Direct(
+                                                                        ChatPartnerUiModel(
+                                                                            userId = pid,
+                                                                            username = coupleState.partnerUsername ?: "partner",
+                                                                            displayName = coupleState.partnerName ?: "Người thương",
+                                                                            avatarUrl = coupleState.partnerAvatarUrl,
+                                                                            isOnline = true,
+                                                                            isVerifiedRealUser = coupleState.partnerIsVerified,
+                                                                            relationType = "couple",
+                                                                        )
+                                                                    )
+                                                                )
+                                                                stateViewModel.updateShowMessagesScreen(true)
+                                                            }
+                                                        },
+                                                        onOpenAlbumMemories = {
+                                                            stateViewModel.updateShowAlbumOverlay(true)
+                                                        },
+                                                        currentUserId = profile.id,
+                                                        onMarryCouple = { pwd, pinOk, requirePartner ->
+                                                            withContext(Dispatchers.IO) {
+                                                                runCatching {
+                                                                    val updated = engine.marryCouple(pwd, pinOk, requirePartner)
+                                                                    stateViewModel.coupleState = updated.toUiState()
+                                                                    stateViewModel.albumMemories =
+                                                                        updated.memories.map { it.toUiModel() }.toImmutableList()
+                                                                    updated.statusMessage
+                                                                }
+                                                            }
+                                                        },
+                                                        onRequestBreakup = {
+                                                            withContext(Dispatchers.IO) {
+                                                                runCatching {
+                                                                    val updated = engine.requestCoupleBreakup()
+                                                                    stateViewModel.coupleState = updated.toUiState()
+                                                                    stateViewModel.albumMemories =
+                                                                        updated.memories.map { it.toUiModel() }.toImmutableList()
+                                                                    updated.statusMessage
+                                                                }
+                                                            }
+                                                        },
+                                                        onConfirmPermanentBreakup = { cancel ->
+                                                            withContext(Dispatchers.IO) {
+                                                                runCatching {
+                                                                    val updated = engine.confirmPermanentBreakup(cancel)
+                                                                    stateViewModel.coupleState = updated.toUiState()
+                                                                    stateViewModel.albumMemories =
+                                                                        updated.memories.map { it.toUiModel() }.toImmutableList()
+                                                                    updated.statusMessage
+                                                                }
+                                                            }
+                                                        },
+                                                        onReuniteCouple = {
+                                                            withContext(Dispatchers.IO) {
+                                                                runCatching {
+                                                                    val updated = engine.reuniteCouple()
+                                                                    stateViewModel.coupleState = updated.toUiState()
+                                                                    stateViewModel.albumMemories =
+                                                                        updated.memories.map { it.toUiModel() }.toImmutableList()
+                                                                    updated.statusMessage
+                                                                }
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                            },
+                                            onProfileUpdated = { updated -> stateViewModel.profile = updated },
+                                            onServerUrlUpdated = {
+                                                onRefreshStatus()
+                                            },
+                                            onLockAppNow = {
+                                                scope.launch {
+                                                    val sec = withContext(Dispatchers.IO) {
+                                                        val loaded = runCatching { engine.getPinSecurityState() }.getOrNull()
+                                                        if (loaded != null) {
+                                                            stateViewModel.cachedPinSecurityState = loaded
+                                                        }
+                                                        runCatching { engine.markAppLocked() }
+                                                        loaded
+                                                    }
+                                                    isBiometricUnlockEnabled = sec?.biometricEnabled == true
+                                                    isAppLocked = true
+                                                    biometricPromptEpoch += 1
+                                                }
+                                            },
+                                            onLoggedOut = onLoggedOut,
+                                            onOpenUserProfile = ::navigateToUserProfile,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         // Giữ MomentScreen sống khi chuyển qua lại giữa Moment và Tin nhắn trong Meyc;
                         // CameraX sẽ thực sự unbind khi isActive == false (sau frame chuyển cảnh).
                         if (inMeycSpace) {
@@ -2704,100 +3163,34 @@ private fun MainHomeScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .zIndex(if (isMomentCameraActive) 1f else 0f)
-                                    .graphicsLayer { alpha = if (isMomentCameraActive) 1f else 0f },
+                                    .graphicsLayer { alpha = momentAlpha },
                             )
                         }
-                        if (activeCommunityGroup != null) {
-                            GroupDetailScreen(
-                                group = activeCommunityGroup,
-                                engine = engine,
-                                currentUserId = profile.id,
-                                imageLoader = imageLoader,
-                                bottomBarClearance = navBottomPadding + 96.dp,
-                                onBack = { stateViewModel.updateActiveCommunityGroup(null) },
-                                onGroupUpdated = { updated -> stateViewModel.updateActiveCommunityGroup(updated) },
-                                onOpenUserProfile = ::navigateToUserProfile,
-                            )
-                        } else if (showMusicScreen) {
-                            MusicScreen(
-                                engine = engine,
-                                imageLoader = imageLoader,
-                                currentUserId = profile.id,
-                                onBack = { stateViewModel.updateShowMusicScreen(false) },
-                            )
-                        } else if (showSavedAndLiked) {
-                            SavedAndLikedScreen(
-                                stateViewModel = stateViewModel,
-                                engine = engine,
-                                currentUserId = profile.id,
-                                currentUserUsername = profile.username,
-                                onBack = { stateViewModel.updateShowSavedAndLiked(false) },
-                                onOpenUserProfile = ::navigateToUserProfile,
-                            )
-                        } else if (showFriendsScreen) {
-                            BackHandler(enabled = true) {
-                                stateViewModel.updateShowFriendsScreen(false)
-                            }
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .statusBarsPadding()
-                                        .consumeWindowInsets(WindowInsets.statusBars)
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    IconButton(onClick = { stateViewModel.updateShowFriendsScreen(false) }) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                            contentDescription = "Quay lại",
-                                        )
-                                    }
-                                    Text(
-                                        text = "Bạn bè & Tìm kiếm",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                                FriendsAreaScreen(
-                                    stateViewModel = stateViewModel,
-                                    engine = engine,
-                                    scaffoldInnerPadding = PaddingValues(
-                                        top = 0.dp,
-                                        bottom = navBottomPadding + 16.dp,
+
+                        AnimatedVisibility(
+                            visible = isMessagesOverlayVisible,
+                            enter = if (lastMessagesWasPushRef.value) {
+                                MeyinMotion.screenEnterTransition(reducedMotion)
+                            } else {
+                                fadeIn(MeyinMotion.tabTween(reducedMotion))
+                            },
+                            exit = if (lastMessagesWasPushRef.value) {
+                                MeyinMotion.screenPopExitTransition(reducedMotion)
+                            } else {
+                                fadeOut(MeyinMotion.tabTween(reducedMotion))
+                            },
+                            modifier = Modifier.zIndex(2f),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(baseBg)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = {},
                                     ),
-                                    pendingProfileLink = incomingProfileLink,
-                                    onConsumePendingProfileLink = onConsumeIncomingProfileLink,
-                                    onQuickMessage = { friend ->
-                                        if (!friend.userId.equals(profile.id, ignoreCase = true)) {
-                                            stateViewModel.updateShowFriendsScreen(false)
-                                            stateViewModel.updateActiveConversation(
-                                                ActiveConversationTarget.Direct(
-                                                    ChatPartnerUiModel(
-                                                        userId = friend.userId,
-                                                        username = friend.username,
-                                                        displayName = friend.displayName,
-                                                        avatarUrl = friend.avatarUrl,
-                                                        isOnline = friend.isOnline,
-                                                        isVerifiedRealUser = friend.isVerifiedRealUser,
-                                                        relationType = friend.relationType,
-                                                        moodSummary = listOf(friend.moodEmoji, friend.moodText)
-                                                            .filter { it.isNotBlank() }
-                                                            .joinToString(" "),
-                                                    )
-                                                )
-                                            )
-                                            stateViewModel.updateShowMessagesScreen(true)
-                                        }
-                                    },
-                                    onOpenCommunityGroup = { group ->
-                                        stateViewModel.updateShowFriendsScreen(false)
-                                        stateViewModel.updateActiveCommunityGroup(group)
-                                    },
-                                    onOpenUserProfile = ::navigateToUserProfile,
-                                )
-                            }
-                        } else if (showMessagesScreen || (selectedTab == 3 && meycSubTab == 1)) {
+                            ) {
                             // Cô lập các StateFlow tin nhắn/typing/reaction vào phạm vi màn hình Tin nhắn
                             // để các tab khác (Feed, Reels, Couple, Profile) không bị recompose khi có tin nhắn mới.
                             val typingByConversation by stateViewModel.typingByConversation.collectAsState()
@@ -3536,366 +3929,170 @@ private fun MainHomeScreen(
                     }
                 }
                 }
-            } else {
-                // SaveableStateProvider bảo toàn toàn bộ trạng thái rememberSaveable (vị trí cuộn, filter, draft)
-                // của từng tab khi người dùng chuyển qua lại giữa 5 tab đáy mà không bị reset.
-                tabSaveableStateHolder.SaveableStateProvider(key = selectedTab) {
-                    when (selectedTab) {
-                        // Tab 0: Trang chủ (mặc định khi mở app)
-                        0 -> FeedTabContent(
-                            stateViewModel = stateViewModel,
-                            engine = engine,
-                            contentPadding = feedEdgeToEdgePadding,
-                            currentUserId = profile.id,
-                            currentUserName = profile.displayName,
-                            currentUserUsername = profile.username,
-                            currentUserAvatarUrl = profile.avatarUrl,
-                            onOpenCommunityGroup = { group ->
-                                stateViewModel.updateActiveCommunityGroup(group)
-                            },
-                            onUserQuickMessage = { user ->
-                                if (!user.id.equals(profile.id, ignoreCase = true)) {
-                                    stateViewModel.updateActiveConversation(
-                                        ActiveConversationTarget.Direct(
-                                            ChatPartnerUiModel(
-                                                userId = user.id,
-                                                username = user.username,
-                                                displayName = user.displayName,
-                                                avatarUrl = user.avatarUrl,
-                                                isOnline = user.isOnline,
-                                                isVerifiedRealUser = user.isVerifiedRealUser,
-                                                relationType = user.relationType ?: "friend",
-                                                moodSummary = listOf(user.moodEmoji, user.moodText)
-                                                    .filter { it.isNotBlank() }
-                                                    .joinToString(" "),
-                                            )
-                                        )
-                                    )
-                                    stateViewModel.updateShowMessagesScreen(true)
-                                }
-                            },
-                            onOpenQrOrLinkScanner = {
-                                stateViewModel.updateShowFriendsScreen(true)
-                            },
-                            onOpenMessages = {
-                                stateViewModel.updateShowMessageArchive(false)
-                                stateViewModel.updateActiveConversation(null)
-                                stateViewModel.updateShowMessagesScreen(true)
-                                scope.launch { refreshDashboardAndFriends() }
-                            },
-                            onOpenFriendsTab = {
-                                stateViewModel.updateShowFriendsScreen(true)
-                                scope.launch { refreshDashboardAndFriends() }
-                            },
-                            onOpenStore = {
-                                showStoreScreen = true
-                            },
-                            onOpenCoupleTab = {
-                                stateViewModel.coupleSubScreenOriginTab = stateViewModel.selectedTab
-                                stateViewModel.selectTab(4)
-                                stateViewModel.updateShowCoupleSubScreen(true)
-                                scope.launch { refreshDashboardAndFriends() }
-                            },
-                            onOpenSavedPosts = {
-                                stateViewModel.updateShowSavedAndLiked(true)
-                            },
-                            onOpenMusicPlayer = {
-                                stateViewModel.updateShowMusicScreen(true)
-                            },
-                            onOpenUserProfile = ::navigateToUserProfile,
-                            onInquireAttachedProduct = { post ->
-                                val product = post.attachedProduct
-                                if (product != null && !post.authorId.equals(profile.id, ignoreCase = true)) {
-                                    stateViewModel.updateActiveConversation(
-                                        ActiveConversationTarget.Direct(
-                                            ChatPartnerUiModel(
-                                                userId = post.authorId,
-                                                username = post.authorUsername,
-                                                displayName = post.authorDisplayName.ifBlank { post.authorUsername },
-                                                avatarUrl = post.authorAvatarUrl,
-                                                isOnline = false,
-                                                isVerifiedRealUser = post.authorIsVerifiedRealUser,
-                                                relationType = "market",
-                                            ),
-                                        ),
-                                    )
-                                    stateViewModel.updateShowMessagesScreen(true)
-                                    stateViewModel.inquireAttachedProduct(
-                                        partnerId = post.authorId,
-                                        product = product,
-                                    )
-                                }
-                            },
-                        )
-
-                        // Tab 1: Video toàn màn hình kiểu TikTok
-                        1 -> ReelsTabContent(
-                            stateViewModel = stateViewModel,
-                            engine = engine,
-                            currentUserId = profile.id,
-                            currentUserUsername = profile.username,
-                            bottomBarClearance = navBottomPadding + 56.dp,
-                            onOpenUserProfile = ::navigateToUserProfile,
-                            onInquireAttachedProduct = { post ->
-                                val product = post.attachedProduct
-                                if (product != null && !post.authorId.equals(profile.id, ignoreCase = true)) {
-                                    stateViewModel.updateActiveConversation(
-                                        ActiveConversationTarget.Direct(
-                                            ChatPartnerUiModel(
-                                                userId = post.authorId,
-                                                username = post.authorUsername,
-                                                displayName = post.authorDisplayName.ifBlank { post.authorUsername },
-                                                avatarUrl = post.authorAvatarUrl,
-                                                isOnline = false,
-                                                isVerifiedRealUser = post.authorIsVerifiedRealUser,
-                                                relationType = "market",
-                                            ),
-                                        ),
-                                    )
-                                    stateViewModel.updateShowMessagesScreen(true)
-                                    stateViewModel.inquireAttachedProduct(
-                                        partnerId = post.authorId,
-                                        product = product,
-                                    )
-                                }
-                            },
-                        )
-
-                        // Tab 2: Ô giữa tạm thời "A" (bị khóa ở 5-tab bar; nếu lỡ điều hướng tới thì tự chuyển về Tab 0)
-                        2 -> Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "Đang phát triển",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            }
                         }
 
-                        // Tab 3: Không gian Meyc (MomentScreen được giữ sống ở Box cha phía trên; Tin nhắn xử lý qua meycSubTab == 1)
-                        3 -> Unit
-
-                        // Tab 4: Hồ sơ (hiển thị tối giản), màn hình con "Cài đặt & Bảo mật" và "Kho lưu trữ Story"
-                        else -> ProfileTabContent(
-                            stateViewModel = stateViewModel,
-                            engine = engine,
-                            status = status,
-                            profile = profile,
-                            scaffoldInnerPadding = innerPadding,
-                            themeMode = themeMode,
-                            onThemeModeChange = onThemeModeChange,
-                            showSettingsSubScreen = showProfileSettings,
-                            onOpenSettingsSubScreen = {
-                                stateViewModel.updateShowProfileSettings(true)
-                            },
-                            onCloseSettingsSubScreen = {
-                                stateViewModel.updateShowProfileSettings(false)
-                            },
-                            showStoryArchiveSubScreen = showStoryArchive,
-                            onOpenStoryArchiveSubScreen = {
-                                stateViewModel.updateShowStoryArchive(true)
-                            },
-                            onCloseStoryArchiveSubScreen = {
-                                stateViewModel.updateShowStoryArchive(false)
-                            },
-                            showCoupleSubScreen = showCoupleSubScreen,
-                            onOpenCoupleSubScreen = {
-                                stateViewModel.coupleSubScreenOriginTab = null
-                                stateViewModel.updateShowCoupleSubScreen(true)
-                                scope.launch { refreshDashboardAndFriends() }
-                            },
-                            onCloseCoupleSubScreen = {
-                                stateViewModel.updateShowAlbumOverlay(false)
-                                stateViewModel.updateShowCoupleSubScreen(false)
-                                stateViewModel.coupleSubScreenOriginTab?.let { origin ->
-                                    stateViewModel.selectTab(origin)
-                                    stateViewModel.coupleSubScreenOriginTab = null
-                                }
-                            },
-                            coupleSubScreenContent = { couplePadding ->
-                                if (showAlbumOverlay) {
-                                    BackHandler { stateViewModel.updateShowAlbumOverlay(false) }
-                                    Box(modifier = Modifier.fillMaxSize()) {
-                                        AlbumMemoriesTabContent(
-                                            memories = albumMemories,
-                                            contentPadding = PaddingValues(
-                                                start = 16.dp,
-                                                end = 16.dp,
-                                                top = 56.dp,
-                                                bottom = navBottomPadding + 36.dp,
-                                            ),
-                                            onToggleFavorite = { memId ->
-                                                stateViewModel.albumMemories = stateViewModel.albumMemories.map { item ->
-                                                    if (item.id == memId) item.copy(isFavorite = !item.isFavorite) else item
-                                                }.toImmutableList()
-                                            },
+                        AnimatedVisibility(
+                            visible = showFriendsScreen,
+                            enter = MeyinMotion.screenEnterTransition(reducedMotion),
+                            exit = MeyinMotion.screenPopExitTransition(reducedMotion),
+                            modifier = Modifier.zIndex(3f),
+                        ) {
+                            BackHandler(enabled = showFriendsScreen) {
+                                stateViewModel.updateShowFriendsScreen(false)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(baseBg)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = {},
+                                    ),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .statusBarsPadding()
+                                        .consumeWindowInsets(WindowInsets.statusBars)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    IconButton(onClick = { stateViewModel.updateShowFriendsScreen(false) }) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = "Quay lại",
                                         )
-                                        IconButton(
-                                            onClick = { stateViewModel.updateShowAlbumOverlay(false) },
-                                            modifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .statusBarsPadding()
-                                                .padding(start = 8.dp, top = 4.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                                contentDescription = "Quay lại Couple",
-                                            )
-                                        }
                                     }
-                                } else {
-                                    CoupleTabContent(
-                                        stateViewModel = stateViewModel,
-                                        dashboard = coupleState,
-                                        memories = albumMemories,
-                                        contentPadding = couplePadding,
-                                        coupleAccent = coupleAccent,
-                                        dynamicColorEnabled = dynamicColorEnabled,
-                                        onSelectMood = { preset ->
-                                            val current = stateViewModel.coupleState.currentMood
-                                            stateViewModel.coupleState = stateViewModel.coupleState.copy(
-                                                currentMood = current?.copy(
-                                                    emoji = preset.emoji,
-                                                    statusText = preset.label,
-                                                ) ?: MoodUiModel(
-                                                    userId = profile.id,
-                                                    emoji = preset.emoji,
-                                                    statusText = preset.label,
-                                                    updatedAt = "",
-                                                ),
-                                            )
-                                            stateViewModel.profile =
-                                                stateViewModel.profile.copy(moodStatus = "${preset.emoji} ${preset.label}")
-                                            scope.launch(Dispatchers.IO) {
-                                                runCatching { engine.updateMyMood(preset.emoji, preset.label) }
-                                                    .onSuccess {
-                                                        withContext(Dispatchers.Main) {
-                                                            if (stateViewModel.coupleDiagnosticError?.featureName == "Couple_Mood") {
-                                                                stateViewModel.coupleDiagnosticError = null
-                                                            }
-                                                        }
-                                                    }
-                                                    .onFailure { err ->
-                                                        val baseUrl = runCatching { engine.getCoreStatus().apiBaseUrl }.getOrDefault("")
-                                                        withContext(Dispatchers.Main) {
-                                                            stateViewModel.coupleDiagnosticError = err.toDiagnosticError(
-                                                                featureName = "Couple_Mood",
-                                                                endpointOrSource = "$baseUrl/api/v1/couple/mood",
-                                                            )
-                                                        }
-                                                    }
-                                            }
-                                        },
-                                        onSelectAccent = { accent ->
-                                            onCoupleAccentChange(accent)
-                                            stateViewModel.profile =
-                                                stateViewModel.profile.copy(profileTheme = accent.id)
-                                        },
-                                        onToggleDynamicColor = onDynamicColorChange,
-                                        onOpenPairByCodeDialog = {
-                                            couplePairingDialogOpen = true
-                                        },
-                                        onFindInFriendsTab = {
-                                            stateViewModel.coupleSubScreenOriginTab = null
-                                            stateViewModel.updateShowCoupleSubScreen(false)
-                                            stateViewModel.updateShowFriendsScreen(true)
-                                        },
-                                        onOpenPartnerChat = {
-                                            val pid = coupleState.partnerId
-                                            if (!pid.isNullOrBlank() && !pid.equals(profile.id, ignoreCase = true)) {
-                                                stateViewModel.updateActiveConversation(
-                                                    ActiveConversationTarget.Direct(
-                                                        ChatPartnerUiModel(
-                                                            userId = pid,
-                                                            username = coupleState.partnerUsername ?: "partner",
-                                                            displayName = coupleState.partnerName ?: "Người thương",
-                                                            avatarUrl = coupleState.partnerAvatarUrl,
-                                                            isOnline = true,
-                                                            isVerifiedRealUser = coupleState.partnerIsVerified,
-                                                            relationType = "couple",
-                                                        )
-                                                    )
-                                                )
-                                                stateViewModel.updateShowMessagesScreen(true)
-                                            }
-                                        },
-                                        onOpenAlbumMemories = {
-                                            stateViewModel.updateShowAlbumOverlay(true)
-                                        },
-                                        currentUserId = profile.id,
-                                        onMarryCouple = { pwd, pinOk, requirePartner ->
-                                            withContext(Dispatchers.IO) {
-                                                runCatching {
-                                                    val updated = engine.marryCouple(pwd, pinOk, requirePartner)
-                                                    stateViewModel.coupleState = updated.toUiState()
-                                                    stateViewModel.albumMemories =
-                                                        updated.memories.map { it.toUiModel() }.toImmutableList()
-                                                    updated.statusMessage
-                                                }
-                                            }
-                                        },
-                                        onRequestBreakup = {
-                                            withContext(Dispatchers.IO) {
-                                                runCatching {
-                                                    val updated = engine.requestCoupleBreakup()
-                                                    stateViewModel.coupleState = updated.toUiState()
-                                                    stateViewModel.albumMemories =
-                                                        updated.memories.map { it.toUiModel() }.toImmutableList()
-                                                    updated.statusMessage
-                                                }
-                                            }
-                                        },
-                                        onConfirmPermanentBreakup = { cancel ->
-                                            withContext(Dispatchers.IO) {
-                                                runCatching {
-                                                    val updated = engine.confirmPermanentBreakup(cancel)
-                                                    stateViewModel.coupleState = updated.toUiState()
-                                                    stateViewModel.albumMemories =
-                                                        updated.memories.map { it.toUiModel() }.toImmutableList()
-                                                    updated.statusMessage
-                                                }
-                                            }
-                                        },
-                                        onReuniteCouple = {
-                                            withContext(Dispatchers.IO) {
-                                                runCatching {
-                                                    val updated = engine.reuniteCouple()
-                                                    stateViewModel.coupleState = updated.toUiState()
-                                                    stateViewModel.albumMemories =
-                                                        updated.memories.map { it.toUiModel() }.toImmutableList()
-                                                    updated.statusMessage
-                                                }
-                                            }
-                                        },
+                                    Text(
+                                        text = "Bạn bè & Tìm kiếm",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
                                     )
                                 }
-                            },
-                            onProfileUpdated = { updated -> stateViewModel.profile = updated },
-                            onServerUrlUpdated = {
-                                onRefreshStatus()
-                            },
-                            onLockAppNow = {
-                                scope.launch {
-                                    val sec = withContext(Dispatchers.IO) {
-                                        val loaded = runCatching { engine.getPinSecurityState() }.getOrNull()
-                                        if (loaded != null) {
-                                            stateViewModel.cachedPinSecurityState = loaded
+                                FriendsAreaScreen(
+                                    stateViewModel = stateViewModel,
+                                    engine = engine,
+                                    scaffoldInnerPadding = PaddingValues(
+                                        top = 0.dp,
+                                        bottom = navBottomPadding + 16.dp,
+                                    ),
+                                    pendingProfileLink = incomingProfileLink,
+                                    onConsumePendingProfileLink = onConsumeIncomingProfileLink,
+                                    onQuickMessage = { friend ->
+                                        if (!friend.userId.equals(profile.id, ignoreCase = true)) {
+                                            stateViewModel.updateShowFriendsScreen(false)
+                                            stateViewModel.updateActiveConversation(
+                                                ActiveConversationTarget.Direct(
+                                                    ChatPartnerUiModel(
+                                                        userId = friend.userId,
+                                                        username = friend.username,
+                                                        displayName = friend.displayName,
+                                                        avatarUrl = friend.avatarUrl,
+                                                        isOnline = friend.isOnline,
+                                                        isVerifiedRealUser = friend.isVerifiedRealUser,
+                                                        relationType = friend.relationType,
+                                                        moodSummary = listOf(friend.moodEmoji, friend.moodText)
+                                                            .filter { it.isNotBlank() }
+                                                            .joinToString(" "),
+                                                    )
+                                                )
+                                            )
+                                            stateViewModel.updateShowMessagesScreen(true)
                                         }
-                                        runCatching { engine.markAppLocked() }
-                                        loaded
-                                    }
-                                    isBiometricUnlockEnabled = sec?.biometricEnabled == true
-                                    isAppLocked = true
-                                    biometricPromptEpoch += 1
+                                    },
+                                    onOpenCommunityGroup = { group ->
+                                        stateViewModel.updateShowFriendsScreen(false)
+                                        stateViewModel.updateActiveCommunityGroup(group)
+                                    },
+                                    onOpenUserProfile = ::navigateToUserProfile,
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = showSavedAndLiked,
+                            enter = MeyinMotion.screenEnterTransition(reducedMotion),
+                            exit = MeyinMotion.screenPopExitTransition(reducedMotion),
+                            modifier = Modifier.zIndex(4f),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(baseBg)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = {},
+                                    ),
+                            ) {
+                                SavedAndLikedScreen(
+                                    stateViewModel = stateViewModel,
+                                    engine = engine,
+                                    currentUserId = profile.id,
+                                    currentUserUsername = profile.username,
+                                    onBack = { stateViewModel.updateShowSavedAndLiked(false) },
+                                    onOpenUserProfile = ::navigateToUserProfile,
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = showMusicScreen,
+                            enter = MeyinMotion.screenEnterTransition(reducedMotion),
+                            exit = MeyinMotion.screenPopExitTransition(reducedMotion),
+                            modifier = Modifier.zIndex(5f),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(baseBg)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = {},
+                                    ),
+                            ) {
+                                MusicScreen(
+                                    engine = engine,
+                                    imageLoader = imageLoader,
+                                    currentUserId = profile.id,
+                                    onBack = { stateViewModel.updateShowMusicScreen(false) },
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = activeCommunityGroup != null,
+                            enter = MeyinMotion.screenEnterTransition(reducedMotion),
+                            exit = MeyinMotion.screenPopExitTransition(reducedMotion),
+                            modifier = Modifier.zIndex(6f),
+                        ) {
+                            renderedCommunityGroup?.let { group ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(baseBg)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = {},
+                                        ),
+                                ) {
+                                    GroupDetailScreen(
+                                        group = group,
+                                        engine = engine,
+                                        currentUserId = profile.id,
+                                        imageLoader = imageLoader,
+                                        bottomBarClearance = navBottomPadding + 96.dp,
+                                        onBack = { stateViewModel.updateActiveCommunityGroup(null) },
+                                        onGroupUpdated = { updated -> stateViewModel.updateActiveCommunityGroup(updated) },
+                                        onOpenUserProfile = ::navigateToUserProfile,
+                                    )
                                 }
-                            },
-                            onLoggedOut = onLoggedOut,
-                            onOpenUserProfile = ::navigateToUserProfile,
-                        )
-                    }
-                }
-            }
+                            }
+                        }
         }
 
         val shouldShowBottomNav = !isInPictureInPictureMode &&
@@ -3927,8 +4124,12 @@ private fun MainHomeScreen(
             onDispose { isBottomNavCurrentlyVisible = false }
         }
 
-        if (showStoreScreen) {
-            BackHandler(enabled = stateViewModel.selectedMarketItem == null) {
+        AnimatedVisibility(
+            visible = showStoreScreen,
+            enter = MeyinMotion.screenEnterTransition(reducedMotion),
+            exit = MeyinMotion.screenPopExitTransition(reducedMotion),
+        ) {
+            BackHandler(enabled = showStoreScreen && stateViewModel.selectedMarketItem == null) {
                 showStoreScreen = false
             }
             Surface(
@@ -4287,8 +4488,8 @@ private fun MainHomeScreen(
         // Ẩn/hiện thanh menu đáy mượt bằng fade GPU, tránh hủy/dựng đồng loạt ngay frame bind/unbind CameraX
         AnimatedVisibility(
             visible = shouldShowBottomNav,
-            enter = fadeIn(animationSpec = tween(durationMillis = 150)),
-            exit = fadeOut(animationSpec = tween(durationMillis = 120)),
+            enter = fadeIn(animationSpec = MeyinMotion.tabTween(reducedMotion)),
+            exit = fadeOut(animationSpec = MeyinMotion.tabTween(reducedMotion)),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             LiquidFloatingNavBar(
@@ -4344,8 +4545,8 @@ private fun MainHomeScreen(
 
         AnimatedVisibility(
             visible = shouldShowMeycSwitcher,
-            enter = fadeIn(animationSpec = tween(durationMillis = 150)),
-            exit = fadeOut(animationSpec = tween(durationMillis = 120)),
+            enter = fadeIn(animationSpec = MeyinMotion.tabTween(reducedMotion)),
+            exit = fadeOut(animationSpec = MeyinMotion.tabTween(reducedMotion)),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             MeycSwitcherBar(
@@ -4418,6 +4619,67 @@ private fun MainHomeScreen(
                 bottomPadding = navBottomPadding + if (isBottomNavCurrentlyVisible) 84.dp else 14.dp,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
+            // Side drawer Trang chủ đặt ở tầng trên cùng (đè phủ full màn hình kể cả thanh bottom bar)
+            FeedHomeDrawerOverlay(
+                isOpen = isFeedDrawerOpen,
+                activeFeedMode = stateViewModel.homeFeedMode,
+                filterFriendsOnly = stateViewModel.feedFilterFriendsOnly,
+                cacheSizeLabel = feedCacheSizeLabel,
+                onDismiss = { isFeedDrawerOpen = false },
+                onOpenMusicPlayer = {
+                    isFeedDrawerOpen = false
+                    stateViewModel.updateShowMusicScreen(true)
+                },
+                onSelectFeedFilter = { targetFilter ->
+                    isFeedDrawerOpen = false
+                    when (targetFilter) {
+                        FeedDrawerFilter.RECOMMENDED -> {
+                            stateViewModel.requestHomeFeedFilter(HomeFeedMode.RECOMMENDED, friendsOnly = false)
+                        }
+                        FeedDrawerFilter.NEARBY -> {
+                            stateViewModel.requestHomeFeedFilter(HomeFeedMode.NEARBY, friendsOnly = false)
+                        }
+                        FeedDrawerFilter.FRIENDS -> {
+                            stateViewModel.requestHomeFeedFilter(stateViewModel.homeFeedMode, friendsOnly = true)
+                        }
+                    }
+                },
+                onOpenSavedPosts = {
+                    isFeedDrawerOpen = false
+                    stateViewModel.updateShowSavedAndLiked(true)
+                },
+                onOpenNearbyFriends = {
+                    isFeedDrawerOpen = false
+                    stateViewModel.updateShowFriendsScreen(true)
+                },
+                onOpenStore = {
+                    isFeedDrawerOpen = false
+                    showStoreScreen = true
+                },
+                onOpenCoupleSubScreen = {
+                    isFeedDrawerOpen = false
+                    scope.launch {
+                        MeyinMotion.awaitTransition(reducedMotion, 80L)
+                        stateViewModel.coupleSubScreenOriginTab = stateViewModel.selectedTab
+                        stateViewModel.selectTab(4)
+                        stateViewModel.updateShowCoupleSubScreen(true)
+                        refreshDashboardAndFriends()
+                    }
+                },
+                onClearCoilImageCache = {
+                    isFeedDrawerOpen = false
+                    showFeedCacheManagerSheet = true
+                },
+            )
+            if (showFeedCacheManagerSheet) {
+                MeyinCacheManagerSheet(
+                    imageLoaders = listOf(feedImageLoader, imageLoader),
+                    onCacheUpdated = { totalBytes ->
+                        feedCacheSizeLabel = formatMeyinCacheSize(totalBytes)
+                    },
+                    onDismiss = { showFeedCacheManagerSheet = false },
+                )
+            }
             InAppNotificationBannerHost(
                 banner = stateViewModel.activeInAppBanner,
                 imageLoader = imageLoader,
@@ -4549,6 +4811,10 @@ private fun MainHomeScreen(
         )
     }
 }
+
+private class LastGroupHolder(var value: GroupSummaryUiModel?)
+
+private class BooleanRef(var value: Boolean)
 
 private fun hasPostNotificationsPermission(context: Context): Boolean =
     Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||

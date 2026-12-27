@@ -77,6 +77,7 @@ import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.IosRed
 import com.soullink.android.ui.theme.LocalAppDimens
 import com.soullink.android.ui.theme.iosPressEffect
+import com.soullink.android.ui.theme.meyinPressScale
 import kotlinx.collections.immutable.ImmutableList
 
 @Composable
@@ -338,6 +339,7 @@ fun LiquidFloatingNavBar(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
+                            .meyinPressScale(interactionSource = tabInteractionSource)
                             .clip(RoundedCornerShape(26.dp))
                             .background(if (selected) activePillBrush else transparentBrush)
                             .selectable(

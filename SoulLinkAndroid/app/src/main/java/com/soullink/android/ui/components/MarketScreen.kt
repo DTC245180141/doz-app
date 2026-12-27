@@ -110,6 +110,8 @@ import com.soullink.android.ui.model.SellerReviewUiModel
 import com.soullink.android.ui.model.UserProfileUiModel
 import com.soullink.android.ui.theme.CompactScaledFontScope
 import com.soullink.android.ui.theme.LocalAppDimens
+import com.soullink.android.ui.theme.LocalMeyinReducedMotion
+import com.soullink.android.ui.theme.MeyinMotion
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
 import com.soullink.android.ui.theme.glass.LiquidTopAppBar
 import kotlinx.collections.immutable.ImmutableList
@@ -771,11 +773,14 @@ fun MarketItemDetailScreen(
         mutableStateOf(item.seller.sellerRatingCount)
     }
 
+    val reducedMotion = LocalMeyinReducedMotion.current
     LaunchedEffect(item.id) {
+        MeyinMotion.awaitTransition(reducedMotion)
         stateViewModel.fetchMarketItemDetail(item.id)
     }
 
     LaunchedEffect(item.seller.id) {
+        MeyinMotion.awaitTransition(reducedMotion)
         stateViewModel.fetchSellerReviews(item.seller.id).onSuccess { summary ->
             ratingAvg = summary.sellerRatingAvg
             ratingCount = summary.sellerRatingCount

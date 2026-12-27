@@ -22,6 +22,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.material3.ButtonDefaults
@@ -29,6 +31,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -231,6 +234,8 @@ import com.soullink.android.ui.preferences.SoulLinkPreferences
 import com.soullink.android.ui.theme.IosDivider
 import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.LocalCouplePalette
+import com.soullink.android.ui.theme.LocalMeyinReducedMotion
+import com.soullink.android.ui.theme.MeyinMotion
 import com.soullink.android.ui.theme.ThemeMode
 import com.soullink.android.ui.theme.iosPress
 import com.soullink.android.ui.theme.glass.LiquidGlassCard
@@ -289,6 +294,7 @@ fun ProfileTabContent(
     val context = LocalContext.current
     val haptics = LocalSoulLinkHaptics.current
     val palette = LocalCouplePalette.current
+    val reducedMotion = LocalMeyinReducedMotion.current
     val imageLoader = LocalSoulLinkImageLoader.current
     val feedImageLoader = LocalFeedImageLoader.current
     val density = LocalDensity.current
@@ -421,6 +427,9 @@ fun ProfileTabContent(
 
     LaunchedEffect(profile.id) {
         if (profile.id.isNotBlank()) {
+            if (myProfilePosts.isEmpty()) {
+                MeyinMotion.awaitTransition(reducedMotion, MeyinMotion.TAB_TRANSITION_MS.toLong())
+            }
             stateViewModel.fetchProSellerStatus()
             isLoadingProfileTabs = true
             withContext(Dispatchers.IO) {
@@ -467,76 +476,15 @@ fun ProfileTabContent(
         }
     }
 
-    if (showCoupleSubScreen) {
-        BackHandler(enabled = !stateViewModel.showAlbumOverlay, onBack = onCloseCoupleSubScreen)
-        Column(modifier = Modifier.fillMaxSize()) {
-            if (!stateViewModel.showAlbumOverlay) {
-                LiquidTopAppBar(
-                    title = { Text("Không gian Couple & Hẹn hò", fontWeight = FontWeight.Bold) },
-                    navigationIcon = {
-                        IconButton(onClick = {
-                            haptics.onSegmentTick()
-                            onCloseCoupleSubScreen()
-                        }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Quay lại Hồ sơ",
-                            )
-                        }
-                    },
-                )
-            }
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                coupleSubScreenContent(
-                    PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 10.dp,
-                        bottom = scaffoldInnerPadding.calculateBottomPadding() + 24.dp,
-                    )
-                )
-            }
-        }
-        return
-    }
-
-    if (showStoryArchiveSubScreen) {
-        // Điều hướng lồng vào màn hình con "Kho lưu trữ Story" (ẩn thanh menu đáy)
-        StoryArchiveSubScreen(
-            stateViewModel = stateViewModel,
-            engine = engine,
-            onBack = onCloseStoryArchiveSubScreen,
-            onStoryReposted = {
-                // Đánh dấu để bảng tin cập nhật ngay Story mới đăng lại
-                stateViewModel.hasLoadedFeedOnce = false
-            },
-        )
-        return
-    }
-
-    if (showSettingsSubScreen) {
-        // Điều hướng lồng vào màn hình con "Cài đặt & Bảo mật" (ẩn thanh menu đáy)
-        ProfileSettingsSubScreen(
-            engine = engine,
-            status = status,
-            profile = profile,
-            themeMode = themeMode,
-            onThemeModeChange = onThemeModeChange,
-            userStorageKey = userStorageKey,
-            phoneInput = phoneInput,
-            onPhoneInputChange = { phoneInput = it },
-            emailInput = emailInput,
-            onEmailInputChange = { emailInput = it },
-            onProfileUpdated = onProfileUpdated,
-            onServerUrlUpdated = onServerUrlUpdated,
-            onLockAppNow = onLockAppNow,
-            onLoggedOut = onLoggedOut,
-            openCccdOnStart = stateViewModel.pendingOpenCccdVerification,
-            onConsumedOpenCccd = { stateViewModel.pendingOpenCccdVerification = false },
-            onBack = onCloseSettingsSubScreen,
-        )
-        return
-    }
+    val hasProfileSubScreen = showCoupleSubScreen || showStoryArchiveSubScreen || showSettingsSubScreen
+    val profileDepthProgress by animateFloatAsState(
+        targetValue = if (hasProfileSubScreen) 1f else 0f,
+        animationSpec = MeyinMotion.screenTween(
+            reducedMotion = reducedMotion,
+            durationMillis = if (hasProfileSubScreen) MeyinMotion.SCREEN_ENTER_MS else MeyinMotion.SCREEN_EXIT_MS,
+        ),
+        label = "profileSubDepthProgress",
+    )
 
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -579,9 +527,14 @@ fun ProfileTabContent(
     val moodPart = profile.moodStatus.takeIf { it.isNotBlank() }.orEmpty()
     val headerSubtitle = listOf(handlePart, moodPart).filter { it.isNotBlank() }.joinToString(" · ")
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationX = -size.width * 0.1f * profileDepthProgress
+                alpha = 1f - (0.22f * profileDepthProgress)
+            }
             .verticalScroll(scrollState)
             .imePadding()
             .padding(bottom = scaffoldInnerPadding.calculateBottomPadding() + 36.dp),
@@ -1192,6 +1145,118 @@ fun ProfileTabContent(
         }
     }
 
+        AnimatedVisibility(
+            visible = showCoupleSubScreen,
+            enter = MeyinMotion.screenEnterTransition(reducedMotion),
+            exit = MeyinMotion.screenPopExitTransition(reducedMotion),
+        ) {
+            BackHandler(
+                enabled = showCoupleSubScreen && !stateViewModel.showAlbumOverlay,
+                onBack = onCloseCoupleSubScreen,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(backgroundColor)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) {
+                if (!stateViewModel.showAlbumOverlay) {
+                    LiquidTopAppBar(
+                        title = { Text("Không gian Couple & Hẹn hò", fontWeight = FontWeight.Bold) },
+                        navigationIcon = {
+                            IconButton(onClick = {
+                                haptics.onSegmentTick()
+                                onCloseCoupleSubScreen()
+                            }) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Quay lại Hồ sơ",
+                                )
+                            }
+                        },
+                    )
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    coupleSubScreenContent(
+                        PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 10.dp,
+                            bottom = scaffoldInnerPadding.calculateBottomPadding() + 24.dp,
+                        )
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showStoryArchiveSubScreen,
+            enter = MeyinMotion.screenEnterTransition(reducedMotion),
+            exit = MeyinMotion.screenPopExitTransition(reducedMotion),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(backgroundColor)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) {
+                StoryArchiveSubScreen(
+                    stateViewModel = stateViewModel,
+                    engine = engine,
+                    onBack = onCloseStoryArchiveSubScreen,
+                    onStoryReposted = {
+                        stateViewModel.hasLoadedFeedOnce = false
+                    },
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showSettingsSubScreen,
+            enter = MeyinMotion.screenEnterTransition(reducedMotion),
+            exit = MeyinMotion.screenPopExitTransition(reducedMotion),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(backgroundColor)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) {
+                ProfileSettingsSubScreen(
+                    engine = engine,
+                    status = status,
+                    profile = profile,
+                    themeMode = themeMode,
+                    onThemeModeChange = onThemeModeChange,
+                    userStorageKey = userStorageKey,
+                    phoneInput = phoneInput,
+                    onPhoneInputChange = { phoneInput = it },
+                    emailInput = emailInput,
+                    onEmailInputChange = { emailInput = it },
+                    onProfileUpdated = onProfileUpdated,
+                    onServerUrlUpdated = onServerUrlUpdated,
+                    onLockAppNow = onLockAppNow,
+                    onLoggedOut = onLoggedOut,
+                    openCccdOnStart = stateViewModel.pendingOpenCccdVerification,
+                    onConsumedOpenCccd = { stateViewModel.pendingOpenCccdVerification = false },
+                    onBack = onCloseSettingsSubScreen,
+                )
+            }
+        }
+    }
+
     // Dialog: Cắt 1:1 & Xem trước Ảnh đại diện trước khi tải lên
     pendingAvatarUri?.let { selectedAvatarUri ->
         SquareImageCropAndPreviewDialog(
@@ -1708,6 +1773,7 @@ fun ProfileTabContent(
             sheetState = menuSheetState,
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
             contentColor = MaterialTheme.colorScheme.onSurface,
+            scrimColor = Color.Black.copy(alpha = 0.56f),
         ) {
             Column(
                 modifier = Modifier

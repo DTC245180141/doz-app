@@ -552,6 +552,9 @@ class SoulLinkStateViewModel(
     var unreadMessagesCount by mutableIntStateOf(0)
     var homeReselectTrigger by mutableIntStateOf(0)
         private set
+    var homeFilterSelectTrigger by mutableIntStateOf(0)
+        private set
+    var feedFilterFriendsOnly by mutableStateOf(false)
     var videoReselectTrigger by mutableIntStateOf(0)
         private set
     private var lastVideoReselectAtMs: Long = 0L
@@ -3324,6 +3327,12 @@ class SoulLinkStateViewModel(
         homeReselectTrigger += 1
     }
 
+    fun requestHomeFeedFilter(mode: HomeFeedMode, friendsOnly: Boolean) {
+        homeFeedMode = mode
+        feedFilterFriendsOnly = friendsOnly
+        homeFilterSelectTrigger += 1
+    }
+
     fun triggerVideoReselect() {
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastVideoReselectAtMs < 600L) return
@@ -4030,6 +4039,8 @@ class SoulLinkStateViewModel(
         homeLocationCoords = null
         homeLocationAreaLabel = null
         homeFeedMode = HomeFeedMode.RECOMMENDED
+        feedFilterFriendsOnly = false
+        homeFilterSelectTrigger = 0
         replyingTo = null
         feedPosts = persistentListOf()
         clipPosts = persistentListOf()

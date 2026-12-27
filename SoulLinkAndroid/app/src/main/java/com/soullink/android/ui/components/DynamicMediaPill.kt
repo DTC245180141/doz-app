@@ -70,6 +70,8 @@ import com.soullink.android.service.DozMediaPlaybackController
 import com.soullink.android.service.DozMediaPlaybackState
 import com.soullink.android.ui.media.ProtectedRemoteImageModel
 import com.soullink.android.ui.media.rememberPerformanceProfile
+import com.soullink.android.ui.theme.LocalMeyinReducedMotion
+import com.soullink.android.ui.theme.MeyinMotion
 import kotlin.math.abs
 
 val LocalIsInPictureInPictureMode = compositionLocalOf { false }
@@ -111,6 +113,7 @@ fun BoxScope.DynamicMediaPillHost(
 ) {
     val mediaState by DozMediaPlaybackController.state.collectAsState()
     val perfProfile = rememberPerformanceProfile()
+    val reducedMotion = LocalMeyinReducedMotion.current
     val centerCutoutRect = rememberCenterCutoutRect()
 
     val showOverlay = mediaState.isActive && !isInPictureInPictureMode && !hideOverlay
@@ -118,8 +121,8 @@ fun BoxScope.DynamicMediaPillHost(
     // 1) Có camera đục lỗ chính giữa -> Dynamic Pill đen OLED ôm khít camera ở cạnh trên
     AnimatedVisibility(
         visible = showOverlay && centerCutoutRect != null,
-        enter = fadeIn(tween(180)) + slideInVertically { -it },
-        exit = fadeOut(tween(150)) + slideOutVertically { -it },
+        enter = MeyinMotion.topRevealEnterTransition(reducedMotion),
+        exit = MeyinMotion.topRevealExitTransition(reducedMotion),
         modifier = Modifier.align(Alignment.TopCenter),
     ) {
         centerCutoutRect?.let { cutout ->
@@ -127,7 +130,7 @@ fun BoxScope.DynamicMediaPillHost(
                 state = mediaState,
                 cutoutRect = cutout,
                 imageLoader = imageLoader,
-                animateWaveform = perfProfile.allowFullWaveformAnimation && mediaState.isPlaying,
+                animateWaveform = perfProfile.allowFullWaveformAnimation && mediaState.isPlaying && !reducedMotion,
             )
         }
     }
@@ -135,8 +138,8 @@ fun BoxScope.DynamicMediaPillHost(
     // 2) Không có camera đục lỗ chính giữa (như Pixel 4) hoặc camera lệch -> Mini-Player gọn trên Bottom Nav Bar
     AnimatedVisibility(
         visible = showOverlay && centerCutoutRect == null,
-        enter = fadeIn(tween(180)) + slideInVertically { it },
-        exit = fadeOut(tween(150)) + slideOutVertically { it },
+        enter = MeyinMotion.bottomRevealEnterTransition(reducedMotion),
+        exit = MeyinMotion.bottomRevealExitTransition(reducedMotion),
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .padding(start = 14.dp, end = 14.dp, bottom = miniPlayerBottomPadding),
@@ -145,7 +148,7 @@ fun BoxScope.DynamicMediaPillHost(
             state = mediaState,
             imageLoader = imageLoader,
             isLowEndDevice = perfProfile.isLowEndDevice,
-            animateWaveform = perfProfile.allowFullWaveformAnimation && mediaState.isPlaying,
+            animateWaveform = perfProfile.allowFullWaveformAnimation && mediaState.isPlaying && !reducedMotion,
             onOpenMusicPlayer = onOpenMusicPlayer,
         )
     }
@@ -164,6 +167,7 @@ private fun CenterCutoutDynamicPill(
     val topOffsetDp = with(density) { cutoutRect.top.coerceAtLeast(6).toDp() }
     var expanded by remember { mutableStateOf(false) }
 
+    val reducedMotion = LocalMeyinReducedMotion.current
     Surface(
         color = Color(0xFF000000),
         contentColor = Color.White,
@@ -172,7 +176,7 @@ private fun CenterCutoutDynamicPill(
         shadowElevation = 6.dp,
         modifier = Modifier
             .padding(top = topOffsetDp)
-            .animateContentSize(animationSpec = tween(200))
+            .animateContentSize(animationSpec = MeyinMotion.sheetTween(reducedMotion, opening = expanded))
             .clickable { expanded = !expanded },
     ) {
         if (!expanded) {

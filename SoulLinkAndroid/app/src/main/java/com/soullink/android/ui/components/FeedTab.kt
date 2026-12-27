@@ -270,6 +270,8 @@ import com.soullink.android.ui.theme.IosLabelSecondary
 import com.soullink.android.ui.theme.IosPressScale
 import com.soullink.android.ui.theme.LocalAppDimens
 import com.soullink.android.ui.theme.LocalCouplePalette
+import com.soullink.android.ui.theme.LocalMeyinReducedMotion
+import com.soullink.android.ui.theme.MeyinMotion
 import com.soullink.android.ui.theme.OledBg
 import com.soullink.android.ui.theme.iosPress
 import com.soullink.android.ui.theme.iosPressEffect
@@ -317,12 +319,14 @@ fun FeedTabContent(
     onOpenUserProfile: (String) -> Unit = {},
     onInquireAttachedProduct: (FeedPostUiModel) -> Unit = {},
     onOpenMusicPlayer: () -> Unit = {},
+    onOpenFeedDrawer: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val hardwareProfile = LocalDeviceHardwareProfile.current
     val dimens = LocalAppDimens.current
     val haptics = LocalSoulLinkHaptics.current
     val palette = LocalCouplePalette.current
+    val reducedMotion = LocalMeyinReducedMotion.current
     val imageLoader = LocalSoulLinkImageLoader.current
     val feedImageLoader = LocalFeedImageLoader.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -331,7 +335,7 @@ fun FeedTabContent(
     // Giữ danh sách bài viết & Story trong ViewModel để không tải lại khi chuyển tab hay thoát Home
     val posts = stateViewModel.feedPosts
     val storyBuckets = stateViewModel.storyBuckets
-    var filterFriendsOnly by rememberSaveable { mutableStateOf(false) }
+    val filterFriendsOnly = stateViewModel.feedFilterFriendsOnly
     var showLiveTab by rememberSaveable { mutableStateOf(false) }
     var showStartLiveDialog by rememberSaveable { mutableStateOf(false) }
     var isStartingLive by remember { mutableStateOf(false) }
@@ -1107,6 +1111,22 @@ fun FeedTabContent(
         }
     }
 
+    LaunchedEffect(stateViewModel.homeFilterSelectTrigger) {
+        if (stateViewModel.homeFilterSelectTrigger > 0) {
+            showLiveTab = false
+            if (stateViewModel.homeFeedMode != HomeFeedMode.NEARBY) {
+                showLocationPermissionBanner = false
+                showLocationPermissionDialog = false
+            } else if (!LocationTracker.hasAnyLocationPermission(context)) {
+                openLocationPermissionPrompt()
+            }
+            feedListState.animateScrollToItem(0)
+            if (!stateViewModel.feedFilterFriendsOnly) {
+                refreshFeed()
+            }
+        }
+    }
+
     fun handleFeedImageSelected(uri: Uri) {
         haptics.onSegmentTick()
         stateViewModel.selectFeedImage(uri)
@@ -1479,92 +1499,6 @@ fun FeedTabContent(
         label = "feedHeaderGlassBorder",
     )
 
-    val feedDrawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-    var showCacheManagerSheet by remember { mutableStateOf(false) }
-    var cacheSizeLabel by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(feedDrawerState.currentValue, feedDrawerState.isAnimationRunning) {
-        if (feedDrawerState.currentValue == DrawerValue.Open && !feedDrawerState.isAnimationRunning) {
-            val snapshot = scanMeyinCacheSnapshot(context)
-            cacheSizeLabel = formatMeyinCacheSize(snapshot.totalBytes)
-        }
-    }
-    BackHandler(enabled = feedDrawerState.isOpen) {
-        scope.launch { feedDrawerState.close() }
-    }
-
-    ModalNavigationDrawer(
-        drawerState = feedDrawerState,
-        gesturesEnabled = feedDrawerState.isOpen,
-        scrimColor = Color.Black.copy(alpha = 0.68f),
-        drawerContent = {
-            FeedHomeNavigationDrawerSheet(
-                activeFeedMode = activeFeedMode,
-                filterFriendsOnly = filterFriendsOnly,
-                bottomInsetPadding = contentPadding.calculateBottomPadding(),
-                onOpenMusicPlayer = {
-                    scope.launch { feedDrawerState.close() }
-                    onOpenMusicPlayer()
-                },
-                onSelectFeedFilter = { targetFilter ->
-                    when (targetFilter) {
-                        FeedDrawerFilter.RECOMMENDED -> {
-                            filterFriendsOnly = false
-                            switchHomeFeedMode(HomeFeedMode.RECOMMENDED)
-                        }
-                        FeedDrawerFilter.NEARBY -> {
-                            filterFriendsOnly = false
-                            switchHomeFeedMode(HomeFeedMode.NEARBY)
-                        }
-                        FeedDrawerFilter.FRIENDS -> {
-                            haptics.onSegmentTick()
-                            filterFriendsOnly = true
-                        }
-                    }
-                    scope.launch {
-                        feedDrawerState.close()
-                        feedListState.animateScrollToItem(0)
-                    }
-                },
-                onOpenSavedPosts = {
-                    scope.launch { feedDrawerState.close() }
-                    onOpenSavedPosts()
-                },
-                onOpenNearbyFriends = {
-                    scope.launch { feedDrawerState.close() }
-                    onOpenFriendsTab()
-                },
-                onOpenStore = {
-                    scope.launch {
-                        feedDrawerState.close()
-                        onOpenStore()
-                    }
-                },
-                onOpenCoupleSubScreen = {
-                    scope.launch {
-                        feedDrawerState.close()
-                        delay(40)
-                        onOpenCoupleTab()
-                    }
-                },
-                cacheSizeLabel = cacheSizeLabel,
-                onClearCoilImageCache = {
-                    scope.launch {
-                        feedDrawerState.close()
-                        showCacheManagerSheet = true
-                    }
-                },
-            )
-        },
-    ) {
-        if (showCacheManagerSheet) {
-            MeyinCacheManagerSheet(
-                imageLoaders = listOf(feedImageLoader, imageLoader),
-                onCacheUpdated = { totalBytes ->
-                    cacheSizeLabel = formatMeyinCacheSize(totalBytes)
-                },
-                onDismiss = { showCacheManagerSheet = false },
-            )
-        }
     val layoutDirection = LocalLayoutDirection.current
     val feedListContentPadding = PaddingValues(
         start = contentPadding.calculateStartPadding(layoutDirection),
@@ -1606,7 +1540,7 @@ fun FeedTabContent(
                         FeedMenuHeaderButton(
                             onClick = {
                                 haptics.onSegmentTick()
-                                scope.launch { feedDrawerState.open() }
+                                onOpenFeedDrawer()
                             },
                         )
                         Text(
@@ -1691,18 +1625,18 @@ fun FeedTabContent(
                 val tabs = listOf(
                     Triple("Đề xuất", !showLiveTab && activeFeedMode == HomeFeedMode.RECOMMENDED && !filterFriendsOnly) {
                         showLiveTab = false
-                        filterFriendsOnly = false
+                        stateViewModel.feedFilterFriendsOnly = false
                         switchHomeFeedMode(HomeFeedMode.RECOMMENDED)
                     },
                     Triple("Khu vực", !showLiveTab && activeFeedMode == HomeFeedMode.NEARBY && !filterFriendsOnly) {
                         showLiveTab = false
-                        filterFriendsOnly = false
+                        stateViewModel.feedFilterFriendsOnly = false
                         switchHomeFeedMode(HomeFeedMode.NEARBY)
                     },
                     Triple("Bạn bè", !showLiveTab && filterFriendsOnly) {
                         haptics.onSegmentTick()
                         showLiveTab = false
-                        filterFriendsOnly = true
+                        stateViewModel.feedFilterFriendsOnly = true
                     },
                     Triple("Live", showLiveTab) {
                         haptics.onSegmentTick()
@@ -1930,7 +1864,11 @@ fun FeedTabContent(
                     )
                 }
 
-                AnimatedVisibility(visible = activeFeedMode == HomeFeedMode.NEARBY && showLocationPermissionBanner && !hasLocationPermission) {
+                AnimatedVisibility(
+                    visible = activeFeedMode == HomeFeedMode.NEARBY && showLocationPermissionBanner && !hasLocationPermission,
+                    enter = MeyinMotion.expandCardEnterTransition(reducedMotion),
+                    exit = MeyinMotion.expandCardExitTransition(reducedMotion),
+                ) {
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
                         shape = RoundedCornerShape(14.dp),
@@ -2280,7 +2218,6 @@ fun FeedTabContent(
             }
         }
         }
-    }
     }
     }
 

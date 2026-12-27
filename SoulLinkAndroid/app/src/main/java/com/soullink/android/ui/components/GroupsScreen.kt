@@ -135,6 +135,8 @@ import com.soullink.android.ui.diagnostic.isSessionExpiredBanner
 import com.soullink.android.ui.diagnostic.isSessionExpiredError
 import com.soullink.android.ui.diagnostic.toDiagnosticError
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
+import com.soullink.android.ui.theme.LocalMeyinReducedMotion
+import com.soullink.android.ui.theme.MeyinMotion
 import com.soullink.android.ui.media.BackgroundMediaJobKind
 import com.soullink.android.ui.media.BackgroundMediaUploadRequest
 import com.soullink.android.ui.media.GlobalVideoUploadState
@@ -906,11 +908,13 @@ internal fun GroupDetailScreen(
         if (showSpinner) isLoadingEntries = false
     }
 
+    val reducedMotion = LocalMeyinReducedMotion.current
     LaunchedEffect(group.id, group.isMember) {
         if (!group.isMember) {
             isLoadingEntries = false
             return@LaunchedEffect
         }
+        MeyinMotion.awaitTransition(reducedMotion)
         refreshGroupFeed(showSpinner = true)
         while (true) {
             delay(5000)
