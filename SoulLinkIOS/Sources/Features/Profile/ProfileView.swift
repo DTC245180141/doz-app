@@ -468,6 +468,8 @@ struct ProfileView: View {
             isOnline: current.isOnline,
             isVerifiedRealUser: isVerifiedRealUser,
             isPrivate: current.isPrivate,
+            phoneNumber: current.phoneNumber,
+            email: current.email,
             lastSeenAt: current.lastSeenAt,
             createdAt: current.createdAt
         )
