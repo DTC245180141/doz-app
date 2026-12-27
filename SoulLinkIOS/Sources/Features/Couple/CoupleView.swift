@@ -592,7 +592,9 @@ struct CoupleView: View {
     private var heroLoveCounterCard: some View {
         let isPaired = vm.dashboard?.isPaired ?? vm.widgetSnapshot?.isPaired ?? false
         let statusRaw = (vm.dashboard?.coupleStatus ?? vm.widgetSnapshot?.coupleStatus ?? "NONE").uppercased()
-        let effectiveDays = max(0, vm.dashboard?.frozenDays ?? vm.dashboard?.loveDaysCount ?? vm.widgetSnapshot?.frozenDays ?? vm.widgetSnapshot?.loveDaysCount ?? 0)
+        let dashboardDays = vm.dashboard?.frozenDays ?? vm.dashboard?.loveDaysCount
+        let widgetDays = vm.widgetSnapshot?.frozenDays ?? vm.widgetSnapshot?.loveDaysCount
+        let effectiveDays = max(0, dashboardDays ?? widgetDays ?? 0)
         let myProfile = engineManager.currentProfile
         let myName = (myProfile?.displayName.isEmpty == false ? myProfile?.displayName : myProfile?.username) ?? "Bạn"
         let partnerName = vm.dashboard?.partnerName ?? vm.widgetSnapshot?.partnerName ?? "Người thương"
