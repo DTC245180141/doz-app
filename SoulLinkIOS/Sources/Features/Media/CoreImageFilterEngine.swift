@@ -196,8 +196,7 @@ struct PhotoFilterEditorSheet: View {
                             .scaledToFit()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        MeyinLoadingView()
-                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                        MeyinLoadingView(tint: .white)
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -239,6 +238,10 @@ struct PhotoFilterEditorSheet: View {
             }
             .onChange(of: contrast) { _ in
                 updatePreview()
+            }
+            .onDisappear {
+                previewTask?.cancel()
+                previewTask = nil
             }
         }
     }

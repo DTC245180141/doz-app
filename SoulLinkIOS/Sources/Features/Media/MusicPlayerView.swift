@@ -91,7 +91,22 @@ struct MusicPlayerView: View {
         personalAlbums.first { $0.id == selectedAlbumId }
     }
 
+    private var renamingAlbumPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { renamingAlbum != nil },
+            set: { if !$0 { renamingAlbum = nil } }
+        )
+    }
+
     var body: some View {
+        let base = musicMainContent
+        let withImporters = attachMusicImportersAndPickers(to: base)
+        let withPrimarySheets = attachMusicPrimarySheets(to: withImporters)
+        let withStudioSheets = attachMusicStudioSheets(to: withPrimarySheets)
+        return attachMusicDialogsAndAlerts(to: withStudioSheets)
+    }
+
+    private var musicMainContent: some View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
                 topHeaderBar
@@ -128,117 +143,146 @@ struct MusicPlayerView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .task {
-            favoriteTrackIds = LocalMusicLibraryStore.loadFavoriteTrackIds()
-            personalAlbums = LocalMusicLibraryStore.loadPersonalAlbums()
-            await loadLibrary()
-        }
-        .fileImporter(
-            isPresented: $showAudioImporter,
-            allowedContentTypes: [.audio],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                if let copied = copySecurityScopedToTemp(url: url, prefix: "studio_aud_") {
-                    pendingTrimSource = TrimSourceTarget(url: copied, isVideo: false)
+    }
+
+    @MainActor
+    private func attachMusicImportersAndPickers<Content: View>(to content: Content) -> some View {
+        content
+            .task {
+                favoriteTrackIds = LocalMusicLibraryStore.loadFavoriteTrackIds()
+                personalAlbums = LocalMusicLibraryStore.loadPersonalAlbums()
+                await loadLibrary()
+            }
+            .fileImporter(
+                isPresented: $showAudioImporter,
+                allowedContentTypes: [.audio],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    if let copied = copySecurityScopedToTemp(url: url, prefix: "studio_aud_") {
+                        pendingTrimSource = TrimSourceTarget(url: copied, isVideo: false)
+                    }
                 }
             }
-        }
-        .fileImporter(
-            isPresented: $showImportDeviceAudio,
-            allowedContentTypes: [.audio],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                Task { await importAudioFromDevice(url: url) }
-            }
-        }
-        .photosPicker(isPresented: $showVideoPickerForExtract, selection: $pickedVideoItem, matching: .videos)
-        .onChange(of: pickedVideoItem) { newItem in
-            guard let newItem else { return }
-            Task {
-                if let movie = try? await newItem.loadTransferable(type: PickedMovieFile.self) {
-                    pendingTrimSource = TrimSourceTarget(url: movie.url, isVideo: true)
+            .fileImporter(
+                isPresented: $showImportDeviceAudio,
+                allowedContentTypes: [.audio],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    Task { await importAudioFromDevice(url: url) }
                 }
-                pickedVideoItem = nil
             }
+            .photosPicker(isPresented: $showVideoPickerForExtract, selection: $pickedVideoItem, matching: .videos)
+            .onChange(of: pickedVideoItem) { newItem in
+                handlePickedExtractVideo(newItem)
+            }
+    }
+
+    @MainActor
+    private func attachMusicPrimarySheets<Content: View>(to content: Content) -> some View {
+        content
+            .photosPicker(isPresented: $showCoverPhotosPicker, selection: $pickedCoverItem, matching: .images)
+            .onChange(of: pickedCoverItem) { newItem in
+                handlePickedCoverImage(newItem)
+            }
+            .sheet(isPresented: $showEqualizerSheet) {
+                AudioEqualizerSheetView()
+                    .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $showFullPlayerSheet) {
+                fullPlayerSheetContent
+            }
+            .sheet(item: $albumTargetTrack) { target in
+                AddTrackToAlbumSheet(
+                    track: target,
+                    albums: personalAlbums,
+                    onCreateAlbum: {
+                        albumTargetTrack = nil
+                        newAlbumName = ""
+                        showCreateAlbumAlert = true
+                    },
+                    onSave: { selectedIds in
+                        saveTrackAlbumMembership(trackId: target.id, selectedAlbumIds: selectedIds)
+                        albumTargetTrack = nil
+                    }
+                )
+            }
+    }
+
+    @MainActor
+    private func attachMusicStudioSheets<Content: View>(to content: Content) -> some View {
+        content
+            .sheet(item: $pendingTrimSource, onDismiss: { cleanupStudioTempFiles() }) { target in
+                AudioTrimEditView(sourceUrl: target.url, isFromVideo: target.isVideo) { savedTrack in
+                    tracks.removeAll { $0.id == savedTrack.id }
+                    tracks.insert(savedTrack, at: 0)
+                    downloadedTrackIds = LocalMusicLibraryStore.findDownloadedTrackIds(among: tracks)
+                    player.playQueue(tracks, startAt: 0)
+                }
+                .onDisappear { cleanupTempFileIfOwned(target.url) }
+                .presentationDragIndicator(.visible)
+            }
+            .sheet(item: $pendingCoverCrop) { payload in
+                SquareImageCropSheet(
+                    title: "Đổi ảnh bìa bài nhạc",
+                    sourceImage: payload.image,
+                    isCircularMask: false,
+                    previewSubtitle: payload.track.title,
+                    outputSize: 640,
+                    isSaving: isSavingTrackCover,
+                    onCancel: {
+                        if !isSavingTrackCover { pendingCoverCrop = nil }
+                    },
+                    onConfirm: { jpegData, croppedImage in
+                        Task { await saveTrackCover(for: payload.track, jpegData: jpegData, croppedImage: croppedImage) }
+                    }
+                )
+            }
+    }
+
+    @MainActor
+    private func attachMusicDialogsAndAlerts<Content: View>(to content: Content) -> some View {
+        content
+            .confirmationDialog("Hẹn giờ tắt nhạc", isPresented: $showSleepTimerDialog, titleVisibility: .visible) {
+                sleepTimerDialogButtons
+            }
+            .confirmationDialog("Chất lượng âm thanh", isPresented: $showQualityDialog, titleVisibility: .visible) {
+                qualityDialogButtons
+            }
+            .alert("Tạo album mới", isPresented: $showCreateAlbumAlert) {
+                createAlbumAlertFields
+            }
+            .alert("Đổi tên album", isPresented: renamingAlbumPresentedBinding) {
+                renameAlbumAlertFields
+            }
+    }
+
+    private func handlePickedExtractVideo(_ newItem: PhotosPickerItem?) {
+        guard let newItem else { return }
+        Task {
+            if let movie = try? await newItem.loadTransferable(type: PickedMovieFile.self) {
+                pendingTrimSource = TrimSourceTarget(url: movie.url, isVideo: true)
+            }
+            pickedVideoItem = nil
         }
-        .photosPicker(isPresented: $showCoverPhotosPicker, selection: $pickedCoverItem, matching: .images)
-        .onChange(of: pickedCoverItem) { newItem in
-            guard let newItem else { return }
-            let target = coverPickerTargetTrack
-            coverPickerTargetTrack = nil
-            Task {
-                if let target,
-                   let data = try? await newItem.loadTransferable(type: Data.self),
-                   let uiImage = UIImage(data: data) {
+    }
+
+    private func handlePickedCoverImage(_ newItem: PhotosPickerItem?) {
+        guard let newItem else { return }
+        let target = coverPickerTargetTrack
+        coverPickerTargetTrack = nil
+        Task {
+            if let target,
+               let data = try? await newItem.loadTransferable(type: Data.self) {
+                let uiImage = await Task.detached(priority: .userInitiated) {
+                    UIImage(data: data)
+                }.value
+                if let uiImage {
                     pendingCoverCrop = PendingCoverCrop(track: target, image: uiImage)
                 }
-                pickedCoverItem = nil
             }
-        }
-        .sheet(isPresented: $showEqualizerSheet) {
-            AudioEqualizerSheetView()
-                .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $showFullPlayerSheet) {
-            fullPlayerSheetContent
-        }
-        .sheet(item: $albumTargetTrack) { target in
-            AddTrackToAlbumSheet(
-                track: target,
-                albums: personalAlbums,
-                onCreateAlbum: {
-                    albumTargetTrack = nil
-                    newAlbumName = ""
-                    showCreateAlbumAlert = true
-                },
-                onSave: { selectedIds in
-                    saveTrackAlbumMembership(trackId: target.id, selectedAlbumIds: selectedIds)
-                    albumTargetTrack = nil
-                }
-            )
-        }
-        .sheet(item: $pendingTrimSource, onDismiss: { cleanupStudioTempFiles() }) { target in
-            AudioTrimEditView(sourceUrl: target.url, isFromVideo: target.isVideo) { savedTrack in
-                tracks.removeAll { $0.id == savedTrack.id }
-                tracks.insert(savedTrack, at: 0)
-                downloadedTrackIds = LocalMusicLibraryStore.findDownloadedTrackIds(among: tracks)
-                player.playQueue(tracks, startAt: 0)
-            }
-            .onDisappear { cleanupTempFileIfOwned(target.url) }
-            .presentationDragIndicator(.visible)
-        }
-        .sheet(item: $pendingCoverCrop) { payload in
-            SquareImageCropSheet(
-                title: "Đổi ảnh bìa bài nhạc",
-                sourceImage: payload.image,
-                isCircularMask: false,
-                previewSubtitle: payload.track.title,
-                outputSize: 640,
-                isSaving: isSavingTrackCover,
-                onCancel: {
-                    if !isSavingTrackCover { pendingCoverCrop = nil }
-                },
-                onConfirm: { jpegData, croppedImage in
-                    Task { await saveTrackCover(for: payload.track, jpegData: jpegData, croppedImage: croppedImage) }
-                }
-            )
-        }
-        .confirmationDialog("Hẹn giờ tắt nhạc", isPresented: $showSleepTimerDialog, titleVisibility: .visible) {
-            sleepTimerDialogButtons
-        }
-        .confirmationDialog("Chất lượng âm thanh", isPresented: $showQualityDialog, titleVisibility: .visible) {
-            qualityDialogButtons
-        }
-        .alert("Tạo album mới", isPresented: $showCreateAlbumAlert) {
-            createAlbumAlertFields
-        }
-        .alert("Đổi tên album", isPresented: Binding(
-            get: { renamingAlbum != nil },
-            set: { if !$0 { renamingAlbum = nil } }
-        )) {
-            renameAlbumAlertFields
+            pickedCoverItem = nil
         }
     }
 
@@ -990,18 +1034,25 @@ struct MusicPlayerView: View {
     }
 
     private func importAudioFromDevice(url: URL) async {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         let ext = url.pathExtension.isEmpty ? "m4a" : url.pathExtension
         let id = "local_\(UUID().uuidString.prefix(12))"
         let dest = LocalMusicLibraryStore.studioDirectory().appendingPathComponent("\(id).\(ext)")
         do {
-            try? FileManager.default.removeItem(at: dest)
-            try FileManager.default.copyItem(at: url, to: dest)
+            let fileSize: Int64 = try await Task.detached(priority: .userInitiated) {
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                try? FileManager.default.removeItem(at: dest)
+                try FileManager.default.copyItem(at: url, to: dest)
+                return ((try? FileManager.default.attributesOfItem(atPath: dest.path)[.size]) as? NSNumber)?.int64Value ?? 0
+            }.value
             let asset = AVURLAsset(url: dest)
-            let durSecs = CMTimeGetSeconds(asset.duration)
-            let durMs = durSecs.isFinite && durSecs > 0 ? Int64(durSecs * 1000) : 0
-            let fileSize = ((try? FileManager.default.attributesOfItem(atPath: dest.path)[.size]) as? NSNumber)?.int64Value ?? 0
+            var durMs: Int64 = 0
+            if let cmDuration = try? await asset.load(.duration), cmDuration.isNumeric {
+                let durSecs = CMTimeGetSeconds(cmDuration)
+                if durSecs.isFinite && durSecs > 0 {
+                    durMs = Int64(durSecs * 1000)
+                }
+            }
             let title = url.deletingPathExtension().lastPathComponent
             let imported = DozMusicTrack(
                 id: id,
@@ -1016,7 +1067,9 @@ struct MusicPlayerView: View {
                 formatLabel: ext.uppercased(),
                 sizeBytes: fileSize
             )
-            LocalMusicLibraryStore.addLocalTrack(imported)
+            await Task.detached(priority: .utility) {
+                LocalMusicLibraryStore.addLocalTrack(imported)
+            }.value
             tracks.removeAll { $0.id == imported.id }
             tracks.insert(imported, at: 0)
             downloadedTrackIds.insert(imported.id)

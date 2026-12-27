@@ -10,6 +10,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -175,6 +176,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -979,21 +981,24 @@ fun MessagesScreen(
             val chatScrollConnection = rememberLiquidGlassScrollConnection(chatMotionState, scope)
             val bottomNavInset = WindowInsets(bottom = scaffoldInnerPadding.calculateBottomPadding())
             val composerBottomInsets = WindowInsets.ime.union(bottomNavInset)
-            var composerContentHeightPx by remember { mutableIntStateOf(0) }
-            val composerClearanceDp = if (composerContentHeightPx > 0) {
-                with(density) { composerContentHeightPx.toDp() }
-            } else {
-                96.dp
+            // TopBar có chiều cao cố định (statusBarsPadding + 12.dp + 56.dp + 12.dp + 8.dp gap = +88.dp)
+            val listTopPadding = scaffoldInnerPadding.calculateTopPadding() + 88.dp
+            val chatRoomListPadding = remember(density, listTopPadding) {
+                DynamicChatPaddingValues(
+                    density = density,
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = listTopPadding,
+                )
             }
-            val navBottomInsetPx = with(density) { scaffoldInnerPadding.calculateBottomPadding().roundToPx() }
-            val navClearingImeDp = with(density) { (navBottomInsetPx - imeBottomPx).coerceAtLeast(0).toDp() }
-            var topBarHeightPx by remember { mutableIntStateOf(0) }
-            val listTopPadding = if (topBarHeightPx > 0) {
-                with(density) { topBarHeightPx.toDp() } + 8.dp
-            } else {
-                scaffoldInnerPadding.calculateTopPadding() + 92.dp
+            val chatRoomStatePadding = remember(density, listTopPadding) {
+                DynamicChatPaddingValues(
+                    density = density,
+                    start = 0.dp,
+                    end = 0.dp,
+                    top = listTopPadding,
+                )
             }
-            val listBottomPadding = navClearingImeDp + composerClearanceDp
             val isDarkChatTheme = LocalLiquidGlassDarkTheme.current
             val baseBgColor = if (isDarkChatTheme) Color(0xFF000000) else Color(0xFFF8F9FA)
             val effectiveBgColor = if (validActiveTarget != null) {
@@ -1006,12 +1011,21 @@ fun MessagesScreen(
             } else {
                 baseBgColor
             }
+            var lastSendElapsedMs by remember(convKey) { mutableLongStateOf(0L) }
 
-            Box(
+            ChatRoomOverlayLayout(
                 modifier = Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.ime.only(WindowInsetsSides.Horizontal)),
-            ) {
+                onBottomOverlayMeasured = { bottomPx ->
+                    if (chatRoomListPadding.measuredBottomPx != bottomPx) {
+                        chatRoomListPadding.measuredBottomPx = bottomPx
+                    }
+                    if (chatRoomStatePadding.measuredBottomPx != bottomPx) {
+                        chatRoomStatePadding.measuredBottomPx = bottomPx
+                    }
+                },
+                content = {
                 // Messages or Unified Conversation List scroll underneath the floating Liquid TopAppBar
                 Box(
                     modifier = Modifier
@@ -1181,9 +1195,8 @@ fun MessagesScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .imePadding()
                                     .dismissKeyboardOnEmptyTap(focusManager, keyboardController)
-                                    .padding(top = listTopPadding, bottom = listBottomPadding),
+                                    .padding(chatRoomStatePadding),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 MeyinLoadingIndicator()
@@ -1194,9 +1207,8 @@ fun MessagesScreen(
                                 activeTarget = validActiveTarget,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .imePadding()
                                     .dismissKeyboardOnEmptyTap(focusManager, keyboardController)
-                                    .padding(top = listTopPadding, bottom = listBottomPadding),
+                                    .padding(chatRoomStatePadding),
                             )
                         }
                         else -> {
@@ -1215,12 +1227,7 @@ fun MessagesScreen(
                                 sharedTransitionScope = null,
                                 animatedVisibilityScope = null,
                                 motionState = chatMotionState,
-                                contentPadding = PaddingValues(
-                                    start = 12.dp,
-                                    end = 12.dp,
-                                    top = listTopPadding,
-                                    bottom = listBottomPadding,
-                                ),
+                                contentPadding = chatRoomListPadding,
                                 onSelectReply = onSelectReply,
                                 onToggleHeart = { msgId ->
                                     val target = messages.firstOrNull { it.id == msgId }
@@ -1295,7 +1302,6 @@ fun MessagesScreen(
                                 },
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .imePadding()
                                     .dismissKeyboardOnEmptyTap(focusManager, keyboardController)
                                     .liquidGlassScrollMotion(chatScrollConnection),
                             )
@@ -1359,13 +1365,13 @@ fun MessagesScreen(
                     }
                 }
 
+                },
+                topOverlay = {
                 ProvideLiquidGlassBackdrop(chatBackdropState) {
                     // TopBar với statusBarsPadding, khung viền 12dp đều 4 cạnh và căn giữa theo chiều dọc 56dp
                     Box(
                         modifier = Modifier
-                            .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .onSizeChanged { topBarHeightPx = it.height }
                             .statusBarsPadding()
                             .padding(12.dp),
                     ) {
@@ -1760,19 +1766,20 @@ fun MessagesScreen(
                             }
                         }
                     }
-
+                }
+                },
+                bottomOverlay = {
                     // Render message composer when either a 1-1 partner or a Group Chat is active
                     if (validActiveTarget != null) {
+                        ProvideLiquidGlassBackdrop(chatBackdropState) {
                         Box(
                             modifier = Modifier
-                                .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
                                 .windowInsetsPadding(composerBottomInsets),
                         ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onSizeChanged { composerContentHeightPx = it.height }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -2016,9 +2023,12 @@ fun MessagesScreen(
                                     onSendFilteredPhoto(uri, SoulLinkFilterPreset.ORIGINAL)
                                 },
                                 onSend = {
+                                    val nowMs = SystemClock.elapsedRealtime()
+                                    if (nowMs - lastSendElapsedMs < 300L) return@ChatMessageComposer
                                     val trimmed = draft.trim()
                                     val mediaBatch = pendingMediaUris
                                     if (trimmed.isNotEmpty() || mediaBatch.isNotEmpty()) {
+                                        lastSendElapsedMs = nowMs
                                         haptics.onPinDigitTap()
                                         if (trimmed.isNotEmpty()) {
                                             onSendMessage(trimmed)
@@ -2044,20 +2054,21 @@ fun MessagesScreen(
                             )
                             }
                         }
+                        }
                     }
-                }
-
+                },
+                snackbarOverlay = {
                 SnackbarHost(
                     hostState = snackbarHostState,
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
                         .padding(
                             start = 16.dp,
                             end = 16.dp,
                             bottom = scaffoldInnerPadding.calculateBottomPadding() + 12.dp,
                         ),
                 )
-            }
+                },
+            )
         }
 
         val reducedMotion = LocalMeyinReducedMotion.current
@@ -2652,6 +2663,74 @@ fun MessagesScreen(
                 }
             },
         )
+    }
+}
+
+private class DynamicChatPaddingValues(
+    private val density: androidx.compose.ui.unit.Density,
+    private val start: androidx.compose.ui.unit.Dp,
+    private val end: androidx.compose.ui.unit.Dp,
+    private val top: androidx.compose.ui.unit.Dp,
+) : PaddingValues {
+    var measuredBottomPx by mutableIntStateOf(0)
+
+    override fun calculateLeftPadding(
+        layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+    ): androidx.compose.ui.unit.Dp =
+        if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) start else end
+
+    override fun calculateTopPadding(): androidx.compose.ui.unit.Dp = top
+
+    override fun calculateRightPadding(
+        layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+    ): androidx.compose.ui.unit.Dp =
+        if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) end else start
+
+    override fun calculateBottomPadding(): androidx.compose.ui.unit.Dp =
+        with(density) { measuredBottomPx.toDp() }
+}
+
+@Composable
+private fun ChatRoomOverlayLayout(
+    modifier: Modifier = Modifier,
+    onBottomOverlayMeasured: (Int) -> Unit,
+    content: @Composable () -> Unit,
+    topOverlay: @Composable () -> Unit,
+    bottomOverlay: @Composable () -> Unit,
+    snackbarOverlay: @Composable () -> Unit,
+) {
+    androidx.compose.ui.layout.Layout(
+        modifier = modifier,
+        contents = listOf(content, topOverlay, bottomOverlay, snackbarOverlay),
+    ) { (contentMeasurables, topMeasurables, bottomMeasurables, snackbarMeasurables), constraints ->
+        val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val bottomPlaceables = bottomMeasurables.map { it.measure(looseConstraints) }
+        val bottomHeightPx = bottomPlaceables.maxOfOrNull { it.height } ?: 0
+        onBottomOverlayMeasured(bottomHeightPx)
+
+        val contentPlaceables = contentMeasurables.map { it.measure(constraints) }
+        val topPlaceables = topMeasurables.map { it.measure(looseConstraints) }
+        val snackbarPlaceables = snackbarMeasurables.map { it.measure(looseConstraints) }
+
+        val layoutWidth = constraints.maxWidth
+        val layoutHeight = constraints.maxHeight
+        layout(layoutWidth, layoutHeight) {
+            contentPlaceables.forEach { it.placeRelative(0, 0) }
+            topPlaceables.forEach { placeable ->
+                val x = ((layoutWidth - placeable.width) / 2).coerceAtLeast(0)
+                placeable.placeRelative(x, 0)
+            }
+            bottomPlaceables.forEach { placeable ->
+                val x = ((layoutWidth - placeable.width) / 2).coerceAtLeast(0)
+                val y = (layoutHeight - placeable.height).coerceAtLeast(0)
+                placeable.placeRelative(x, y)
+            }
+            snackbarPlaceables.forEach { placeable ->
+                val x = ((layoutWidth - placeable.width) / 2).coerceAtLeast(0)
+                val y = (layoutHeight - placeable.height).coerceAtLeast(0)
+                placeable.placeRelative(x, y)
+            }
+        }
     }
 }
 

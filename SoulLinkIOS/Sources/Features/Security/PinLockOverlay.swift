@@ -12,10 +12,10 @@ struct PinLockOverlay: View {
     @State private var lastPromptedEpoch: Int = -1
     @State private var nowMs: Int64 = EngineManager.currentEpochMs()
     @State private var showForgotPinSheet: Bool = false
+    @State private var lockoutTickerTask: Task<Void, Never>?
 
     private let maxPinLength = 8
     private let minPinLength = 4
-    private let clockTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     private var lockoutRemainingSeconds: Int {
         guard let lockoutUntil = engineManager.pinSecurityState?.lockoutUntilMs,
@@ -112,13 +112,36 @@ struct PinLockOverlay: View {
         }
         .onAppear {
             nowMs = EngineManager.currentEpochMs()
+            updateLockoutTickerIfNeeded()
             triggerBiometricIfNeeded()
+        }
+        .onDisappear {
+            lockoutTickerTask?.cancel()
+            lockoutTickerTask = nil
         }
         .onChange(of: engineManager.biometricPromptEpoch) { _ in
             triggerBiometricIfNeeded()
         }
-        .onReceive(clockTimer) { _ in
+        .onChange(of: engineManager.pinSecurityState?.lockoutUntilMs ?? 0) { _ in
             nowMs = EngineManager.currentEpochMs()
+            updateLockoutTickerIfNeeded()
+        }
+    }
+
+    private func updateLockoutTickerIfNeeded() {
+        lockoutTickerTask?.cancel()
+        lockoutTickerTask = nil
+        guard let lockoutUntil = engineManager.pinSecurityState?.lockoutUntilMs,
+              lockoutUntil > EngineManager.currentEpochMs() else {
+            return
+        }
+        lockoutTickerTask = Task { @MainActor in
+            while !Task.isCancelled {
+                let current = EngineManager.currentEpochMs()
+                nowMs = current
+                if current >= lockoutUntil { break }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
         }
     }
 
@@ -237,6 +260,7 @@ struct PinLockOverlay: View {
             } else {
                 enteredPin = ""
                 nowMs = EngineManager.currentEpochMs()
+                updateLockoutTickerIfNeeded()
                 let attempts = engineManager.pinSecurityState?.failedAttempts ?? 0
                 if lockoutRemainingSeconds > 0 {
                     errorMessage = "Nhập sai quá 5 lần. Vui lòng thử lại sau \(lockoutRemainingSeconds) giây."

@@ -2,6 +2,37 @@ use std::sync::Arc;
 
 use obfstr::obfstr;
 
+mod generated_hmac {
+    include!(concat!(env!("OUT_DIR"), "/vault_hmac.rs"));
+}
+
+fn decode_compile_hmac_secret() -> Option<String> {
+    if !generated_hmac::HAS_COMPILE_HMAC_SECRET
+        || generated_hmac::HMAC_OBF.is_empty()
+        || generated_hmac::HMAC_OBF.len() != generated_hmac::HMAC_MASK.len()
+    {
+        return None;
+    }
+    let mut decoded = Vec::with_capacity(generated_hmac::HMAC_OBF.len());
+    for (&obf, &mask) in generated_hmac::HMAC_OBF
+        .iter()
+        .zip(generated_hmac::HMAC_MASK.iter())
+    {
+        decoded.push(std::hint::black_box(obf) ^ std::hint::black_box(mask));
+    }
+    match String::from_utf8(decoded) {
+        Ok(secret) => {
+            let trimmed = secret.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Err(_) => None,
+    }
+}
+
 /// Context-isolated secret & endpoint provider per AGENTS.md.
 /// Production builds inject a concrete implementation offline so real HMAC
 /// secrets, production endpoints, and SPKI SSL pins never enter source control.
@@ -27,28 +58,20 @@ impl VaultProvider for DevMockVault {
                     return trimmed.to_string();
                 }
             }
-            if let Some(compile_secret) = option_env!("SOULLINK_HMAC_SECRET") {
-                let trimmed = compile_secret.trim();
-                if !trimmed.is_empty() {
-                    return trimmed.to_string();
-                }
+            if let Some(compile_secret) = decode_compile_hmac_secret() {
+                return compile_secret;
             }
             // Synchronized 1:1 with backend-rust::config::DEFAULT_DEV_HMAC_SECRET
             obfstr!("dev-mock-hmac-secret-do-not-use-in-prod").to_string()
         }
         #[cfg(not(debug_assertions))]
         {
-            let compile_secret = env!(
-                "SOULLINK_HMAC_SECRET",
-                "Meyin: SOULLINK_HMAC_SECRET must be set at compile time for release builds"
-            )
-            .trim();
-            if compile_secret.is_empty() {
+            decode_compile_hmac_secret().unwrap_or_else(|| {
                 tracing::error!(
                     "Meyin: SOULLINK_HMAC_SECRET is empty in release build; signing will fail closed"
                 );
-            }
-            compile_secret.to_string()
+                String::new()
+            })
         }
     }
 

@@ -28,30 +28,37 @@ fn format_lock_remaining(locked_until: DateTime<Utc>, now: DateTime<Utc>) -> Str
     format!("Nhập sai mã PIN quá {MAX_FAILED_PIN_ATTEMPTS} lần. Vui lòng thử lại sau {mins} phút.")
 }
 
+const KEY_BACKUP_RL_LUA: &str = r#"
+local c = redis.call('INCR', KEYS[1])
+if c == 1 then
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+else
+    local ttl = redis.call('TTL', KEYS[1])
+    if ttl < 0 then
+        redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+    end
+end
+return c
+"#;
+
+fn key_backup_rl_script() -> &'static redis::Script {
+    static SCRIPT: std::sync::OnceLock<redis::Script> = std::sync::OnceLock::new();
+    SCRIPT.get_or_init(|| redis::Script::new(KEY_BACKUP_RL_LUA))
+}
+
 async fn enforce_redis_get_rate_limit(state: &AppState, user_id: uuid::Uuid) -> AppResult<()> {
     let key = format!("key_backup_get_rl:{user_id}");
-    let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
+    let mut conn = state.db.redis_conn.clone();
+
+    let count: i64 = match key_backup_rl_script()
+        .key(&key)
+        .arg(GET_BACKUP_WINDOW_SECS)
+        .invoke_async::<i64>(&mut conn)
         .await
-    else {
-        return Ok(());
+    {
+        Ok(c) => c,
+        Err(_) => return Ok(()),
     };
-
-    let count: i64 = redis::cmd("INCR")
-        .arg(&key)
-        .query_async(&mut conn)
-        .await
-        .unwrap_or(1);
-
-    if count == 1 {
-        let _: Result<(), _> = redis::cmd("EXPIRE")
-            .arg(&key)
-            .arg(GET_BACKUP_WINDOW_SECS)
-            .query_async(&mut conn)
-            .await;
-    }
 
     if count > MAX_GET_BACKUP_PER_WINDOW {
         return Err(AppError::TooManyRequests(

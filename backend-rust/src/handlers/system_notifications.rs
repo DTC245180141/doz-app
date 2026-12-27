@@ -92,13 +92,8 @@ pub(crate) async fn record_and_push_system_notification(
     };
 
     let event = WsEvent::SystemNotificationReceived { notification: dto };
-    if let Ok(encoded) = serde_json::to_string(&event)
-        && let Ok(mut conn) = state
-            .db
-            .redis_client
-            .get_multiplexed_async_connection()
-            .await
-    {
+    if let Ok(encoded) = serde_json::to_string(&event) {
+        let mut conn = state.db.redis_conn.clone();
         let _: Result<i64, _> = redis::cmd("PUBLISH")
             .arg(format!("user_channel:{user_id}"))
             .arg(&encoded)

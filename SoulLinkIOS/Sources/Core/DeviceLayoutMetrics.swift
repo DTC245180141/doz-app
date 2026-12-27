@@ -132,7 +132,7 @@ final class DeviceLayoutMetrics: ObservableObject {
         }
     }
 
-    /// Brand title ("DoffZuck") font size in top header
+    /// Brand title ("Meyin") font size in top header
     var brandTitleFontSize: CGFloat {
         switch sizeClass {
         case .compact: return 20
@@ -199,6 +199,17 @@ final class DeviceLayoutMetrics: ObservableObject {
         case .standard: return 110
         case .large: return 116
         }
+    }
+
+    /// Actual top safe area inset from the key UIWindow (handles Dynamic Island 59pt, notch 47pt, SE 20pt).
+    var safeAreaTopInset: CGFloat {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+        let top = windows.first(where: { $0.isKeyWindow })?.safeAreaInsets.top
+            ?? windows.first?.safeAreaInsets.top
+            ?? 47
+        return top > 0 ? top : 47
     }
 
     /// Formatted viewport & size-class summary for Profile / Settings diagnostics

@@ -175,6 +175,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.Dp
+import com.soullink.android.ui.media.LocalIsLowEndDevice
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -1136,6 +1140,34 @@ internal fun PostAuthorTimestampRow(
 }
 
 @Composable
+private fun LivePulseRingOverlay(
+    color: Color,
+    ringWidth: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "live_ring_pulse")
+    val pulseAlphaState = transition.animateFloat(
+        initialValue = 0.6f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "live_ring_alpha",
+    )
+    Box(
+        modifier = modifier.drawBehind {
+            val strokePx = ringWidth.toPx()
+            drawCircle(
+                color = color.copy(alpha = pulseAlphaState.value),
+                radius = ((size.minDimension - strokePx) / 2f).coerceAtLeast(0f),
+                style = Stroke(width = strokePx),
+            )
+        },
+    )
+}
+
+@Composable
 internal fun FeedAuthorAvatar(
     avatarUrl: String?,
     displayName: String,
@@ -1145,36 +1177,30 @@ internal fun FeedAuthorAvatar(
     onlineRingColor: Color = LocalCouplePalette.current.onlineBadgeColor,
     isLive: Boolean = false,
     onLiveClick: (() -> Unit)? = null,
+    isLowEnd: Boolean = LocalIsLowEndDevice.current,
 ) {
     val cleanUrl = avatarUrl?.trim().takeIf { !it.isNullOrBlank() }
     val avatarPx = with(LocalDensity.current) { sizeDp.dp.roundToPx() }.coerceAtLeast(32)
     val ringWidth = if (sizeDp >= 44) 2.5.dp else 2.dp
     val ringInset = if (sizeDp >= 44) 3.5.dp else 2.5.dp
     val liveRed = Color(0xFFFF1744)
-    val context = LocalContext.current
-    val isLowEnd = remember(context) { PerformanceConfig.detect(context).isLowEndDevice }
-    val transition = rememberInfiniteTransition(label = "live_ring_pulse")
-    val animatedPulseAlpha = transition.animateFloat(
-        initialValue = 0.6f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "live_ring_alpha",
-    ).value
-    val pulseAlpha = if (isLive && !isLowEnd) animatedPulseAlpha else 1.0f
+    val animateLiveRing = isLive && !isLowEnd
 
-    val effectiveHasRing = isLive || showOnlineRing
-    val effectiveRingColor = if (isLive) liveRed.copy(alpha = pulseAlpha) else onlineRingColor
-    val outerModifier = if (effectiveHasRing) {
-        Modifier
+    val outerModifier = when {
+        animateLiveRing -> Modifier
+            .size(sizeDp.dp)
+            .padding(ringInset)
+        isLive -> Modifier
             .size(sizeDp.dp)
             .clip(CircleShape)
-            .border(width = ringWidth, color = effectiveRingColor, shape = CircleShape)
+            .border(width = ringWidth, color = liveRed, shape = CircleShape)
             .padding(ringInset)
-    } else {
-        Modifier.size(sizeDp.dp)
+        showOnlineRing -> Modifier
+            .size(sizeDp.dp)
+            .clip(CircleShape)
+            .border(width = ringWidth, color = onlineRingColor, shape = CircleShape)
+            .padding(ringInset)
+        else -> Modifier.size(sizeDp.dp)
     }
     val clickModifier = if (isLive && onLiveClick != null) {
         Modifier.clickable { onLiveClick() }
@@ -1186,6 +1212,13 @@ internal fun FeedAuthorAvatar(
         contentAlignment = Alignment.Center,
         modifier = clickModifier.then(Modifier.size(sizeDp.dp)),
     ) {
+        if (animateLiveRing) {
+            LivePulseRingOverlay(
+                color = liveRed,
+                ringWidth = ringWidth,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         Box(
             contentAlignment = Alignment.Center,
             modifier = outerModifier,

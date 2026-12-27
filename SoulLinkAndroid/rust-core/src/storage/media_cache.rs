@@ -2,6 +2,7 @@ use std::{
     fs,
     io::Cursor,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
@@ -28,6 +29,33 @@ const MAX_IMAGE_HEIGHT: u32 = 8192;
 const MAX_IMAGE_ALLOC_BYTES: u64 = 128 * 1024 * 1024; // 128 MiB cap against decompression bombs
 pub const MAX_MEDIA_CACHE_BYTES: u64 = 128 * 1024 * 1024; // 128 MiB LRU ceiling for encrypted media_cache
 pub const TARGET_MEDIA_CACHE_BYTES: u64 = 96 * 1024 * 1024; // Prune down to 96 MiB (~75%)
+pub const MAX_CHAT_MEDIA_CACHE_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB LRU ceiling for chat_media/
+pub const TARGET_CHAT_MEDIA_CACHE_BYTES: u64 = 48 * 1024 * 1024; // Prune down to 48 MiB (~75%)
+const LRU_PRUNE_EVERY_N_WRITES: u64 = 8;
+const LRU_PRUNE_BYTE_THRESHOLD: u64 = 8 * 1024 * 1024; // 8 MiB written since last prune
+
+static MEDIA_CACHE_WRITE_COUNT: AtomicU64 = AtomicU64::new(0);
+static MEDIA_CACHE_WRITTEN_BYTES: AtomicU64 = AtomicU64::new(0);
+static CHAT_MEDIA_WRITE_COUNT: AtomicU64 = AtomicU64::new(0);
+static CHAT_MEDIA_WRITTEN_BYTES: AtomicU64 = AtomicU64::new(0);
+
+fn maybe_prune_cache_dir_lru(
+    cache_dir: &Path,
+    written_bytes: u64,
+    write_counter: &AtomicU64,
+    byte_counter: &AtomicU64,
+    max_bytes: u64,
+    target_bytes: u64,
+) {
+    let ops = write_counter.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    let pending_bytes = byte_counter
+        .fetch_add(written_bytes, Ordering::Relaxed)
+        .saturating_add(written_bytes);
+    if ops.is_multiple_of(LRU_PRUNE_EVERY_N_WRITES) || pending_bytes >= LRU_PRUNE_BYTE_THRESHOLD {
+        byte_counter.store(0, Ordering::Relaxed);
+        prune_cache_dir_lru(cache_dir, max_bytes, target_bytes);
+    }
+}
 
 fn decode_image_with_limits(bytes: &[u8]) -> Result<DynamicImage, image::ImageError> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
@@ -105,7 +133,14 @@ pub fn store_encrypted_blob(
         });
     }
 
-    prune_cache_dir_lru(cache_dir, MAX_MEDIA_CACHE_BYTES, TARGET_MEDIA_CACHE_BYTES);
+    maybe_prune_cache_dir_lru(
+        cache_dir,
+        envelope.len() as u64,
+        &MEDIA_CACHE_WRITE_COUNT,
+        &MEDIA_CACHE_WRITTEN_BYTES,
+        MAX_MEDIA_CACHE_BYTES,
+        TARGET_MEDIA_CACHE_BYTES,
+    );
     Ok(target_path)
 }
 
@@ -226,13 +261,14 @@ pub fn decrypt_and_downsample_from_disk(
 }
 
 /// Decodes a raw video frame/thumbnail, downsizes it to a lightweight <= 480px WebP,
-/// and encrypts it on disk under `media_id` for instant preview before ExoPlayer buffers.
-pub fn cache_video_thumbnail_from_bytes(
+/// encrypts it on disk under `media_id`, and returns the encoded WebP bytes directly
+/// (avoiding a redundant decrypt -> decode -> re-encode pass when uploading the thumbnail).
+pub fn cache_video_thumbnail_and_return_webp(
     cache_dir: &Path,
     key: &[u8; CHACHA_KEY_LEN],
     media_id: &str,
     raw_image_bytes: &[u8],
-) -> Result<PathBuf, AppError> {
+) -> Result<(PathBuf, Vec<u8>), AppError> {
     if raw_image_bytes.is_empty() {
         return Err(AppError::InvalidInput {
             reason: "Empty video thumbnail payload".to_string(),
@@ -262,7 +298,22 @@ pub fn cache_video_thumbnail_from_bytes(
             reason: format!("Failed to encode video thumbnail WebP: {err}"),
         })?;
 
-    store_encrypted_blob(cache_dir, key, media_id, &webp_buf.into_inner())
+    let webp_bytes = webp_buf.into_inner();
+    let path = store_encrypted_blob(cache_dir, key, media_id, &webp_bytes)?;
+    Ok((path, webp_bytes))
+}
+
+/// Decodes a raw video frame/thumbnail, downsizes it to a lightweight <= 480px WebP,
+/// and encrypts it on disk under `media_id` for instant preview before ExoPlayer buffers.
+pub fn cache_video_thumbnail_from_bytes(
+    cache_dir: &Path,
+    key: &[u8; CHACHA_KEY_LEN],
+    media_id: &str,
+    raw_image_bytes: &[u8],
+) -> Result<PathBuf, AppError> {
+    let (path, _) =
+        cache_video_thumbnail_and_return_webp(cache_dir, key, media_id, raw_image_bytes)?;
+    Ok(path)
 }
 
 /// Outcome counters of [`reencrypt_cache_dir`].
@@ -376,6 +427,15 @@ pub fn save_data_uri_image_to_chat_cache(
             reason: format!("Failed to commit chat_media file: {err}"),
         });
     }
+
+    maybe_prune_cache_dir_lru(
+        chat_media_dir,
+        webp_bytes.len() as u64,
+        &CHAT_MEDIA_WRITE_COUNT,
+        &CHAT_MEDIA_WRITTEN_BYTES,
+        MAX_CHAT_MEDIA_CACHE_BYTES,
+        TARGET_CHAT_MEDIA_CACHE_BYTES,
+    );
 
     Ok(Some(path_to_file_uri(&target_path)))
 }

@@ -1,5 +1,5 @@
 # =============================================================================
-# SoulLink R8 Full Mode Keep Rules (AGP 9.5+ Default Full Mode)
+# Meyin R8 Full Mode Keep Rules (AGP 9.5+ Default Full Mode)
 # =============================================================================
 
 # Retain generic signatures and nested class metadata needed by JNA/UniFFI reflection
@@ -32,40 +32,37 @@
 -dontwarn uniffi.**
 
 # -----------------------------------------------------------------------------
-# Activity & ProfileInstaller Entry Points
+# Activity, ProfileInstaller & Glance AppWidget Entry Points
 # -----------------------------------------------------------------------------
 -keep class com.soullink.android.MainActivity { *; }
 -dontwarn androidx.profileinstaller.**
 -keep class * implements androidx.glance.appwidget.action.ActionCallback { public <init>(); }
 
 # -----------------------------------------------------------------------------
-# CameraX (Core, Camera2, Lifecycle, Video, View)
+# CameraX (Provider & Capture Callback — complements CameraX consumer rules)
 # -----------------------------------------------------------------------------
 -keep class * implements androidx.camera.core.CameraXConfig$Provider { *; }
 -keep class androidx.camera.camera2.Camera2Config$DefaultProvider { *; }
--keep class androidx.camera.core.** { *; }
--keep class androidx.camera.camera2.** { *; }
--keep class androidx.camera.lifecycle.** { *; }
--keep class androidx.camera.video.** { *; }
--keep class androidx.camera.view.** { *; }
 -keepclassmembers class * extends androidx.camera.core.impl.CameraCaptureCallback { *; }
--keepattributes Signature,InnerClasses,EnclosingMethod
 -dontwarn androidx.camera.**
 
 # -----------------------------------------------------------------------------
-# Google ML Kit Barcode / QR Scanning (CCCD & Profile QR)
+# Google ML Kit Barcode / QR Scanning (complements ML Kit consumer rules)
 # -----------------------------------------------------------------------------
--keep class com.google.mlkit.** { *; }
--keepclassmembers class com.google.mlkit.** { *; }
--keep class com.google.android.gms.internal.mlkit_vision_barcode.** { *; }
--keep class com.google.android.gms.internal.mlkit_vision_common.** { *; }
+-keepclassmembers class com.google.mlkit.** {
+    native <methods>;
+}
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.internal.mlkit_vision_barcode.**
 -dontwarn com.google.android.gms.internal.mlkit_vision_common.**
 
 # -----------------------------------------------------------------------------
-# WebRTC (io.getstream:stream-webrtc-android / org.webrtc)
+# WebRTC JNI Entry Points (complements stream-webrtc-android consumer rules)
 # -----------------------------------------------------------------------------
--keep class org.webrtc.** { *; }
--keepclassmembers class org.webrtc.** { *; }
+-keep class org.webrtc.CalledByNative
+-keepclassmembers class org.webrtc.** {
+    @org.webrtc.CalledByNative <methods>;
+    @org.webrtc.CalledByNative <init>(...);
+    native <methods>;
+}
 -dontwarn org.webrtc.**

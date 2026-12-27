@@ -9,16 +9,13 @@ fn resolve_any_upload_disk_path(upload_dir: &std::path::Path, url: &str) -> Opti
     crate::storage::resolve_object_key_disk_path(upload_dir, url)
 }
 
-async fn send_lifecycle_email(
+fn build_lifecycle_mailer(
     config: &crate::config::AppConfig,
-    to_email: &str,
-    subject: &str,
-    body: String,
-) -> Result<(), String> {
+) -> Result<(lettre::message::Mailbox, lettre::AsyncSmtpTransport<lettre::Tokio1Executor>), String> {
     use lettre::{
         message::Mailbox,
         transport::smtp::authentication::Credentials,
-        AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
+        AsyncSmtpTransport, Tokio1Executor,
     };
 
     if config.smtp_user.trim().is_empty() || config.smtp_pass.trim().is_empty() {
@@ -28,16 +25,6 @@ async fn send_lifecycle_email(
     let from_mailbox: Mailbox = format!("{} <{}>", config.smtp_from_name, config.smtp_user)
         .parse()
         .map_err(|err| format!("Invalid SMTP from address: {err}"))?;
-    let to_mailbox: Mailbox = to_email
-        .parse()
-        .map_err(|err| format!("Invalid recipient email address: {err}"))?;
-
-    let email = Message::builder()
-        .from(from_mailbox)
-        .to(to_mailbox)
-        .subject(subject)
-        .body(body)
-        .map_err(|err| format!("Failed to build email message: {err}"))?;
 
     let creds = Credentials::new(config.smtp_user.clone(), config.smtp_pass.clone());
     let mailer = AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&config.smtp_host)
@@ -45,6 +32,29 @@ async fn send_lifecycle_email(
         .port(config.smtp_port)
         .credentials(creds)
         .build();
+
+    Ok((from_mailbox, mailer))
+}
+
+async fn send_lifecycle_email_with_mailer(
+    mailer: &lettre::AsyncSmtpTransport<lettre::Tokio1Executor>,
+    from_mailbox: &lettre::message::Mailbox,
+    to_email: &str,
+    subject: &str,
+    body: String,
+) -> Result<(), String> {
+    use lettre::{message::Mailbox, AsyncTransport, Message};
+
+    let to_mailbox: Mailbox = to_email
+        .parse()
+        .map_err(|err| format!("Invalid recipient email address: {err}"))?;
+
+    let email = Message::builder()
+        .from(from_mailbox.clone())
+        .to(to_mailbox)
+        .subject(subject)
+        .body(body)
+        .map_err(|err| format!("Failed to build email message: {err}"))?;
 
     mailer
         .send(email)
@@ -106,6 +116,8 @@ async fn purge_expired_temp_messages(state: &AppState) -> u64 {
 
 /// Task B.1 & B.2: Warn inactive users (83d unverified / 173d verified) and lock at 90d / 180d.
 async fn process_inactivity_warnings_and_locks(state: &AppState) {
+    let shared_mailer = build_lifecycle_mailer(&state.config);
+
     // 1. Warnings (83 days unverified, 173 days verified)
     if let Ok(warn_rows) = sqlx::query(
         "SELECT id, username, email, is_verified_real_user \
@@ -131,23 +143,31 @@ async fn process_inactivity_warnings_and_locks(state: &AppState) {
             let lock_days = if is_verified { 180 } else { 90 };
 
             if let Some(to_email) = email.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
-                let body = format!(
-                    "Xin chào {username},\n\n\
-                    Tài khoản Meyin của bạn đã không hoạt động trong thời gian dài.\n\
-                    Nếu không có hoạt động đăng nhập mới, tài khoản sẽ tự động chuyển sang trạng thái khóa tạm thời sau 7 ngày nữa (mốc {lock_days} ngày không hoạt động).\n\n\
-                    Vui lòng mở ứng dụng Meyin và đăng nhập để duy trì tài khoản.\n\n\
-                    Trân trọng,\n\
-                    Đội ngũ Meyin"
-                );
-                if let Err(err) = send_lifecycle_email(
-                    &state.config,
-                    to_email,
-                    "[Meyin] Cảnh báo tài khoản sắp bị khóa do không hoạt động",
-                    body,
-                )
-                .await
-                {
-                    tracing::warn!(%user_id, error = %err, "Failed to send inactivity warning email");
+                match &shared_mailer {
+                    Ok((from_mailbox, mailer)) => {
+                        let body = format!(
+                            "Xin chào {username},\n\n\
+                            Tài khoản Meyin của bạn đã không hoạt động trong thời gian dài.\n\
+                            Nếu không có hoạt động đăng nhập mới, tài khoản sẽ tự động chuyển sang trạng thái khóa tạm thời sau 7 ngày nữa (mốc {lock_days} ngày không hoạt động).\n\n\
+                            Vui lòng mở ứng dụng Meyin và đăng nhập để duy trì tài khoản.\n\n\
+                            Trân trọng,\n\
+                            Đội ngũ Meyin"
+                        );
+                        if let Err(err) = send_lifecycle_email_with_mailer(
+                            mailer,
+                            from_mailbox,
+                            to_email,
+                            "[Meyin] Cảnh báo tài khoản sắp bị khóa do không hoạt động",
+                            body,
+                        )
+                        .await
+                        {
+                            tracing::warn!(%user_id, error = %err, "Failed to send inactivity warning email");
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(%user_id, error = %err, "Skipping inactivity warning email: mailer unavailable");
+                    }
                 }
             }
 
@@ -158,16 +178,22 @@ async fn process_inactivity_warnings_and_locks(state: &AppState) {
         }
     }
 
-    // 2. Locks (90 days unverified, 180 days verified)
+    // 2. Locks (90 days unverified, 180 days verified) — bounded batch of 200 per pass
     if let Ok(lock_rows) = sqlx::query(
-        "UPDATE users \
+        "WITH candidates AS ( \
+             SELECT id FROM users \
+             WHERE account_status = 'active' \
+               AND ( \
+                   (is_verified_real_user = FALSE AND last_active_at <= NOW() - INTERVAL '90 days') \
+                   OR (is_verified_real_user = TRUE AND last_active_at <= NOW() - INTERVAL '180 days') \
+               ) \
+             LIMIT 200 \
+         ) \
+         UPDATE users u \
          SET account_status = 'locked_inactive', locked_at = NOW() \
-         WHERE account_status = 'active' \
-           AND ( \
-               (is_verified_real_user = FALSE AND last_active_at <= NOW() - INTERVAL '90 days') \
-               OR (is_verified_real_user = TRUE AND last_active_at <= NOW() - INTERVAL '180 days') \
-           ) \
-         RETURNING id, username, email",
+         FROM candidates c \
+         WHERE u.id = c.id \
+         RETURNING u.id, u.username, u.email",
     )
     .fetch_all(&state.db.pg_pool)
     .await
@@ -180,23 +206,31 @@ async fn process_inactivity_warnings_and_locks(state: &AppState) {
             let email: Option<String> = row.try_get("email").ok().flatten();
 
             if let Some(to_email) = email.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
-                let body = format!(
-                    "Xin chào {username},\n\n\
-                    Tài khoản Meyin của bạn đã chuyển sang trạng thái khóa tạm thời do không hoạt động.\n\
-                    Bạn có 7 ngày ân hạn để đăng nhập lại, tải về bản sao lưu tin nhắn/media hoặc kích hoạt lại tài khoản.\n\
-                    Sau 7 ngày ân hạn, toàn bộ dữ liệu tài khoản sẽ bị xóa vĩnh viễn.\n\n\
-                    Trân trọng,\n\
-                    Đội ngũ Meyin"
-                );
-                if let Err(err) = send_lifecycle_email(
-                    &state.config,
-                    to_email,
-                    "[Meyin] Tài khoản đã bị khóa tạm thời - Thời gian ân hạn 7 ngày",
-                    body,
-                )
-                .await
-                {
-                    tracing::warn!(%user_id, error = %err, "Failed to send account locked grace-period email");
+                match &shared_mailer {
+                    Ok((from_mailbox, mailer)) => {
+                        let body = format!(
+                            "Xin chào {username},\n\n\
+                            Tài khoản Meyin của bạn đã chuyển sang trạng thái khóa tạm thời do không hoạt động.\n\
+                            Bạn có 7 ngày ân hạn để đăng nhập lại, tải về bản sao lưu tin nhắn/media hoặc kích hoạt lại tài khoản.\n\
+                            Sau 7 ngày ân hạn, toàn bộ dữ liệu tài khoản sẽ bị xóa vĩnh viễn.\n\n\
+                            Trân trọng,\n\
+                            Đội ngũ Meyin"
+                        );
+                        if let Err(err) = send_lifecycle_email_with_mailer(
+                            mailer,
+                            from_mailbox,
+                            to_email,
+                            "[Meyin] Tài khoản đã bị khóa tạm thời - Thời gian ân hạn 7 ngày",
+                            body,
+                        )
+                        .await
+                        {
+                            tracing::warn!(%user_id, error = %err, "Failed to send account locked grace-period email");
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(%user_id, error = %err, "Skipping account locked grace-period email: mailer unavailable");
+                    }
                 }
             }
         }
@@ -325,6 +359,42 @@ async fn collect_user_media_paths(state: &AppState, user_id: Uuid) -> Vec<PathBu
         }
     }
 
+    if let Ok(rows) =
+        sqlx::query("SELECT image_url FROM moments WHERE author_id = $1")
+            .bind(user_id)
+            .fetch_all(&state.db.pg_pool)
+            .await
+    {
+        for row in rows {
+            if let Ok(url) = row.try_get::<String, _>("image_url")
+                && let Some(p) = resolve_any_upload_disk_path(upload_dir, &url)
+            {
+                paths.push(p);
+            }
+        }
+    }
+
+    if let Ok(rows) = sqlx::query(
+        "SELECT image_url, file_path FROM conversation_background_images WHERE uploaded_by = $1",
+    )
+    .bind(user_id)
+    .fetch_all(&state.db.pg_pool)
+    .await
+    {
+        for row in rows {
+            if let Ok(url) = row.try_get::<String, _>("image_url")
+                && let Some(p) = resolve_any_upload_disk_path(upload_dir, &url)
+            {
+                paths.push(p);
+            } else if let Ok(fp) = row.try_get::<String, _>("file_path") {
+                let candidate = PathBuf::from(fp.trim());
+                if candidate.starts_with(upload_dir) {
+                    paths.push(candidate);
+                }
+            }
+        }
+    }
+
     paths
 }
 
@@ -373,6 +443,10 @@ async fn hard_delete_expired_violation_accounts(state: &AppState) -> u64 {
             "DELETE FROM account_appeals WHERE user_id = $1",
             "DELETE FROM story_views WHERE viewer_id = $1 OR story_id IN (SELECT id FROM stories WHERE author_id = $1)",
             "DELETE FROM story_reactions WHERE user_id = $1 OR story_id IN (SELECT id FROM stories WHERE author_id = $1)",
+            "DELETE FROM moment_reactions WHERE user_id = $1 OR moment_id IN (SELECT id FROM moments WHERE author_id = $1)",
+            "DELETE FROM moments WHERE author_id = $1",
+            "DELETE FROM moment_friends WHERE user_id = $1 OR friend_id = $1",
+            "DELETE FROM conversation_background_images WHERE uploaded_by = $1",
             "DELETE FROM comment_reactions WHERE user_id = $1 OR comment_id IN (SELECT id FROM post_comments WHERE author_id = $1)",
             "DELETE FROM post_reactions WHERE user_id = $1 OR post_id IN (SELECT id FROM posts WHERE author_id = $1)",
             "DELETE FROM post_comments WHERE author_id = $1 OR post_id IN (SELECT id FROM posts WHERE author_id = $1)",
@@ -426,22 +500,16 @@ async fn hard_delete_expired_violation_accounts(state: &AppState) -> u64 {
                     tracing::warn!(%user_id, path = %path.display(), error = %err, "Failed to remove deleted user media file");
                 }
             }
-            match state.db.redis_client.get_multiplexed_async_connection().await {
-                Ok(mut conn) => {
-                    if let Err(err) = redis::cmd("DEL")
-                        .arg(format!("presence:{user_id}"))
-                        .arg(format!("user_activity_debounce:{user_id}"))
-                        .arg(format!("user_account_status:{user_id}"))
-                        .arg(format!("ban_check:user:{user_id}"))
-                        .query_async::<i64>(&mut conn)
-                        .await
-                    {
-                        tracing::warn!(%user_id, error = %err, "Failed to clear Redis keys after hard delete");
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(%user_id, error = %err, "Redis unavailable while clearing keys after hard delete");
-                }
+            let mut conn = state.db.redis_conn.clone();
+            if let Err(err) = redis::cmd("DEL")
+                .arg(format!("presence:{user_id}"))
+                .arg(format!("user_activity_debounce:{user_id}"))
+                .arg(format!("user_account_status:{user_id}"))
+                .arg(format!("ban_check:user:{user_id}"))
+                .query_async::<i64>(&mut conn)
+                .await
+            {
+                tracing::warn!(%user_id, error = %err, "Failed to clear Redis keys after hard delete");
             }
             tracing::info!(%user_id, "Hard-deleted expired locked_violation account and media");
         } else if let Err(err) = tx.rollback().await {

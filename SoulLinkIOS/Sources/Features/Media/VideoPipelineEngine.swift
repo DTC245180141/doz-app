@@ -279,15 +279,14 @@ internal enum ProtectedVideoLoader {
 
                     if statusCode == 401 {
                         let isClockErr = snippet.contains("ERR_TIMESTAMP_EXPIRED") || snippet.contains("ERR_REQUEST_EXPIRED")
-                        let engine = await MainActor.run { engineManager.engine }
-                        if isClockErr && !didResyncClock, let engine {
+                        if isClockErr && !didResyncClock {
                             didResyncClock = true
-                            if (try? await engine.syncServerClock()) != nil {
+                            if (try? await engineManager.syncServerClockCoalesced()) != nil {
                                 continue
                             }
-                        } else if !didRefreshToken, let engine {
+                        } else if !didRefreshToken {
                             didRefreshToken = true
-                            if (try? await engine.refreshSessionToken()) != nil {
+                            if (try? await engineManager.refreshSessionTokenCoalesced()) != nil {
                                 continue
                             }
                         }
@@ -466,140 +465,8 @@ struct FullScreenVideoPlayerSheet: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-
-            if let player, activeError == nil {
-                VideoPlayer(player: player)
-                    .ignoresSafeArea()
-                    .overlay(
-                        HStack(spacing: 0) {
-                            Color.clear
-                                .contentShape(Rectangle())
-                                .onTapGesture(count: 2) {
-                                    seekBy(seconds: -10)
-                                }
-                            Color.clear
-                                .contentShape(Rectangle())
-                                .onTapGesture(count: 2) {
-                                    seekBy(seconds: 10)
-                                }
-                        }
-                        .padding(.vertical, 72)
-                    )
-            } else if let errMessage = activeError {
-                VStack(spacing: 14) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 38))
-                        .foregroundColor(AppPalette.warning)
-                    Text(errMessage)
-                        .font(.subheadline)
-                        .foregroundColor(.white)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                    Button("Thử lại") {
-                        HapticFeedback.light()
-                        setupAndPlay()
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                    .background(AppPalette.primary)
-                    .clipShape(Capsule())
-                }
-            } else if isPreparing {
-                VStack(spacing: 10) {
-                    MeyinLoadingView()
-                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                        .scaleEffect(1.1)
-                    Text("Đang tải video...")
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(.white.opacity(0.85))
-                }
-            }
-
-            VStack {
-                HStack {
-                    Button {
-                        HapticFeedback.light()
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.subheadline.bold())
-                            .foregroundColor(.white)
-                            .frame(width: 38, height: 38)
-                            .aspectRatio(1, contentMode: .fit)
-                            .background(Color.black.opacity(0.72))
-                            .clipShape(Circle())
-                    }
-                    .fixedSize()
-                    .accessibilityLabel("Đóng trình phát video")
-
-                    Spacer()
-
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.65))
-                        .clipShape(Capsule())
-
-                    Spacer()
-
-                    Button {
-                        HapticFeedback.light()
-                        if playbackRate == 1.0 { playbackRate = 1.5 }
-                        else if playbackRate == 1.5 { playbackRate = 2.0 }
-                        else { playbackRate = 1.0 }
-                        if player?.timeControlStatus == .playing {
-                            player?.rate = playbackRate
-                        }
-                    } label: {
-                        Text(playbackRate == 1.0 ? "1x" : (playbackRate == 1.5 ? "1.5x" : "2x"))
-                            .font(.caption.bold())
-                            .foregroundColor(.white)
-                            .frame(width: 38, height: 38)
-                            .background(Color.black.opacity(0.72))
-                            .clipShape(Circle())
-                    }
-                    .fixedSize()
-
-                    Button {
-                        HapticFeedback.light()
-                        isMuted.toggle()
-                        player?.isMuted = isMuted
-                        if !isMuted && player?.timeControlStatus != .paused {
-                            AudioPlaybackCoordinator.shared.claimVideoFocus(id: "fullscreen-\(videoPath)", hasSound: true)
-                        }
-                    } label: {
-                        Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .font(.subheadline.bold())
-                            .foregroundColor(.white)
-                            .frame(width: 38, height: 38)
-                            .aspectRatio(1, contentMode: .fit)
-                            .background(Color.black.opacity(0.72))
-                            .clipShape(Circle())
-                    }
-                    .fixedSize()
-                    .accessibilityLabel(isMuted ? "Bật âm thanh" : "Tắt âm thanh")
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-
-                Spacer()
-
-                if let seekIndicatorText {
-                    Text(seekIndicatorText)
-                        .font(.subheadline.bold())
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color.black.opacity(0.75))
-                        .clipShape(Capsule())
-                    Spacer()
-                }
-            }
+            fullScreenMediaBody
+            fullScreenChromeOverlay
         }
         .onAppear {
             setupAndPlay()
@@ -611,6 +478,152 @@ struct FullScreenVideoPlayerSheet: View {
         }
         .onDisappear {
             teardown()
+        }
+    }
+
+    @ViewBuilder
+    private var fullScreenMediaBody: some View {
+        if let player, activeError == nil {
+            VideoPlayer(player: player)
+                .ignoresSafeArea()
+                .overlay(
+                    HStack(spacing: 0) {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) { seekBy(seconds: -10) }
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) { seekBy(seconds: 10) }
+                    }
+                    .padding(.vertical, 72)
+                )
+        } else if let errMessage = activeError {
+            VStack(spacing: 14) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 38))
+                    .foregroundColor(AppPalette.warning)
+                Text(verbatim: errMessage)
+                    .font(.subheadline)
+                    .foregroundColor(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+                Button("Thử lại") {
+                    HapticFeedback.light()
+                    setupAndPlay()
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .background(AppPalette.primary)
+                .clipShape(Capsule())
+            }
+        } else if isPreparing {
+            VStack(spacing: 10) {
+                MeyinLoadingView(tint: .white)
+                    .scaleEffect(1.1)
+                Text("Đang tải video...")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.white.opacity(0.85))
+            }
+        }
+    }
+
+    private var fullScreenChromeOverlay: some View {
+        VStack {
+            fullScreenTopControls
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+
+            Spacer()
+
+            if let seekIndicatorText {
+                Text(verbatim: seekIndicatorText)
+                    .font(.subheadline.bold())
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.75))
+                    .clipShape(Capsule())
+                Spacer()
+            }
+        }
+    }
+
+    private var fullScreenTopControls: some View {
+        HStack {
+            Button {
+                HapticFeedback.light()
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.subheadline.bold())
+                    .foregroundColor(.white)
+                    .frame(width: 38, height: 38)
+                    .aspectRatio(1, contentMode: .fit)
+                    .background(Color.black.opacity(0.72))
+                    .clipShape(Circle())
+            }
+            .fixedSize()
+            .accessibilityLabel("Đóng trình phát video")
+
+            Spacer()
+
+            Text(verbatim: title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.black.opacity(0.65))
+                .clipShape(Capsule())
+
+            Spacer()
+
+            Button {
+                cyclePlaybackRate()
+            } label: {
+                Text(playbackRate == 1.0 ? "1x" : (playbackRate == 1.5 ? "1.5x" : "2x"))
+                    .font(.caption.bold())
+                    .foregroundColor(.white)
+                    .frame(width: 38, height: 38)
+                    .background(Color.black.opacity(0.72))
+                    .clipShape(Circle())
+            }
+            .fixedSize()
+
+            Button {
+                toggleMute()
+            } label: {
+                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.subheadline.bold())
+                    .foregroundColor(.white)
+                    .frame(width: 38, height: 38)
+                    .aspectRatio(1, contentMode: .fit)
+                    .background(Color.black.opacity(0.72))
+                    .clipShape(Circle())
+            }
+            .fixedSize()
+            .accessibilityLabel(isMuted ? "Bật âm thanh" : "Tắt âm thanh")
+        }
+    }
+
+    private func cyclePlaybackRate() {
+        HapticFeedback.light()
+        if playbackRate == 1.0 { playbackRate = 1.5 }
+        else if playbackRate == 1.5 { playbackRate = 2.0 }
+        else { playbackRate = 1.0 }
+        if player?.timeControlStatus == .playing {
+            player?.rate = playbackRate
+        }
+    }
+
+    private func toggleMute() {
+        HapticFeedback.light()
+        isMuted.toggle()
+        player?.isMuted = isMuted
+        if !isMuted && player?.timeControlStatus != .paused {
+            AudioPlaybackCoordinator.shared.claimVideoFocus(id: "fullscreen-\(videoPath)", hasSound: true)
         }
     }
 
@@ -657,6 +670,7 @@ struct FullScreenVideoPlayerSheet: View {
         player?.replaceCurrentItem(with: nil)
         player = nil
         isPreparing = false
+        AudioPlaybackCoordinator.shared.releaseFocus(owner: .video(id: "fullscreen-\(videoPath)"))
     }
 
     private func seekBy(seconds delta: Double) {

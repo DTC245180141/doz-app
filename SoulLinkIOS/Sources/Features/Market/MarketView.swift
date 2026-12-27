@@ -182,7 +182,9 @@ final class MarketViewModel: ObservableObject {
 
         var uploadedUrls: [String] = []
         for rawData in imagesData.prefix(5) {
-            let compressed = LocalMediaProcessor.compressImageForUpload(data: rawData) ?? rawData
+            let compressed = await Task.detached(priority: .userInitiated) {
+                LocalMediaProcessor.compressImageForUpload(data: rawData)
+            }.value ?? rawData
             let url = try await engine.uploadMarketImageBytes(imageBytes: compressed)
             if !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 uploadedUrls.append(url)
@@ -444,57 +446,34 @@ struct MarketView: View {
         showMineOnly ? vm.myItems : vm.items
     }
 
+    private var selectedItemPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { selectedItem != nil },
+            set: { if !$0 { selectedItem = nil } }
+        )
+    }
+
+    private var activeChatPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { activeChatTarget != nil },
+            set: { if !$0 { activeChatTarget = nil } }
+        )
+    }
+
     var body: some View {
+        let base = marketMainScrollView
+        let withLifecycle = attachMarketLifecycle(to: base)
+        return attachMarketModalsAndNavigation(to: withLifecycle)
+    }
+
+    private var marketMainScrollView: some View {
         ScrollView {
             VStack(spacing: 14) {
                 headerControls
                 searchBar
                 categoryChipsRow
-
-                if let errorMessage = vm.errorMessage, !errorMessage.isEmpty {
-                    HStack(spacing: 10) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundColor(AppPalette.danger)
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundColor(AppPalette.danger)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button("Thử lại") {
-                            Task { await reload() }
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(AppPalette.danger)
-                    }
-                    .padding(12)
-                    .background(AppPalette.dangerSoft)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-
-                if vm.isLoading && displayedItems.isEmpty {
-                    VStack(spacing: 12) {
-                        MeyinLoadingView()
-                        Text("Đang tải sản phẩm Store...")
-                            .font(.footnote)
-                            .foregroundColor(AppPalette.textSecondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 48)
-                    .solidCard()
-                } else if displayedItems.isEmpty {
-                    emptyStateCard
-                } else {
-                    LazyVGrid(columns: columns, spacing: layoutMetrics.gridSpacing) {
-                        ForEach(displayedItems) { item in
-                            Button {
-                                HapticFeedback.light()
-                                selectedItem = item
-                            } label: {
-                                marketProductCard(item)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
+                marketErrorBanner
+                marketGridContent
             }
             .padding(.horizontal, layoutMetrics.horizontalPadding)
             .padding(.top, 12)
@@ -502,90 +481,150 @@ struct MarketView: View {
             .frame(maxWidth: .infinity)
         }
         .background(AppPalette.background.ignoresSafeArea())
-        .refreshable {
-            await reload()
-        }
-        .task {
-            if displayedItems.isEmpty {
-                await reload()
-            }
-        }
-        .onChange(of: selectedCategory) { _ in
-            Task { await reload() }
-        }
-        .onChange(of: showMineOnly) { _ in
-            Task { await reload() }
-        }
-        .onChange(of: searchQuery) { _ in
-            debounceTask?.cancel()
-            debounceTask = Task {
-                try? await Task.sleep(nanoseconds: 320_000_000)
-                guard !Task.isCancelled else { return }
-                await reload()
-            }
-        }
-        .sheet(isPresented: $showCreateSheet) {
-            CreateMarketItemSheet(
-                vm: vm,
-                onCreated: {
-                    showCreateSheet = false
+    }
+
+    @ViewBuilder
+    private var marketErrorBanner: some View {
+        if let errorMessage = vm.errorMessage, !errorMessage.isEmpty {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundColor(AppPalette.danger)
+                Text(verbatim: errorMessage)
+                    .font(.caption)
+                    .foregroundColor(AppPalette.danger)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Thử lại") {
                     Task { await reload() }
                 }
-            )
-            .environmentObject(engineManager)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(AppPalette.danger)
+            }
+            .padding(12)
+            .background(AppPalette.dangerSoft)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .navigationDestination(isPresented: Binding(
-            get: { selectedItem != nil },
-            set: { if !$0 { selectedItem = nil } }
-        )) {
-            if let item = selectedItem {
-                MarketItemDetailView(
-                    initialItem: item,
+    }
+
+    @ViewBuilder
+    private var marketGridContent: some View {
+        if vm.isLoading && displayedItems.isEmpty {
+            VStack(spacing: 12) {
+                MeyinLoadingView()
+                Text("Đang tải sản phẩm Store...")
+                    .font(.footnote)
+                    .foregroundColor(AppPalette.textSecondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 48)
+            .solidCard()
+        } else if displayedItems.isEmpty {
+            emptyStateCard
+        } else {
+            LazyVGrid(columns: columns, spacing: layoutMetrics.gridSpacing) {
+                ForEach(displayedItems) { item in
+                    Button {
+                        HapticFeedback.light()
+                        selectedItem = item
+                    } label: {
+                        marketProductCard(item)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func attachMarketLifecycle<Content: View>(to content: Content) -> some View {
+        content
+            .refreshable {
+                await reload()
+            }
+            .task {
+                if displayedItems.isEmpty {
+                    await reload()
+                }
+            }
+            .onChange(of: selectedCategory) { _ in
+                Task { await reload() }
+            }
+            .onChange(of: showMineOnly) { _ in
+                Task { await reload() }
+            }
+            .onChange(of: searchQuery) { _ in
+                debounceTask?.cancel()
+                debounceTask = Task {
+                    try? await Task.sleep(nanoseconds: 320_000_000)
+                    guard !Task.isCancelled else { return }
+                    await reload()
+                }
+            }
+    }
+
+    @MainActor
+    private func attachMarketModalsAndNavigation<Content: View>(to content: Content) -> some View {
+        content
+            .sheet(isPresented: $showCreateSheet) {
+                CreateMarketItemSheet(
                     vm: vm,
-                    onMessageSeller: { chosen in
-                        selectedItem = nil
-                        Task {
-                            await vm.sendProductInquiry(item: chosen, using: engineManager)
-                            activeChatTarget = ChatConversationTarget(
-                                kind: .direct,
-                                targetId: chosen.seller.id,
-                                title: chosen.seller.displayName.isEmpty ? chosen.seller.username : chosen.seller.displayName,
-                                subtitle: "@\(chosen.seller.username)",
-                                avatarUrl: chosen.seller.avatarUrl,
-                                isOnline: false,
-                                isVerified: chosen.seller.isVerified
-                            )
-                        }
-                    },
-                    onDeleted: {
-                        selectedItem = nil
+                    onCreated: {
+                        showCreateSheet = false
+                        Task { await reload() }
                     }
                 )
                 .environmentObject(engineManager)
-                .environmentObject(layoutMetrics)
-                .toolbar(.visible, for: .navigationBar)
-                .toolbar(.hidden, for: .tabBar)
             }
-        }
-        .navigationDestination(isPresented: Binding(
-            get: { activeChatTarget != nil },
-            set: { if !$0 { activeChatTarget = nil } }
-        )) {
-            if let target = activeChatTarget {
-                ChatThreadView(target: target)
-                    .environmentObject(engineManager)
-                    .environmentObject(layoutMetrics)
-                    .toolbar(.visible, for: .navigationBar)
-                    .toolbar(.hidden, for: .tabBar)
+            .navigationDestination(isPresented: selectedItemPresentedBinding) {
+                selectedItemDestination
             }
-        }
-        .alert("Yêu cầu xác thực CCCD", isPresented: $showNeedCccdAlert) {
-            Button("Để sau", role: .cancel) {}
-            Button("Xác thực CCCD ngay") {
-                onNavigateToCccdVerification()
+            .navigationDestination(isPresented: activeChatPresentedBinding) {
+                if let target = activeChatTarget {
+                    ChatThreadView(target: target)
+                        .environmentObject(engineManager)
+                        .environmentObject(layoutMetrics)
+                        .toolbar(.visible, for: .navigationBar)
+                        .toolbar(.hidden, for: .tabBar)
+                }
             }
-        } message: {
-            Text("Để chống lừa đảo và xây dựng chợ cộng đồng uy tín, bạn cần xác thực CCCD (Người dùng thực) trước khi đăng bán sản phẩm. Bạn vẫn có thể xem và hỏi mua hàng bình thường.")
+            .alert("Yêu cầu xác thực CCCD", isPresented: $showNeedCccdAlert) {
+                Button("Để sau", role: .cancel) {}
+                Button("Xác thực CCCD ngay") {
+                    onNavigateToCccdVerification()
+                }
+            } message: {
+                Text("Để chống lừa đảo và xây dựng chợ cộng đồng uy tín, bạn cần xác thực CCCD (Người dùng thực) trước khi đăng bán sản phẩm. Bạn vẫn có thể xem và hỏi mua hàng bình thường.")
+            }
+    }
+
+    @ViewBuilder
+    private var selectedItemDestination: some View {
+        if let item = selectedItem {
+            MarketItemDetailView(
+                initialItem: item,
+                vm: vm,
+                onMessageSeller: { chosen in
+                    selectedItem = nil
+                    Task {
+                        await vm.sendProductInquiry(item: chosen, using: engineManager)
+                        activeChatTarget = ChatConversationTarget(
+                            kind: .direct,
+                            targetId: chosen.seller.id,
+                            title: chosen.seller.displayName.isEmpty ? chosen.seller.username : chosen.seller.displayName,
+                            subtitle: "@\(chosen.seller.username)",
+                            avatarUrl: chosen.seller.avatarUrl,
+                            isOnline: false,
+                            isVerified: chosen.seller.isVerified
+                        )
+                    }
+                },
+                onDeleted: {
+                    selectedItem = nil
+                }
+            )
+            .environmentObject(engineManager)
+            .environmentObject(layoutMetrics)
+            .toolbar(.visible, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
         }
     }
 
@@ -595,7 +634,7 @@ struct MarketView: View {
                 Image(systemName: "storefront.fill")
                     .font(layoutMetrics.isCompact ? .subheadline : .body)
                     .foregroundColor(AppPalette.primary)
-                Text("DoZ Market")
+                Text("Meyin Market")
                     .font(layoutMetrics.isCompact ? .subheadline.weight(.bold) : .headline.bold())
                     .foregroundColor(AppPalette.textPrimary)
                     .lineLimit(1)
@@ -852,111 +891,128 @@ private struct MarketItemDetailView: View {
     }
 
     var body: some View {
+        let base = detailMainLayout
+        return attachDetailModalsAndLoad(to: base)
+    }
+
+    private var detailMainLayout: some View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if !item.mediaUrls.isEmpty {
-                        TabView {
-                            ForEach(item.mediaUrls, id: \.self) { url in
-                                ProtectedAsyncImage(urlOrPath: url, contentMode: .fill)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 290)
-                                    .clipped()
-                            }
-                        }
-                        .frame(height: 290)
-                        .tabViewStyle(.page(indexDisplayMode: .automatic))
-                        .background(AppPalette.surfaceElevated)
-                    }
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(MarketCategoryOption.formatVndPrice(item.price))
-                            .font(.title2.bold())
-                            .foregroundColor(AppPalette.primary)
-
-                        Text(item.title)
-                            .font(.title3.bold())
-                            .foregroundColor(AppPalette.textPrimary)
-
-                        HStack(spacing: 8) {
-                            pillBadge(MarketCategoryOption.displayLabel(for: item.category), tint: AppPalette.secondary)
-                            pillBadge(MarketCategoryOption.conditionLabel(for: item.conditionStatus), tint: AppPalette.primary)
-                            if item.status.lowercased() == "sold" {
-                                pillBadge("Đã bán", tint: AppPalette.danger)
-                            }
-                        }
-
-                        if let loc = item.locationText, !loc.isEmpty {
-                            Label(loc, systemImage: "mappin.and.ellipse")
-                                .font(.subheadline)
-                                .foregroundColor(AppPalette.textSecondary)
-                        }
-
-                        sellerSummaryCard
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Mô tả chi tiết")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundColor(AppPalette.textPrimary)
-                            Text(item.description.isEmpty ? "Người bán chưa thêm mô tả chi tiết." : item.description)
-                                .font(.body)
-                                .foregroundColor(AppPalette.textPrimary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .solidCard()
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
+                    itemMediaCarousel
+                    itemInfoSection
                 }
             }
-
             Divider()
             bottomActionBar
         }
         .background(AppPalette.background.ignoresSafeArea())
         .navigationTitle("Chi tiết sản phẩm")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            if let fresh = await vm.fetchItemDetail(itemId: item.id, using: engineManager) {
-                self.item = fresh
-            }
-            if let summary = try? await vm.fetchSellerReviews(sellerId: item.seller.id, using: engineManager) {
-                self.reviewsSummary = summary
-            }
-        }
-        .sheet(isPresented: $showReviewsSheet) {
-            SellerReviewsListSheet(
-                sellerName: item.seller.displayName.isEmpty ? item.seller.username : item.seller.displayName,
-                ratingAvg: ratingAvg,
-                ratingCount: ratingCount,
-                reviews: reviewsSummary?.reviews ?? []
-            )
-        }
-        .sheet(isPresented: $showRateSheet) {
-            RateSellerSheet(
-                sellerName: item.seller.displayName.isEmpty ? item.seller.username : item.seller.displayName,
-                onSubmit: { stars, comment in
-                    let summary = try await vm.submitSellerReview(
-                        sellerId: item.seller.id,
-                        itemId: item.id,
-                        rating: stars,
-                        comment: comment,
-                        using: engineManager
-                    )
-                    self.reviewsSummary = summary
-                    self.item.seller.sellerRatingAvg = summary.sellerRatingAvg
-                    self.item.seller.sellerRatingCount = summary.sellerRatingCount
+    }
+
+    @ViewBuilder
+    private var itemMediaCarousel: some View {
+        if !item.mediaUrls.isEmpty {
+            TabView {
+                ForEach(item.mediaUrls, id: \.self) { url in
+                    ProtectedAsyncImage(urlOrPath: url, contentMode: .fill)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 290)
+                        .clipped()
                 }
-            )
-        }
-        .alert("Xóa tin đăng này?", isPresented: $showDeleteConfirm) {
-            Button("Hủy", role: .cancel) {}
-            Button("Xóa tin", role: .destructive) {
-                Task { await deleteThisItem() }
             }
-        } message: {
-            Text("Tin đăng sẽ bị gỡ vĩnh viễn khỏi Meyin Store.")
+            .frame(height: 290)
+            .tabViewStyle(.page(indexDisplayMode: .automatic))
+            .background(AppPalette.surfaceElevated)
         }
+    }
+
+    private var itemInfoSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: MarketCategoryOption.formatVndPrice(item.price))
+                .font(.title2.bold())
+                .foregroundColor(AppPalette.primary)
+
+            Text(verbatim: item.title)
+                .font(.title3.bold())
+                .foregroundColor(AppPalette.textPrimary)
+
+            HStack(spacing: 8) {
+                pillBadge(MarketCategoryOption.displayLabel(for: item.category), tint: AppPalette.secondary)
+                pillBadge(MarketCategoryOption.conditionLabel(for: item.conditionStatus), tint: AppPalette.primary)
+                if item.status.lowercased() == "sold" {
+                    pillBadge("Đã bán", tint: AppPalette.danger)
+                }
+            }
+
+            if let loc = item.locationText, !loc.isEmpty {
+                Label(loc, systemImage: "mappin.and.ellipse")
+                    .font(.subheadline)
+                    .foregroundColor(AppPalette.textSecondary)
+            }
+
+            sellerSummaryCard
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Mô tả chi tiết")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(AppPalette.textPrimary)
+                Text(verbatim: item.description.isEmpty ? "Người bán chưa thêm mô tả chi tiết." : item.description)
+                    .font(.body)
+                    .foregroundColor(AppPalette.textPrimary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .solidCard()
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 16)
+    }
+
+    @MainActor
+    private func attachDetailModalsAndLoad<Content: View>(to content: Content) -> some View {
+        content
+            .task {
+                if let fresh = await vm.fetchItemDetail(itemId: item.id, using: engineManager) {
+                    self.item = fresh
+                }
+                if let summary = try? await vm.fetchSellerReviews(sellerId: item.seller.id, using: engineManager) {
+                    self.reviewsSummary = summary
+                }
+            }
+            .sheet(isPresented: $showReviewsSheet) {
+                SellerReviewsListSheet(
+                    sellerName: item.seller.displayName.isEmpty ? item.seller.username : item.seller.displayName,
+                    ratingAvg: ratingAvg,
+                    ratingCount: ratingCount,
+                    reviews: reviewsSummary?.reviews ?? []
+                )
+            }
+            .sheet(isPresented: $showRateSheet) {
+                RateSellerSheet(
+                    sellerName: item.seller.displayName.isEmpty ? item.seller.username : item.seller.displayName,
+                    onSubmit: { stars, comment in
+                        let summary = try await vm.submitSellerReview(
+                            sellerId: item.seller.id,
+                            itemId: item.id,
+                            rating: stars,
+                            comment: comment,
+                            using: engineManager
+                        )
+                        self.reviewsSummary = summary
+                        self.item.seller.sellerRatingAvg = summary.sellerRatingAvg
+                        self.item.seller.sellerRatingCount = summary.sellerRatingCount
+                    }
+                )
+            }
+            .alert("Xóa tin đăng này?", isPresented: $showDeleteConfirm) {
+                Button("Hủy", role: .cancel) {}
+                Button("Xóa tin", role: .destructive) {
+                    Task { await deleteThisItem() }
+                }
+            } message: {
+                Text("Tin đăng sẽ bị gỡ vĩnh viễn khỏi Meyin Store.")
+            }
     }
 
     private var sellerSummaryCard: some View {
@@ -1140,7 +1196,7 @@ private struct SellerReviewsListSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Đánh giá \(sellerName)")
                             .font(.headline)
@@ -1263,8 +1319,7 @@ private struct RateSellerSheet: View {
                     } label: {
                         HStack(spacing: 8) {
                             if isSubmitting {
-                                MeyinLoadingView()
-                                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                MeyinLoadingView(tint: .white)
                             }
                             Text(isSubmitting ? "Đang gửi..." : "Gửi đánh giá")
                         }
@@ -1338,125 +1393,10 @@ private struct CreateMarketItemSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("Ảnh sản phẩm (\(pickedImages.count)/5)")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundColor(AppPalette.textPrimary)
-                            Spacer()
-                            PhotosPicker(
-                                selection: $pickedPhotoItems,
-                                maxSelectionCount: 5,
-                                matching: .images
-                            ) {
-                                Label("Chọn ảnh", systemImage: "photo.badge.plus")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(AppPalette.primary)
-                            }
-                            .disabled(isSubmitting)
-                        }
-
-                        if !pickedImages.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    ForEach(pickedImages) { item in
-                                        ZStack(alignment: .topTrailing) {
-                                            Image(uiImage: item.thumbnail)
-                                                .resizable()
-                                                .scaledToFill()
-                                                .frame(width: 76, height: 76)
-                                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                            Button {
-                                                pickedImages.removeAll { $0.id == item.id }
-                                            } label: {
-                                                Image(systemName: "xmark.circle.fill")
-                                                    .font(.caption)
-                                                    .foregroundColor(.white)
-                                                    .background(Color.black.opacity(0.65).clipShape(Circle()))
-                                            }
-                                            .padding(3)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .solidCard()
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        TextField("Tên sản phẩm *", text: $title)
-                            .padding(12)
-                            .background(AppPalette.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                        TextField("Giá bán (VNĐ, để 0 nếu thỏa thuận)", text: $priceDigits)
-                            .keyboardType(.numberPad)
-                            .padding(12)
-                            .background(AppPalette.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .onChange(of: priceDigits) { val in
-                                let filtered = String(val.filter { $0.isNumber }.prefix(12))
-                                if filtered != val {
-                                    priceDigits = filtered
-                                }
-                            }
-
-                        if let parsed = Int64(priceDigits) {
-                            Text(MarketCategoryOption.formatVndPrice(parsed))
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(AppPalette.primary)
-                        }
-
-                        Picker("Danh mục", selection: $category) {
-                            ForEach(MarketCategoryOption.allOptions.filter { $0.id != "all" }) { opt in
-                                Text(opt.label).tag(opt.id)
-                            }
-                        }
-                        .pickerStyle(.menu)
-
-                        Picker("Tình trạng", selection: $conditionStatus) {
-                            Text("Mới 100%").tag("new")
-                            Text("Như mới").tag("like_new")
-                            Text("Đã sử dụng").tag("used")
-                        }
-                        .pickerStyle(.segmented)
-
-                        TextField("Khu vực (VD: Cầu Giấy, Hà Nội)", text: $locationText)
-                            .padding(12)
-                            .background(AppPalette.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                        TextField("Mô tả chi tiết tình trạng, phụ kiện...", text: $descriptionText, axis: .vertical)
-                            .lineLimit(3...6)
-                            .padding(12)
-                            .background(AppPalette.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                    .solidCard()
-
-                    if let errorMessage, !errorMessage.isEmpty {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundColor(AppPalette.danger)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(AppPalette.dangerSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-
-                    Button {
-                        Task { await publishListing() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isSubmitting {
-                                MeyinLoadingView()
-                                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                            }
-                            Text(isSubmitting ? "Đang đăng bán..." : "Đăng bán ngay")
-                        }
-                    }
-                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: !canSubmit))
-                    .disabled(!canSubmit)
+                    productPhotosCard
+                    productFieldsCard
+                    createItemErrorBanner
+                    publishItemButton
                 }
                 .padding(16)
             }
@@ -1473,6 +1413,134 @@ private struct CreateMarketItemSheet: View {
                 Task { await loadPickedImages(newItems) }
             }
         }
+    }
+
+    private var productPhotosCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Ảnh sản phẩm (\(pickedImages.count)/5)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                Spacer()
+                PhotosPicker(
+                    selection: $pickedPhotoItems,
+                    maxSelectionCount: 5,
+                    matching: .images
+                ) {
+                    Label("Chọn ảnh", systemImage: "photo.badge.plus")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(AppPalette.primary)
+                }
+                .disabled(isSubmitting)
+            }
+
+            if !pickedImages.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(pickedImages) { item in
+                            ZStack(alignment: .topTrailing) {
+                                Image(uiImage: item.thumbnail)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 76, height: 76)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                Button {
+                                    pickedImages.removeAll { $0.id == item.id }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundColor(.white)
+                                        .background(Color.black.opacity(0.65).clipShape(Circle()))
+                                }
+                                .padding(3)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .solidCard()
+    }
+
+    private var productFieldsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("Tên sản phẩm *", text: $title)
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            TextField("Giá bán (VNĐ, để 0 nếu thỏa thuận)", text: $priceDigits)
+                .keyboardType(.numberPad)
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .onChange(of: priceDigits) { val in
+                    let filtered = String(val.filter { $0.isNumber }.prefix(12))
+                    if filtered != val {
+                        priceDigits = filtered
+                    }
+                }
+
+            if let parsed = Int64(priceDigits) {
+                Text(verbatim: MarketCategoryOption.formatVndPrice(parsed))
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(AppPalette.primary)
+            }
+
+            Picker("Danh mục", selection: $category) {
+                ForEach(MarketCategoryOption.allOptions.filter { $0.id != "all" }) { opt in
+                    Text(opt.label).tag(opt.id)
+                }
+            }
+            .pickerStyle(.menu)
+
+            Picker("Tình trạng", selection: $conditionStatus) {
+                Text("Mới 100%").tag("new")
+                Text("Như mới").tag("like_new")
+                Text("Đã sử dụng").tag("used")
+            }
+            .pickerStyle(.segmented)
+
+            TextField("Khu vực (VD: Cầu Giấy, Hà Nội)", text: $locationText)
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            TextField("Mô tả chi tiết tình trạng, phụ kiện...", text: $descriptionText, axis: .vertical)
+                .lineLimit(3...6)
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .solidCard()
+    }
+
+    @ViewBuilder
+    private var createItemErrorBanner: some View {
+        if let errorMessage, !errorMessage.isEmpty {
+            Text(verbatim: errorMessage)
+                .font(.caption)
+                .foregroundColor(AppPalette.danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(AppPalette.dangerSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    private var publishItemButton: some View {
+        Button {
+            Task { await publishListing() }
+        } label: {
+            HStack(spacing: 8) {
+                if isSubmitting {
+                    MeyinLoadingView(tint: .white)
+                }
+                Text(isSubmitting ? "Đang đăng bán..." : "Đăng bán ngay")
+            }
+        }
+        .buttonStyle(SolidPrimaryButtonStyle(isDisabled: !canSubmit))
+        .disabled(!canSubmit)
     }
 
     private func loadPickedImages(_ items: [PhotosPickerItem]) async {

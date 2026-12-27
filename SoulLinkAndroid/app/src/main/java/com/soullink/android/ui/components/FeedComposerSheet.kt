@@ -875,7 +875,7 @@ internal fun CreatePostComposerSheet(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(999.dp))
                                                 .clickable(enabled = !isPublishing && activeMedia != null) {
-                                                    onEditMedia(rawPickedDraft ?: activeMedia!!)
+                                                    (rawPickedDraft ?: activeMedia)?.let(onEditMedia)
                                                 },
                                         ) {
                                             Text(

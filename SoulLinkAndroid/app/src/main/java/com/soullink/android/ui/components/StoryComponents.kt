@@ -138,9 +138,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -2469,6 +2468,7 @@ private fun StoryMusicPickerBottomSheet(
                         items(
                             items = state.tracks,
                             key = { it.id },
+                            contentType = { "story_music_track" },
                         ) { track ->
                             val isSelected = track.id == selectedTrackId
                             val isPreviewing = track.id == previewingTrackId
@@ -3812,6 +3812,8 @@ private data class FloatingStoryReactionParticle(
     val durationMs: Long = 1200L,
 )
 
+private class StoryOverlaySizeHolder(var size: IntSize = IntSize.Zero)
+
 @Composable
 private fun FloatingStoryReactionsOverlay(
     particles: List<FloatingStoryReactionParticle>,
@@ -3823,11 +3825,11 @@ private fun FloatingStoryReactionsOverlay(
     val density = LocalDensity.current
     val emojiHalfPx = with(density) { 18.dp.toPx() }
     val latestOnFinished by rememberUpdatedState(onParticleFinished)
+    val overlaySizeHolder = remember { StoryOverlaySizeHolder() }
 
-    BoxWithConstraints(modifier = modifier) {
-        val maxWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-        val maxHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
-
+    Box(
+        modifier = modifier.onSizeChanged { overlaySizeHolder.size = it },
+    ) {
         particles.forEach { particle ->
             key(particle.id) {
                 val progress = remember { Animatable(0f) }
@@ -3845,33 +3847,34 @@ private fun FloatingStoryReactionsOverlay(
                     }
                 }
 
-                val p = progress.value
-                val startY = maxHeightPx * 0.80f
-                val travelY = maxHeightPx * 0.62f
-                val currentY = startY - p * travelY
-                val baseX = maxWidthPx * particle.startXFraction - emojiHalfPx
-                val swayX = sin(p * 2f * PI.toFloat() * particle.frequency + particle.phase) *
-                    particle.amplitudePx
-                val scale = if (p < 0.35f) {
-                    0.65f + (p / 0.35f) * 0.80f
-                } else {
-                    1.45f - ((p - 0.35f) / 0.65f) * 0.35f
-                }
-                val alpha = if (p < 0.65f) {
-                    1f
-                } else {
-                    ((1f - p) / 0.35f).coerceIn(0f, 1f)
-                }
-
                 Text(
                     text = particle.emoji,
                     fontSize = 32.sp,
                     modifier = Modifier.graphicsLayer {
+                        val p = progress.value
+                        val maxWidthPx = overlaySizeHolder.size.width.coerceAtLeast(1).toFloat()
+                        val maxHeightPx = overlaySizeHolder.size.height.coerceAtLeast(1).toFloat()
+                        val startY = maxHeightPx * 0.80f
+                        val travelY = maxHeightPx * 0.62f
+                        val currentY = startY - p * travelY
+                        val baseX = maxWidthPx * particle.startXFraction - emojiHalfPx
+                        val swayX = sin(p * 2f * PI.toFloat() * particle.frequency + particle.phase) *
+                            particle.amplitudePx
+                        val scale = if (p < 0.35f) {
+                            0.65f + (p / 0.35f) * 0.80f
+                        } else {
+                            1.45f - ((p - 0.35f) / 0.65f) * 0.35f
+                        }
+                        val alphaVal = if (p < 0.65f) {
+                            1f
+                        } else {
+                            ((1f - p) / 0.35f).coerceIn(0f, 1f)
+                        }
                         translationX = baseX + swayX
                         translationY = currentY
                         scaleX = scale
                         scaleY = scale
-                        this.alpha = alpha
+                        this.alpha = alphaVal
                     },
                 )
             }
@@ -3891,8 +3894,7 @@ private fun StoryQuickReactionStrip(
     val latestOnSelect by rememberUpdatedState(onReactionSelect)
 
     var hoveredReaction by remember { mutableStateOf<FeedReaction?>(null) }
-    var rowWindowOffset by remember { mutableStateOf(Offset.Zero) }
-    var rowWindowBounds by remember { mutableStateOf<Rect?>(null) }
+    val rowCoordsHandle = remember { OnDemandWindowCoordsHandle() }
 
     val selectedReaction = remember(selectedReactionKey) {
         FeedReaction.fromKey(selectedReactionKey)
@@ -3908,10 +3910,7 @@ private fun StoryQuickReactionStrip(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .padding(horizontal = 8.dp, vertical = 5.dp)
-                .onGloballyPositioned { coords ->
-                    rowWindowOffset = coords.positionInWindow()
-                    rowWindowBounds = coords.boundsInWindow()
-                }
+                .onDemandWindowCoords(rowCoordsHandle)
                 .pointerInput(Unit) {
                     val touchSlop = viewConfiguration.touchSlop
                     val longPressTimeout = viewConfiguration.longPressTimeoutMillis
@@ -3920,20 +3919,20 @@ private fun StoryQuickReactionStrip(
                     val yTopPaddingPx = with(density) { 96.dp.toPx() }
                     val yBottomPaddingPx = with(density) { 72.dp.toPx() }
 
-                    fun resolveHovered(windowPos: Offset): FeedReaction? {
-                        val bounds = rowWindowBounds ?: return null
-                        if (windowPos.y < bounds.top - yTopPaddingPx || windowPos.y > bounds.bottom + yBottomPaddingPx) {
+                    fun resolveHovered(windowPos: Offset, bounds: Rect?): FeedReaction? {
+                        val safeBounds = bounds ?: return null
+                        if (windowPos.y < safeBounds.top - yTopPaddingPx || windowPos.y > safeBounds.bottom + yBottomPaddingPx) {
                             return null
                         }
-                        if (windowPos.x < bounds.left - xCancelPaddingPx || windowPos.x > bounds.right + xCancelPaddingPx) {
+                        if (windowPos.x < safeBounds.left - xCancelPaddingPx || windowPos.x > safeBounds.right + xCancelPaddingPx) {
                             return null
                         }
-                        if (windowPos.x < bounds.left - xPaddingPx || windowPos.x > bounds.right + xPaddingPx) {
+                        if (windowPos.x < safeBounds.left - xPaddingPx || windowPos.x > safeBounds.right + xPaddingPx) {
                             return null
                         }
-                        val width = bounds.width.coerceAtLeast(1f)
+                        val width = safeBounds.width.coerceAtLeast(1f)
                         val slotWidth = width / FeedReaction.entries.size.toFloat()
-                        val idx = ((windowPos.x - bounds.left) / slotWidth)
+                        val idx = ((windowPos.x - safeBounds.left) / slotWidth)
                             .toInt()
                             .coerceIn(0, FeedReaction.entries.lastIndex)
                         return FeedReaction.entries[idx]
@@ -3946,8 +3945,10 @@ private fun StoryQuickReactionStrip(
 
                         val downTime = System.currentTimeMillis()
                         val startPos = down.position
+                        val rowOrigin = rowCoordsHandle.positionInWindow()
+                        val rowBounds = rowCoordsHandle.boundsInWindow()
                         var dragMode = false
-                        hoveredReaction = resolveHovered(rowWindowOffset + startPos)
+                        hoveredReaction = resolveHovered(rowOrigin + startPos, rowBounds)
 
                         try {
                             while (true) {
@@ -3964,7 +3965,7 @@ private fun StoryQuickReactionStrip(
                                     dragMode = true
                                     hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
                                 }
-                                val nextHovered = resolveHovered(rowWindowOffset + change.position)
+                                val nextHovered = resolveHovered(rowOrigin + change.position, rowBounds)
                                 if (nextHovered != hoveredReaction) {
                                     hoveredReaction = nextHovered
                                     if (nextHovered != null && dragMode) {
@@ -4240,6 +4241,7 @@ private fun StoryViewersBottomSheet(
                         items(
                             items = state.viewers,
                             key = { it.userId },
+                            contentType = { "story_viewer_row" },
                         ) { viewer ->
                             val titleName = viewer.displayName.ifBlank {
                                 viewer.username.ifBlank { "Người dùng Meyin" }
@@ -4481,6 +4483,7 @@ fun StoryArchiveSubScreen(
                 itemsIndexed(
                     items = archivedStories,
                     key = { _, item -> item.id },
+                    contentType = { _, _ -> "story_archive_tile" },
                 ) { index, story ->
                     val coverPath = if (story.mediaType == StoryMediaType.VIDEO) {
                         story.thumbnailUrl?.takeIf { it.isNotBlank() } ?: story.mediaUrl

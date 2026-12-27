@@ -99,6 +99,7 @@ pub struct WsRecoveryHooks {
     pub sync_clock: Option<SyncClockFn>,
     pub invalidate_session: Option<InvalidateSessionFn>,
     pub invalidate_kicked_session: Option<InvalidateKickedSessionFn>,
+    pub on_device_banned: Option<InvalidateSessionFn>,
     pub app_version_code: Option<Arc<std::sync::atomic::AtomicI32>>,
 }
 
@@ -413,6 +414,7 @@ impl WsClient {
         let refresh_auth = hooks.refresh_auth;
         let sync_clock = hooks.sync_clock;
         let invalidate_session = hooks.invalidate_session;
+        let on_device_banned = hooks.on_device_banned;
         let app_version_code = hooks.app_version_code;
 
         let join_handle = rt_handle.spawn(async move {
@@ -698,6 +700,9 @@ impl WsClient {
                                 "WebSocket nhận HTTP 403 DEVICE_BANNED tại {}; dừng kết nối lại",
                                 endpoint_guess
                             );
+                            if let Some(ref banned_fn) = on_device_banned {
+                                banned_fn(&failure.raw_detail);
+                            }
                             let diag = CoreDiagnosticError::new(
                                 DiagnosticScope::WebSocket,
                                 Some(403),

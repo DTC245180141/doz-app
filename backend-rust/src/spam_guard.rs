@@ -28,14 +28,21 @@ struct InMemorySpamEntry {
     duplicate_streak: usize,
 }
 
+#[derive(Debug, Default)]
+struct InMemoryRateBucket {
+    timestamps: VecDeque<i64>,
+    expires_at: i64,
+}
+
 static IN_MEMORY_SPAM_TRACKER: OnceLock<RwLock<HashMap<Uuid, InMemorySpamEntry>>> = OnceLock::new();
-static IN_MEMORY_RATE_LIMITS: OnceLock<RwLock<HashMap<String, VecDeque<i64>>>> = OnceLock::new();
+static IN_MEMORY_RATE_LIMITS: OnceLock<RwLock<HashMap<String, InMemoryRateBucket>>> =
+    OnceLock::new();
 
 fn memory_tracker() -> &'static RwLock<HashMap<Uuid, InMemorySpamEntry>> {
     IN_MEMORY_SPAM_TRACKER.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn memory_rate_limits() -> &'static RwLock<HashMap<String, VecDeque<i64>>> {
+fn memory_rate_limits() -> &'static RwLock<HashMap<String, InMemoryRateBucket>> {
     IN_MEMORY_RATE_LIMITS.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
@@ -68,16 +75,12 @@ pub async fn check_redis_rate_limit(
     let max_req = max_requests.max(1);
     let win_secs = window_secs.max(1);
 
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
+    let mut conn = state.db.redis_conn.clone();
+    if let Ok(count) = rate_limit_script()
+        .key(bucket_key)
+        .arg(win_secs)
+        .invoke_async::<i64>(&mut conn)
         .await
-        && let Ok(count) = rate_limit_script()
-            .key(bucket_key)
-            .arg(win_secs)
-            .invoke_async::<i64>(&mut conn)
-            .await
     {
         if count > max_req {
             return Err(AppError::TooManyRequests(error_message.to_string()));
@@ -89,20 +92,24 @@ pub async fn check_redis_rate_limit(
     let cutoff = now_ts - win_secs;
     let mut guard = memory_rate_limits().write().await;
     if guard.len() > IN_MEMORY_PRUNE_THRESHOLD {
-        guard.retain(|_, q| q.back().is_some_and(|&t| t > cutoff));
+        guard.retain(|_, bucket| bucket.expires_at > now_ts);
     }
     let entry = guard.entry(bucket_key.to_string()).or_default();
-    while let Some(&front) = entry.front() {
+    while let Some(&front) = entry.timestamps.front() {
         if front <= cutoff {
-            entry.pop_front();
+            entry.timestamps.pop_front();
         } else {
             break;
         }
     }
-    if i64::try_from(entry.len()).unwrap_or(i64::MAX) >= max_req {
+    if i64::try_from(entry.timestamps.len()).unwrap_or(i64::MAX) >= max_req {
         return Err(AppError::TooManyRequests(error_message.to_string()));
     }
-    entry.push_back(now_ts);
+    entry.timestamps.push_back(now_ts);
+    let candidate_expiry = now_ts.saturating_add(win_secs);
+    if candidate_expiry > entry.expires_at {
+        entry.expires_at = candidate_expiry;
+    }
     Ok(())
 }
 
@@ -191,107 +198,105 @@ async fn check_chat_spam_in_memory(
     Ok(())
 }
 
+const CHAT_SPAM_LUA: &str = r#"
+local ban_key = KEYS[1]
+local rate_key = KEYS[2]
+local dup_key = KEYS[3]
+local now_ts = tonumber(ARGV[1])
+local rate_max = tonumber(ARGV[2])
+local rate_window = tonumber(ARGV[3])
+local dup_max = tonumber(ARGV[4])
+local ban_secs = tonumber(ARGV[5])
+local dup_ttl = tonumber(ARGV[6])
+local content_hash = ARGV[7]
+
+local banned_raw = redis.call('GET', ban_key)
+if banned_raw then
+    local unlock_ts = tonumber(banned_raw)
+    if unlock_ts and unlock_ts > now_ts then
+        return unlock_ts
+    end
+end
+
+local count = redis.call('INCR', rate_key)
+if count == 1 then
+    redis.call('EXPIRE', rate_key, rate_window)
+else
+    local ttl = redis.call('TTL', rate_key)
+    if ttl < 0 then
+        redis.call('EXPIRE', rate_key, rate_window)
+    end
+end
+
+if count >= rate_max then
+    local unlock_ts = now_ts + ban_secs
+    redis.call('SET', ban_key, tostring(unlock_ts), 'EX', ban_secs)
+    redis.call('DEL', rate_key, dup_key)
+    return unlock_ts
+end
+
+if content_hash ~= '' then
+    local prev_raw = redis.call('GET', dup_key)
+    local next_streak = 1
+    if prev_raw then
+        local sep = string.find(prev_raw, ':', 1, true)
+        if sep then
+            local prev_hash = string.sub(prev_raw, 1, sep - 1)
+            local prev_streak = tonumber(string.sub(prev_raw, sep + 1)) or 1
+            if prev_hash == content_hash then
+                next_streak = prev_streak + 1
+            end
+        end
+    end
+
+    if next_streak > dup_max then
+        local unlock_ts = now_ts + ban_secs
+        redis.call('SET', ban_key, tostring(unlock_ts), 'EX', ban_secs)
+        redis.call('DEL', rate_key, dup_key)
+        return unlock_ts
+    end
+
+    redis.call('SET', dup_key, content_hash .. ':' .. tostring(next_streak), 'EX', dup_ttl)
+end
+
+return 0
+"#;
+
+fn chat_spam_script() -> &'static redis::Script {
+    static SCRIPT: OnceLock<redis::Script> = OnceLock::new();
+    SCRIPT.get_or_init(|| redis::Script::new(CHAT_SPAM_LUA))
+}
+
 async fn check_chat_spam_redis(
     state: &AppState,
     user_id: Uuid,
     content_hash: Option<&str>,
     now_ts: i64,
 ) -> Result<AppResult<()>, redis::RedisError> {
-    let mut conn = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await?;
+    let mut conn = state.db.redis_conn.clone();
 
     let ban_key = format!("chat_spam:ban:{user_id}");
     let rate_key = format!("chat_spam:rate:{user_id}");
     let dup_key = format!("chat_spam:dup:{user_id}");
 
-    // 1. Check active 5-minute ban
-    let banned_raw: Option<String> = redis::cmd("GET").arg(&ban_key).query_async(&mut conn).await?;
-    if let Some(raw) = banned_raw
-        && let Ok(unlock_ts) = raw.parse::<i64>()
-            && unlock_ts > now_ts {
-                return Ok(Err(AppError::TooManyRequests(format_ban_message(
-                    unlock_ts, now_ts,
-                ))));
-            }
+    let unlock_ts: i64 = chat_spam_script()
+        .key(&ban_key)
+        .key(&rate_key)
+        .key(&dup_key)
+        .arg(now_ts)
+        .arg(i64::try_from(SPAM_RATE_LIMIT_MAX).unwrap_or(30))
+        .arg(SPAM_RATE_WINDOW_SECS)
+        .arg(i64::try_from(SPAM_MAX_CONSECUTIVE_DUPLICATES).unwrap_or(5))
+        .arg(SPAM_BAN_DURATION_SECS)
+        .arg(DUP_TRACK_TTL_SECS)
+        .arg(content_hash.unwrap_or(""))
+        .invoke_async(&mut conn)
+        .await?;
 
-    // 2. Check rate limit (>= 30 messages within 60 seconds)
-    let count: i64 = redis::cmd("INCR").arg(&rate_key).query_async(&mut conn).await?;
-    if count == 1 {
-        let _: i64 = redis::cmd("EXPIRE")
-            .arg(&rate_key)
-            .arg(SPAM_RATE_WINDOW_SECS)
-            .query_async(&mut conn)
-            .await?;
-    } else {
-        let ttl: i64 = redis::cmd("TTL").arg(&rate_key).query_async(&mut conn).await?;
-        if ttl < 0 {
-            let _: i64 = redis::cmd("EXPIRE")
-                .arg(&rate_key)
-                .arg(SPAM_RATE_WINDOW_SECS)
-                .query_async(&mut conn)
-                .await?;
-        }
-    }
-
-    if count >= i64::try_from(SPAM_RATE_LIMIT_MAX).unwrap_or(30) {
-        let unlock_ts = now_ts + SPAM_BAN_DURATION_SECS;
-        let _: String = redis::cmd("SET")
-            .arg(&ban_key)
-            .arg(unlock_ts.to_string())
-            .arg("EX")
-            .arg(SPAM_BAN_DURATION_SECS)
-            .query_async(&mut conn)
-            .await?;
-        let _: i64 = redis::cmd("DEL")
-            .arg(&rate_key)
-            .arg(&dup_key)
-            .query_async(&mut conn)
-            .await?;
+    if unlock_ts > 0 {
         return Ok(Err(AppError::TooManyRequests(format_ban_message(
             unlock_ts, now_ts,
         ))));
-    }
-
-    // 3. Check duplicate consecutive messages (> 5 times in a row)
-    if let Some(hash) = content_hash {
-        let prev_raw: Option<String> = redis::cmd("GET").arg(&dup_key).query_async(&mut conn).await?;
-        let next_streak = match prev_raw.as_deref().and_then(|s| s.split_once(':')) {
-            Some((prev_hash, streak_str)) if prev_hash == hash => {
-                streak_str.parse::<usize>().unwrap_or(1) + 1
-            }
-            _ => 1,
-        };
-
-        if next_streak > SPAM_MAX_CONSECUTIVE_DUPLICATES {
-            let unlock_ts = now_ts + SPAM_BAN_DURATION_SECS;
-            let _: String = redis::cmd("SET")
-                .arg(&ban_key)
-                .arg(unlock_ts.to_string())
-                .arg("EX")
-                .arg(SPAM_BAN_DURATION_SECS)
-                .query_async(&mut conn)
-                .await?;
-            let _: i64 = redis::cmd("DEL")
-                .arg(&rate_key)
-                .arg(&dup_key)
-                .query_async(&mut conn)
-                .await?;
-            return Ok(Err(AppError::TooManyRequests(format_ban_message(
-                unlock_ts, now_ts,
-            ))));
-        }
-
-        let dup_value = format!("{hash}:{next_streak}");
-        let _: String = redis::cmd("SET")
-            .arg(&dup_key)
-            .arg(&dup_value)
-            .arg("EX")
-            .arg(DUP_TRACK_TTL_SECS)
-            .query_async(&mut conn)
-            .await?;
     }
 
     Ok(Ok(()))

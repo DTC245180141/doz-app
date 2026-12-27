@@ -837,10 +837,10 @@ impl SoulLinkEngine {
             .use_preconfigured_tls((*tls_config).clone())
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(30))
             .timeout(Duration::from_secs(30))
             .tcp_keepalive(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(60))
+            .pool_max_idle_per_host(8)
             .tcp_nodelay(true)
             .build()
             .map_err(|err| AppError::Network {
@@ -890,7 +890,8 @@ impl SoulLinkEngine {
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             app_version_code: Arc::new(AtomicI32::new(0)),
             app_version_name: Arc::new(RwLock::new(String::new())),
-            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            last_login_instant: Arc::new(RwLock::new(None)),
+            hmac_secret_fp_cache: Arc::new(std::sync::OnceLock::new()),
             session_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         });
@@ -927,7 +928,14 @@ impl SoulLinkEngine {
                 feed.reset_on_logout();
             }
             if media_cache_root.is_dir() {
-                let _ = fs::remove_dir_all(&media_cache_root);
+                let dir_to_remove = media_cache_root.clone();
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn_blocking(move || {
+                        let _ = fs::remove_dir_all(&dir_to_remove);
+                    });
+                } else {
+                    let _ = fs::remove_dir_all(&dir_to_remove);
+                }
             }
         }));
 
@@ -1625,14 +1633,15 @@ impl SoulLinkEngine {
 
         let sensitive_lock_iso = auth.sensitive_change_locked_until.map(|ts| ts.to_rfc3339());
         self.http_ctx.mark_login_grace_window();
-        self.update_session(|s| {
+        self.update_session_async(|s| {
             s.access_token = Some(auth.access_token.clone());
             s.refresh_token = Some(auth.refresh_token.clone());
             s.user_id = Some(auth.user.id.to_string());
             s.username = Some(auth.user.username.clone());
             s.display_name = Some(auth.user.display_name.clone());
             s.sensitive_change_locked_until = sensitive_lock_iso.clone();
-        })?;
+        })
+        .await?;
         self.reconcile_identity_after_auth(&auth.user.id.to_string(), &auth.user.public_key_x25519)
             .await;
         self.realtime.notify_network_changed();
@@ -1721,15 +1730,17 @@ impl SoulLinkEngine {
 
         let sensitive_lock_iso = auth.sensitive_change_locked_until.map(|ts| ts.to_rfc3339());
         self.http_ctx.mark_login_grace_window();
-        self.update_session(|s| {
+        self.update_session_async(|s| {
             s.access_token = Some(auth.access_token.clone());
             s.refresh_token = Some(auth.refresh_token.clone());
             s.user_id = Some(auth.user.id.to_string());
             s.username = Some(auth.user.username.clone());
             s.display_name = Some(auth.user.display_name.clone());
             s.sensitive_change_locked_until = sensitive_lock_iso.clone();
-        })?;
-        self.rekey_media_cache_if_needed(old_secret, new_secret);
+        })
+        .await?;
+        self.rekey_media_cache_if_needed(old_secret, new_secret)
+            .await;
         let _ = self.local_cache.remove_app_setting("e2ee.needs_key_backup");
         self.reconcile_identity_after_auth(&auth.user.id.to_string(), &auth.user.public_key_x25519)
             .await;
@@ -1778,14 +1789,15 @@ impl SoulLinkEngine {
 
         let sensitive_lock_iso = auth.sensitive_change_locked_until.map(|ts| ts.to_rfc3339());
         self.http_ctx.mark_login_grace_window();
-        self.update_session(|s| {
+        self.update_session_async(|s| {
             s.access_token = Some(auth.access_token.clone());
             s.refresh_token = Some(auth.refresh_token.clone());
             s.user_id = Some(auth.user.id.to_string());
             s.username = Some(auth.user.username.clone());
             s.display_name = Some(auth.user.display_name.clone());
             s.sensitive_change_locked_until = sensitive_lock_iso.clone();
-        })?;
+        })
+        .await?;
         self.reconcile_identity_after_auth(&auth.user.id.to_string(), &auth.user.public_key_x25519)
             .await;
         self.realtime.notify_network_changed();
@@ -1942,14 +1954,15 @@ impl SoulLinkEngine {
 
         let sensitive_lock_iso = auth.sensitive_change_locked_until.map(|ts| ts.to_rfc3339());
         self.http_ctx.mark_login_grace_window();
-        self.update_session(|s| {
+        self.update_session_async(|s| {
             s.access_token = Some(auth.access_token.clone());
             s.refresh_token = Some(auth.refresh_token.clone());
             s.user_id = Some(auth.user.id.to_string());
             s.username = Some(auth.user.username.clone());
             s.display_name = Some(auth.user.display_name.clone());
             s.sensitive_change_locked_until = sensitive_lock_iso.clone();
-        })?;
+        })
+        .await?;
         self.reconcile_identity_after_auth(&auth.user.id.to_string(), &auth.user.public_key_x25519)
             .await;
         self.realtime.notify_network_changed();
@@ -2172,11 +2185,13 @@ impl SoulLinkEngine {
             .await?;
 
         let user_id_str = profile.id.to_string();
-        let _ = self.update_session(|s| {
-            s.user_id = Some(user_id_str.clone());
-            s.username = Some(profile.username.clone());
-            s.display_name = Some(profile.display_name.clone());
-        });
+        let _ = self
+            .update_session_async(|s| {
+                s.user_id = Some(user_id_str.clone());
+                s.username = Some(profile.username.clone());
+                s.display_name = Some(profile.display_name.clone());
+            })
+            .await;
 
         let saved_phone = profile.phone_number.clone().unwrap_or_default();
         let saved_email = profile.email.clone().unwrap_or_default();
@@ -2243,9 +2258,11 @@ impl SoulLinkEngine {
             .authenticated_request(reqwest::Method::PATCH, &path, Some(&payload))
             .await?;
 
-        let _ = self.update_session(|s| {
-            s.display_name = Some(profile.display_name.clone());
-        });
+        let _ = self
+            .update_session_async(|s| {
+                s.display_name = Some(profile.display_name.clone());
+            })
+            .await;
 
         Ok(UserProfileRecord {
             id: profile.id.to_string(),
@@ -2291,9 +2308,11 @@ impl SoulLinkEngine {
             .authenticated_request(reqwest::Method::PUT, &path, Some(&payload))
             .await?;
 
-        let _ = self.update_session(|s| {
-            s.username = Some(resp.handle.clone());
-        });
+        let _ = self
+            .update_session_async(|s| {
+                s.username = Some(resp.handle.clone());
+            })
+            .await;
 
         Ok(UpdateHandleRecord {
             handle: resp.handle,
@@ -2739,15 +2758,20 @@ impl SoulLinkEngine {
 
     pub async fn create_pin_key_backup(&self, pin_6_digits: String) -> Result<(), AppError> {
         let secret_bytes = self.identity.secret_key_bytes().to_vec();
-        let encrypted = core_encrypt_private_key_backup(secret_bytes, pin_6_digits).map_err(|e| {
-            match e {
-                BackupError::InvalidPinFormat => AppError::InvalidInput {
-                    reason: e.to_string(),
-                },
-                other => AppError::Crypto {
-                    reason: other.to_string(),
-                },
-            }
+        let encrypted = tokio::task::spawn_blocking(move || {
+            core_encrypt_private_key_backup(secret_bytes, pin_6_digits)
+        })
+        .await
+        .map_err(|err| AppError::Crypto {
+            reason: format!("Tác vụ mã hóa bản sao lưu PIN bị gián đoạn: {err}"),
+        })?
+        .map_err(|e| match e {
+            BackupError::InvalidPinFormat => AppError::InvalidInput {
+                reason: e.to_string(),
+            },
+            other => AppError::Crypto {
+                reason: other.to_string(),
+            },
         })?;
 
         let dto = KeyBackupPayloadDto {
@@ -2798,7 +2822,15 @@ impl SoulLinkEngine {
             });
         };
 
-        let decrypted = match core_decrypt_private_key_backup(payload, pin_6_digits) {
+        let decrypt_result = tokio::task::spawn_blocking(move || {
+            core_decrypt_private_key_backup(payload, pin_6_digits)
+        })
+        .await
+        .map_err(|err| AppError::Crypto {
+            reason: format!("Tác vụ giải mã bản sao lưu PIN bị gián đoạn: {err}"),
+        })?;
+
+        let mut decrypted = match decrypt_result {
             Ok(bytes) => bytes,
             Err(BackupError::InvalidPinFormat) => {
                 return Err(AppError::InvalidInput {
@@ -2846,6 +2878,7 @@ impl SoulLinkEngine {
         };
 
         let restored_b64 = BASE64_STANDARD.encode(&decrypted);
+        domain::crypto::zeroize_buf(&mut decrypted);
         let disk_cache_key = self.disk_cache_key.clone();
         let identity = self.identity.clone();
         let data_dir = self.data_dir.clone();
@@ -2853,15 +2886,19 @@ impl SoulLinkEngine {
         let local_cache = self.local_cache.clone();
         let chat_service = self.chat_service.clone();
         let pub_key = tokio::task::spawn_blocking(move || {
-            import_e2ee_key_backup_blocking(
+            let mut restored_b64_buf = restored_b64;
+            let res = import_e2ee_key_backup_blocking(
                 disk_cache_key,
                 identity,
                 data_dir,
                 active_dir,
                 local_cache,
                 chat_service,
-                restored_b64,
-            )
+                restored_b64_buf.clone(),
+            );
+            let mut b64_bytes = std::mem::take(&mut restored_b64_buf).into_bytes();
+            domain::crypto::zeroize_buf(&mut b64_bytes);
+            res
         })
         .await
         .map_err(|err| AppError::Storage {
@@ -5466,19 +5503,34 @@ impl SoulLinkEngine {
     }
 
     fn clear_media_cache_for_user(&self, user_id: Option<&str>) {
+        let mut dirs_to_remove = Vec::with_capacity(2);
         if let Some(seg) = user_id.and_then(Self::sanitize_media_user_segment) {
             let user_dir = self.media_cache_dir.join(seg);
             if user_dir.is_dir() {
-                let _ = fs::remove_dir_all(&user_dir);
+                dirs_to_remove.push(user_dir);
             }
         }
         // Also wipe any legacy/unscoped cache directory contents on logout.
         if self.media_cache_dir.is_dir() {
-            let _ = fs::remove_dir_all(&self.media_cache_dir);
+            dirs_to_remove.push(self.media_cache_dir.clone());
+        }
+        if dirs_to_remove.is_empty() {
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || {
+                for dir in dirs_to_remove {
+                    let _ = fs::remove_dir_all(&dir);
+                }
+            });
+        } else {
+            for dir in dirs_to_remove {
+                let _ = fs::remove_dir_all(&dir);
+            }
         }
     }
 
-    fn rekey_media_cache_if_needed(&self, old_secret: [u8; 32], new_secret: [u8; 32]) {
+    async fn rekey_media_cache_if_needed(&self, old_secret: [u8; 32], new_secret: [u8; 32]) {
         if old_secret == new_secret {
             return;
         }
@@ -5489,17 +5541,20 @@ impl SoulLinkEngine {
             return;
         };
         if old_cache_key != new_cache_key {
-            let mut guard = self
-                .disk_cache_key
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let disk_cache_key = Arc::clone(&self.disk_cache_key);
             let active_dir = self.active_media_cache_dir();
-            let _ = media_cache::reencrypt_cache_dir(
-                &active_dir,
-                &old_cache_key,
-                &new_cache_key,
-            );
-            *guard = new_cache_key;
+            let _ = tokio::task::spawn_blocking(move || {
+                let mut guard = disk_cache_key
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let _ = media_cache::reencrypt_cache_dir(
+                    &active_dir,
+                    &old_cache_key,
+                    &new_cache_key,
+                );
+                *guard = new_cache_key;
+            })
+            .await;
         }
     }
 
@@ -5677,12 +5732,18 @@ impl SoulLinkEngine {
             server_public_key_x25519,
         ) {
             Ok(outcome) => {
-                self.rekey_media_cache_if_needed(outcome.previous_secret, outcome.new_secret);
+                self.rekey_media_cache_if_needed(outcome.previous_secret, outcome.new_secret)
+                    .await;
                 match outcome.status {
                     ReconcileIdentityStatus::Matched
                     | ReconcileIdentityStatus::MigratedFromLegacy => {
                         let _ = self.local_cache.remove_app_setting("e2ee.needs_key_backup");
-                        let recovered = self.chat_service.redecrypt_undecryptable_messages();
+                        let chat_service = Arc::clone(&self.chat_service);
+                        let recovered = tokio::task::spawn_blocking(move || {
+                            chat_service.redecrypt_undecryptable_messages()
+                        })
+                        .await
+                        .unwrap_or(0);
                         if recovered > 0 {
                             tracing::info!(recovered, "Re-decrypted cached E2EE messages after identity reconciliation");
                         }
@@ -5850,6 +5911,13 @@ impl SoulLinkEngine {
         F: FnOnce(&mut PersistedSession),
     {
         self.http_ctx.update_session(updater)
+    }
+
+    async fn update_session_async<F>(&self, updater: F) -> Result<(), AppError>
+    where
+        F: FnOnce(&mut PersistedSession),
+    {
+        self.http_ctx.update_session_async(updater).await
     }
 
     async fn post_signed<Req, Res>(
@@ -6122,7 +6190,7 @@ impl SoulLinkEngine {
         let mut path = "/api/v1/chat/backup/export".to_string();
         let mut params = Vec::new();
         if let Some(b) = before.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            params.push(format!("before={b}"));
+            params.push(format!("before={}", percent_encode_query_value(b)));
         }
         if let Some(l) = limit {
             params.push(format!("limit={l}"));

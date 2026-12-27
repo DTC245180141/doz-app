@@ -115,11 +115,17 @@ enum MeyinCacheInspector {
         let before = await scanAsync()
         if categories.contains(.images) {
             await MainActor.run {
-                ImageMemoryCache.shared.clearAll()
+                ImageMemoryCache.shared.clearMemoryOnly()
             }
         }
         await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
+            if categories.contains(.images) {
+                MediaDiskCache.shared.clearImagesSync()
+            }
+            if categories.contains(.videos) {
+                MediaDiskCache.shared.clearVideosSync()
+            }
             if categories.contains(.other) {
                 URLCache.shared.removeAllCachedResponses()
             }

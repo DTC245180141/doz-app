@@ -20,6 +20,8 @@ use crate::{
 const DEFAULT_RECOMMENDED_LIMIT: i64 = 20;
 const MAX_RECOMMENDED_LIMIT: i64 = 50;
 const MAX_EVENT_BATCH_SIZE: usize = 200;
+const USER_INTEREST_TTL_SECS: i64 = 2_592_000; // 30 days
+const USER_INTEREST_MAX_TAGS: isize = 200;
 
 #[derive(Debug, Deserialize)]
 pub struct FeedEventItem {
@@ -113,6 +115,15 @@ pub async fn track_feed_events(
     Extension(auth): Extension<AuthenticatedUser>,
     Json(payload): Json<TrackFeedEventsRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<TrackFeedEventsResponse>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:feed_events:user:{}", auth.user_id),
+        60,
+        60,
+        "Bạn gửi quá nhiều sự kiện tương tác trong thời gian ngắn. Vui lòng thử lại sau.",
+    )
+    .await?;
+
     if payload.events.len() > MAX_EVENT_BATCH_SIZE {
         return Err(AppError::BadRequest(format!(
             "Tối đa {MAX_EVENT_BATCH_SIZE} sự kiện mỗi batch"
@@ -126,65 +137,90 @@ pub async fn track_feed_events(
         ));
     }
 
-    let redis_key = format!("user:interest:{}", auth.user_id);
-    let mut redis_conn = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-        .ok();
-
-    let mut processed = 0usize;
+    let processed = payload.events.len();
+    let mut tag_deltas: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+    let mut post_deltas: std::collections::HashMap<Uuid, f64> = std::collections::HashMap::new();
+    let mut seen_post_ids_set: std::collections::HashSet<Uuid> =
+        std::collections::HashSet::with_capacity(processed);
 
     for event in &payload.events {
         let delta = compute_event_delta(&event.action, event.watch_duration_ms);
-
-        // 1. Update Redis ZINCRBY for each tag of the post
-        if delta != 0.0
-            && let Some(conn) = redis_conn.as_mut()
-        {
+        if delta != 0.0 {
             for raw_tag in &event.tags {
                 let tag = raw_tag.trim().to_ascii_lowercase();
-                if tag.is_empty() {
-                    continue;
-                }
-                let res: Result<f64, _> = redis::cmd("ZINCRBY")
-                    .arg(&redis_key)
-                    .arg(delta)
-                    .arg(&tag)
-                    .query_async(conn)
-                    .await;
-                if let Err(err) = res {
-                    tracing::warn!(error = %err, user_id = %auth.user_id, tag = %tag, "Failed to ZINCRBY user interest");
+                if !tag.is_empty() {
+                    *tag_deltas.entry(tag).or_insert(0.0) += delta;
                 }
             }
         }
-
-        // 2. Increment post engagement_score in PostgreSQL if delta > 0
         if delta > 0.0 {
-            sqlx::query(
-                "UPDATE posts \
-                 SET engagement_score = engagement_score + $1 \
-                 WHERE id = $2",
-            )
-            .bind(delta)
-            .bind(event.post_id)
-            .execute(&state.db.pg_pool)
-            .await?;
+            *post_deltas.entry(event.post_id).or_insert(0.0) += delta;
         }
+        seen_post_ids_set.insert(event.post_id);
+    }
 
-        // 3. Mark post as seen for this user (ignore if post does not exist or already seen)
+    // 1. Pipeline Redis ZINCRBY + trim top 200 tags + 30-day EXPIRE
+    if !tag_deltas.is_empty() {
+        let redis_key = format!("user:interest:{}", auth.user_id);
+        let mut conn = state.db.redis_conn.clone();
+        let mut pipe = redis::pipe();
+        for (tag, delta) in &tag_deltas {
+            if *delta != 0.0 {
+                pipe.cmd("ZINCRBY")
+                    .arg(&redis_key)
+                    .arg(*delta)
+                    .arg(tag)
+                    .ignore();
+            }
+        }
+        pipe.cmd("ZREMRANGEBYRANK")
+            .arg(&redis_key)
+            .arg(0)
+            .arg(-(USER_INTEREST_MAX_TAGS + 1))
+            .ignore();
+        pipe.cmd("EXPIRE")
+            .arg(&redis_key)
+            .arg(USER_INTEREST_TTL_SECS)
+            .ignore();
+        if let Err(err) = pipe.query_async::<()>(&mut conn).await {
+            tracing::warn!(error = %err, user_id = %auth.user_id, "Failed to pipeline user interest update");
+        }
+    }
+
+    // 2. Bulk-update post engagement_score in PostgreSQL via UNNEST
+    if !post_deltas.is_empty() {
+        let mut ids = Vec::with_capacity(post_deltas.len());
+        let mut deltas = Vec::with_capacity(post_deltas.len());
+        for (pid, d) in post_deltas {
+            ids.push(pid);
+            deltas.push(d);
+        }
+        sqlx::query(
+            "UPDATE posts AS p \
+             SET engagement_score = p.engagement_score + v.delta \
+             FROM UNNEST($1::uuid[], $2::double precision[]) AS v(id, delta) \
+             WHERE p.id = v.id",
+        )
+        .bind(&ids)
+        .bind(&deltas)
+        .execute(&state.db.pg_pool)
+        .await?;
+    }
+
+    // 3. Bulk-insert user_seen_posts via UNNEST
+    let seen_post_ids: Vec<Uuid> = seen_post_ids_set.into_iter().collect();
+    if !seen_post_ids.is_empty() {
         sqlx::query(
             "INSERT INTO user_seen_posts (user_id, post_id) \
-             SELECT $1, id FROM posts WHERE id = $2 \
+             SELECT $1, p.id \
+             FROM UNNEST($2::uuid[]) AS v(post_id) \
+             INNER JOIN posts p ON p.id = v.post_id \
              ON CONFLICT (user_id, post_id) DO NOTHING",
         )
         .bind(auth.user_id)
-        .bind(event.post_id)
+        .bind(&seen_post_ids)
         .execute(&state.db.pg_pool)
         .await?;
-
-        processed += 1;
     }
 
     Ok((
@@ -243,19 +279,15 @@ pub async fn get_recommended_feed(
 
     // 1. Fetch top 5 user interest tags from Redis
     let redis_key = format!("user:interest:{}", auth.user_id);
-    let top_tags: Vec<String> = match state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
+    let mut conn = state.db.redis_conn.clone();
+    let top_tags: Vec<String> = match redis::cmd("ZREVRANGE")
+        .arg(&redis_key)
+        .arg(0)
+        .arg(4)
+        .query_async::<Vec<String>>(&mut conn)
         .await
     {
-        Ok(mut conn) => redis::cmd("ZREVRANGE")
-            .arg(&redis_key)
-            .arg(0)
-            .arg(4)
-            .query_async::<Vec<String>>(&mut conn)
-            .await
-            .unwrap_or_default(),
+        Ok(tags) => tags,
         Err(err) => {
             tracing::warn!(error = %err, user_id = %auth.user_id, "Redis unavailable when fetching user interest tags");
             Vec::new()

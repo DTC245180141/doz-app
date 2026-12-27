@@ -29,28 +29,34 @@ impl LocalCacheDb {
         })?;
         let now = Utc::now().to_rfc3339();
 
-        for f in friends {
-            tx.execute(
-                "INSERT INTO cached_friends (
-                     user_id, friendship_id, username, display_name, public_key_x25519,
-                     avatar_url, bio, relation_type, is_online, is_verified_real_user,
-                     mood_emoji, mood_text, last_seen_at, cached_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
-                 ON CONFLICT(user_id) DO UPDATE SET
-                     friendship_id = excluded.friendship_id,
-                     username = excluded.username,
-                     display_name = excluded.display_name,
-                     public_key_x25519 = CASE WHEN excluded.public_key_x25519 <> '' THEN excluded.public_key_x25519 ELSE cached_friends.public_key_x25519 END,
-                     avatar_url = excluded.avatar_url,
-                     bio = excluded.bio,
-                     relation_type = excluded.relation_type,
-                     is_online = excluded.is_online,
-                     is_verified_real_user = excluded.is_verified_real_user,
-                     mood_emoji = excluded.mood_emoji,
-                     mood_text = excluded.mood_text,
-                     last_seen_at = excluded.last_seen_at,
-                     cached_at = excluded.cached_at",
-                params![
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO cached_friends (
+                         user_id, friendship_id, username, display_name, public_key_x25519,
+                         avatar_url, bio, relation_type, is_online, is_verified_real_user,
+                         mood_emoji, mood_text, last_seen_at, cached_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                     ON CONFLICT(user_id) DO UPDATE SET
+                         friendship_id = excluded.friendship_id,
+                         username = excluded.username,
+                         display_name = excluded.display_name,
+                         public_key_x25519 = CASE WHEN excluded.public_key_x25519 <> '' THEN excluded.public_key_x25519 ELSE cached_friends.public_key_x25519 END,
+                         avatar_url = excluded.avatar_url,
+                         bio = excluded.bio,
+                         relation_type = excluded.relation_type,
+                         is_online = excluded.is_online,
+                         is_verified_real_user = excluded.is_verified_real_user,
+                         mood_emoji = excluded.mood_emoji,
+                         mood_text = excluded.mood_text,
+                         last_seen_at = excluded.last_seen_at,
+                         cached_at = excluded.cached_at",
+                )
+                .map_err(|err| AppError::Storage {
+                    reason: format!("Failed to prepare cached_friends upsert: {err}"),
+                })?;
+            for f in friends {
+                stmt.execute(params![
                     f.user_id.to_string(),
                     f.friendship_id.to_string(),
                     f.username,
@@ -65,11 +71,11 @@ impl LocalCacheDb {
                     f.mood_text,
                     f.last_seen_at.to_rfc3339(),
                     now,
-                ],
-            )
-            .map_err(|err| AppError::Storage {
-                reason: format!("Failed to upsert cached friend: {err}"),
-            })?;
+                ])
+                .map_err(|err| AppError::Storage {
+                    reason: format!("Failed to upsert cached friend: {err}"),
+                })?;
+            }
         }
 
         tx.commit().map_err(|err| AppError::Storage {
@@ -106,52 +112,58 @@ impl LocalCacheDb {
             })?;
         }
 
-        for item in locations {
-            let eff_lat = if item.is_sharing_enabled {
-                Some(item.latitude)
-            } else {
-                None
-            };
-            let eff_lng = if item.is_sharing_enabled {
-                Some(item.longitude)
-            } else {
-                None
-            };
-            let eff_city = if item.is_sharing_enabled {
-                item.city_district.as_str()
-            } else {
-                ""
-            };
-            let eff_distance = if item.is_sharing_enabled {
-                item.distance_km
-            } else {
-                None
-            };
-            tx.execute(
-                "INSERT INTO cached_friends (
-                     user_id, friendship_id, username, display_name, avatar_url,
-                     relation_type, is_online, is_verified_real_user, mood_emoji, mood_text,
-                     latitude, longitude, city_district, distance_km,
-                     is_sharing_enabled, location_updated_at, cached_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
-                 ON CONFLICT(user_id) DO UPDATE SET
-                     friendship_id = excluded.friendship_id,
-                     username = excluded.username,
-                     display_name = excluded.display_name,
-                     avatar_url = excluded.avatar_url,
-                     relation_type = excluded.relation_type,
-                     is_online = excluded.is_online,
-                     is_verified_real_user = excluded.is_verified_real_user,
-                     mood_emoji = excluded.mood_emoji,
-                     mood_text = excluded.mood_text,
-                     latitude = excluded.latitude,
-                     longitude = excluded.longitude,
-                     city_district = excluded.city_district,
-                     distance_km = excluded.distance_km,
-                     is_sharing_enabled = excluded.is_sharing_enabled,
-                     location_updated_at = excluded.location_updated_at,
-                     cached_at = excluded.cached_at",
-                params![
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO cached_friends (
+                         user_id, friendship_id, username, display_name, avatar_url,
+                         relation_type, is_online, is_verified_real_user, mood_emoji, mood_text,
+                         latitude, longitude, city_district, distance_km,
+                         is_sharing_enabled, location_updated_at, cached_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                     ON CONFLICT(user_id) DO UPDATE SET
+                         friendship_id = excluded.friendship_id,
+                         username = excluded.username,
+                         display_name = excluded.display_name,
+                         avatar_url = excluded.avatar_url,
+                         relation_type = excluded.relation_type,
+                         is_online = excluded.is_online,
+                         is_verified_real_user = excluded.is_verified_real_user,
+                         mood_emoji = excluded.mood_emoji,
+                         mood_text = excluded.mood_text,
+                         latitude = excluded.latitude,
+                         longitude = excluded.longitude,
+                         city_district = excluded.city_district,
+                         distance_km = excluded.distance_km,
+                         is_sharing_enabled = excluded.is_sharing_enabled,
+                         location_updated_at = excluded.location_updated_at,
+                         cached_at = excluded.cached_at",
+                )
+                .map_err(|err| AppError::Storage {
+                    reason: format!("Failed to prepare friend location upsert: {err}"),
+                })?;
+            for item in locations {
+                let eff_lat = if item.is_sharing_enabled {
+                    Some(item.latitude)
+                } else {
+                    None
+                };
+                let eff_lng = if item.is_sharing_enabled {
+                    Some(item.longitude)
+                } else {
+                    None
+                };
+                let eff_city = if item.is_sharing_enabled {
+                    item.city_district.as_str()
+                } else {
+                    ""
+                };
+                let eff_distance = if item.is_sharing_enabled {
+                    item.distance_km
+                } else {
+                    None
+                };
+                stmt.execute(params![
                     item.user_id.to_string(),
                     item.friendship_id.to_string(),
                     item.username,
@@ -169,11 +181,11 @@ impl LocalCacheDb {
                     i32::from(item.is_sharing_enabled),
                     item.updated_at.to_rfc3339(),
                     now,
-                ],
-            )
-            .map_err(|err| AppError::Storage {
-                reason: format!("Failed to cache friend location: {err}"),
-            })?;
+                ])
+                .map_err(|err| AppError::Storage {
+                    reason: format!("Failed to cache friend location: {err}"),
+                })?;
+            }
         }
 
         tx.commit().map_err(|err| AppError::Storage {
@@ -569,14 +581,20 @@ impl LocalCacheDb {
                 reason: format!("Failed to clear cached_friends_moods: {err}"),
             })?;
 
-        for (idx, item) in items.iter().enumerate() {
-            let sort_order = i64::try_from(idx).unwrap_or(i64::MAX);
-            tx.execute(
-                "INSERT INTO cached_friends_moods (
-                     user_id, username, display_name, avatar_url, emoji, status_text,
-                     updated_at, is_couple, is_online, sort_order, cached_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO cached_friends_moods (
+                         user_id, username, display_name, avatar_url, emoji, status_text,
+                         updated_at, is_couple, is_online, sort_order, cached_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                )
+                .map_err(|err| AppError::Storage {
+                    reason: format!("Failed to prepare cached_friends_moods insert: {err}"),
+                })?;
+            for (idx, item) in items.iter().enumerate() {
+                let sort_order = i64::try_from(idx).unwrap_or(i64::MAX);
+                stmt.execute(params![
                     item.user_id,
                     item.username,
                     item.display_name,
@@ -588,11 +606,11 @@ impl LocalCacheDb {
                     i32::from(item.is_online),
                     sort_order,
                     now,
-                ],
-            )
-            .map_err(|err| AppError::Storage {
-                reason: format!("Failed to insert cached_friends_moods: {err}"),
-            })?;
+                ])
+                .map_err(|err| AppError::Storage {
+                    reason: format!("Failed to insert cached_friends_moods: {err}"),
+                })?;
+            }
         }
 
         tx.commit().map_err(|err| AppError::Storage {

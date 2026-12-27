@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex, RwLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
@@ -254,6 +254,21 @@ fn is_transient_event(event: &CoreEvent) -> bool {
     )
 }
 
+fn decrement_saturating(counter: &AtomicUsize) {
+    let mut cur = counter.load(Ordering::Acquire);
+    while cur > 0 {
+        match counter.compare_exchange_weak(
+            cur,
+            cur - 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => break,
+            Err(next) => cur = next,
+        }
+    }
+}
+
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
 }
@@ -266,16 +281,16 @@ fn write_unpoisoned<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(|err| err.into_inner())
 }
 
-/// Thread-safe, strictly FIFO bounded event bus that invokes FFI callbacks on a dedicated
-/// background thread while never holding any Rust locks across the FFI boundary.
+/// Thread-safe, strictly FIFO non-blocking event bus that invokes FFI callbacks on a dedicated
+/// background thread while never holding any Rust locks across the FFI boundary or blocking Tokio workers.
 pub struct CoreEventBus {
     next_id: AtomicU64,
     dropped_transient_count: AtomicU64,
+    pending_count: Arc<AtomicUsize>,
     listeners: Arc<Mutex<Vec<ListenerEntry>>>,
     active_diagnostics: RwLock<HashMap<DiagnosticScope, CoreDiagnosticError>>,
-    tx: Mutex<Option<mpsc::SyncSender<DispatchCommand>>>,
+    tx: Mutex<Option<mpsc::Sender<DispatchCommand>>>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
-    worker_thread_id: Option<thread::ThreadId>,
 }
 
 impl Default for CoreEventBus {
@@ -287,8 +302,10 @@ impl Default for CoreEventBus {
 impl CoreEventBus {
     pub fn new() -> Self {
         let listeners: Arc<Mutex<Vec<ListenerEntry>>> = Arc::new(Mutex::new(Vec::new()));
-        let (tx, rx) = mpsc::sync_channel::<DispatchCommand>(EVENT_BUS_CAPACITY);
+        let pending_count = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = mpsc::channel::<DispatchCommand>();
         let worker_listeners = Arc::clone(&listeners);
+        let worker_pending = Arc::clone(&pending_count);
 
         let worker = thread::Builder::new()
             .name("meyin-evt".to_string())
@@ -296,6 +313,7 @@ impl CoreEventBus {
                 while let Ok(cmd) = rx.recv() {
                     match cmd {
                         DispatchCommand::Event(event) => {
+                            decrement_saturating(&worker_pending);
                             let snapshot: Vec<Arc<dyn CoreEventListener>> =
                                 lock_unpoisoned(&worker_listeners)
                                     .iter()
@@ -315,16 +333,14 @@ impl CoreEventBus {
             })
             .ok();
 
-        let worker_thread_id = worker.as_ref().map(|h| h.thread().id());
-
         Self {
             next_id: AtomicU64::new(1),
             dropped_transient_count: AtomicU64::new(0),
+            pending_count,
             listeners,
             active_diagnostics: RwLock::new(HashMap::new()),
             tx: Mutex::new(Some(tx)),
             worker: Mutex::new(worker),
-            worker_thread_id,
         }
     }
 
@@ -341,29 +357,34 @@ impl CoreEventBus {
 
     pub fn emit(&self, event: CoreEvent) {
         let transient = is_transient_event(&event);
+        let current_pending = self.pending_count.load(Ordering::Acquire);
+        if transient && current_pending >= EVENT_BUS_CAPACITY {
+            let total = self.dropped_transient_count.fetch_add(1, Ordering::Relaxed) + 1;
+            if total == 1 || total.is_multiple_of(50) {
+                tracing::debug!(
+                    dropped_total = total,
+                    pending = current_pending,
+                    "Meyin event bus saturated; dropped transient event without blocking"
+                );
+            }
+            return;
+        }
         let sender = lock_unpoisoned(&self.tx).clone();
         let Some(sender) = sender else {
             return;
         };
-        match sender.try_send(DispatchCommand::Event(Box::new(event))) {
-            Ok(()) => {}
-            Err(mpsc::TrySendError::Full(cmd)) => {
-                if transient {
-                    let total = self.dropped_transient_count.fetch_add(1, Ordering::Relaxed) + 1;
-                    if total == 1 || total.is_multiple_of(50) {
-                        tracing::debug!(
-                            dropped_total = total,
-                            "Meyin event bus full; dropped transient event"
-                        );
-                    }
-                } else if self.worker_thread_id == Some(thread::current().id()) {
-                    tracing::warn!("Meyin event bus full on worker thread; dropping re-entrant event to avoid deadlock");
-                } else {
-                    tracing::warn!("Meyin event bus full; applying backpressure for critical event");
-                    let _ = sender.send(cmd);
-                }
-            }
-            Err(mpsc::TrySendError::Disconnected(_)) => {}
+        let next_pending = self.pending_count.fetch_add(1, Ordering::AcqRel) + 1;
+        if !transient && next_pending == EVENT_BUS_CAPACITY + 1 {
+            tracing::warn!(
+                pending = next_pending,
+                "Meyin event bus queue exceeded soft capacity; enqueuing critical event non-blockingly"
+            );
+        }
+        if sender
+            .send(DispatchCommand::Event(Box::new(event)))
+            .is_err()
+        {
+            decrement_saturating(&self.pending_count);
         }
     }
 
@@ -427,7 +448,7 @@ impl CoreEventBus {
 impl Drop for CoreEventBus {
     fn drop(&mut self) {
         if let Some(sender) = lock_unpoisoned(&self.tx).take() {
-            let _ = sender.try_send(DispatchCommand::Shutdown);
+            let _ = sender.send(DispatchCommand::Shutdown);
         }
         if let Some(handle) = lock_unpoisoned(&self.worker).take() {
             if handle.thread().id() == thread::current().id() {

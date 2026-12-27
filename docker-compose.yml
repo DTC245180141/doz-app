@@ -24,7 +24,7 @@ services:
     image: redis:7-alpine
     container_name: soul_link_redis
     restart: unless-stopped
-    mem_limit: 128m
+    mem_limit: 320m
     command:
       [
         "redis-server",
@@ -39,7 +39,7 @@ services:
         "300",
         "10",
         "--maxmemory",
-        "96mb",
+        "256mb",
         "--maxmemory-policy",
         "noeviction"
       ]

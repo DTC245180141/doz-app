@@ -5,7 +5,7 @@ on:
 
 jobs:
   build-ios:
-    runs-on: macos-latest
+    runs-on: macos-15
 
     steps:
       - name: Checkout repository
@@ -49,23 +49,17 @@ jobs:
           SOULLINK_HMAC_SECRET="$(printf '%s' "${RAW_SOULLINK_HMAC_SECRET}" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
           export SOULLINK_HMAC_SECRET
           mkdir -p SoulLinkIOS/Generated
-          if ! cargo run --manifest-path SoulLinkAndroid/rust-core/Cargo.toml --features cli --bin uniffi-bindgen -- \
-            generate --no-format \
-            --library target/aarch64-apple-ios/release/libsoullink_core.a \
-            --language swift \
-            --out-dir SoulLinkIOS/Generated || [ ! -f SoulLinkIOS/Generated/soullink_core.swift ]; then
-            echo "Fallback: building unstripped host debug lib for UniFFI metadata extraction"
-            cargo build --manifest-path SoulLinkAndroid/rust-core/Cargo.toml --lib
-            LIB_PATH="target/debug/libsoullink_core.dylib"
-            if [ ! -f "$LIB_PATH" ]; then
-              LIB_PATH="target/debug/libsoullink_core.a"
-            fi
-            cargo run --manifest-path SoulLinkAndroid/rust-core/Cargo.toml --features cli --bin uniffi-bindgen -- \
-              generate --no-format \
-              --library "$LIB_PATH" \
-              --language swift \
-              --out-dir SoulLinkIOS/Generated
+          # Release staticlib strips symbols (`strip = "symbols"`), so build the unstripped host debug lib directly for UniFFI metadata extraction
+          cargo build --manifest-path SoulLinkAndroid/rust-core/Cargo.toml --lib
+          LIB_PATH="target/debug/libsoullink_core.dylib"
+          if [ ! -f "$LIB_PATH" ]; then
+            LIB_PATH="target/debug/libsoullink_core.a"
           fi
+          cargo run --manifest-path SoulLinkAndroid/rust-core/Cargo.toml --features cli --bin uniffi-bindgen -- \
+            generate --no-format \
+            --library "$LIB_PATH" \
+            --language swift \
+            --out-dir SoulLinkIOS/Generated
 
           test -f SoulLinkIOS/Generated/soullink_core.swift
 
@@ -102,7 +96,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .build/spm
-          key: ${{ runner.os }}-spm-${{ hashFiles('SoulLinkIOS/project.yml', 'SoulLinkIOS/DoffZuck.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          key: ${{ runner.os }}-spm-${{ hashFiles('SoulLinkIOS/project.yml') }}
           restore-keys: |
             ${{ runner.os }}-spm-
 

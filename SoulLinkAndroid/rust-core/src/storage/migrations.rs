@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::AppError;
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 9;
+pub const CURRENT_SCHEMA_VERSION: i32 = 10;
 
 type MigrationFn = fn(&Connection) -> Result<(), AppError>;
 
@@ -37,7 +37,8 @@ pub fn configure_and_migrate(conn: &Connection) -> Result<(), AppError> {
         (6, migrate_to_v6),
         (7, migrate_to_v7),
         (8, migrate_to_v8),
-        (CURRENT_SCHEMA_VERSION, migrate_to_v9),
+        (9, migrate_to_v9),
+        (CURRENT_SCHEMA_VERSION, migrate_to_v10),
     ];
 
     for &(target_version, migrate_fn) in migrations {
@@ -406,6 +407,16 @@ fn migrate_to_v9(conn: &Connection) -> Result<(), AppError> {
     )
     .map_err(|err| AppError::Storage {
         reason: format!("Failed to migrate SQLite schema to v9: {err}"),
+    })
+}
+
+fn migrate_to_v10(conn: &Connection) -> Result<(), AppError> {
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_pending_ws_outbox_client_msg_id
+             ON pending_ws_outbox (client_msg_id);",
+    )
+    .map_err(|err| AppError::Storage {
+        reason: format!("Failed to migrate SQLite schema to v10: {err}"),
     })
 }
 

@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 
 use axum::{
     extract::{ConnectInfo, Request, State},
+    http::header::AUTHORIZATION,
     middleware::Next,
     response::Response,
 };
@@ -10,7 +11,8 @@ use uuid::Uuid;
 
 use crate::{
     handlers::telemetry::extract_client_ip,
-    jwt::{extract_bearer_token, verify_access_token},
+    jwt::verify_access_token,
+    middleware::jwt_auth::AuthenticatedUser,
     state::{ApiErrorLogEntry, AppState, MAX_RECENT_API_ERRORS},
 };
 
@@ -31,32 +33,55 @@ pub async fn track_api_errors(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    let user_id: Option<Uuid> = extract_bearer_token(request.headers())
-        .ok()
-        .and_then(|tok| verify_access_token(&state.config.jwt_secret, tok).ok())
-        .map(|claims| claims.sub);
+    let pre_auth_user_id = request
+        .extensions()
+        .get::<AuthenticatedUser>()
+        .map(|u| u.user_id);
+    let raw_auth_header = request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
 
     let response = next.run(request).await;
     let status = response.status();
 
-    if status.is_client_error() || status.is_server_error() {
-        let entry = ApiErrorLogEntry {
-            timestamp: Utc::now(),
-            method,
-            path,
-            status_code: status.as_u16(),
-            ip_address,
-            device_id,
-            user_id,
-            detail: status.canonical_reason().unwrap_or("Error").to_string(),
-        };
-
-        let mut guard = state.recent_api_errors.write().await;
-        if guard.len() >= MAX_RECENT_API_ERRORS {
-            guard.pop_back();
-        }
-        guard.push_front(entry);
+    if status.as_u16() < 400 {
+        return response;
     }
+
+    let user_id: Option<Uuid> = response
+        .extensions()
+        .get::<AuthenticatedUser>()
+        .map(|u| u.user_id)
+        .or(pre_auth_user_id)
+        .or_else(|| {
+            let tok = raw_auth_header
+                .as_deref()?
+                .strip_prefix("Bearer ")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            verify_access_token(&state.config.jwt_secret, tok)
+                .ok()
+                .map(|claims| claims.sub)
+        });
+
+    let entry = ApiErrorLogEntry {
+        timestamp: Utc::now(),
+        method,
+        path,
+        status_code: status.as_u16(),
+        ip_address,
+        device_id,
+        user_id,
+        detail: status.canonical_reason().unwrap_or("Error").to_string(),
+    };
+
+    let mut guard = state.recent_api_errors.write().await;
+    if guard.len() >= MAX_RECENT_API_ERRORS {
+        guard.pop_back();
+    }
+    guard.push_front(entry);
 
     response
 }

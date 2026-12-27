@@ -23,6 +23,8 @@ private final class SavedAndLikedViewModel: ObservableObject {
 
     private var hasLoadedSavedOnce = false
     private var hasLoadedLikedOnce = false
+    private var inFlightLikeIds: Set<String> = []
+    private var inFlightBookmarkIds: Set<String> = []
 
     func loadTabIfNeeded(_ tab: SavedAndLikedTab) async {
         switch tab {
@@ -72,7 +74,9 @@ private final class SavedAndLikedViewModel: ObservableObject {
     }
 
     func toggleLike(post: FeedPostRecord, in tab: SavedAndLikedTab) async {
-        guard let engine = EngineManager.shared.engine else { return }
+        guard let engine = EngineManager.shared.engine, !inFlightLikeIds.contains(post.id) else { return }
+        inFlightLikeIds.insert(post.id)
+        defer { inFlightLikeIds.remove(post.id) }
         HapticFeedback.light()
         do {
             _ = try await engine.togglePostLike(postId: post.id, currentlyLiked: post.isLiked)
@@ -89,7 +93,9 @@ private final class SavedAndLikedViewModel: ObservableObject {
     }
 
     func toggleBookmark(post: FeedPostRecord, in tab: SavedAndLikedTab) async {
-        guard let engine = EngineManager.shared.engine else { return }
+        guard let engine = EngineManager.shared.engine, !inFlightBookmarkIds.contains(post.id) else { return }
+        inFlightBookmarkIds.insert(post.id)
+        defer { inFlightBookmarkIds.remove(post.id) }
         HapticFeedback.light()
         do {
             _ = try await engine.togglePostBookmark(postId: post.id)
@@ -220,8 +226,7 @@ struct SavedAndLikedView: View {
 
     private var loadingStateView: some View {
         VStack(spacing: 12) {
-            MeyinLoadingView()
-                .tint(AppPalette.primary)
+            MeyinLoadingView(tint: AppPalette.primary)
             Text(selectedTab == .saved ? "Đang tải bài viết đã lưu..." : "Đang tải bài viết đã thích...")
                 .font(.footnote)
                 .foregroundColor(AppPalette.textSecondary)

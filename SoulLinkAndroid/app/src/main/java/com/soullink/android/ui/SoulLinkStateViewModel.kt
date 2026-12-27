@@ -4065,6 +4065,7 @@ class SoulLinkStateViewModel(
         friendsMoods = persistentListOf()
         unreadMessagesCount = 0
         MediaDownloadManager.clearOnLogout()
+        MediaTaskCoordinator.clearAllForLogout()
         homeReselectTrigger = 0
         videoReselectTrigger = 0
         lastVideoReselectAtMs = 0L

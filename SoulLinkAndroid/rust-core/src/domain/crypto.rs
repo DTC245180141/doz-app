@@ -32,11 +32,17 @@ pub const CHAT_FILE_MAGIC_EPH: &[u8; 8] = b"SLE2EE2\0";
 pub const CHAT_FILE_MAGIC_PEER_V2: &[u8; 8] = b"SLE2EE3\0";
 pub const CHAT_FILE_MAGIC_EPH_V2: &[u8; 8] = b"SLE2EE4\0";
 
-/// Best-effort in-place wiping for sensitive key buffers until `zeroize` crate is added to Cargo.toml.
-#[inline]
-fn zeroize_buf(buf: &mut [u8]) {
-    buf.fill(0);
-    std::hint::black_box(buf);
+/// Volatile memory wiping with a full compiler fence so the optimizer cannot elide scrubbing
+/// of sensitive key and PIN buffers.
+#[inline(never)]
+pub(crate) fn zeroize_buf(buf: &mut [u8]) {
+    for byte in buf.iter_mut() {
+        // SAFETY: `byte` is a valid, aligned, uniquely borrowed reference into `buf`.
+        unsafe {
+            std::ptr::write_volatile(byte, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(Ordering::SeqCst);
 }
 const X25519_KEY_LEN: usize = 32;
 const CHACHA_KEY_LEN: usize = 32;
@@ -101,11 +107,22 @@ fn derive_backup_wrap_key_argon2id(
 
 /// Encrypts `private_key_bytes` with a 6-digit PIN using Argon2id + ChaCha20-Poly1305.
 pub fn encrypt_private_key_backup(
-    private_key_bytes: Vec<u8>,
+    mut private_key_bytes: Vec<u8>,
     pin_6_digits: String,
 ) -> Result<KeyBackupPayload, BackupError> {
-    let pin = validate_pin_6_digits(&pin_6_digits)?;
+    let mut pin_bytes = pin_6_digits.into_bytes();
+    let pin_res = std::str::from_utf8(&pin_bytes)
+        .ok()
+        .and_then(|s| validate_pin_6_digits(s).ok().map(str::to_string));
+    let Some(mut pin_clean) = pin_res.map(String::into_bytes) else {
+        zeroize_buf(&mut pin_bytes);
+        zeroize_buf(&mut private_key_bytes);
+        return Err(BackupError::InvalidPinFormat);
+    };
+    zeroize_buf(&mut pin_bytes);
+
     if private_key_bytes.is_empty() {
+        zeroize_buf(&mut pin_clean);
         return Err(BackupError::InvalidPayload {
             reason: "Khóa riêng tư rỗng".to_string(),
         });
@@ -116,10 +133,21 @@ pub fn encrypt_private_key_backup(
     let mut nonce = [0_u8; CHACHA_NONCE_LEN];
     OsRng.fill_bytes(&mut nonce);
 
-    let mut wrap_key = derive_backup_wrap_key_argon2id(pin, &salt)?;
+    let wrap_key_res = std::str::from_utf8(&pin_clean)
+        .map_err(|_| BackupError::InvalidPinFormat)
+        .and_then(|pin| derive_backup_wrap_key_argon2id(pin, &salt));
+    zeroize_buf(&mut pin_clean);
+    let mut wrap_key = match wrap_key_res {
+        Ok(k) => k,
+        Err(err) => {
+            zeroize_buf(&mut private_key_bytes);
+            return Err(err);
+        }
+    };
     let cipher = ChaCha20Poly1305::new((&wrap_key).into());
     let encrypt_res = cipher.encrypt(Nonce::from_slice(&nonce), private_key_bytes.as_slice());
     zeroize_buf(&mut wrap_key);
+    zeroize_buf(&mut private_key_bytes);
 
     let ciphertext = encrypt_res.map_err(|_| BackupError::InvalidPayload {
         reason: "Mã hóa ChaCha20-Poly1305 thất bại".to_string(),
@@ -139,40 +167,76 @@ pub fn decrypt_private_key_backup(
     backup_payload: KeyBackupPayload,
     pin_6_digits: String,
 ) -> Result<Vec<u8>, BackupError> {
-    let pin = validate_pin_6_digits(&pin_6_digits)?;
+    let mut pin_bytes = pin_6_digits.into_bytes();
+    let pin_res = std::str::from_utf8(&pin_bytes)
+        .ok()
+        .and_then(|s| validate_pin_6_digits(s).ok().map(str::to_string));
+    let Some(mut pin_clean) = pin_res.map(String::into_bytes) else {
+        zeroize_buf(&mut pin_bytes);
+        return Err(BackupError::InvalidPinFormat);
+    };
+    zeroize_buf(&mut pin_bytes);
+
     if backup_payload.version != KEY_BACKUP_VERSION_V1 {
+        zeroize_buf(&mut pin_clean);
         return Err(BackupError::UnsupportedVersion {
             version: backup_payload.version,
         });
     }
 
-    let salt_vec = BASE64_STANDARD
-        .decode(backup_payload.salt.trim())
-        .map_err(|err| BackupError::InvalidPayload {
-            reason: format!("salt base64 không hợp lệ: {err}"),
-        })?;
-    let salt: [u8; BACKUP_SALT_LEN] =
-        salt_vec.try_into().map_err(|_| BackupError::InvalidPayload {
-            reason: "salt phải có đúng 16 byte".to_string(),
-        })?;
+    let salt_vec = match BASE64_STANDARD.decode(backup_payload.salt.trim()) {
+        Ok(v) => v,
+        Err(err) => {
+            zeroize_buf(&mut pin_clean);
+            return Err(BackupError::InvalidPayload {
+                reason: format!("salt base64 không hợp lệ: {err}"),
+            });
+        }
+    };
+    let salt: [u8; BACKUP_SALT_LEN] = match salt_vec.try_into() {
+        Ok(s) => s,
+        Err(_) => {
+            zeroize_buf(&mut pin_clean);
+            return Err(BackupError::InvalidPayload {
+                reason: "salt phải có đúng 16 byte".to_string(),
+            });
+        }
+    };
 
-    let nonce_vec = BASE64_STANDARD
-        .decode(backup_payload.nonce.trim())
-        .map_err(|err| BackupError::InvalidPayload {
-            reason: format!("nonce base64 không hợp lệ: {err}"),
-        })?;
-    let nonce: [u8; CHACHA_NONCE_LEN] =
-        nonce_vec.try_into().map_err(|_| BackupError::InvalidPayload {
-            reason: "nonce phải có đúng 12 byte".to_string(),
-        })?;
+    let nonce_vec = match BASE64_STANDARD.decode(backup_payload.nonce.trim()) {
+        Ok(v) => v,
+        Err(err) => {
+            zeroize_buf(&mut pin_clean);
+            return Err(BackupError::InvalidPayload {
+                reason: format!("nonce base64 không hợp lệ: {err}"),
+            });
+        }
+    };
+    let nonce: [u8; CHACHA_NONCE_LEN] = match nonce_vec.try_into() {
+        Ok(n) => n,
+        Err(_) => {
+            zeroize_buf(&mut pin_clean);
+            return Err(BackupError::InvalidPayload {
+                reason: "nonce phải có đúng 12 byte".to_string(),
+            });
+        }
+    };
 
-    let ciphertext = BASE64_STANDARD
-        .decode(backup_payload.ciphertext.trim())
-        .map_err(|err| BackupError::InvalidPayload {
-            reason: format!("ciphertext base64 không hợp lệ: {err}"),
-        })?;
+    let ciphertext = match BASE64_STANDARD.decode(backup_payload.ciphertext.trim()) {
+        Ok(c) => c,
+        Err(err) => {
+            zeroize_buf(&mut pin_clean);
+            return Err(BackupError::InvalidPayload {
+                reason: format!("ciphertext base64 không hợp lệ: {err}"),
+            });
+        }
+    };
 
-    let mut wrap_key = derive_backup_wrap_key_argon2id(pin, &salt)?;
+    let wrap_key_res = std::str::from_utf8(&pin_clean)
+        .map_err(|_| BackupError::InvalidPinFormat)
+        .and_then(|pin| derive_backup_wrap_key_argon2id(pin, &salt));
+    zeroize_buf(&mut pin_clean);
+    let mut wrap_key = wrap_key_res?;
     let cipher = ChaCha20Poly1305::new((&wrap_key).into());
     let decrypt_res = cipher.decrypt(Nonce::from_slice(&nonce), ciphertext.as_slice());
     zeroize_buf(&mut wrap_key);
@@ -343,25 +407,31 @@ fn read_persisted_identity_file(path: &Path) -> Result<(String, IdentityKeys), A
     let raw = fs::read_to_string(path).map_err(|err| AppError::Storage {
         reason: format!("Failed to read identity file: {err}"),
     })?;
-    let persisted: PersistedIdentity =
-        serde_json::from_str(&raw).map_err(|err| AppError::Storage {
-            reason: format!("Corrupted identity file: {err}"),
-        })?;
-    let active_arr = decode_x25519_secret_b64(&persisted.private_key_b64)?;
+    let parse_res: Result<PersistedIdentity, _> = serde_json::from_str(&raw);
+    let mut raw_bytes = raw.into_bytes();
+    zeroize_buf(&mut raw_bytes);
+    let persisted = parse_res.map_err(|err| AppError::Storage {
+        reason: format!("Corrupted identity file: {err}"),
+    })?;
+    let mut active_arr = decode_x25519_secret_b64(&persisted.private_key_b64)?;
     let mut previous_secrets = Vec::new();
     for prev_b64 in &persisted.previous_private_keys_b64 {
-        if let Ok(prev_arr) = decode_x25519_secret_b64(prev_b64)
-            && prev_arr != active_arr
-            && !previous_secrets
-                .iter()
-                .any(|s: &StaticSecret| s.to_bytes() == prev_arr)
-        {
-            previous_secrets.push(StaticSecret::from(prev_arr));
+        if let Ok(mut prev_arr) = decode_x25519_secret_b64(prev_b64) {
+            if prev_arr != active_arr
+                && !previous_secrets
+                    .iter()
+                    .any(|s: &StaticSecret| s.to_bytes() == prev_arr)
+            {
+                previous_secrets.push(StaticSecret::from(prev_arr));
+            }
+            zeroize_buf(&mut prev_arr);
         }
     }
+    let active_secret = StaticSecret::from(active_arr);
+    zeroize_buf(&mut active_arr);
     Ok((
         persisted.device_id,
-        IdentityKeys::from_secret_and_history(StaticSecret::from(active_arr), previous_secrets),
+        IdentityKeys::from_secret_and_history(active_secret, previous_secrets),
     ))
 }
 
@@ -374,12 +444,15 @@ fn persist_identity_atomic_to(
     let encoded = serde_json::to_string_pretty(persisted).map_err(|err| AppError::Storage {
         reason: format!("Không thể đóng gói khóa E2EE: {err}"),
     })?;
+    let mut encoded_bytes = encoded.into_bytes();
     let file_name = final_path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("identity.json");
     let tmp_path = final_path.with_file_name(format!("{file_name}.{}.tmp", Uuid::new_v4().simple()));
-    if let Err(err) = fs::write(&tmp_path, encoded) {
+    let write_res = fs::write(&tmp_path, &encoded_bytes);
+    zeroize_buf(&mut encoded_bytes);
+    if let Err(err) = write_res {
         let _ = fs::remove_file(&tmp_path);
         return Err(AppError::Storage {
             reason: format!("Không thể lưu khóa E2EE: {err}"),
@@ -1115,27 +1188,40 @@ impl IdentityKeyPair {
         backup_b64: &str,
     ) -> Result<ImportedIdentity, AppError> {
         let trimmed = backup_b64.trim();
-        let decoded_bytes = BASE64_STANDARD
+        let mut decoded_bytes = BASE64_STANDARD
             .decode(trimmed)
             .map_err(|err| AppError::Crypto {
                 reason: format!("Mã dự phòng không hợp lệ: {err}"),
             })?;
 
-        let (private_key_b64, backup_prev_b64s) = if decoded_bytes.len() == X25519_KEY_LEN {
-            (BASE64_STANDARD.encode(&decoded_bytes), Vec::new())
+        let (mut private_key_b64, backup_prev_b64s) = if decoded_bytes.len() == X25519_KEY_LEN {
+            let b64 = BASE64_STANDARD.encode(&decoded_bytes);
+            zeroize_buf(&mut decoded_bytes);
+            (b64, Vec::new())
         } else {
-            let json_str = String::from_utf8(decoded_bytes).map_err(|_| AppError::Crypto {
-                reason: "Mã dự phòng không đúng định dạng".to_string(),
-            })?;
-            let parsed = serde_json::from_str::<PersistedIdentity>(&json_str).map_err(|err| {
-                AppError::Crypto {
-                    reason: format!("Cấu trúc bản sao lưu khóa không hợp lệ: {err}"),
+            let json_str = match String::from_utf8(decoded_bytes) {
+                Ok(s) => s,
+                Err(err) => {
+                    let mut bad = err.into_bytes();
+                    zeroize_buf(&mut bad);
+                    return Err(AppError::Crypto {
+                        reason: "Mã dự phòng không đúng định dạng".to_string(),
+                    });
                 }
+            };
+            let parsed_res = serde_json::from_str::<PersistedIdentity>(&json_str);
+            let mut json_bytes = json_str.into_bytes();
+            zeroize_buf(&mut json_bytes);
+            let parsed = parsed_res.map_err(|err| AppError::Crypto {
+                reason: format!("Cấu trúc bản sao lưu khóa không hợp lệ: {err}"),
             })?;
             (parsed.private_key_b64, parsed.previous_private_keys_b64)
         };
 
-        let key_arr = decode_x25519_secret_b64(&private_key_b64)?;
+        let key_arr_res = decode_x25519_secret_b64(&private_key_b64);
+        let mut pk_bytes = std::mem::take(&mut private_key_b64).into_bytes();
+        zeroize_buf(&mut pk_bytes);
+        let key_arr = key_arr_res?;
 
         let active_uid = self.active_user_id();
         let target_path = identity_file_path(data_dir, active_uid.as_deref());
@@ -1149,8 +1235,9 @@ impl IdentityKeyPair {
             append_unique_secret(&mut new_ring, s.to_bytes(), &key_arr);
         }
         for prev_b64 in &backup_prev_b64s {
-            if let Ok(prev_arr) = decode_x25519_secret_b64(prev_b64) {
+            if let Ok(mut prev_arr) = decode_x25519_secret_b64(prev_b64) {
                 append_unique_secret(&mut new_ring, prev_arr, &key_arr);
+                zeroize_buf(&mut prev_arr);
             }
         }
 

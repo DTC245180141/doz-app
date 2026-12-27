@@ -542,7 +542,7 @@ mod tests {
     fn extract_initials_handles_multi_and_single_words() {
         assert_eq!(extract_initials("Nguyễn Minh An"), "NA");
         assert_eq!(extract_initials("Linh"), "L");
-        assert_eq!(extract_initials("   "), "SL");
+        assert_eq!(extract_initials("   "), "MY");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use axum::{
     extract::{ConnectInfo, Extension, State},
@@ -22,47 +22,65 @@ fn truncate_trimmed(raw: &str, max_chars: usize) -> String {
     raw.trim().chars().take(max_chars).collect()
 }
 
+fn is_trusted_proxy_v4(ip: Ipv4Addr) -> bool {
+    ip.is_loopback() || ip.is_private() || ip.is_link_local()
+}
+
+fn is_trusted_proxy_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_trusted_proxy_v4(v4),
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || ((v6.segments()[0] & 0xfe00) == 0xfc00)
+                || v6.to_ipv4_mapped().is_some_and(is_trusted_proxy_v4)
+        }
+    }
+}
+
 /// Trích xuất địa chỉ IP thực của client từ request:
-/// 1. Ưu tiên header `CF-Connecting-IP` do Cloudflare Tunnel gắn vào gói tin.
-/// 2. Dự phòng kiểm tra `X-Forwarded-For` (lấy IP đầu tiên) hoặc `X-Real-IP`.
-/// 3. Cuối cùng lấy IP trực tiếp từ TCP Socket (`ConnectInfo<SocketAddr>`).
+/// Chỉ tin cậy header `CF-Connecting-IP` / `X-Forwarded-For` / `X-Real-IP` khi kết nối TCP trực tiếp
+/// đi qua proxy tin cậy (loopback hoặc mạng nội bộ/Docker bridge). Nếu là IP công cộng kết nối trực tiếp,
+/// trả về chính địa chỉ socket peer để chống giả mạo IP header.
 pub fn extract_client_ip(
     headers: &HeaderMap,
     connect_info: Option<&ConnectInfo<SocketAddr>>,
 ) -> String {
-    if let Some(cf_ip) = headers
-        .get("cf-connecting-ip")
-        .and_then(|val| val.to_str().ok())
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-    {
-        return truncate_trimmed(cf_ip, 64);
+    let Some(ci) = connect_info else {
+        return "unknown".to_string();
+    };
+
+    let peer_ip = ci.0.ip();
+    if is_trusted_proxy_ip(peer_ip) {
+        if let Some(cf_ip) = headers
+            .get("cf-connecting-ip")
+            .and_then(|val| val.to_str().ok())
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            return truncate_trimmed(cf_ip, 64);
+        }
+
+        if let Some(xff) = headers
+            .get("x-forwarded-for")
+            .and_then(|val| val.to_str().ok())
+            .and_then(|raw| raw.split(',').next())
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            return truncate_trimmed(xff, 64);
+        }
+
+        if let Some(real_ip) = headers
+            .get("x-real-ip")
+            .and_then(|val| val.to_str().ok())
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            return truncate_trimmed(real_ip, 64);
+        }
     }
 
-    if let Some(xff) = headers
-        .get("x-forwarded-for")
-        .and_then(|val| val.to_str().ok())
-        .and_then(|raw| raw.split(',').next())
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-    {
-        return truncate_trimmed(xff, 64);
-    }
-
-    if let Some(real_ip) = headers
-        .get("x-real-ip")
-        .and_then(|val| val.to_str().ok())
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-    {
-        return truncate_trimmed(real_ip, 64);
-    }
-
-    if let Some(ci) = connect_info {
-        return truncate_trimmed(&ci.0.ip().to_string(), 64);
-    }
-
-    "unknown".to_string()
+    truncate_trimmed(&peer_ip.to_string(), 64)
 }
 
 /// Helper ghi nhật ký kiểm toán hành động (`audit_logs`) vào PostgreSQL.
@@ -541,22 +559,43 @@ pub async fn touch_ws_device_activity(
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     #[test]
-    fn extract_client_ip_prefers_cf_connecting_ip_then_socket() {
+    fn extract_client_ip_trusts_forwarded_headers_only_from_trusted_proxy() {
         let mut headers = HeaderMap::new();
         headers.insert("cf-connecting-ip", HeaderValue::from_static("203.0.113.42"));
         headers.insert("x-forwarded-for", HeaderValue::from_static("198.51.100.1, 10.0.0.1"));
-        let socket = ConnectInfo(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 54321));
+        headers.insert("x-real-ip", HeaderValue::from_static("198.51.100.9"));
 
-        assert_eq!(extract_client_ip(&headers, Some(&socket)), "203.0.113.42");
+        let loopback = ConnectInfo(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 54321));
+        assert_eq!(extract_client_ip(&headers, Some(&loopback)), "203.0.113.42");
+
+        // Docker bridge / private RFC1918 proxy is trusted
+        let docker_bridge = ConnectInfo(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(172, 18, 0, 2)), 443));
+        assert_eq!(extract_client_ip(&headers, Some(&docker_bridge)), "203.0.113.42");
+
+        // IPv6 ULA proxy is trusted
+        let ula_proxy = ConnectInfo(SocketAddr::new(
+            IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1)),
+            443,
+        ));
+        assert_eq!(extract_client_ip(&headers, Some(&ula_proxy)), "203.0.113.42");
+
+        // Untrusted public direct peer MUST ignore spoofed proxy headers
+        let direct_public = ConnectInfo(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 77)), 12345));
+        assert_eq!(extract_client_ip(&headers, Some(&direct_public)), "198.51.100.77");
+
+        // Missing ConnectInfo must not trust spoofed headers
+        assert_eq!(extract_client_ip(&headers, None), "unknown");
 
         headers.remove("cf-connecting-ip");
-        assert_eq!(extract_client_ip(&headers, Some(&socket)), "198.51.100.1");
+        assert_eq!(extract_client_ip(&headers, Some(&loopback)), "198.51.100.1");
 
         headers.remove("x-forwarded-for");
-        assert_eq!(extract_client_ip(&headers, Some(&socket)), "127.0.0.1");
-        assert_eq!(extract_client_ip(&headers, None), "unknown");
+        assert_eq!(extract_client_ip(&headers, Some(&loopback)), "198.51.100.9");
+
+        headers.remove("x-real-ip");
+        assert_eq!(extract_client_ip(&headers, Some(&loopback)), "127.0.0.1");
     }
 }

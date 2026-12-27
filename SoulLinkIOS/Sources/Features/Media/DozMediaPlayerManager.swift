@@ -78,21 +78,11 @@ struct DozMusicTrack: Identifiable, Codable, Equatable {
     }
 
     var formattedSizeLabel: String {
-        let effectiveBytes: Int64
-        if sizeBytes > 0 {
-            effectiveBytes = sizeBytes
-        } else if let localPath = localFilePath,
-                  let attrs = try? FileManager.default.attributesOfItem(atPath: localPath),
-                  let fileSize = attrs[.size] as? NSNumber {
-            effectiveBytes = fileSize.int64Value
-        } else {
-            effectiveBytes = 0
+        guard sizeBytes > 0 else { return "" }
+        if sizeBytes < 1024 * 1024 {
+            return String(format: "%d KB", max(1, sizeBytes / 1024))
         }
-        guard effectiveBytes > 0 else { return "" }
-        if effectiveBytes < 1024 * 1024 {
-            return String(format: "%d KB", max(1, effectiveBytes / 1024))
-        }
-        return String(format: "%.1f MB", Double(effectiveBytes) / (1024.0 * 1024.0))
+        return String(format: "%.1f MB", Double(sizeBytes) / (1024.0 * 1024.0))
     }
 
     var metadataLine: String {
@@ -183,12 +173,43 @@ enum LocalMusicLibraryStore {
     private static let favoritesFileName = "favorite_track_ids.json"
     private static let albumsFileName = "personal_albums.json"
 
+    static let maxAudioStreamCacheBytes: Int64 = 128 * 1024 * 1024 // 128 MB LRU cap
+    static let targetAudioStreamCacheBytes: Int64 = 96 * 1024 * 1024 // prune down to 96 MB
+
     static func audioStreamCacheDirectory() -> URL {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let dir = caches.appendingPathComponent("MeyinAudioStreamCache", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    static func pruneAudioStreamCacheIfNeeded() {
+        let fm = FileManager.default
+        let dir = audioStreamCacheDirectory()
+        guard let files = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.fileSizeKey, .contentAccessDateKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        var entries: [(url: URL, size: Int64, lastUsed: Date)] = []
+        var totalSize: Int64 = 0
+        for url in files {
+            let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentAccessDateKey, .contentModificationDateKey])
+            let size = Int64(vals?.fileSize ?? 0)
+            let lastUsed = max(vals?.contentAccessDate ?? .distantPast, vals?.contentModificationDate ?? .distantPast)
+            entries.append((url, size, lastUsed))
+            totalSize += size
+        }
+        guard totalSize > maxAudioStreamCacheBytes else { return }
+        let sorted = entries.sorted { $0.lastUsed < $1.lastUsed }
+        var remaining = totalSize
+        for item in sorted {
+            guard remaining > targetAudioStreamCacheBytes else { break }
+            try? fm.removeItem(at: item.url)
+            remaining -= item.size
+        }
     }
 
     static func cachedRemoteAudioFileUrl(for track: DozMusicTrack, extOverride: String? = nil) -> URL {
@@ -368,9 +389,28 @@ enum LocalMusicLibraryStore {
               let decoded = try? JSONDecoder().decode([DozMusicTrack].self, from: data) else {
             return []
         }
-        return decoded.filter { track in
-            guard let path = track.localFilePath else { return false }
-            return FileManager.default.fileExists(atPath: path)
+        return decoded.compactMap { track -> DozMusicTrack? in
+            guard let path = track.localFilePath,
+                  FileManager.default.fileExists(atPath: path) else {
+                return nil
+            }
+            if track.sizeBytes > 0 {
+                return track
+            }
+            let fileSize = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value ?? 0
+            return DozMusicTrack(
+                id: track.id,
+                title: track.title,
+                artist: track.artist,
+                genre: track.genre,
+                durationMs: track.durationMs,
+                streamPath: track.streamPath,
+                artworkUrl: track.artworkUrl,
+                localFilePath: track.localFilePath,
+                isLocalTrim: track.isLocalTrim,
+                formatLabel: track.formatLabel,
+                sizeBytes: fileSize
+            )
         }
     }
 
@@ -519,7 +559,12 @@ final class DozMediaPlayerManager: ObservableObject {
     private var timeControlObserver: NSKeyValueObservation?
     private var artworkLoadTask: Task<Void, Never>?
     private var sleepTimerTask: Task<Void, Never>?
-    private var artworkCache: [String: UIImage] = [:]
+    private let artworkCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 40
+        c.totalCostLimit = 20 * 1024 * 1024
+        return c
+    }()
     private var remoteConfigured = false
 
     func setAudioQuality(_ option: MeyinAudioQualityOption) {
@@ -716,7 +761,8 @@ final class DozMediaPlayerManager: ObservableObject {
         }
         if let image {
             let key = "\(trackId)|\(artworkUrl ?? "")"
-            artworkCache[key] = image
+            let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+            artworkCache.setObject(image, forKey: key as NSString, cost: max(1, cost))
             if currentTrack?.id == trackId {
                 currentArtworkImage = image
                 updateNowPlayingInfo()
@@ -976,12 +1022,15 @@ final class DozMediaPlayerManager: ObservableObject {
             return track.inferredFormatLabel.lowercased()
         }()
         let dest = LocalMusicLibraryStore.cachedRemoteAudioFileUrl(for: track, extOverride: ext)
-        do {
-            try data.write(to: dest, options: [.atomic])
-            return dest
-        } catch {
-            return nil
-        }
+        return await Task.detached(priority: .utility) {
+            do {
+                try data.write(to: dest, options: [.atomic])
+                LocalMusicLibraryStore.pruneAudioStreamCacheIfNeeded()
+                return dest
+            } catch {
+                return nil
+            }
+        }.value
     }
 
     private func startAVPlayerFallback(for track: DozMusicTrack) {
@@ -1127,30 +1176,47 @@ final class DozMediaPlayerManager: ObservableObject {
             currentArtworkImage = nil
             return
         }
-        let overrides = LocalMusicLibraryStore.loadTrackCoverOverrides()
-        let rawUrl = (track.artworkUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            ? track.artworkUrl!.trimmingCharacters(in: .whitespacesAndNewlines)
-            : (overrides[track.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
-        guard !rawUrl.isEmpty else {
-            currentArtworkImage = nil
-            return
-        }
-
-        let cacheKey = "\(track.id)|\(rawUrl)"
-        if let cached = artworkCache[cacheKey] {
-            currentArtworkImage = cached
-            updateNowPlayingInfo()
-            return
+        let directUrl = track.artworkUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !directUrl.isEmpty {
+            let cacheKey = "\(track.id)|\(directUrl)"
+            if let cached = artworkCache.object(forKey: cacheKey as NSString) {
+                currentArtworkImage = cached
+                updateNowPlayingInfo()
+                return
+            }
         }
 
         currentArtworkImage = nil
         let targetTrackId = track.id
         artworkLoadTask = Task { [weak self] in
+            let rawUrl: String
+            if !directUrl.isEmpty {
+                rawUrl = directUrl
+            } else {
+                let overrides = await Task.detached(priority: .utility) {
+                    LocalMusicLibraryStore.loadTrackCoverOverrides()
+                }.value
+                rawUrl = overrides[targetTrackId]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }
+            guard !Task.isCancelled, !rawUrl.isEmpty else { return }
+
+            let cacheKey = "\(targetTrackId)|\(rawUrl)"
+            let memCached = await MainActor.run { self?.artworkCache.object(forKey: cacheKey as NSString) }
+            if let memCached {
+                await MainActor.run { [weak self] in
+                    guard let self, self.currentTrack?.id == targetTrackId else { return }
+                    self.currentArtworkImage = memCached
+                    self.updateNowPlayingInfo()
+                }
+                return
+            }
+
             let loaded = await Self.fetchArtworkImage(from: rawUrl)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self, let loaded else { return }
-                self.artworkCache[cacheKey] = loaded
+                let cost = Int(loaded.size.width * loaded.size.height * loaded.scale * loaded.scale * 4)
+                self.artworkCache.setObject(loaded, forKey: cacheKey as NSString, cost: max(1, cost))
                 if self.currentTrack?.id == targetTrackId {
                     self.currentArtworkImage = loaded
                     self.updateNowPlayingInfo()

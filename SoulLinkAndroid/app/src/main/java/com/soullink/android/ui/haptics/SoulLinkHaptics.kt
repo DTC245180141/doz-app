@@ -9,7 +9,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 
 /**
- * Standardized haptic vocabulary for SoulLink Android using Compose LocalHapticFeedback.
+ * Standardized haptic vocabulary for Meyin Android using Compose LocalHapticFeedback.
  * Keeps tactile sensations uniform across PIN unlock, mood changes, swipe-to-reply, and hearts.
  */
 @Stable
@@ -65,7 +65,7 @@ class SoulLinkHaptics(
 }
 
 val LocalSoulLinkHaptics = staticCompositionLocalOf<SoulLinkHaptics> {
-    error("SoulLinkHaptics must be provided inside SoulLinkTheme / CompositionLocalProvider")
+    error("Meyin haptics must be provided inside SoulLinkTheme / CompositionLocalProvider")
 }
 
 @Composable

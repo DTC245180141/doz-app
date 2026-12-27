@@ -100,14 +100,7 @@ async fn check_online_flags(state: &AppState, user_ids: &[Uuid]) -> Vec<bool> {
     }
 
     let keys: Vec<String> = user_ids.iter().map(|id| format!("presence:{id}")).collect();
-    let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    else {
-        return vec![false; user_ids.len()];
-    };
+    let mut conn = state.db.redis_conn.clone();
 
     let result: Result<Vec<Option<String>>, redis::RedisError> =
         redis::cmd("MGET").arg(&keys).query_async(&mut conn).await;
@@ -490,7 +483,8 @@ pub async fn get_user_full_profile(
 
     let public_handle: String = user_row.try_get("public_handle")?;
     let target_uid: Uuid = user_row.try_get("id")?;
-    let live_hosts = crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool).await;
+    let live_hosts =
+        crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool, &[target_uid]).await;
     let dto = PublicUserProfileDto {
         id: target_uid,
         display_name: user_row.try_get("display_name")?,
@@ -627,7 +621,8 @@ pub async fn get_profile_by_username_or_id(
         false
     };
 
-    let live_hosts = crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool).await;
+    let live_hosts =
+        crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool, &[uid]).await;
     Ok((
         StatusCode::OK,
         Json(ApiResponse::ok(UserSearchResultDto {
@@ -1384,12 +1379,8 @@ pub async fn revoke_session(
     let redis_key = format!("refresh:{}:{jti}", auth.user_id);
     let revoked_jti_key = format!("revoked_jti:{jti}");
     let revoked_device_after_key = format!("revoked_device_after:{}:{device_id}", auth.user_id);
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
     {
+        let mut conn = state.db.redis_conn.clone();
         let _: Result<i64, _> = redis::cmd("DEL")
             .arg(&redis_key)
             .query_async(&mut conn)
@@ -1534,12 +1525,8 @@ pub async fn delete_account(
     )
     .await;
     let presence_key = format!("presence:{}", auth.user_id);
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
     {
+        let mut conn = state.db.redis_conn.clone();
         let _: Result<i64, _> = redis::cmd("DEL")
             .arg(&presence_key)
             .query_async(&mut conn)
@@ -1582,18 +1569,14 @@ pub async fn save_and_broadcast_user_mood(
 
     // 1. Cache in Redis for instant <1ms retrieval
     let redis_key = format!("user_mood:{user_id}");
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-        && let Ok(json_str) = serde_json::to_string(&mood_dto) {
-            let _: Result<(), _> = redis::cmd("SET")
-                .arg(&redis_key)
-                .arg(&json_str)
-                .query_async(&mut conn)
-                .await;
-        }
+    if let Ok(json_str) = serde_json::to_string(&mood_dto) {
+        let mut conn = state.db.redis_conn.clone();
+        let _: Result<(), _> = redis::cmd("SET")
+            .arg(&redis_key)
+            .arg(&json_str)
+            .query_async(&mut conn)
+            .await;
+    }
 
     // 2. Persist in PostgreSQL
     let mood_combined = format!("{emoji} {status_text}").trim().to_string();
@@ -1641,28 +1624,23 @@ pub async fn save_and_broadcast_user_mood(
         updated_at: now,
     };
 
-    if let Ok(encoded) = serde_json::to_string(&event)
-        && let Ok(mut conn) = state
-            .db
-            .redis_client
-            .get_multiplexed_async_connection()
-            .await
-        {
-            // Send to partner's user channel
-            if let Some(pid) = partner_id {
-                let _: Result<i64, _> = redis::cmd("PUBLISH")
-                    .arg(format!("user_channel:{pid}"))
-                    .arg(&encoded)
-                    .query_async(&mut conn)
-                    .await;
-            }
-            // Echo to user's own channel (for multi-device sync or instant local confirmation)
+    if let Ok(encoded) = serde_json::to_string(&event) {
+        let mut conn = state.db.redis_conn.clone();
+        // Send to partner's user channel
+        if let Some(pid) = partner_id {
             let _: Result<i64, _> = redis::cmd("PUBLISH")
-                .arg(format!("user_channel:{user_id}"))
+                .arg(format!("user_channel:{pid}"))
                 .arg(&encoded)
                 .query_async(&mut conn)
                 .await;
         }
+        // Echo to user's own channel (for multi-device sync or instant local confirmation)
+        let _: Result<i64, _> = redis::cmd("PUBLISH")
+            .arg(format!("user_channel:{user_id}"))
+            .arg(&encoded)
+            .query_async(&mut conn)
+            .await;
+    }
 
     Ok(mood_dto)
 }
@@ -1672,20 +1650,17 @@ pub async fn get_user_mood_internal(
     user_id: Uuid,
 ) -> AppResult<Option<UserMoodDto>> {
     let redis_key = format!("user_mood:{user_id}");
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
     {
+        let mut conn = state.db.redis_conn.clone();
         let cached_opt: Result<Option<String>, _> = redis::cmd("GET")
             .arg(&redis_key)
             .query_async(&mut conn)
             .await;
         if let Ok(Some(cached_json)) = cached_opt
-            && let Ok(mood) = serde_json::from_str::<UserMoodDto>(&cached_json) {
-                return Ok(Some(mood));
-            }
+            && let Ok(mood) = serde_json::from_str::<UserMoodDto>(&cached_json)
+        {
+            return Ok(Some(mood));
+        }
     }
 
     let row = sqlx::query("SELECT mood_emoji, mood_text, mood_updated_at FROM users WHERE id = $1")
@@ -1705,18 +1680,14 @@ pub async fn get_user_mood_internal(
                 status_text,
                 updated_at: updated_at.unwrap_or_else(Utc::now),
             };
-            if let Ok(mut conn) = state
-                .db
-                .redis_client
-                .get_multiplexed_async_connection()
-                .await
-                && let Ok(json_str) = serde_json::to_string(&mood) {
-                    let _: Result<(), _> = redis::cmd("SET")
-                        .arg(&redis_key)
-                        .arg(&json_str)
-                        .query_async(&mut conn)
-                        .await;
-                }
+            if let Ok(json_str) = serde_json::to_string(&mood) {
+                let mut conn = state.db.redis_conn.clone();
+                let _: Result<(), _> = redis::cmd("SET")
+                    .arg(&redis_key)
+                    .arg(&json_str)
+                    .query_async(&mut conn)
+                    .await;
+            }
             return Ok(Some(mood));
         }
     }

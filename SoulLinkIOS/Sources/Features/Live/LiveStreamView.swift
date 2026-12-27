@@ -66,10 +66,15 @@ private struct FloatingLiveHeart: Identifiable {
     var opacity: Double = 1.0
 }
 
+private struct LiveChatDisplayItem: Identifiable {
+    let id = UUID()
+    let record: LiveChatMessageRecord
+}
+
 @MainActor
 private final class LiveStreamViewModel: NSObject, ObservableObject {
     @Published var room: LiveRoomRecord
-    @Published var chatMessages: [LiveChatMessageRecord] = []
+    @Published var chatMessages: [LiveChatDisplayItem] = []
     @Published var viewerCount: Int32
     @Published var likeCount: Int64
     @Published var isMuted: Bool = false
@@ -200,7 +205,7 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
 
                 case .liveChatReceived(let msg):
                     guard msg.roomId == self.room.id else { return }
-                    self.chatMessages.append(msg)
+                    self.chatMessages.append(LiveChatDisplayItem(record: msg))
                     if self.chatMessages.count > 120 {
                         self.chatMessages.removeFirst(self.chatMessages.count - 120)
                     }
@@ -463,7 +468,12 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
 
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .videoChat, options: [.defaultToSpeaker, .allowBluetooth])
+#if compiler(>=6.2)
+        let options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothHFP]
+#else
+        let options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetooth]
+#endif
+        try? session.setCategory(.playAndRecord, mode: .videoChat, options: options)
         try? session.setActive(true)
     }
 
@@ -482,6 +492,7 @@ private final class LiveStreamViewModel: NSObject, ObservableObject {
         viewerConnection = nil
         viewerRemoteDescriptionReady = false
         pendingViewerIceCandidates.removeAll()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }
 
@@ -703,12 +714,12 @@ struct LiveStreamView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(vm.chatMessages.enumerated()), id: \.offset) { idx, msg in
+                        ForEach(vm.chatMessages) { item in
                             HStack(alignment: .top, spacing: 6) {
-                                Text(msg.senderName)
+                                Text(verbatim: item.record.senderName)
                                     .font(.caption.weight(.bold))
                                     .foregroundColor(Color(red: 1.0, green: 0.72, blue: 0.85))
-                                Text(msg.text)
+                                Text(verbatim: item.record.text)
                                     .font(.caption)
                                     .foregroundColor(.white)
                             }
@@ -716,14 +727,14 @@ struct LiveStreamView: View {
                             .padding(.vertical, 5)
                             .background(Color.black.opacity(0.48))
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .id(idx)
+                            .id(item.id)
                         }
                     }
                 }
                 .frame(maxHeight: 190)
-                .onChange(of: vm.chatMessages.count) { count in
-                    if count > 0 {
-                        withAnimation { proxy.scrollTo(count - 1, anchor: .bottom) }
+                .onChange(of: vm.chatMessages.last?.id) { lastId in
+                    if let lastId {
+                        withAnimation { proxy.scrollTo(lastId, anchor: .bottom) }
                     }
                 }
             }

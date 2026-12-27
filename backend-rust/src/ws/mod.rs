@@ -312,7 +312,7 @@ async fn load_presence_audience_user_ids(state: &AppState, user_id: Uuid) -> Vec
 
 async fn publish_presence_event(
     state: &AppState,
-    conn: &mut redis::aio::MultiplexedConnection,
+    conn: &mut redis::aio::ConnectionManager,
     user_id: Uuid,
     event: &WsEvent,
 ) {
@@ -321,52 +321,45 @@ async fn publish_presence_event(
     };
     let mut audience = load_presence_audience_user_ids(state, user_id).await;
     audience.push(user_id);
+    if audience.is_empty() {
+        return;
+    }
+    let mut pipe = redis::pipe();
     for target_id in audience {
-        let _: Result<i64, _> = redis::cmd("PUBLISH")
+        pipe.cmd("PUBLISH")
             .arg(user_channel(target_id))
             .arg(&payload)
-            .query_async(conn)
-            .await;
+            .ignore();
     }
+    let _: Result<(), _> = pipe.query_async(conn).await;
 }
 
 async fn set_presence_online(state: &AppState, user_id: Uuid, conn_id: &str) {
     crate::middleware::activity_lifecycle::touch_user_activity(state, user_id).await;
     let now = Utc::now();
 
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    {
-        let conns_key = presence_connections_key(user_id);
-        let _: Result<i64, _> = redis::cmd("SADD")
-            .arg(&conns_key)
-            .arg(conn_id)
-            .query_async(&mut conn)
-            .await;
-        let _: Result<i64, _> = redis::cmd("EXPIRE")
-            .arg(&conns_key)
-            .arg(PRESENCE_TTL_SECS * 2)
-            .query_async(&mut conn)
-            .await;
+    let mut conn = state.db.redis_conn.clone();
+    let conns_key = presence_connections_key(user_id);
+    let mut pipe = redis::pipe();
+    pipe.cmd("SADD").arg(&conns_key).arg(conn_id).ignore();
+    pipe.cmd("EXPIRE")
+        .arg(&conns_key)
+        .arg(PRESENCE_TTL_SECS * 2)
+        .ignore();
+    pipe.cmd("SET")
+        .arg(presence_key(user_id))
+        .arg("1")
+        .arg("EX")
+        .arg(PRESENCE_TTL_SECS)
+        .ignore();
+    let _: Result<(), _> = pipe.query_async(&mut conn).await;
 
-        let _: Result<String, _> = redis::cmd("SET")
-            .arg(presence_key(user_id))
-            .arg("1")
-            .arg("EX")
-            .arg(PRESENCE_TTL_SECS)
-            .query_async(&mut conn)
-            .await;
-
-        let event = WsEvent::PresenceUpdate {
-            user_id,
-            status: PresenceStatus::Online,
-            last_seen_at: now,
-        };
-        publish_presence_event(state, &mut conn, user_id, &event).await;
-    }
+    let event = WsEvent::PresenceUpdate {
+        user_id,
+        status: PresenceStatus::Online,
+        last_seen_at: now,
+    };
+    publish_presence_event(state, &mut conn, user_id, &event).await;
 
     let _ = sqlx::query("UPDATE users SET last_seen_at = NOW() WHERE id = $1")
         .bind(user_id)
@@ -375,62 +368,46 @@ async fn set_presence_online(state: &AppState, user_id: Uuid, conn_id: &str) {
 }
 
 async fn refresh_presence_ttl(state: &AppState, user_id: Uuid, conn_id: &str) {
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    {
-        let conns_key = presence_connections_key(user_id);
-        let _: Result<i64, _> = redis::cmd("SADD")
-            .arg(&conns_key)
-            .arg(conn_id)
-            .query_async(&mut conn)
-            .await;
-        let _: Result<i64, _> = redis::cmd("EXPIRE")
-            .arg(&conns_key)
-            .arg(PRESENCE_TTL_SECS * 2)
-            .query_async(&mut conn)
-            .await;
-        let _: Result<String, _> = redis::cmd("SET")
-            .arg(presence_key(user_id))
-            .arg("1")
-            .arg("EX")
-            .arg(PRESENCE_TTL_SECS)
-            .query_async(&mut conn)
-            .await;
-    }
+    let mut conn = state.db.redis_conn.clone();
+    let conns_key = presence_connections_key(user_id);
+    let mut pipe = redis::pipe();
+    pipe.cmd("SADD").arg(&conns_key).arg(conn_id).ignore();
+    pipe.cmd("EXPIRE")
+        .arg(&conns_key)
+        .arg(PRESENCE_TTL_SECS * 2)
+        .ignore();
+    pipe.cmd("SET")
+        .arg(presence_key(user_id))
+        .arg("1")
+        .arg("EX")
+        .arg(PRESENCE_TTL_SECS)
+        .ignore();
+    let _: Result<(), _> = pipe.query_async(&mut conn).await;
 }
 
 async fn set_presence_offline(state: &AppState, user_id: Uuid, conn_id: &str) {
     let now = Utc::now();
     let mut went_offline = false;
 
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
+    let mut conn = state.db.redis_conn.clone();
+    let conns_key = presence_connections_key(user_id);
+    let p_key = presence_key(user_id);
+    let remaining: i64 = ws_disconnect_script()
+        .key(&conns_key)
+        .key(&p_key)
+        .arg(conn_id)
+        .invoke_async(&mut conn)
         .await
-    {
-        let conns_key = presence_connections_key(user_id);
-        let p_key = presence_key(user_id);
-        let remaining: i64 = ws_disconnect_script()
-            .key(&conns_key)
-            .key(&p_key)
-            .arg(conn_id)
-            .invoke_async(&mut conn)
-            .await
-            .unwrap_or(0);
+        .unwrap_or(0);
 
-        if should_broadcast_offline_for_remaining(remaining) {
-            went_offline = true;
-            let event = WsEvent::PresenceUpdate {
-                user_id,
-                status: PresenceStatus::Offline,
-                last_seen_at: now,
-            };
-            publish_presence_event(state, &mut conn, user_id, &event).await;
-        }
+    if should_broadcast_offline_for_remaining(remaining) {
+        went_offline = true;
+        let event = WsEvent::PresenceUpdate {
+            user_id,
+            status: PresenceStatus::Offline,
+            last_seen_at: now,
+        };
+        publish_presence_event(state, &mut conn, user_id, &event).await;
     }
 
     if went_offline {
@@ -438,6 +415,50 @@ async fn set_presence_offline(state: &AppState, user_id: Uuid, conn_id: &str) {
             .bind(user_id)
             .execute(&state.db.pg_pool)
             .await;
+    }
+}
+
+async fn is_user_blocked(pool: &sqlx::PgPool, user_a: Uuid, user_b: Uuid) -> bool {
+    sqlx::query(
+        "SELECT 1 FROM user_blocks \
+         WHERE (blocker_id = $1 AND blocked_id = $2) \
+            OR (blocker_id = $2 AND blocked_id = $1) \
+         LIMIT 1",
+    )
+    .bind(user_a)
+    .bind(user_b)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .is_some()
+}
+
+async fn decrement_live_room_viewer(state: &AppState, room_id: Uuid, user_id: Uuid) {
+    if let Ok(Some(row)) = sqlx::query(
+        "UPDATE live_rooms \
+         SET viewer_count = GREATEST(0, viewer_count - 1) \
+         WHERE id = $1 AND host_user_id <> $2 AND is_active = TRUE \
+         RETURNING viewer_count, like_count",
+    )
+    .bind(room_id)
+    .bind(user_id)
+    .fetch_optional(&state.db.pg_pool)
+    .await
+    {
+        let viewer_count: i32 = row.try_get("viewer_count").unwrap_or(0);
+        let like_count: i64 = row.try_get("like_count").unwrap_or(0);
+        crate::handlers::live::publish_to_live_room(
+            state,
+            room_id,
+            &WsEvent::LiveRoomUpdated {
+                room_id,
+                viewer_count,
+                like_count,
+                is_active: true,
+            },
+        )
+        .await;
     }
 }
 
@@ -471,27 +492,21 @@ async fn handle_socket(
             }
         };
 
-        if let Err(err) = pubsub.subscribe(user_channel(user_id)).await {
-            tracing::error!(%user_id, error = %err, "Failed to subscribe to user Redis channel");
+        let device_ban_ch = format!("device_ban:{writer_device_id}");
+        let mut initial_channels = Vec::with_capacity(4 + initial_conv_channels.len());
+        initial_channels.push(user_channel(user_id));
+        initial_channels.push(FEED_BROADCAST_CHANNEL.to_string());
+        initial_channels.push(device_ban_ch.clone());
+        initial_channels.push(crate::handlers::live::LIVE_GLOBAL_CHANNEL.to_string());
+        initial_channels.extend(initial_conv_channels.iter().cloned());
+
+        if let Err(err) = pubsub.subscribe(&initial_channels).await {
+            tracing::error!(%user_id, error = %err, "Failed to batch-subscribe initial Redis PubSub channels");
             return;
         }
 
-        if let Err(err) = pubsub.subscribe(FEED_BROADCAST_CHANNEL).await {
-            tracing::warn!(%user_id, error = %err, "Failed to subscribe to feed Redis channel");
-        }
-
-        let device_ban_ch = format!("device_ban:{writer_device_id}");
-        if let Err(err) = pubsub.subscribe(&device_ban_ch).await {
-            tracing::warn!(%user_id, error = %err, "Failed to subscribe to device ban Redis channel");
-        }
-        let _ = pubsub.subscribe(crate::handlers::live::LIVE_GLOBAL_CHANNEL).await;
-
-        let mut subscribed_conv_channels = HashSet::new();
-        for ch in initial_conv_channels {
-            if pubsub.subscribe(&ch).await.is_ok() {
-                subscribed_conv_channels.insert(ch);
-            }
-        }
+        let mut subscribed_conv_channels: HashSet<String> =
+            initial_conv_channels.into_iter().collect();
 
         let mut recent_payload_hashes: VecDeque<(Instant, [u8; 32])> = VecDeque::with_capacity(64);
         let mut keepalive_interval =
@@ -538,10 +553,12 @@ async fn handle_socket(
                                     let Ok(payload) = msg.get_payload::<String>() else {
                                         continue;
                                     };
-                                    if let Ok(shared_types::WsEvent::SessionKickedNewDevice {
-                                        new_device_id,
-                                        ..
-                                    }) = serde_json::from_str::<shared_types::WsEvent>(&payload)
+                                    if (payload.contains("SESSION_KICKED_NEW_DEVICE")
+                                        || payload.contains("SessionKickedNewDevice"))
+                                        && let Ok(shared_types::WsEvent::SessionKickedNewDevice {
+                                            new_device_id,
+                                            ..
+                                        }) = serde_json::from_str::<shared_types::WsEvent>(&payload)
                                     {
                                         if new_device_id == writer_device_id {
                                             continue;
@@ -592,11 +609,14 @@ async fn handle_socket(
     });
 
     // Dedicated reader task: receives encrypted packets from WS client, persists & relays via Redis
+    let joined_live_rooms = std::sync::Arc::new(tokio::sync::Mutex::new(HashSet::<Uuid>::new()));
+    let reader_joined_live_rooms = std::sync::Arc::clone(&joined_live_rooms);
     let reader_state = state.clone();
     let reader_device_id = device_id.clone();
     let reader_conn_id = conn_id.clone();
     let reader_ctrl_tx = ctrl_tx.clone();
     let mut reader_task = tokio::spawn(async move {
+        let mut last_activity_touch = Instant::now();
         while let Some(frame_res) = ws_receiver.next().await {
             let frame = match frame_res {
                 Ok(frame) => frame,
@@ -614,18 +634,22 @@ async fn handle_socket(
                         &reader_conn_id,
                         text.as_str(),
                         &reader_ctrl_tx,
+                        &reader_joined_live_rooms,
                     )
                     .await;
                 }
                 Message::Ping(payload) => {
                     refresh_presence_ttl(&reader_state, user_id, &reader_conn_id).await;
-                    touch_ws_device_activity(
-                        &reader_state.db.pg_pool,
-                        &reader_device_id,
-                        user_id,
-                        None,
-                    )
-                    .await;
+                    if last_activity_touch.elapsed() >= Duration::from_secs(60) {
+                        last_activity_touch = Instant::now();
+                        touch_ws_device_activity(
+                            &reader_state.db.pg_pool,
+                            &reader_device_id,
+                            user_id,
+                            None,
+                        )
+                        .await;
+                    }
                     if reader_ctrl_tx
                         .send(WriterCommand::Frame(Message::Pong(payload)))
                         .await
@@ -636,13 +660,16 @@ async fn handle_socket(
                 }
                 Message::Pong(_) => {
                     refresh_presence_ttl(&reader_state, user_id, &reader_conn_id).await;
-                    touch_ws_device_activity(
-                        &reader_state.db.pg_pool,
-                        &reader_device_id,
-                        user_id,
-                        None,
-                    )
-                    .await;
+                    if last_activity_touch.elapsed() >= Duration::from_secs(60) {
+                        last_activity_touch = Instant::now();
+                        touch_ws_device_activity(
+                            &reader_state.db.pg_pool,
+                            &reader_device_id,
+                            user_id,
+                            None,
+                        )
+                        .await;
+                    }
                 }
                 Message::Close(_) => break,
                 Message::Binary(_) => {}
@@ -659,6 +686,14 @@ async fn handle_socket(
         }
     }
 
+    let remaining_rooms: Vec<Uuid> = {
+        let mut guard = joined_live_rooms.lock().await;
+        guard.drain().collect()
+    };
+    for room_id in remaining_rooms {
+        decrement_live_room_viewer(&state, room_id, user_id).await;
+    }
+
     set_presence_offline(&state, user_id, &conn_id).await;
     tracing::info!(%user_id, %conn_id, "WebSocket client disconnected");
 }
@@ -669,6 +704,7 @@ async fn handle_client_text(
     conn_id: &str,
     raw_json: &str,
     ctrl_tx: &tokio::sync::mpsc::Sender<WriterCommand>,
+    joined_live_rooms: &tokio::sync::Mutex<HashSet<Uuid>>,
 ) {
     let Some(client_msg) = parse_ws_client_message(raw_json) else {
         tracing::warn!(%sender_id, "Ignored malformed WS client payload");
@@ -837,51 +873,41 @@ async fn handle_client_text(
                 return;
             };
 
-            if let Ok(mut conn) = state
-                .db
-                .redis_client
-                .get_multiplexed_async_connection()
-                .await
-            {
-                let _: Result<i64, _> = redis::cmd("PUBLISH")
-                    .arg(&conv_channel)
-                    .arg(&encoded)
-                    .query_async(&mut conn)
-                    .await;
+            let mut conn = state.db.redis_conn.clone();
+            let mut pipe = redis::pipe();
+            pipe.cmd("PUBLISH").arg(&conv_channel).arg(&encoded).ignore();
+            pipe.cmd("PUBLISH")
+                .arg(user_channel(to_user_id))
+                .arg(&encoded)
+                .ignore();
+            // Echo authoritative saved packet to sender's own channel for multi-device / instant confirmation
+            pipe.cmd("PUBLISH")
+                .arg(user_channel(sender_id))
+                .arg(&encoded)
+                .ignore();
+            let _: Result<(), _> = pipe.query_async(&mut conn).await;
 
-                let _: Result<i64, _> = redis::cmd("PUBLISH")
-                    .arg(user_channel(to_user_id))
-                    .arg(&encoded)
-                    .query_async(&mut conn)
-                    .await;
-
-                // Echo authoritative saved packet to sender's own channel for multi-device / instant confirmation
-                let _: Result<i64, _> = redis::cmd("PUBLISH")
-                    .arg(user_channel(sender_id))
-                    .arg(&encoded)
-                    .query_async(&mut conn)
-                    .await;
-
-                if is_user_online(state, to_user_id).await {
-                    let delivered_event = WsEvent::MessageDelivered {
-                        message_id,
-                        conversation_id: conv_id,
-                        sender_id,
-                        receiver_id: to_user_id,
-                        delivered_at: Utc::now(),
-                    };
-                    if let Ok(delivered_json) = serde_json::to_string(&delivered_event) {
-                        let _: Result<i64, _> = redis::cmd("PUBLISH")
-                            .arg(&conv_channel)
-                            .arg(&delivered_json)
-                            .query_async(&mut conn)
-                            .await;
-                        let _: Result<i64, _> = redis::cmd("PUBLISH")
-                            .arg(user_channel(sender_id))
-                            .arg(&delivered_json)
-                            .query_async(&mut conn)
-                            .await;
-                    }
+            if is_user_online(state, to_user_id).await {
+                let delivered_event = WsEvent::MessageDelivered {
+                    message_id,
+                    conversation_id: conv_id,
+                    sender_id,
+                    receiver_id: to_user_id,
+                    delivered_at: Utc::now(),
+                };
+                if let Ok(delivered_json) = serde_json::to_string(&delivered_event) {
+                    let mut d_pipe = redis::pipe();
+                    d_pipe
+                        .cmd("PUBLISH")
+                        .arg(&conv_channel)
+                        .arg(&delivered_json)
+                        .ignore();
+                    d_pipe
+                        .cmd("PUBLISH")
+                        .arg(user_channel(sender_id))
+                        .arg(&delivered_json)
+                        .ignore();
+                    let _: Result<(), _> = d_pipe.query_async(&mut conn).await;
                 }
             }
         }
@@ -925,24 +951,19 @@ async fn handle_client_text(
                 receiver_id: sender_id,
                 delivered_at: Utc::now(),
             };
-            if let Ok(encoded) = serde_json::to_string(&event)
-                && let Ok(mut conn) = state
-                    .db
-                    .redis_client
-                    .get_multiplexed_async_connection()
-                    .await
-                {
-                    let _: Result<i64, _> = redis::cmd("PUBLISH")
-                        .arg(conversation_redis_channel(&conv_id))
-                        .arg(&encoded)
-                        .query_async(&mut conn)
-                        .await;
-                    let _: Result<i64, _> = redis::cmd("PUBLISH")
-                        .arg(user_channel(original_sender_id))
-                        .arg(&encoded)
-                        .query_async(&mut conn)
-                        .await;
-                }
+            if let Ok(encoded) = serde_json::to_string(&event) {
+                let mut conn = state.db.redis_conn.clone();
+                let mut pipe = redis::pipe();
+                pipe.cmd("PUBLISH")
+                    .arg(conversation_redis_channel(&conv_id))
+                    .arg(&encoded)
+                    .ignore();
+                pipe.cmd("PUBLISH")
+                    .arg(user_channel(original_sender_id))
+                    .arg(&encoded)
+                    .ignore();
+                let _: Result<(), _> = pipe.query_async(&mut conn).await;
+            }
         }
         WsClientMessage::MarkRead {
             peer_id,
@@ -977,29 +998,23 @@ async fn handle_client_text(
                         peer_id,
                         read_at,
                     };
-                    if let Ok(mut conn) = state
-                        .db
-                        .redis_client
-                        .get_multiplexed_async_connection()
-                        .await
-                    {
-                        if let Ok(room_json) = serde_json::to_string(&room_event) {
-                            let _: Result<i64, _> = redis::cmd("PUBLISH")
-                                .arg(conversation_redis_channel(&conv_id))
-                                .arg(&room_json)
-                                .query_async(&mut conn)
-                                .await;
-                        }
-                        if let Ok(legacy_json) = serde_json::to_string(&legacy_event) {
-                            for target in [peer_id, sender_id] {
-                                let _: Result<i64, _> = redis::cmd("PUBLISH")
-                                    .arg(user_channel(target))
-                                    .arg(&legacy_json)
-                                    .query_async(&mut conn)
-                                    .await;
-                            }
+                    let mut conn = state.db.redis_conn.clone();
+                    let mut pipe = redis::pipe();
+                    if let Ok(room_json) = serde_json::to_string(&room_event) {
+                        pipe.cmd("PUBLISH")
+                            .arg(conversation_redis_channel(&conv_id))
+                            .arg(&room_json)
+                            .ignore();
+                    }
+                    if let Ok(legacy_json) = serde_json::to_string(&legacy_event) {
+                        for target in [peer_id, sender_id] {
+                            pipe.cmd("PUBLISH")
+                                .arg(user_channel(target))
+                                .arg(&legacy_json)
+                                .ignore();
                         }
                     }
+                    let _: Result<(), _> = pipe.query_async(&mut conn).await;
                 }
         }
         WsClientMessage::SendGroupMessage {
@@ -1084,6 +1099,9 @@ async fn handle_client_text(
             if to_user_id == sender_id {
                 return;
             }
+            if is_user_blocked(&state.db.pg_pool, sender_id, to_user_id).await {
+                return;
+            }
 
             let conv_id = direct_conversation_id(sender_id, to_user_id);
             let event = WsEvent::Typing {
@@ -1092,24 +1110,19 @@ async fn handle_client_text(
                 is_typing,
             };
 
-            if let Ok(encoded) = serde_json::to_string(&event)
-                && let Ok(mut conn) = state
-                    .db
-                    .redis_client
-                    .get_multiplexed_async_connection()
-                    .await
-                {
-                    let _: Result<i64, _> = redis::cmd("PUBLISH")
-                        .arg(conversation_redis_channel(&conv_id))
-                        .arg(&encoded)
-                        .query_async(&mut conn)
-                        .await;
-                    let _: Result<i64, _> = redis::cmd("PUBLISH")
-                        .arg(user_channel(to_user_id))
-                        .arg(&encoded)
-                        .query_async(&mut conn)
-                        .await;
-                }
+            if let Ok(encoded) = serde_json::to_string(&event) {
+                let mut conn = state.db.redis_conn.clone();
+                let mut pipe = redis::pipe();
+                pipe.cmd("PUBLISH")
+                    .arg(conversation_redis_channel(&conv_id))
+                    .arg(&encoded)
+                    .ignore();
+                pipe.cmd("PUBLISH")
+                    .arg(user_channel(to_user_id))
+                    .arg(&encoded)
+                    .ignore();
+                let _: Result<(), _> = pipe.query_async(&mut conn).await;
+            }
         }
         WsClientMessage::UpdateMood { emoji, status_text } => {
             let _ = crate::handlers::users::save_and_broadcast_user_mood(
@@ -1212,14 +1225,6 @@ async fn handle_client_text(
             .await;
         }
         WsClientMessage::LiveJoin { room_id } => {
-            let _ = tokio::time::timeout(
-                Duration::from_millis(200),
-                ctrl_tx.send(WriterCommand::SubscribeConversation(
-                    crate::handlers::live::live_room_redis_channel(room_id),
-                )),
-            )
-            .await;
-
             if let Ok(Some(row)) = sqlx::query(
                 "SELECT host_user_id, viewer_count, like_count, is_active \
                  FROM live_rooms WHERE id = $1 LIMIT 1",
@@ -1230,8 +1235,27 @@ async fn handle_client_text(
             {
                 let host_id: Uuid = row.try_get("host_user_id").unwrap_or(sender_id);
                 let is_active: bool = row.try_get("is_active").unwrap_or(false);
+                if host_id != sender_id && is_user_blocked(&state.db.pg_pool, sender_id, host_id).await {
+                    return;
+                }
+
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(200),
+                    ctrl_tx.send(WriterCommand::SubscribeConversation(
+                        crate::handlers::live::live_room_redis_channel(room_id),
+                    )),
+                )
+                .await;
+
                 if is_active {
-                    let (viewer_count, like_count) = if host_id != sender_id {
+                    let newly_joined = if host_id != sender_id {
+                        let mut guard = joined_live_rooms.lock().await;
+                        guard.insert(room_id)
+                    } else {
+                        false
+                    };
+
+                    let (viewer_count, like_count) = if newly_joined {
                         if let Ok(upd) = sqlx::query(
                             "UPDATE live_rooms SET viewer_count = viewer_count + 1 \
                              WHERE id = $1 RETURNING viewer_count, like_count",
@@ -1269,7 +1293,7 @@ async fn handle_client_text(
                     )
                     .await;
 
-                    if host_id != sender_id {
+                    if newly_joined {
                         publish_live_signal_to_user(
                             state,
                             host_id,
@@ -1284,33 +1308,27 @@ async fn handle_client_text(
             }
         }
         WsClientMessage::LiveLeave { room_id } => {
-            if let Ok(Some(row)) = sqlx::query(
-                "UPDATE live_rooms \
-                 SET viewer_count = GREATEST(0, viewer_count - 1) \
-                 WHERE id = $1 AND host_user_id <> $2 AND is_active = TRUE \
-                 RETURNING viewer_count, like_count",
-            )
-            .bind(room_id)
-            .bind(sender_id)
-            .fetch_optional(&state.db.pg_pool)
-            .await
-            {
-                let viewer_count: i32 = row.try_get("viewer_count").unwrap_or(0);
-                let like_count: i64 = row.try_get("like_count").unwrap_or(0);
-                crate::handlers::live::publish_to_live_room(
-                    state,
-                    room_id,
-                    &WsEvent::LiveRoomUpdated {
-                        room_id,
-                        viewer_count,
-                        like_count,
-                        is_active: true,
-                    },
-                )
-                .await;
+            let was_joined = {
+                let mut guard = joined_live_rooms.lock().await;
+                guard.remove(&room_id)
+            };
+            if was_joined {
+                decrement_live_room_viewer(state, room_id, sender_id).await;
             }
         }
         WsClientMessage::LiveChat { room_id, text } => {
+            if crate::spam_guard::check_redis_rate_limit(
+                state,
+                &format!("rl:live_chat:user:{sender_id}"),
+                20,
+                10,
+                "Bạn bình luận Live quá nhanh. Vui lòng chậm lại.",
+            )
+            .await
+            .is_err()
+            {
+                return;
+            }
             let clean: String = text.trim().chars().take(300).collect();
             if !clean.is_empty()
                 && let Ok(Some(user_row)) = sqlx::query(
@@ -1345,6 +1363,18 @@ async fn handle_client_text(
             }
         }
         WsClientMessage::LiveHeart { room_id } => {
+            if crate::spam_guard::check_redis_rate_limit(
+                state,
+                &format!("rl:live_heart:user:{sender_id}"),
+                30,
+                10,
+                "Bạn thả tim Live quá nhanh.",
+            )
+            .await
+            .is_err()
+            {
+                return;
+            }
             if let Ok(Some(row)) = sqlx::query(
                 "UPDATE live_rooms SET like_count = like_count + 1 \
                  WHERE id = $1 AND is_active = TRUE \
@@ -1372,6 +1402,11 @@ async fn handle_client_text(
             target_user_id,
             sdp,
         } => {
+            if target_user_id == sender_id
+                || is_user_blocked(&state.db.pg_pool, sender_id, target_user_id).await
+            {
+                return;
+            }
             publish_live_signal_to_user(
                 state,
                 target_user_id,
@@ -1388,6 +1423,11 @@ async fn handle_client_text(
             target_user_id,
             sdp,
         } => {
+            if target_user_id == sender_id
+                || is_user_blocked(&state.db.pg_pool, sender_id, target_user_id).await
+            {
+                return;
+            }
             publish_live_signal_to_user(
                 state,
                 target_user_id,
@@ -1406,6 +1446,11 @@ async fn handle_client_text(
             sdp_mid,
             sdp_mline_index,
         } => {
+            if target_user_id == sender_id
+                || is_user_blocked(&state.db.pg_pool, sender_id, target_user_id).await
+            {
+                return;
+            }
             publish_live_signal_to_user(
                 state,
                 target_user_id,
@@ -1427,14 +1472,7 @@ async fn publish_live_signal_to_user(state: &AppState, target_user_id: Uuid, eve
     let Ok(encoded) = serde_json::to_string(event) else {
         return;
     };
-    let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    else {
-        return;
-    };
+    let mut conn = state.db.redis_conn.clone();
     let _: Result<i64, _> = redis::cmd("PUBLISH")
         .arg(format!("user_channel:{target_user_id}"))
         .arg(&encoded)
@@ -1486,14 +1524,7 @@ fn parse_ws_client_message(raw_json: &str) -> Option<WsClientMessage> {
 }
 
 async fn is_user_online(state: &AppState, user_id: Uuid) -> bool {
-    let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    else {
-        return false;
-    };
+    let mut conn = state.db.redis_conn.clone();
     let exists: i64 = redis::cmd("EXISTS")
         .arg(presence_key(user_id))
         .query_async(&mut conn)
@@ -1506,14 +1537,7 @@ async fn publish_ws_event_to_user(state: &AppState, target_user_id: Uuid, event:
     let Ok(encoded) = serde_json::to_string(event) else {
         return;
     };
-    let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    else {
-        return;
-    };
+    let mut conn = state.db.redis_conn.clone();
     let _: Result<i64, _> = redis::cmd("PUBLISH")
         .arg(user_channel(target_user_id))
         .arg(encoded)
@@ -1525,14 +1549,7 @@ async fn save_call_session(state: &AppState, call_id: &str, session: &CallSessio
     let Ok(encoded) = serde_json::to_string(session) else {
         return;
     };
-    let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    else {
-        return;
-    };
+    let mut conn = state.db.redis_conn.clone();
     let _: Result<String, _> = redis::cmd("SET")
         .arg(call_session_key(call_id))
         .arg(encoded)
@@ -1543,12 +1560,7 @@ async fn save_call_session(state: &AppState, call_id: &str, session: &CallSessio
 }
 
 async fn load_call_session(state: &AppState, call_id: &str) -> Option<CallSessionCache> {
-    let mut conn = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-        .ok()?;
+    let mut conn = state.db.redis_conn.clone();
     let raw: Option<String> = redis::cmd("GET")
         .arg(call_session_key(call_id))
         .query_async(&mut conn)
@@ -1904,12 +1916,8 @@ async fn persist_and_broadcast_call_log(
     }
 
     // Ensure at most one call_log row per call_id even if both peers send call_end simultaneously
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
     {
+        let mut conn = state.db.redis_conn.clone();
         let acquired: Option<String> = redis::cmd("SET")
             .arg(call_log_dedup_key(call_id))
             .arg("1")

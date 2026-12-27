@@ -993,6 +993,7 @@ internal fun CommentsBottomSheet(
                         items(
                             items = mentionSuggestions,
                             key = { "mention_${it.userId}" },
+                            contentType = { "comment_mention_suggestion" },
                         ) { friend ->
                             val cleanHandle = friend.username.trim().removePrefix("@")
                             Row(

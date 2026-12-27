@@ -149,6 +149,7 @@ private final class MusicPickerViewModel: ObservableObject {
     }
 
     func stopPreview() {
+        let previousId = previewingTrackId
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil
@@ -156,6 +157,9 @@ private final class MusicPickerViewModel: ObservableObject {
         previewPlayer?.pause()
         previewPlayer = nil
         previewingTrackId = nil
+        if let previousId {
+            AudioPlaybackCoordinator.shared.releaseFocus(owner: .preview(id: previousId))
+        }
     }
 }
 
@@ -203,8 +207,7 @@ struct MusicPickerSheetView: View {
 
                         if vm.isLoading && vm.tracks.isEmpty {
                             VStack(spacing: 10) {
-                                MeyinLoadingView()
-                                    .tint(AppPalette.primary)
+                                MeyinLoadingView(tint: AppPalette.primary)
                                 Text("Đang tải kho nhạc Meyin...")
                                     .font(.footnote)
                                     .foregroundColor(AppPalette.textSecondary)

@@ -388,7 +388,8 @@ pub async fn list_stories_feed(
                WHERE (b.blocker_id = $1 AND b.blocked_id = s.author_id) \
                   OR (b.blocked_id = $1 AND b.blocker_id = s.author_id) \
            ) \
-         ORDER BY s.created_at ASC",
+         ORDER BY (s.author_id = $1) DESC, s.created_at DESC \
+         LIMIT 200",
     )
     .bind(auth.user_id)
     .bind(ref_lat)
@@ -459,6 +460,9 @@ pub async fn list_stories_feed(
         .into_iter()
         .filter_map(|id| buckets_by_author.remove(&id))
         .collect();
+    for acc in &mut accs {
+        acc.bucket.stories.sort_by_key(|s| s.created_at);
+    }
 
     // Story của bản thân luôn ghim đầu tiên; sau đó sắp xếp theo chế độ Đề xuất hoặc Khu vực
     accs.sort_by(|a, b| {

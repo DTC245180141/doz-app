@@ -16,21 +16,31 @@ const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 pub struct DatabasePools {
     pub pg_pool: PgPool,
     pub redis_client: redis::Client,
+    pub redis_conn: redis::aio::ConnectionManager,
 }
 
 impl DatabasePools {
-    pub fn connect(config: &AppConfig) -> AppResult<Self> {
+    pub async fn connect(config: &AppConfig) -> AppResult<Self> {
         let pg_pool = PgPoolOptions::new()
             .max_connections(config.db_max_connections)
+            .min_connections(2)
             .acquire_timeout(Duration::from_secs(5))
+            .idle_timeout(Duration::from_secs(300))
+            .max_lifetime(Duration::from_secs(1800))
             .connect_lazy(&config.database_url)?;
 
         let redis_client = redis::Client::open(config.redis_url.as_str())?;
+        let redis_conn = redis::aio::ConnectionManager::new(redis_client.clone()).await?;
 
         Ok(Self {
             pg_pool,
             redis_client,
+            redis_conn,
         })
+    }
+
+    pub fn redis(&self) -> redis::aio::ConnectionManager {
+        self.redis_conn.clone()
     }
 
     pub async fn check_postgres(&self) -> DependencyHealth {
@@ -71,10 +81,7 @@ impl DatabasePools {
     pub async fn check_redis(&self) -> DependencyHealth {
         let started = Instant::now();
         let probe = timeout(HEALTH_PROBE_TIMEOUT, async {
-            let mut conn = self
-                .redis_client
-                .get_multiplexed_async_connection()
-                .await?;
+            let mut conn = self.redis_conn.clone();
             redis::cmd("PING").query_async::<String>(&mut conn).await
         })
         .await;

@@ -83,6 +83,7 @@ fun ReelsTabContent(
     currentUserId: String,
     currentUserUsername: String,
     bottomBarClearance: Dp,
+    isHostOverlayActive: Boolean = false,
     onOpenUserProfile: (String) -> Unit,
     onInquireAttachedProduct: (FeedPostUiModel) -> Unit = {},
 ) {
@@ -457,7 +458,7 @@ fun ReelsTabContent(
             onDismiss = {},
             embeddedInTab = true,
             bottomBarClearance = bottomBarClearance,
-            isPlaybackPausedByHost = editingClipDraft != null || searchVideoTarget != null,
+            isPlaybackPausedByHost = isHostOverlayActive || editingClipDraft != null || searchVideoTarget != null,
             feedTracker = stateViewModel.feedTracker,
             onLoadMore = { scope.launch { stateViewModel.loadMoreClipsFeed() } },
             onActivePlaybackSnapshot = { postId, posMs, _, _, _ ->

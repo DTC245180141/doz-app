@@ -21,44 +21,63 @@ struct AuthView: View {
     @State private var geoLockAlertMessage: String?
     @State private var violationLockInfo: ViolationLockInfo?
 
+    private var geoLockAlertPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { geoLockAlertMessage != nil },
+            set: { if !$0 { geoLockAlertMessage = nil } }
+        )
+    }
+
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 18) {
-                    headerSection
+        let base = authScrollContent
+        let withSheets = attachAuthSheets(to: base)
+        return NavigationStack {
+            withSheets
+        }
+    }
 
-                    if let sessionNotice = engineManager.sessionExpiredNotice, !sessionNotice.isEmpty {
-                        bannerView(text: sessionNotice, color: AppPalette.warning, bg: AppPalette.warningSoft)
-                    }
+    private var authScrollContent: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                headerSection
 
-                    if !isRegisterMode && !engineManager.savedQuickAccounts.isEmpty {
-                        savedAccountsSection
-                    }
-
-                    if !isRegisterMode && !engineManager.savedBiometricAccounts.isEmpty {
-                        biometricAccountsSection
-                    }
-
-                    credentialsCard
-                    footerActionsSection
+                if let sessionNotice = engineManager.sessionExpiredNotice, !sessionNotice.isEmpty {
+                    bannerView(text: sessionNotice, color: AppPalette.warning, bg: AppPalette.warningSoft)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 24)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-                MeyinLuminousBackground(darkScrimOpacity: 0.52, lightScrimOpacity: 0.25)
-            }
-            .navigationBarTitleDisplayMode(.inline)
-            .onAppear {
-                if engineManager.hasAcceptedCurrentTerms {
-                    termsAccepted = true
+
+                if !isRegisterMode && !engineManager.savedQuickAccounts.isEmpty {
+                    savedAccountsSection
                 }
-                if let prefill = engineManager.consumePendingLoginUsernamePrefill(), !prefill.isEmpty {
-                    usernameInput = prefill
+
+                if !isRegisterMode && !engineManager.savedBiometricAccounts.isEmpty {
+                    biometricAccountsSection
                 }
+
+                credentialsCard
+                footerActionsSection
             }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 24)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            MeyinLuminousBackground(darkScrimOpacity: 0.52, lightScrimOpacity: 0.25)
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if engineManager.hasAcceptedCurrentTerms {
+                termsAccepted = true
+            }
+            if let prefill = engineManager.consumePendingLoginUsernamePrefill(), !prefill.isEmpty {
+                usernameInput = prefill
+            }
+        }
+    }
+
+    @MainActor
+    private func attachAuthSheets<Content: View>(to content: Content) -> some View {
+        content
             .sheet(isPresented: $showForgotPasswordSheet) {
                 ForgotPasswordSheet(initialUsername: usernameInput)
                     .environmentObject(engineManager)
@@ -73,21 +92,17 @@ struct AuthView: View {
                     showTermsSheet = false
                 }
             }
-            .alert("Tài khoản tạm khóa bảo mật (24h)", isPresented: Binding(
-                get: { geoLockAlertMessage != nil },
-                set: { if !$0 { geoLockAlertMessage = nil } }
-            )) {
+            .alert("Tài khoản tạm khóa bảo mật (24h)", isPresented: geoLockAlertPresentedBinding) {
                 Button("Đã hiểu", role: .cancel) {
                     geoLockAlertMessage = nil
                 }
             } message: {
-                Text(geoLockAlertMessage ?? "")
+                Text(verbatim: geoLockAlertMessage ?? "")
             }
             .sheet(item: $violationLockInfo) { info in
                 ViolationLockAppealSheet(info: info)
                     .environmentObject(engineManager)
             }
-        }
     }
 
     // MARK: - Sections
@@ -361,8 +376,7 @@ struct AuthView: View {
             } label: {
                 HStack(spacing: 8) {
                     if isLoading {
-                        MeyinLoadingView()
-                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                        MeyinLoadingView(tint: .white)
                     }
                     Text(isRegisterMode ? "Đăng ký E2EE" : "Đăng nhập")
                 }
@@ -430,7 +444,7 @@ struct AuthView: View {
             Circle()
                 .fill(AppPalette.primarySoft)
                 .frame(width: 40, height: 40)
-            Text(initial.isEmpty ? "D" : initial)
+            Text(initial.isEmpty ? "M" : initial)
                 .font(.headline)
                 .foregroundColor(AppPalette.primary)
         }
@@ -811,93 +825,12 @@ private struct ForgotPasswordSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Tên đăng nhập / @handle")
-                            .font(.caption.weight(.medium))
-                            .foregroundColor(AppPalette.textSecondary)
-                        TextField("Nhập username hoặc @handle", text: $targetUsername)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .padding(12)
-                            .background(AppPalette.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                    .solidCard()
-
+                    usernameInputCard
                     if hasBiometricForTarget {
-                        let bioKind = engineManager.keychain.availableBiometricKind()
-                        VStack(alignment: .leading, spacing: 10) {
-                            Label(
-                                "Đặt lại mật khẩu nhanh bằng \(bioKind.displayName)",
-                                systemImage: bioKind.systemImageName
-                            )
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(AppPalette.primary)
-
-                            SecureField("Mật khẩu mới (8–128 ký tự)", text: $newPassword)
-                                .padding(12)
-                                .background(AppPalette.surfaceElevated)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                            SecureField("Nhập lại mật khẩu mới", text: $confirmPassword)
-                                .padding(12)
-                                .background(AppPalette.surfaceElevated)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                            Button {
-                                Task { await submitBiometricReset() }
-                            } label: {
-                                HStack {
-                                    if isProcessing {
-                                        MeyinLoadingView()
-                                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                                    }
-                                    Text("Xác thực \(bioKind.displayName) để đặt lại")
-                                }
-                            }
-                            .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isProcessing))
-                            .disabled(isProcessing)
-                        }
-                        .solidCard()
+                        biometricResetCard
                     }
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Nhận mã OTP khôi phục qua Email đã đăng ký")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(AppPalette.textPrimary)
-
-                        TextField("Email của bạn", text: $emailInput)
-                            .keyboardType(.emailAddress)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .padding(12)
-                            .background(AppPalette.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                        Button {
-                            Task { await submitForgotPasswordOtp() }
-                        } label: {
-                            HStack {
-                                if isProcessing {
-                                    MeyinLoadingView()
-                                }
-                                Text("Gửi OTP qua Email")
-                            }
-                        }
-                        .buttonStyle(SolidSecondaryButtonStyle())
-                        .disabled(isProcessing || !emailInput.contains("@"))
-                    }
-                    .solidCard()
-
-                    if let feedbackMessage, !feedbackMessage.isEmpty {
-                        Text(feedbackMessage)
-                            .font(.footnote)
-                            .foregroundColor(isError ? AppPalette.danger : AppPalette.success)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(isError ? AppPalette.dangerSoft : AppPalette.successSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
+                    emailOtpResetCard
+                    forgotFeedbackBanner
                 }
                 .padding(20)
             }
@@ -906,15 +839,107 @@ private struct ForgotPasswordSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Đóng") {
-                        dismiss()
-                    }
-                    .disabled(isProcessing)
+                    Button("Đóng") { dismiss() }
+                        .disabled(isProcessing)
                 }
             }
             .onAppear {
                 targetUsername = initialUsername
             }
+        }
+    }
+
+    private var usernameInputCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Tên đăng nhập / @handle")
+                .font(.caption.weight(.medium))
+                .foregroundColor(AppPalette.textSecondary)
+            TextField("Nhập username hoặc @handle", text: $targetUsername)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .solidCard()
+    }
+
+    private var biometricResetCard: some View {
+        let bioKind = engineManager.keychain.availableBiometricKind()
+        return VStack(alignment: .leading, spacing: 10) {
+            Label(
+                "Đặt lại mật khẩu nhanh bằng \(bioKind.displayName)",
+                systemImage: bioKind.systemImageName
+            )
+            .font(.subheadline.weight(.semibold))
+            .foregroundColor(AppPalette.primary)
+
+            SecureField("Mật khẩu mới (8–128 ký tự)", text: $newPassword)
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            SecureField("Nhập lại mật khẩu mới", text: $confirmPassword)
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            Button {
+                Task { await submitBiometricReset() }
+            } label: {
+                HStack {
+                    if isProcessing {
+                        MeyinLoadingView(tint: .white)
+                    }
+                    Text("Xác thực \(bioKind.displayName) để đặt lại")
+                }
+            }
+            .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isProcessing))
+            .disabled(isProcessing)
+        }
+        .solidCard()
+    }
+
+    private var emailOtpResetCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Nhận mã OTP khôi phục qua Email đã đăng ký")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(AppPalette.textPrimary)
+
+            TextField("Email của bạn", text: $emailInput)
+                .keyboardType(.emailAddress)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            Button {
+                Task { await submitForgotPasswordOtp() }
+            } label: {
+                HStack {
+                    if isProcessing {
+                        MeyinLoadingView()
+                    }
+                    Text("Gửi OTP qua Email")
+                }
+            }
+            .buttonStyle(SolidSecondaryButtonStyle())
+            .disabled(isProcessing || !emailInput.contains("@"))
+        }
+        .solidCard()
+    }
+
+    @ViewBuilder
+    private var forgotFeedbackBanner: some View {
+        if let feedbackMessage, !feedbackMessage.isEmpty {
+            Text(verbatim: feedbackMessage)
+                .font(.footnote)
+                .foregroundColor(isError ? AppPalette.danger : AppPalette.success)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(isError ? AppPalette.dangerSoft : AppPalette.successSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 
@@ -1008,8 +1033,7 @@ private struct ServerUrlConfigSheet: View {
                 } label: {
                     HStack {
                         if isTesting {
-                            MeyinLoadingView()
-                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                            MeyinLoadingView(tint: .white)
                         }
                         Text("Lưu & Kiểm tra kết nối")
                     }

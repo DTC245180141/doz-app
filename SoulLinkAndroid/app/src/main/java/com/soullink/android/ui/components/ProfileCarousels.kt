@@ -325,6 +325,7 @@ internal fun ProfilePostsAndVideosCarousels(
                             items(
                                 items = regularPosts,
                                 key = { "profile_post_${it.id}" },
+                                contentType = { "profile_post_card" },
                             ) { post ->
                                 val timeLabel = remember(post.createdAt) { formatPostTimestamp(post.createdAt) }
                                 val titleLine = remember(post.content) {
@@ -407,6 +408,7 @@ internal fun ProfilePostsAndVideosCarousels(
                             items(
                                 items = videoPosts,
                                 key = { "profile_video_${it.id}" },
+                                contentType = { "profile_video_card" },
                             ) { videoPost ->
                                 val thumbModel = remember(
                                     videoPost.id,

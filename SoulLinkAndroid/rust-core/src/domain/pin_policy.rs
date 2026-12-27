@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use argon2::{
     Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version,
     password_hash::SaltString,
@@ -121,16 +123,37 @@ fn constant_time_str_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-fn parse_bool_setting(db: &LocalCacheDb, key: &str, default_val: bool) -> bool {
-    match db.get_app_setting(key) {
-        Ok(Some(v)) => matches!(v.trim(), "1" | "true" | "TRUE" | "yes"),
-        _ => default_val,
+const ALL_PIN_SETTING_KEYS: &[&str] = &[
+    KEY_PIN_ENABLED,
+    KEY_PIN_HASH_V2,
+    KEY_PIN_LEGACY_HASH,
+    KEY_BIOMETRIC_ENABLED,
+    KEY_AUTO_LOCK_ENABLED,
+    KEY_AUTO_LOCK_TIMEOUT_SECS,
+    KEY_LOCK_REQUESTED,
+    KEY_LAST_BG_UNLOCKED_MS,
+    KEY_MIGRATED_V1,
+    KEY_FAILED_ATTEMPTS,
+    KEY_LOCKOUT_UNTIL_MS,
+];
+
+fn map_bool_setting(map: &HashMap<String, String>, key: &str, default_val: bool) -> bool {
+    match map.get(key) {
+        Some(v) => matches!(v.trim(), "1" | "true" | "TRUE" | "yes"),
+        None => default_val,
     }
 }
 
-fn parse_i64_setting(db: &LocalCacheDb, key: &str, default_val: i64) -> i64 {
+fn map_i64_setting(map: &HashMap<String, String>, key: &str, default_val: i64) -> i64 {
+    match map.get(key) {
+        Some(v) => v.trim().parse::<i64>().unwrap_or(default_val),
+        None => default_val,
+    }
+}
+
+fn parse_bool_setting(db: &LocalCacheDb, key: &str, default_val: bool) -> bool {
     match db.get_app_setting(key) {
-        Ok(Some(v)) => v.trim().parse::<i64>().unwrap_or(default_val),
+        Ok(Some(v)) => matches!(v.trim(), "1" | "true" | "TRUE" | "yes"),
         _ => default_val,
     }
 }
@@ -146,29 +169,28 @@ fn validate_pin_format(pin: &str) -> Result<String, SoulLinkError> {
 }
 
 pub fn get_pin_security_state(db: &LocalCacheDb) -> PinSecurityStateRecord {
-    let v2_hash = db
-        .get_app_setting(KEY_PIN_HASH_V2)
-        .ok()
-        .flatten()
+    let settings = db
+        .get_app_settings_batch(ALL_PIN_SETTING_KEYS)
+        .unwrap_or_default();
+    let v2_hash = settings
+        .get(KEY_PIN_HASH_V2)
         .filter(|s| !s.trim().is_empty());
-    let legacy_hash = db
-        .get_app_setting(KEY_PIN_LEGACY_HASH)
-        .ok()
-        .flatten()
+    let legacy_hash = settings
+        .get(KEY_PIN_LEGACY_HASH)
         .filter(|s| !s.trim().is_empty());
     let has_pin = v2_hash.is_some() || legacy_hash.is_some();
 
-    let pin_enabled = has_pin && parse_bool_setting(db, KEY_PIN_ENABLED, false);
-    let biometric_enabled = pin_enabled && parse_bool_setting(db, KEY_BIOMETRIC_ENABLED, false);
-    let auto_lock_enabled = parse_bool_setting(db, KEY_AUTO_LOCK_ENABLED, true);
-    let raw_timeout = parse_i64_setting(db, KEY_AUTO_LOCK_TIMEOUT_SECS, 0);
+    let pin_enabled = has_pin && map_bool_setting(&settings, KEY_PIN_ENABLED, false);
+    let biometric_enabled = pin_enabled && map_bool_setting(&settings, KEY_BIOMETRIC_ENABLED, false);
+    let auto_lock_enabled = map_bool_setting(&settings, KEY_AUTO_LOCK_ENABLED, true);
+    let raw_timeout = map_i64_setting(&settings, KEY_AUTO_LOCK_TIMEOUT_SECS, 0);
     let timeout_mode = PinAutoLockTimeout::from_secs(raw_timeout);
-    let is_locked = pin_enabled && parse_bool_setting(db, KEY_LOCK_REQUESTED, false);
-    let last_unlocked_background_ms = parse_i64_setting(db, KEY_LAST_BG_UNLOCKED_MS, 0);
-    let migrated_from_legacy = parse_bool_setting(db, KEY_MIGRATED_V1, false);
+    let is_locked = pin_enabled && map_bool_setting(&settings, KEY_LOCK_REQUESTED, false);
+    let last_unlocked_background_ms = map_i64_setting(&settings, KEY_LAST_BG_UNLOCKED_MS, 0);
+    let migrated_from_legacy = map_bool_setting(&settings, KEY_MIGRATED_V1, false);
     let now_ms = Utc::now().timestamp_millis();
-    let raw_lockout_until_ms = parse_i64_setting(db, KEY_LOCKOUT_UNTIL_MS, 0);
-    let raw_failed = parse_i64_setting(db, KEY_FAILED_ATTEMPTS, 0)
+    let raw_lockout_until_ms = map_i64_setting(&settings, KEY_LOCKOUT_UNTIL_MS, 0);
+    let raw_failed = map_i64_setting(&settings, KEY_FAILED_ATTEMPTS, 0)
         .clamp(0, i64::from(MAX_PIN_FAILED_ATTEMPTS)) as i32;
     let (failed_attempts, lockout_until_ms) = if raw_lockout_until_ms > now_ms {
         (raw_failed, raw_lockout_until_ms)
@@ -208,42 +230,42 @@ pub fn migrate_legacy_pin_settings(
         return Ok(get_pin_security_state(db));
     }
 
-    if let Some(hex_hash) = legacy_pin_sha256_hex
+    let legacy_hex_lower = legacy_pin_sha256_hex
         .as_deref()
         .map(str::trim)
         .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
-        db.set_app_setting(KEY_PIN_LEGACY_HASH, &hex_hash.to_ascii_lowercase())?;
-        db.set_app_setting(KEY_PIN_ENABLED, if pin_enabled { "true" } else { "false" })?;
-        db.set_app_setting(
+        .map(str::to_ascii_lowercase);
+    let timeout_mode = PinAutoLockTimeout::from_secs(timeout_secs);
+    let timeout_str = timeout_mode.as_secs().to_string();
+    let last_bg_str = last_unlocked_background_ms.to_string();
+
+    let mut sets: Vec<(&str, &str)> = Vec::with_capacity(7);
+    if let Some(ref hex_lower) = legacy_hex_lower {
+        sets.push((KEY_PIN_LEGACY_HASH, hex_lower.as_str()));
+        sets.push((KEY_PIN_ENABLED, if pin_enabled { "true" } else { "false" }));
+        sets.push((
             KEY_BIOMETRIC_ENABLED,
             if pin_enabled && biometric_enabled {
                 "true"
             } else {
                 "false"
             },
-        )?;
+        ));
     } else {
-        db.set_app_setting(KEY_PIN_ENABLED, "false")?;
-        db.set_app_setting(KEY_BIOMETRIC_ENABLED, "false")?;
+        sets.push((KEY_PIN_ENABLED, "false"));
+        sets.push((KEY_BIOMETRIC_ENABLED, "false"));
     }
-
-    let timeout_mode = PinAutoLockTimeout::from_secs(timeout_secs);
-    db.set_app_setting(
+    sets.push((
         KEY_AUTO_LOCK_ENABLED,
         if auto_lock_enabled { "true" } else { "false" },
-    )?;
-    db.set_app_setting(
-        KEY_AUTO_LOCK_TIMEOUT_SECS,
-        &timeout_mode.as_secs().to_string(),
-    )?;
+    ));
+    sets.push((KEY_AUTO_LOCK_TIMEOUT_SECS, timeout_str.as_str()));
     if last_unlocked_background_ms > 0 {
-        db.set_app_setting(
-            KEY_LAST_BG_UNLOCKED_MS,
-            &last_unlocked_background_ms.to_string(),
-        )?;
+        sets.push((KEY_LAST_BG_UNLOCKED_MS, last_bg_str.as_str()));
     }
-    db.set_app_setting(KEY_MIGRATED_V1, "true")?;
+    sets.push((KEY_MIGRATED_V1, "true"));
+
+    db.apply_app_settings_batch(&sets, &[])?;
 
     Ok(get_pin_security_state(db))
 }
@@ -254,35 +276,45 @@ pub fn save_new_pin(
 ) -> Result<PinSecurityStateRecord, SoulLinkError> {
     let clean = validate_pin_format(new_pin)?;
     let hash = hash_pin_v2(&clean)?;
-    db.set_app_setting(KEY_PIN_HASH_V2, &hash)?;
-    let _ = db.remove_app_setting(KEY_PIN_LEGACY_HASH);
-    db.set_app_setting(KEY_PIN_ENABLED, "true")?;
-    db.set_app_setting(KEY_LOCK_REQUESTED, "false")?;
-    db.set_app_setting(KEY_MIGRATED_V1, "true")?;
-    let _ = db.remove_app_setting(KEY_FAILED_ATTEMPTS);
-    let _ = db.remove_app_setting(KEY_LOCKOUT_UNTIL_MS);
+    db.apply_app_settings_batch(
+        &[
+            (KEY_PIN_HASH_V2, hash.as_str()),
+            (KEY_PIN_ENABLED, "true"),
+            (KEY_LOCK_REQUESTED, "false"),
+            (KEY_MIGRATED_V1, "true"),
+        ],
+        &[KEY_PIN_LEGACY_HASH, KEY_FAILED_ATTEMPTS, KEY_LOCKOUT_UNTIL_MS],
+    )?;
     Ok(get_pin_security_state(db))
 }
 
-fn clear_failed_attempts_state(db: &LocalCacheDb) {
-    let _ = db.remove_app_setting(KEY_FAILED_ATTEMPTS);
-    let _ = db.remove_app_setting(KEY_LOCKOUT_UNTIL_MS);
-}
-
-fn record_failed_pin_attempt(db: &LocalCacheDb, now_ms: i64, prev_lockout_until_ms: i64) {
+fn record_failed_pin_attempt(
+    db: &LocalCacheDb,
+    now_ms: i64,
+    prev_failed_attempts: i32,
+    prev_lockout_until_ms: i64,
+) {
     let prev_attempts = if prev_lockout_until_ms > 0 && now_ms >= prev_lockout_until_ms {
         0
     } else {
-        parse_i64_setting(db, KEY_FAILED_ATTEMPTS, 0).clamp(0, i64::from(MAX_PIN_FAILED_ATTEMPTS))
-            as i32
+        prev_failed_attempts.clamp(0, MAX_PIN_FAILED_ATTEMPTS)
     };
     let next_attempts = (prev_attempts + 1).min(MAX_PIN_FAILED_ATTEMPTS);
-    let _ = db.set_app_setting(KEY_FAILED_ATTEMPTS, &next_attempts.to_string());
+    let next_attempts_str = next_attempts.to_string();
     if next_attempts >= MAX_PIN_FAILED_ATTEMPTS {
-        let lockout_until = now_ms + PIN_LOCKOUT_DURATION_MS;
-        let _ = db.set_app_setting(KEY_LOCKOUT_UNTIL_MS, &lockout_until.to_string());
+        let lockout_until_str = (now_ms + PIN_LOCKOUT_DURATION_MS).to_string();
+        let _ = db.apply_app_settings_batch(
+            &[
+                (KEY_FAILED_ATTEMPTS, next_attempts_str.as_str()),
+                (KEY_LOCKOUT_UNTIL_MS, lockout_until_str.as_str()),
+            ],
+            &[],
+        );
     } else {
-        let _ = db.remove_app_setting(KEY_LOCKOUT_UNTIL_MS);
+        let _ = db.apply_app_settings_batch(
+            &[(KEY_FAILED_ATTEMPTS, next_attempts_str.as_str())],
+            &[KEY_LOCKOUT_UNTIL_MS],
+        );
     }
 }
 
@@ -292,14 +324,23 @@ pub fn verify_pin(db: &LocalCacheDb, input_pin: &str) -> Result<bool, SoulLinkEr
         return Ok(false);
     }
 
+    let settings = db.get_app_settings_batch(&[
+        KEY_PIN_HASH_V2,
+        KEY_PIN_LEGACY_HASH,
+        KEY_FAILED_ATTEMPTS,
+        KEY_LOCKOUT_UNTIL_MS,
+    ])?;
+
     let now_ms = Utc::now().timestamp_millis();
-    let prev_lockout_until_ms = parse_i64_setting(db, KEY_LOCKOUT_UNTIL_MS, 0);
+    let prev_lockout_until_ms = map_i64_setting(&settings, KEY_LOCKOUT_UNTIL_MS, 0);
     if prev_lockout_until_ms > now_ms {
         return Ok(false);
     }
+    let prev_failed = map_i64_setting(&settings, KEY_FAILED_ATTEMPTS, 0)
+        .clamp(0, i64::from(MAX_PIN_FAILED_ATTEMPTS)) as i32;
 
-    if let Some(expected_v2) = db
-        .get_app_setting(KEY_PIN_HASH_V2)?
+    if let Some(expected_v2) = settings
+        .get(KEY_PIN_HASH_V2)
         .filter(|s| !s.trim().is_empty())
     {
         let trimmed_expected = expected_v2.trim();
@@ -313,46 +354,60 @@ pub fn verify_pin(db: &LocalCacheDb, input_pin: &str) -> Result<bool, SoulLinkEr
             )
         };
         if ok {
-            if needs_argon2_upgrade && let Ok(upgraded) = hash_pin_v2(clean) {
-                let _ = db.set_app_setting(KEY_PIN_HASH_V2, &upgraded);
+            let upgraded = if needs_argon2_upgrade {
+                hash_pin_v2(clean).ok()
+            } else {
+                None
+            };
+            let mut sets: Vec<(&str, &str)> = vec![(KEY_LOCK_REQUESTED, "false")];
+            if let Some(ref hash) = upgraded {
+                sets.push((KEY_PIN_HASH_V2, hash.as_str()));
             }
-            let _ = db.set_app_setting(KEY_LOCK_REQUESTED, "false");
-            clear_failed_attempts_state(db);
+            let _ = db.apply_app_settings_batch(&sets, &[KEY_FAILED_ATTEMPTS, KEY_LOCKOUT_UNTIL_MS]);
         } else {
-            record_failed_pin_attempt(db, now_ms, prev_lockout_until_ms);
+            record_failed_pin_attempt(db, now_ms, prev_failed, prev_lockout_until_ms);
         }
         return Ok(ok);
     }
 
-    if let Some(expected_legacy) = db
-        .get_app_setting(KEY_PIN_LEGACY_HASH)?
+    if let Some(expected_legacy) = settings
+        .get(KEY_PIN_LEGACY_HASH)
         .filter(|s| !s.trim().is_empty())
     {
         let candidate_legacy = hash_pin_legacy(clean);
         if constant_time_str_eq(&candidate_legacy, expected_legacy.trim()) {
             // Tự động nâng cấp hash legacy lên Argon2id kèm salt ngẫu nhiên 16 byte
-            if let Ok(upgraded) = hash_pin_v2(clean) {
-                let _ = db.set_app_setting(KEY_PIN_HASH_V2, &upgraded);
-                let _ = db.remove_app_setting(KEY_PIN_LEGACY_HASH);
+            let upgraded = hash_pin_v2(clean).ok();
+            let mut sets: Vec<(&str, &str)> = vec![(KEY_LOCK_REQUESTED, "false")];
+            let mut removes: Vec<&str> = vec![KEY_FAILED_ATTEMPTS, KEY_LOCKOUT_UNTIL_MS];
+            if let Some(ref hash) = upgraded {
+                sets.push((KEY_PIN_HASH_V2, hash.as_str()));
+                removes.push(KEY_PIN_LEGACY_HASH);
             }
-            let _ = db.set_app_setting(KEY_LOCK_REQUESTED, "false");
-            clear_failed_attempts_state(db);
+            let _ = db.apply_app_settings_batch(&sets, &removes);
             return Ok(true);
         }
-        record_failed_pin_attempt(db, now_ms, prev_lockout_until_ms);
+        record_failed_pin_attempt(db, now_ms, prev_failed, prev_lockout_until_ms);
     }
 
     Ok(false)
 }
 
 pub fn clear_pin(db: &LocalCacheDb) -> Result<PinSecurityStateRecord, SoulLinkError> {
-    let _ = db.remove_app_setting(KEY_PIN_HASH_V2);
-    let _ = db.remove_app_setting(KEY_PIN_LEGACY_HASH);
-    db.set_app_setting(KEY_PIN_ENABLED, "false")?;
-    db.set_app_setting(KEY_BIOMETRIC_ENABLED, "false")?;
-    db.set_app_setting(KEY_LOCK_REQUESTED, "false")?;
-    let _ = db.remove_app_setting(KEY_LAST_BG_UNLOCKED_MS);
-    clear_failed_attempts_state(db);
+    db.apply_app_settings_batch(
+        &[
+            (KEY_PIN_ENABLED, "false"),
+            (KEY_BIOMETRIC_ENABLED, "false"),
+            (KEY_LOCK_REQUESTED, "false"),
+        ],
+        &[
+            KEY_PIN_HASH_V2,
+            KEY_PIN_LEGACY_HASH,
+            KEY_LAST_BG_UNLOCKED_MS,
+            KEY_FAILED_ATTEMPTS,
+            KEY_LOCKOUT_UNTIL_MS,
+        ],
+    )?;
     Ok(get_pin_security_state(db))
 }
 
@@ -401,9 +456,10 @@ pub fn mark_app_locked(db: &LocalCacheDb) -> Result<PinSecurityStateRecord, Soul
 }
 
 pub fn mark_app_unlocked(db: &LocalCacheDb) -> Result<PinSecurityStateRecord, SoulLinkError> {
-    db.set_app_setting(KEY_LOCK_REQUESTED, "false")?;
-    let _ = db.remove_app_setting(KEY_LAST_BG_UNLOCKED_MS);
-    clear_failed_attempts_state(db);
+    db.apply_app_settings_batch(
+        &[(KEY_LOCK_REQUESTED, "false")],
+        &[KEY_LAST_BG_UNLOCKED_MS, KEY_FAILED_ATTEMPTS, KEY_LOCKOUT_UNTIL_MS],
+    )?;
     Ok(get_pin_security_state(db))
 }
 

@@ -99,6 +99,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -136,6 +137,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -199,10 +201,14 @@ import com.soullink.android.ui.diagnostic.toDiagnosticError
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import com.soullink.android.ui.media.ConnectionType
 import com.soullink.android.ui.media.ImageFilterProcessor
+import com.soullink.android.ui.media.LocalChatImageLoader
+import com.soullink.android.ui.media.LocalEffectiveNetworkQuality
 import com.soullink.android.ui.media.LocalFeedImageLoader
+import com.soullink.android.ui.media.LocalIsLowEndDevice
 import com.soullink.android.ui.media.LocalSoulLinkImageLoader
 import com.soullink.android.ui.media.ManageImageMemoryLifecycle
 import com.soullink.android.ui.media.NetworkStateMonitor
+import com.soullink.android.ui.media.PerformanceConfig
 import com.soullink.android.ui.media.SoulLinkFilterPreset
 import com.soullink.android.ui.media.VideoProcessor
 import com.soullink.android.ui.model.ActiveConversationTarget
@@ -417,7 +423,14 @@ fun SoulLinkApp(
         imageLoader = imageLoader,
     )
 
-    CompositionLocalProvider(LocalAppInForeground provides isAppInForeground) {
+    val effectiveNetworkQuality by NetworkStateMonitor.effectiveQuality.collectAsStateWithLifecycle()
+    val isLowEndDevice = remember(context) { PerformanceConfig.detect(context).isLowEndDevice }
+
+    CompositionLocalProvider(
+        LocalAppInForeground provides isAppInForeground,
+        LocalEffectiveNetworkQuality provides effectiveNetworkQuality,
+        LocalIsLowEndDevice provides isLowEndDevice,
+    ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
@@ -1781,6 +1794,7 @@ private fun MainHomeScreen(
     val context = LocalContext.current
     val imageLoader = LocalSoulLinkImageLoader.current
     val feedImageLoader = LocalFeedImageLoader.current
+    val chatImageLoader = LocalChatImageLoader.current
     val reducedMotion = LocalMeyinReducedMotion.current
     val isAppInForeground = LocalAppInForeground.current
     val scope = rememberCoroutineScope()
@@ -1804,7 +1818,7 @@ private fun MainHomeScreen(
     var showFeedCacheManagerSheet by remember { mutableStateOf(false) }
     var feedCacheSizeLabel by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(
+    SideEffect(
         selectedTab,
         activeCommunityGroup,
         showMusicScreen,
@@ -2024,7 +2038,7 @@ private fun MainHomeScreen(
     }
 
     // Đồng bộ cuộc trò chuyện đang mở để không rung/bắn Heads-Up khi đang đọc trực tiếp
-    LaunchedEffect(activeConversation, showMessagesScreen, selectedTab, meycSubTab) {
+    SideEffect(activeConversation, showMessagesScreen, selectedTab, meycSubTab) {
         val inChatArea = showMessagesScreen || (selectedTab == 3 && meycSubTab == 1)
         val activeDirect = activeConversation as? ActiveConversationTarget.Direct
         val activeGroup = activeConversation as? ActiveConversationTarget.Group
@@ -2102,7 +2116,7 @@ private fun MainHomeScreen(
     }
 
     // Hoãn xin quyền thông báo khi app đang khóa hoặc chưa kiểm tra xong cold-lock để không cướp tiêu điểm của BiometricPrompt
-    LaunchedEffect(isAppLocked, hasCheckedInitialColdLock, isDeviceBanned, hasNotificationPermission) {
+    SideEffect(isAppLocked, hasCheckedInitialColdLock, isDeviceBanned, hasNotificationPermission) {
         if (hasCheckedInitialColdLock &&
             !isAppLocked &&
             !isDeviceBanned &&
@@ -2458,7 +2472,7 @@ private fun MainHomeScreen(
         stateViewModel.hasLoadedDashboardOnce = true
     }
 
-    LaunchedEffect(incomingProfileLink) {
+    SideEffect(incomingProfileLink) {
         if (!incomingProfileLink.isNullOrBlank()) {
             stateViewModel.updateActiveCommunityGroup(null)
             stateViewModel.updateShowAlbumOverlay(false)
@@ -2511,7 +2525,7 @@ private fun MainHomeScreen(
         }
     }
 
-    LaunchedEffect(incomingOpenDirectPeerId, stateViewModel.cachedFriends, coupleState.partnerId) {
+    SideEffect(incomingOpenDirectPeerId, stateViewModel.cachedFriends, coupleState.partnerId) {
         val targetPeerId = incomingOpenDirectPeerId?.trim()
         if (!targetPeerId.isNullOrEmpty()) {
             val partner = if (coupleState.isPaired && coupleState.partnerId.equals(targetPeerId, ignoreCase = true)) {
@@ -2548,7 +2562,7 @@ private fun MainHomeScreen(
         }
     }
 
-    LaunchedEffect(incomingOpenGroupId, stateViewModel.chatGroups) {
+    SideEffect(incomingOpenGroupId, stateViewModel.chatGroups) {
         val targetGroupId = incomingOpenGroupId?.trim()
         if (!targetGroupId.isNullOrEmpty()) {
             val group = stateViewModel.chatGroups.firstOrNull { it.id.equals(targetGroupId, ignoreCase = true) }
@@ -2569,7 +2583,7 @@ private fun MainHomeScreen(
         }
     }
 
-    LaunchedEffect(incomingGroupInviteCode) {
+    SideEffect(incomingGroupInviteCode) {
         val code = incomingGroupInviteCode?.trim()
         if (!code.isNullOrEmpty()) {
             onConsumeIncomingGroupInviteCode()
@@ -2708,6 +2722,11 @@ private fun MainHomeScreen(
                         showFriendsScreen ||
                         showMessagesScreen ||
                         showStoreScreen
+                    val isHostOverlayActive = hasPushOverlay ||
+                        isFeedDrawerOpen ||
+                        isOnProfileDetailRoute ||
+                        isAppLocked ||
+                        isDeviceBanned
                     val baseDepthProgress by animateFloatAsState(
                         targetValue = if (hasPushOverlay) 1f else 0f,
                         animationSpec = MeyinMotion.screenTween(
@@ -2717,16 +2736,25 @@ private fun MainHomeScreen(
                         label = "mainBaseDepthProgress",
                     )
                     val lastCommunityGroupRef = remember { LastGroupHolder(null) }
-                    if (activeCommunityGroup != null) {
-                        lastCommunityGroupRef.value = activeCommunityGroup
+                    SideEffect(activeCommunityGroup) {
+                        if (activeCommunityGroup != null) {
+                            lastCommunityGroupRef.value = activeCommunityGroup
+                        }
                     }
                     val renderedCommunityGroup = activeCommunityGroup ?: lastCommunityGroupRef.value
 
                     val lastMessagesWasPushRef = remember { BooleanRef(false) }
-                    if (showMessagesScreen) {
-                        lastMessagesWasPushRef.value = true
-                    } else if (selectedTab == 3 && meycSubTab == 1) {
-                        lastMessagesWasPushRef.value = false
+                    SideEffect(showMessagesScreen, selectedTab, meycSubTab) {
+                        if (showMessagesScreen) {
+                            lastMessagesWasPushRef.value = true
+                        } else if (selectedTab == 3 && meycSubTab == 1) {
+                            lastMessagesWasPushRef.value = false
+                        }
+                    }
+                    val messagesUsePushTransition = when {
+                        showMessagesScreen -> true
+                        selectedTab == 3 && meycSubTab == 1 -> false
+                        else -> lastMessagesWasPushRef.value
                     }
                     val isMessagesOverlayVisible = showMessagesScreen || (selectedTab == 3 && meycSubTab == 1)
 
@@ -2781,6 +2809,7 @@ private fun MainHomeScreen(
                                             currentUserName = profile.displayName,
                                             currentUserUsername = profile.username,
                                             currentUserAvatarUrl = profile.avatarUrl,
+                                            isHostOverlayActive = isHostOverlayActive || selectedTab != 0,
                                             onOpenCommunityGroup = { group ->
                                                 stateViewModel.updateActiveCommunityGroup(group)
                                             },
@@ -2869,6 +2898,7 @@ private fun MainHomeScreen(
                                             currentUserId = profile.id,
                                             currentUserUsername = profile.username,
                                             bottomBarClearance = navBottomPadding + 56.dp,
+                                            isHostOverlayActive = isHostOverlayActive || selectedTab != 1,
                                             onOpenUserProfile = ::navigateToUserProfile,
                                             onInquireAttachedProduct = { post ->
                                                 val product = post.attachedProduct
@@ -3169,12 +3199,12 @@ private fun MainHomeScreen(
 
                         AnimatedVisibility(
                             visible = isMessagesOverlayVisible,
-                            enter = if (lastMessagesWasPushRef.value) {
+                            enter = if (messagesUsePushTransition) {
                                 MeyinMotion.screenEnterTransition(reducedMotion)
                             } else {
                                 fadeIn(MeyinMotion.tabTween(reducedMotion))
                             },
-                            exit = if (lastMessagesWasPushRef.value) {
+                            exit = if (messagesUsePushTransition) {
                                 MeyinMotion.screenPopExitTransition(reducedMotion)
                             } else {
                                 fadeOut(MeyinMotion.tabTween(reducedMotion))
@@ -4069,6 +4099,13 @@ private fun MainHomeScreen(
                             exit = MeyinMotion.screenPopExitTransition(reducedMotion),
                             modifier = Modifier.zIndex(6f),
                         ) {
+                            DisposableEffect(Unit) {
+                                onDispose {
+                                    if (stateViewModel.activeCommunityGroup == null) {
+                                        lastCommunityGroupRef.value = null
+                                    }
+                                }
+                            }
                             renderedCommunityGroup?.let { group ->
                                 Box(
                                     modifier = Modifier
@@ -4188,7 +4225,7 @@ private fun MainHomeScreen(
         val hasConnectionFailure = isDeviceOffline || isHealthCheckFailed || activeNetworkDiagnostic != null
         var isConnectionDialogDismissed by remember { mutableStateOf(false) }
 
-        LaunchedEffect(liveNetworkStatus.connectionType, liveNetworkStatus.lastHealthCheckOk) {
+        SideEffect(liveNetworkStatus.connectionType, liveNetworkStatus.lastHealthCheckOk) {
             if (liveNetworkStatus.connectionType != ConnectionType.OFFLINE &&
                 liveNetworkStatus.lastHealthCheckOk == true
             ) {
@@ -4197,7 +4234,7 @@ private fun MainHomeScreen(
             }
         }
 
-        LaunchedEffect(hasConnectionFailure) {
+        SideEffect(hasConnectionFailure) {
             if (!hasConnectionFailure) {
                 isConnectionDialogDismissed = false
             }
@@ -4206,7 +4243,7 @@ private fun MainHomeScreen(
         val activeGroupInvite = pendingGroupInviteCode
         val isSecurityOverlayBlocking = isAppLocked || isDeviceBanned || !hasCheckedInitialColdLock
 
-        LaunchedEffect(selectedTab) {
+        SideEffect(selectedTab) {
             if (selectedTab == 2) {
                 stateViewModel.selectTab(0)
             }
@@ -4673,7 +4710,7 @@ private fun MainHomeScreen(
             )
             if (showFeedCacheManagerSheet) {
                 MeyinCacheManagerSheet(
-                    imageLoaders = listOf(feedImageLoader, imageLoader),
+                    imageLoaders = listOf(feedImageLoader, imageLoader, chatImageLoader),
                     onCacheUpdated = { totalBytes ->
                         feedCacheSizeLabel = formatMeyinCacheSize(totalBytes)
                     },

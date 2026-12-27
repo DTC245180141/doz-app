@@ -18,6 +18,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
@@ -167,7 +169,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -488,6 +490,8 @@ internal fun FeedMenuHeaderButton(
     }
 }
 
+private val FEED_DRAWER_FILTER_LABELS: List<String> = FeedDrawerFilter.entries.map { it.label }
+
 @Composable
 internal fun FeedHomeDrawerOverlay(
     isOpen: Boolean,
@@ -508,29 +512,31 @@ internal fun FeedHomeDrawerOverlay(
     val dismissThresholdPx = remember(density) { with(density) { 72.dp.toPx() } }
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(isOpen) {
+    SideEffect(isOpen) {
         if (!isOpen) {
             dragOffsetPx = 0f
         }
     }
 
-    val scrimAlpha by animateFloatAsState(
-        targetValue = if (isOpen) 1f else 0f,
-        animationSpec = MeyinMotion.drawerTween(reducedMotion = reducedMotion, opening = isOpen),
-        label = "meyinDrawerScrimAlpha",
-    )
-
     BackHandler(enabled = isOpen) {
         onDismiss()
     }
 
-    if (isOpen || scrimAlpha > 0.001f) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            // Lớp nền dim tối đều phủ toàn màn hình (kể cả trên thanh bottom bar)
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Lớp nền dim tối đều phủ toàn màn hình (kể cả trên thanh bottom bar)
+        AnimatedVisibility(
+            visible = isOpen,
+            enter = fadeIn(
+                animationSpec = MeyinMotion.drawerTween(reducedMotion = reducedMotion, opening = true),
+            ),
+            exit = fadeOut(
+                animationSpec = MeyinMotion.drawerTween(reducedMotion = reducedMotion, opening = false),
+            ),
+            modifier = Modifier.fillMaxSize(),
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = scrimAlpha }
                     .background(Color.Black.copy(alpha = 0.65f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -539,45 +545,45 @@ internal fun FeedHomeDrawerOverlay(
                         onClick = onDismiss,
                     ),
             )
+        }
 
-            AnimatedVisibility(
-                visible = isOpen,
-                enter = MeyinMotion.drawerEnterTransition(reducedMotion),
-                exit = MeyinMotion.drawerExitTransition(reducedMotion),
-                modifier = Modifier.align(Alignment.CenterStart),
+        AnimatedVisibility(
+            visible = isOpen,
+            enter = MeyinMotion.drawerEnterTransition(reducedMotion),
+            exit = MeyinMotion.drawerExitTransition(reducedMotion),
+            modifier = Modifier.align(Alignment.CenterStart),
+        ) {
+            val dragState = rememberDraggableState { delta ->
+                dragOffsetPx = (dragOffsetPx + delta).coerceAtMost(0f)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .offset { IntOffset(dragOffsetPx.roundToInt(), 0) }
+                    .draggable(
+                        state = dragState,
+                        orientation = Orientation.Horizontal,
+                        enabled = isOpen,
+                        onDragStopped = { velocity ->
+                            if (dragOffsetPx < -dismissThresholdPx || velocity < -900f) {
+                                onDismiss()
+                            }
+                            dragOffsetPx = 0f
+                        },
+                    ),
             ) {
-                val dragState = rememberDraggableState { delta ->
-                    dragOffsetPx = (dragOffsetPx + delta).coerceAtMost(0f)
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .offset { IntOffset(dragOffsetPx.roundToInt(), 0) }
-                        .draggable(
-                            state = dragState,
-                            orientation = Orientation.Horizontal,
-                            enabled = isOpen,
-                            onDragStopped = { velocity ->
-                                if (dragOffsetPx < -dismissThresholdPx || velocity < -900f) {
-                                    onDismiss()
-                                }
-                                dragOffsetPx = 0f
-                            },
-                        ),
-                ) {
-                    FeedHomeNavigationDrawerSheet(
-                        activeFeedMode = activeFeedMode,
-                        filterFriendsOnly = filterFriendsOnly,
-                        cacheSizeLabel = cacheSizeLabel,
-                        onOpenMusicPlayer = onOpenMusicPlayer,
-                        onSelectFeedFilter = onSelectFeedFilter,
-                        onOpenSavedPosts = onOpenSavedPosts,
-                        onOpenNearbyFriends = onOpenNearbyFriends,
-                        onOpenStore = onOpenStore,
-                        onOpenCoupleSubScreen = onOpenCoupleSubScreen,
-                        onClearCoilImageCache = onClearCoilImageCache,
-                    )
-                }
+                FeedHomeNavigationDrawerSheet(
+                    activeFeedMode = activeFeedMode,
+                    filterFriendsOnly = filterFriendsOnly,
+                    cacheSizeLabel = cacheSizeLabel,
+                    onOpenMusicPlayer = onOpenMusicPlayer,
+                    onSelectFeedFilter = onSelectFeedFilter,
+                    onOpenSavedPosts = onOpenSavedPosts,
+                    onOpenNearbyFriends = onOpenNearbyFriends,
+                    onOpenStore = onOpenStore,
+                    onOpenCoupleSubScreen = onOpenCoupleSubScreen,
+                    onClearCoilImageCache = onClearCoilImageCache,
+                )
             }
         }
     }
@@ -696,7 +702,7 @@ internal fun FeedHomeNavigationDrawerSheet(
                     )
                 }
                 IosSegmentedControl(
-                    options = FeedDrawerFilter.entries.map { it.label },
+                    options = FEED_DRAWER_FILTER_LABELS,
                     selectedIndex = FeedDrawerFilter.entries.indexOf(currentFilter).coerceAtLeast(0),
                     onSelect = { idx ->
                         val option = FeedDrawerFilter.entries.getOrNull(idx) ?: return@IosSegmentedControl

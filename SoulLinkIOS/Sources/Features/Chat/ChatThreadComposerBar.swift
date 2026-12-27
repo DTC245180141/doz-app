@@ -102,8 +102,7 @@ struct ChatThreadComposerBar: View {
                         .fill(canSendText ? AppPalette.primary : AppPalette.primary.opacity(0.4))
                         .frame(width: 38, height: 38)
                     if vm.isSending {
-                        MeyinLoadingView()
-                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                        MeyinLoadingView(tint: .white)
                     } else {
                         Image(systemName: "paperplane.fill")
                             .font(.subheadline.bold())

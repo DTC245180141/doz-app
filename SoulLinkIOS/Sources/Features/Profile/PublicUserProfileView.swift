@@ -19,6 +19,8 @@ struct PublicUserProfileView: View {
     @State private var reportingPostTarget: FeedPostRecord?
     @State private var viewerGalleryTarget: PostImageGalleryTarget?
     @State private var showReportSheet: Bool = false
+    @State private var inFlightLikePostIds: Set<String> = []
+    @State private var inFlightBookmarkPostIds: Set<String> = []
 
     private struct PostImageGalleryTarget: Identifiable {
         let id = UUID()
@@ -60,6 +62,12 @@ struct PublicUserProfileView: View {
     }
 
     var body: some View {
+        let base = profileScrollShell
+        let withPostModals = attachProfileLifecycleAndPostSheets(to: base)
+        return attachProfileAlertsAndReportSheet(to: withPostModals)
+    }
+
+    private var profileScrollShell: some View {
         ScrollView {
             profileContentStack
                 .padding(16)
@@ -72,57 +80,67 @@ struct PublicUserProfileView: View {
                 toolbarActions
             }
         }
-        .refreshable {
-            await loadProfile()
-        }
-        .task {
-            await loadProfile()
-        }
-        .sheet(item: commentingPostBoxBinding) { box in
-            CommentsSheetView(
-                post: box.record,
-                onCommentAdded: {
-                    updatePostCommentCount(postId: box.record.id, newCount: box.record.commentsCount + 1)
-                },
-                onCommentsCountSynced: { syncedCount in
-                    updatePostCommentCount(postId: box.record.id, newCount: syncedCount)
+    }
+
+    @MainActor
+    private func attachProfileLifecycleAndPostSheets<Content: View>(to content: Content) -> some View {
+        content
+            .refreshable {
+                await loadProfile()
+            }
+            .task {
+                await loadProfile()
+            }
+            .sheet(item: commentingPostBoxBinding) { box in
+                CommentsSheetView(
+                    post: box.record,
+                    onCommentAdded: {
+                        updatePostCommentCount(postId: box.record.id, newCount: box.record.commentsCount + 1)
+                    },
+                    onCommentsCountSynced: { syncedCount in
+                        updatePostCommentCount(postId: box.record.id, newCount: syncedCount)
+                    }
+                )
+                .environmentObject(engineManager)
+            }
+            .sheet(item: $sharingPostTarget) { target in
+                SharePostToFriendsSheet(post: target) {
+                    reportingPostTarget = target
                 }
-            )
-            .environmentObject(engineManager)
-        }
-        .sheet(item: $sharingPostTarget) { target in
-            SharePostToFriendsSheet(post: target) {
-                reportingPostTarget = target
+                .environmentObject(engineManager)
             }
-            .environmentObject(engineManager)
-        }
-        .sheet(item: $reportingPostTarget) { target in
-            let displayName = target.authorDisplayName.isEmpty ? target.authorUsername : target.authorDisplayName
-            ReportSheetView(
-                reportedUserId: target.authorId,
-                reportedDisplayName: displayName,
-                targetType: "public_post"
-            ) { reportId in
-                statusFeedback = "Đã gửi báo cáo bài viết (#\(reportId.prefix(8)))."
+            .sheet(item: $reportingPostTarget) { target in
+                let displayName = target.authorDisplayName.isEmpty ? target.authorUsername : target.authorDisplayName
+                ReportSheetView(
+                    reportedUserId: target.authorId,
+                    reportedDisplayName: displayName,
+                    targetType: "public_post"
+                ) { reportId in
+                    statusFeedback = "Đã gửi báo cáo bài viết (#\(reportId.prefix(8)))."
+                }
+                .environmentObject(engineManager)
             }
-            .environmentObject(engineManager)
-        }
-        .fullScreenCover(item: $viewerGalleryTarget) { gallery in
-            FullScreenImageGallerySheet(imageUrls: gallery.urls, initialIndex: gallery.initialIndex)
-        }
-        .sheet(isPresented: $showReportSheet) {
-            userReportSheetContent
-        }
-        .alert("Hủy lời mời kết bạn", isPresented: $showCancelFriendConfirm) {
-            cancelFriendAlertActions
-        } message: {
-            cancelFriendAlertMessage
-        }
-        .alert("Hủy kết bạn", isPresented: $showRemoveFriendConfirm) {
-            removeFriendAlertActions
-        } message: {
-            removeFriendAlertMessage
-        }
+    }
+
+    @MainActor
+    private func attachProfileAlertsAndReportSheet<Content: View>(to content: Content) -> some View {
+        content
+            .fullScreenCover(item: $viewerGalleryTarget) { gallery in
+                FullScreenImageGallerySheet(imageUrls: gallery.urls, initialIndex: gallery.initialIndex)
+            }
+            .sheet(isPresented: $showReportSheet) {
+                userReportSheetContent
+            }
+            .alert("Hủy lời mời kết bạn", isPresented: $showCancelFriendConfirm) {
+                cancelFriendAlertActions
+            } message: {
+                cancelFriendAlertMessage
+            }
+            .alert("Hủy kết bạn", isPresented: $showRemoveFriendConfirm) {
+                removeFriendAlertActions
+            } message: {
+                removeFriendAlertMessage
+            }
     }
 
     @ViewBuilder
@@ -432,7 +450,7 @@ struct PublicUserProfileView: View {
     }
 
     private func postsSection(_ posts: [FeedPostRecord]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        LazyVStack(alignment: .leading, spacing: 12) {
             Text("Bài viết (\(posts.count))")
                 .font(.subheadline.weight(.bold))
                 .foregroundColor(AppPalette.textPrimary)
@@ -672,7 +690,9 @@ struct PublicUserProfileView: View {
     }
 
     private func toggleLike(_ post: FeedPostRecord) async {
-        guard let engine = engineManager.engine else { return }
+        guard let engine = engineManager.engine, !inFlightLikePostIds.contains(post.id) else { return }
+        inFlightLikePostIds.insert(post.id)
+        defer { inFlightLikePostIds.remove(post.id) }
         HapticFeedback.light()
         if (try? await engine.togglePostLike(postId: post.id, currentlyLiked: post.isLiked)) != nil {
             await loadProfile()
@@ -680,7 +700,9 @@ struct PublicUserProfileView: View {
     }
 
     private func toggleBookmark(_ post: FeedPostRecord) async {
-        guard let engine = engineManager.engine else { return }
+        guard let engine = engineManager.engine, !inFlightBookmarkPostIds.contains(post.id) else { return }
+        inFlightBookmarkPostIds.insert(post.id)
+        defer { inFlightBookmarkPostIds.remove(post.id) }
         HapticFeedback.light()
         if (try? await engine.togglePostBookmark(postId: post.id)) != nil {
             await loadProfile()

@@ -154,6 +154,7 @@ struct CreateStorySheetView: View {
 
     @State private var selectedItem: PhotosPickerItem?
     @State private var selectedImageData: Data?
+    @State private var selectedPreviewImage: UIImage?
     @State private var selectedVideoUrl: URL?
     @State private var caption: String = ""
     @State private var selectedColorHex: Int64 = 0xFFFFFFFF
@@ -226,7 +227,7 @@ struct CreateStorySheetView: View {
                         .stroke(AppPalette.border.opacity(0.5), lineWidth: 1)
                 )
 
-            if let imageData = selectedImageData, let uiImg = UIImage(data: imageData) {
+            if let uiImg = selectedPreviewImage {
                 Color.clear
                     .frame(maxWidth: .infinity)
                     .frame(height: 260)
@@ -369,8 +370,7 @@ struct CreateStorySheetView: View {
         } label: {
             HStack(spacing: 8) {
                 if isUploading {
-                    MeyinLoadingView()
-                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                    MeyinLoadingView(tint: .white)
                 }
                 Text(isUploading ? "Đang đăng Story..." : "Đăng Khoảnh khắc 24h")
             }
@@ -400,11 +400,17 @@ struct CreateStorySheetView: View {
                 cleanupTempVideo(at: selectedVideoUrl)
                 selectedVideoUrl = nil
                 selectedImageData = data
+                Task {
+                    selectedPreviewImage = await Task.detached(priority: .userInitiated) {
+                        UIImage(data: data)
+                    }.value
+                }
             case .video(let url):
                 if selectedVideoUrl != url {
                     cleanupTempVideo(at: selectedVideoUrl)
                 }
                 selectedImageData = nil
+                selectedPreviewImage = nil
                 selectedVideoUrl = url
             }
         }
@@ -415,6 +421,11 @@ struct CreateStorySheetView: View {
         if let imgData = selectedImageData {
             PhotoFilterEditorSheet(sourceImageData: imgData) { filtered in
                 selectedImageData = filtered
+                Task {
+                    selectedPreviewImage = await Task.detached(priority: .userInitiated) {
+                        UIImage(data: filtered)
+                    }.value
+                }
             }
         }
     }
@@ -427,6 +438,7 @@ struct CreateStorySheetView: View {
         guard let item else { return }
         errorMessage = nil
         selectedImageData = nil
+        selectedPreviewImage = nil
         cleanupTempVideo(at: selectedVideoUrl)
         selectedVideoUrl = nil
 
@@ -436,6 +448,9 @@ struct CreateStorySheetView: View {
         }
         if let rawData = try? await item.loadTransferable(type: Data.self) {
             selectedImageData = rawData
+            selectedPreviewImage = await Task.detached(priority: .userInitiated) {
+                UIImage(data: rawData)
+            }.value
             return
         }
         errorMessage = "Không thể đọc ảnh hoặc video đã chọn."
@@ -495,7 +510,9 @@ struct CreateStorySheetView: View {
             } else if let rawImage = selectedImageData {
                 mediaType = "image"
                 statusText = "Đang nén & tải ảnh Story..."
-                let compressed = LocalMediaProcessor.compressImageForUpload(data: rawImage) ?? rawImage
+                let compressed = await Task.detached(priority: .userInitiated) {
+                    LocalMediaProcessor.compressImageForUpload(data: rawImage)
+                }.value ?? rawImage
                 uploadProgress = 0.45
                 uploadedMediaUrl = try await engine.uploadPostImageBytes(imageBytes: compressed)
                 uploadProgress = 0.85

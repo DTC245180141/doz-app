@@ -24,12 +24,57 @@ struct MomentEntry: Identifiable, Codable, Equatable {
     let authorName: String
     let authorAvatarUrl: String?
     let imageDataBase64: String?
+    let localImageFileName: String?
     let imageUrl: String?
     let caption: String
     let recipientIds: [String]
     let capturedAtMillis: Int64
     var reactions: [String: String]
     var myReaction: String?
+
+    init(
+        id: String,
+        authorId: String,
+        authorName: String,
+        authorAvatarUrl: String?,
+        imageDataBase64: String? = nil,
+        localImageFileName: String? = nil,
+        imageUrl: String?,
+        caption: String,
+        recipientIds: [String],
+        capturedAtMillis: Int64,
+        reactions: [String: String],
+        myReaction: String?
+    ) {
+        self.id = id
+        self.authorId = authorId
+        self.authorName = authorName
+        self.authorAvatarUrl = authorAvatarUrl
+        self.imageDataBase64 = imageDataBase64
+        self.localImageFileName = localImageFileName
+        self.imageUrl = imageUrl
+        self.caption = caption
+        self.recipientIds = recipientIds
+        self.capturedAtMillis = capturedAtMillis
+        self.reactions = reactions
+        self.myReaction = myReaction
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        authorId = try c.decode(String.self, forKey: .authorId)
+        authorName = try c.decode(String.self, forKey: .authorName)
+        authorAvatarUrl = try c.decodeIfPresent(String.self, forKey: .authorAvatarUrl)
+        imageDataBase64 = try c.decodeIfPresent(String.self, forKey: .imageDataBase64)
+        localImageFileName = try c.decodeIfPresent(String.self, forKey: .localImageFileName)
+        imageUrl = try c.decodeIfPresent(String.self, forKey: .imageUrl)
+        caption = try c.decode(String.self, forKey: .caption)
+        recipientIds = try c.decode([String].self, forKey: .recipientIds)
+        capturedAtMillis = try c.decode(Int64.self, forKey: .capturedAtMillis)
+        reactions = try c.decode([String: String].self, forKey: .reactions)
+        myReaction = try c.decodeIfPresent(String.self, forKey: .myReaction)
+    }
 
     var isSynced: Bool {
         guard let url = imageUrl else { return false }
@@ -40,16 +85,28 @@ struct MomentEntry: Identifiable, Codable, Equatable {
         Date(timeIntervalSince1970: Double(capturedAtMillis) / 1000.0)
     }
 
-    var localImage: UIImage? {
-        guard let b64 = imageDataBase64,
-              let data = Data(base64Encoded: b64) else {
-            return nil
+    var localImageCacheKey: String? {
+        if let fileName = localImageFileName, !fileName.isEmpty {
+            return "moment_disk://\(fileName)"
         }
-        return UIImage(data: data)
+        return nil
     }
 }
 
 enum MomentLocalStore {
+    private static let formatterLock = NSLock()
+    private static let timePillFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm · dd/MM"
+        return f
+    }()
+    private static let dayTitleFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "vi_VN")
+        f.dateFormat = "dd/MM/yyyy"
+        return f
+    }()
+
     private static func momentsKey(for userId: String) -> String {
         "meyin_moments_v2_\(userId)"
     }
@@ -58,18 +115,107 @@ enum MomentLocalStore {
         "meyin_moment_friends_v2_\(userId)"
     }
 
+    static func momentsMediaDirectory() -> URL {
+        let fm = FileManager.default
+        let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
+        var dir = caches.appendingPathComponent("MeyinMoments", isDirectory: true)
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? dir.setResourceValues(values)
+        }
+        return dir
+    }
+
+    @discardableResult
+    static func saveLocalPhoto(_ data: Data, for entryId: String) -> String? {
+        let safeId = entryId
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+        guard !safeId.isEmpty, !data.isEmpty else { return nil }
+        let fileName = "\(safeId).jpg"
+        let url = momentsMediaDirectory().appendingPathComponent(fileName)
+        do {
+            try data.write(to: url, options: .atomic)
+            return fileName
+        } catch {
+            return nil
+        }
+    }
+
+    static func loadLocalPhotoImage(fileName: String) -> UIImage? {
+        guard !fileName.isEmpty else { return nil }
+        let url = momentsMediaDirectory().appendingPathComponent(fileName)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return UIImage(data: data)
+    }
+
+    static func deleteLocalPhoto(fileName: String?) {
+        guard let fileName, !fileName.isEmpty else { return }
+        let url = momentsMediaDirectory().appendingPathComponent(fileName)
+        try? FileManager.default.removeItem(at: url)
+    }
+
     static func loadMoments(userId: String) -> [MomentEntry] {
         guard !userId.isEmpty,
               let data = UserDefaults.standard.data(forKey: momentsKey(for: userId)),
               let decoded = try? JSONDecoder().decode([MomentEntry].self, from: data) else {
             return []
         }
-        return decoded.sorted { $0.capturedAtMillis > $1.capturedAtMillis }
+
+        // Auto-migrate any legacy base64 blobs from UserDefaults to Caches/MeyinMoments/
+        var didMigrate = false
+        let migrated: [MomentEntry] = decoded.map { entry in
+            guard let b64 = entry.imageDataBase64, !b64.isEmpty else {
+                return entry
+            }
+            didMigrate = true
+            var resolvedFile = entry.localImageFileName
+            if resolvedFile == nil, let rawBytes = Data(base64Encoded: b64) {
+                resolvedFile = saveLocalPhoto(rawBytes, for: entry.id)
+            }
+            return MomentEntry(
+                id: entry.id,
+                authorId: entry.authorId,
+                authorName: entry.authorName,
+                authorAvatarUrl: entry.authorAvatarUrl,
+                imageDataBase64: nil,
+                localImageFileName: resolvedFile,
+                imageUrl: entry.imageUrl,
+                caption: entry.caption,
+                recipientIds: entry.recipientIds,
+                capturedAtMillis: entry.capturedAtMillis,
+                reactions: entry.reactions,
+                myReaction: entry.myReaction
+            )
+        }.sorted { $0.capturedAtMillis > $1.capturedAtMillis }
+
+        if didMigrate {
+            saveMoments(migrated, userId: userId)
+        }
+        return migrated
     }
 
     static func saveMoments(_ entries: [MomentEntry], userId: String) {
         guard !userId.isEmpty else { return }
-        let trimmed = Array(entries.prefix(120))
+        let trimmed = Array(entries.prefix(120)).map { entry in
+            MomentEntry(
+                id: entry.id,
+                authorId: entry.authorId,
+                authorName: entry.authorName,
+                authorAvatarUrl: entry.authorAvatarUrl,
+                imageDataBase64: nil,
+                localImageFileName: entry.localImageFileName,
+                imageUrl: entry.imageUrl,
+                caption: entry.caption,
+                recipientIds: entry.recipientIds,
+                capturedAtMillis: entry.capturedAtMillis,
+                reactions: entry.reactions,
+                myReaction: entry.myReaction
+            )
+        }
         if let data = try? JSONEncoder().encode(trimmed) {
             UserDefaults.standard.set(data, forKey: momentsKey(for: userId))
         }
@@ -92,16 +238,15 @@ enum MomentLocalStore {
     }
 
     static func formatTimePill(_ millis: Int64) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm · dd/MM"
-        return formatter.string(from: Date(timeIntervalSince1970: Double(millis) / 1000.0))
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return timePillFormatter.string(from: Date(timeIntervalSince1970: Double(millis) / 1000.0))
     }
 
     static func formatDayTitle(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "vi_VN")
-        formatter.dateFormat = "dd/MM/yyyy"
-        return formatter.string(from: date)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return dayTitleFormatter.string(from: date)
     }
 
     static func parseFriendJson(_ obj: [String: Any]) -> MomentFriend? {
@@ -205,6 +350,11 @@ enum MomentLocalStore {
 
 // MARK: - Moment Camera Controller (AVCaptureSession)
 
+private final class MomentCameraWorkerState: @unchecked Sendable {
+    var isConfigured: Bool = false
+    var currentInput: AVCaptureDeviceInput?
+}
+
 @MainActor
 private final class MomentCameraController: NSObject, ObservableObject {
     @Published var cameraPosition: AVCaptureDevice.Position = .back
@@ -217,8 +367,7 @@ private final class MomentCameraController: NSObject, ObservableObject {
 
     private let sessionQueue = DispatchQueue(label: "com.meyin.ios.moment-camera")
     private let photoOutput = AVCapturePhotoOutput()
-    private var isConfigured: Bool = false
-    private var currentInput: AVCaptureDeviceInput?
+    private let workerState = MomentCameraWorkerState()
     private var captureCompletion: ((Data?) -> Void)?
 
     func checkAndStart() {
@@ -254,17 +403,20 @@ private final class MomentCameraController: NSObject, ObservableObject {
         let next: AVCaptureDevice.Position = (cameraPosition == .back) ? .front : .back
         cameraPosition = next
         let session = self.session
-        sessionQueue.async { [weak self] in
-            guard let self, self.isConfigured else { return }
+        let state = self.workerState
+        sessionQueue.async {
+            guard state.isConfigured else { return }
             guard let dev = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: next),
                   let newInput = try? AVCaptureDeviceInput(device: dev) else {
                 return
             }
             session.beginConfiguration()
-            if let old = self.currentInput { session.removeInput(old) }
+            if let old = state.currentInput { session.removeInput(old) }
             if session.canAddInput(newInput) {
                 session.addInput(newInput)
-                self.currentInput = newInput
+                state.currentInput = newInput
+            } else if let old = state.currentInput, session.canAddInput(old) {
+                session.addInput(old)
             }
             session.commitConfiguration()
         }
@@ -274,33 +426,49 @@ private final class MomentCameraController: NSObject, ObservableObject {
         guard permissionGranted, !isCapturing else { return }
         isCapturing = true
         captureCompletion = completion
-        let settings = AVCapturePhotoSettings()
-        if let conn = photoOutput.connection(with: .video), conn.isVideoMirroringSupported {
-            conn.isVideoMirrored = (cameraPosition == .front)
+        let position = cameraPosition
+        let output = photoOutput
+        let session = self.session
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            guard session.isRunning else {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.isCapturing = false
+                    let cb = self.captureCompletion
+                    self.captureCompletion = nil
+                    cb?(nil)
+                }
+                return
+            }
+            let settings = AVCapturePhotoSettings()
+            if let conn = output.connection(with: .video), conn.isVideoMirroringSupported {
+                conn.isVideoMirrored = (position == .front)
+            }
+            output.capturePhoto(with: settings, delegate: self)
         }
-        photoOutput.capturePhoto(with: settings, delegate: self)
     }
 
     private func startSession() {
         let session = self.session
         let pos = self.cameraPosition
         let output = self.photoOutput
-        sessionQueue.async { [weak self] in
-            guard let self else { return }
-            if !self.isConfigured {
+        let state = self.workerState
+        sessionQueue.async {
+            if !state.isConfigured {
                 session.beginConfiguration()
                 session.sessionPreset = .photo
                 if let dev = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: pos),
                    let input = try? AVCaptureDeviceInput(device: dev),
                    session.canAddInput(input) {
                     session.addInput(input)
-                    self.currentInput = input
+                    state.currentInput = input
                 }
                 if session.canAddOutput(output) {
                     session.addOutput(output)
                 }
                 session.commitConfiguration()
-                self.isConfigured = true
+                state.isConfigured = true
             }
             if !session.isRunning {
                 session.startRunning()
@@ -367,6 +535,7 @@ struct MomentView: View {
     @State private var selectedDay: CalendarDaySelection?
 
     @State private var capturedData: Data?
+    @State private var capturedPreviewImage: UIImage?
     @State private var capturedAtMs: Int64 = 0
     @State private var captionText: String = ""
     @State private var isSaving: Bool = false
@@ -408,6 +577,12 @@ struct MomentView: View {
     }
 
     var body: some View {
+        let base = momentMainContent
+        let withLifecycle = attachMomentLifecycle(to: base)
+        return attachMomentSheets(to: withLifecycle)
+    }
+
+    private var momentMainContent: some View {
         Group {
             if showHistoryView {
                 MomentCalendarHistoryView(
@@ -425,51 +600,61 @@ struct MomentView: View {
             }
         }
         .background(AppPalette.background.ignoresSafeArea())
-        .task(id: currentUserId) {
-            await loadAndSyncAll()
-        }
-        .onAppear {
-            if isActive && !showHistoryView && capturedData == nil {
-                camera.checkAndStart()
+    }
+
+    @MainActor
+    private func attachMomentLifecycle<Content: View>(to content: Content) -> some View {
+        content
+            .task(id: currentUserId) {
+                await loadAndSyncAll()
             }
-        }
-        .onChange(of: isActive) { active in
-            if active && !showHistoryView && capturedData == nil {
-                camera.checkAndStart()
-            } else {
+            .onAppear {
+                if isActive && !showHistoryView && capturedData == nil {
+                    camera.checkAndStart()
+                }
+            }
+            .onChange(of: isActive) { active in
+                if active && !showHistoryView && capturedData == nil {
+                    camera.checkAndStart()
+                } else {
+                    camera.stopSession()
+                }
+            }
+            .onChange(of: showHistoryView) { inHistory in
+                if inHistory {
+                    camera.stopSession()
+                    Task { await syncMomentsFromServer() }
+                } else if isActive && capturedData == nil {
+                    camera.checkAndStart()
+                }
+            }
+            .onDisappear {
                 camera.stopSession()
             }
-        }
-        .onChange(of: showHistoryView) { inHistory in
-            if inHistory {
-                camera.stopSession()
-                Task { await syncMomentsFromServer() }
-            } else if isActive && capturedData == nil {
-                camera.checkAndStart()
+    }
+
+    @MainActor
+    private func attachMomentSheets<Content: View>(to content: Content) -> some View {
+        content
+            .sheet(isPresented: $showFriendsSheet) {
+                MomentFriendsSheetView(
+                    momentFriends: momentFriends,
+                    allAppFriends: allAppFriends,
+                    onAddFriend: { friend in Task { await addMomentFriend(friend) } },
+                    onRemoveFriend: { friendId in Task { await removeMomentFriend(friendId) } }
+                )
             }
-        }
-        .onDisappear {
-            camera.stopSession()
-        }
-        .sheet(isPresented: $showFriendsSheet) {
-            MomentFriendsSheetView(
-                momentFriends: momentFriends,
-                allAppFriends: allAppFriends,
-                onAddFriend: { friend in Task { await addMomentFriend(friend) } },
-                onRemoveFriend: { friendId in Task { await removeMomentFriend(friendId) } }
-            )
-        }
-        .sheet(item: $selectedDay) { selection in
-            let dayList = filteredMoments.filter { Calendar.current.isDate($0.capturedDate, inSameDayAs: selection.date) }
-            MomentDayViewerSheet(
-                date: selection.date,
-                moments: dayList,
-                currentUserId: currentUserId,
-                onReact: { entry, emoji in Task { await reactToMoment(entry: entry, emoji: emoji) } },
-                onReply: { entry, text in Task { await replyToMoment(entry: entry, text: text) } },
-                onDelete: { entry in Task { await deleteMoment(entry: entry) } }
-            )
-        }
+            .sheet(item: $selectedDay) { selection in
+                let dayList = filteredMoments.filter { Calendar.current.isDate($0.capturedDate, inSameDayAs: selection.date) }
+                MomentDayViewerSheet(
+                    date: selection.date,
+                    moments: dayList,
+                    currentUserId: currentUserId,
+                    onReact: { entry, emoji in Task { await reactToMoment(entry: entry, emoji: emoji) } },
+                    onReply: { entry, text in Task { await replyToMoment(entry: entry, text: text) } },
+                    onDelete: { entry in Task { await deleteMoment(entry: entry) } }
+                )
+            }
     }
 
     // MARK: - Camera Screen
@@ -568,7 +753,7 @@ struct MomentView: View {
             RoundedRectangle(cornerRadius: 32, style: .continuous)
                 .fill(AppPalette.surfaceElevated)
 
-            if let capturedData, let uiImg = UIImage(data: capturedData) {
+            if let uiImg = capturedPreviewImage {
                 capturedPhotoPreview(uiImg)
             } else if camera.permissionGranted {
                 MomentCameraPreviewView(session: camera.session)
@@ -721,13 +906,27 @@ struct MomentView: View {
                 guard camera.permissionGranted, !camera.isCapturing else { return }
                 HapticFeedback.medium()
                 camera.capturePhoto { raw in
-                    guard let raw, let square = MomentLocalStore.compressSquarePhoto(raw) else {
+                    guard let raw else {
                         statusMessage = "Chụp ảnh thất bại"
                         return
                     }
-                    capturedAtMs = EngineManager.currentEpochMs()
-                    capturedData = square
-                    camera.stopSession()
+                    Task {
+                        let processed: (Data, UIImage)? = await Task.detached(priority: .userInitiated) {
+                            guard let square = MomentLocalStore.compressSquarePhoto(raw),
+                                  let img = UIImage(data: square) else {
+                                return nil
+                            }
+                            return (square, img)
+                        }.value
+                        guard let (square, preview) = processed else {
+                            statusMessage = "Chụp ảnh thất bại"
+                            return
+                        }
+                        capturedAtMs = EngineManager.currentEpochMs()
+                        capturedData = square
+                        capturedPreviewImage = preview
+                        camera.stopSession()
+                    }
                 }
             } label: {
                 ZStack {
@@ -772,6 +971,7 @@ struct MomentView: View {
             Button {
                 guard !isSaving else { return }
                 capturedData = nil
+                capturedPreviewImage = nil
                 captionText = ""
                 camera.checkAndStart()
             } label: {
@@ -827,15 +1027,16 @@ struct MomentView: View {
             let resp = try await engineManager.sendSignedJsonRequest(method: "GET", path: "/api/v1/moments")
             if let arr = resp["data"] as? [[String: Any]] {
                 let existingLocalMap = Dictionary(uniqueKeysWithValues: moments.compactMap { item -> (String, String)? in
-                    guard let b64 = item.imageDataBase64 else { return nil }
-                    return (item.id, b64)
+                    guard let fileName = item.localImageFileName, !fileName.isEmpty else { return nil }
+                    return (item.id, fileName)
                 })
                 let parsed = arr.compactMap { raw -> MomentEntry? in
                     guard var entry = MomentLocalStore.parseMomentJson(raw, currentUserId: currentUserId) else { return nil }
-                    if let cachedB64 = existingLocalMap[entry.id] {
+                    if let cachedFile = existingLocalMap[entry.id] {
                         entry = MomentEntry(
                             id: entry.id, authorId: entry.authorId, authorName: entry.authorName,
-                            authorAvatarUrl: entry.authorAvatarUrl, imageDataBase64: cachedB64,
+                            authorAvatarUrl: entry.authorAvatarUrl, imageDataBase64: nil,
+                            localImageFileName: cachedFile,
                             imageUrl: entry.imageUrl, caption: entry.caption, recipientIds: entry.recipientIds,
                             capturedAtMillis: entry.capturedAtMillis, reactions: entry.reactions, myReaction: entry.myReaction
                         )
@@ -863,7 +1064,13 @@ struct MomentView: View {
 
         let newId = UUID().uuidString.lowercased()
         let trimmedCaption = captionText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let b64 = data.base64EncodedString()
+        let encodedAndSaved: (String, String?) = await Task.detached(priority: .userInitiated) {
+            let b64 = data.base64EncodedString()
+            let savedFile = MomentLocalStore.saveLocalPhoto(data, for: newId)
+            return (b64, savedFile)
+        }.value
+        let b64 = encodedAndSaved.0
+        let savedFileName = encodedAndSaved.1
 
         var payload: [String: Any] = [
             "id": newId,
@@ -879,7 +1086,8 @@ struct MomentView: View {
             authorId: currentUserId,
             authorName: currentDisplayName,
             authorAvatarUrl: engineManager.currentProfile?.avatarUrl,
-            imageDataBase64: b64,
+            imageDataBase64: nil,
+            localImageFileName: savedFileName,
             imageUrl: nil,
             caption: trimmedCaption,
             recipientIds: targetRecipients,
@@ -896,7 +1104,8 @@ struct MomentView: View {
            let parsed = MomentLocalStore.parseMomentJson(obj, currentUserId: currentUserId) {
             finalEntry = MomentEntry(
                 id: parsed.id, authorId: parsed.authorId, authorName: parsed.authorName,
-                authorAvatarUrl: parsed.authorAvatarUrl, imageDataBase64: b64, imageUrl: parsed.imageUrl,
+                authorAvatarUrl: parsed.authorAvatarUrl, imageDataBase64: nil,
+                localImageFileName: savedFileName, imageUrl: parsed.imageUrl,
                 caption: parsed.caption, recipientIds: parsed.recipientIds,
                 capturedAtMillis: parsed.capturedAtMillis, reactions: parsed.reactions, myReaction: parsed.myReaction
             )
@@ -907,6 +1116,7 @@ struct MomentView: View {
         moments.insert(finalEntry, at: 0)
         MomentLocalStore.saveMoments(moments, userId: currentUserId)
         capturedData = nil
+        capturedPreviewImage = nil
         captionText = ""
         camera.checkAndStart()
         HapticFeedback.success()
@@ -969,6 +1179,7 @@ struct MomentView: View {
         if entry.isSynced {
             _ = try? await engineManager.sendSignedJsonRequest(method: "DELETE", path: "/api/v1/moments/\(entry.id)")
         }
+        MomentLocalStore.deleteLocalPhoto(fileName: entry.localImageFileName)
         moments.removeAll { $0.id == entry.id }
         MomentLocalStore.saveMoments(moments, userId: currentUserId)
         HapticFeedback.light()
@@ -1301,16 +1512,38 @@ private struct MomentCalendarHistoryView: View {
 
 private struct MomentThumbnailView: View {
     let entry: MomentEntry
+    @State private var localImage: UIImage?
 
     var body: some View {
-        if let local = entry.localImage {
-            Image(uiImage: local)
-                .resizable()
-                .scaledToFill()
-        } else if let remote = entry.imageUrl, !remote.isEmpty {
-            ProtectedAsyncImage(urlOrPath: remote, contentMode: .fill)
-        } else {
-            Rectangle().fill(AppPalette.surfaceElevated)
+        Group {
+            if let localImage {
+                Image(uiImage: localImage)
+                    .resizable()
+                    .scaledToFill()
+            } else if let remote = entry.imageUrl, !remote.isEmpty {
+                ProtectedAsyncImage(urlOrPath: remote, contentMode: .fill)
+            } else {
+                Rectangle().fill(AppPalette.surfaceElevated)
+            }
+        }
+        .task(id: entry.localImageFileName ?? "") {
+            guard let fileName = entry.localImageFileName, !fileName.isEmpty else {
+                localImage = nil
+                return
+            }
+            let cacheKey = "moment_disk://\(fileName)"
+            if let cached = ImageMemoryCache.shared.image(for: cacheKey) {
+                localImage = cached
+                return
+            }
+            let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
+                MomentLocalStore.loadLocalPhotoImage(fileName: fileName)
+            }.value
+            guard !Task.isCancelled else { return }
+            if let decoded {
+                ImageMemoryCache.shared.store(decoded, for: cacheKey)
+                localImage = decoded
+            }
         }
     }
 }
@@ -1402,81 +1635,18 @@ private struct MomentDayViewerSheet: View {
     let onReply: (MomentEntry, String) -> Void
     let onDelete: (MomentEntry) -> Void
 
-    @State private var replyText: String = ""
-
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: 16) {
                     ForEach(moments) { entry in
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text(entry.authorName)
-                                    .font(.subheadline.bold())
-                                    .foregroundColor(AppPalette.textPrimary)
-                                Spacer()
-                                Text(MomentLocalStore.formatTimePill(entry.capturedAtMillis))
-                                    .font(.caption2)
-                                    .foregroundColor(AppPalette.textSecondary)
-                                if entry.authorId == currentUserId {
-                                    Button(role: .destructive) {
-                                        onDelete(entry)
-                                    } label: {
-                                        Image(systemName: "trash").font(.caption)
-                                    }
-                                }
-                            }
-
-                            GeometryReader { geo in
-                                MomentThumbnailView(entry: entry)
-                                    .frame(width: geo.size.width, height: geo.size.height)
-                                    .clipped()
-                            }
-                            .aspectRatio(1, contentMode: .fit)
-                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-
-                            if !entry.caption.isEmpty {
-                                Text(entry.caption)
-                                    .font(.subheadline)
-                                    .foregroundColor(AppPalette.textPrimary)
-                            }
-
-                            HStack(spacing: 10) {
-                                ForEach(["❤️", "🔥", "😂", "😮", "🥺"], id: \.self) { emoji in
-                                    Button {
-                                        HapticFeedback.light()
-                                        onReact(entry, emoji)
-                                    } label: {
-                                        Text(emoji)
-                                            .font(.title3)
-                                            .padding(6)
-                                            .background(entry.myReaction == emoji ? AppPalette.primarySoft : AppPalette.surfaceElevated)
-                                            .clipShape(Circle())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-
-                            if entry.authorId != currentUserId {
-                                HStack(spacing: 8) {
-                                    TextField("Trả lời khoảnh khắc...", text: $replyText)
-                                        .font(.caption)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
-                                        .background(AppPalette.surfaceElevated)
-                                        .clipShape(Capsule())
-                                    Button("Gửi") {
-                                        let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                        guard !trimmed.isEmpty else { return }
-                                        onReply(entry, trimmed)
-                                        replyText = ""
-                                    }
-                                    .font(.caption.bold())
-                                    .foregroundColor(MeyinAccent.pink)
-                                }
-                            }
-                        }
-                        .solidCard(cornerRadius: 18, padding: 14)
+                        MomentDayEntryCard(
+                            entry: entry,
+                            currentUserId: currentUserId,
+                            onReact: { emoji in onReact(entry, emoji) },
+                            onReply: { text in onReply(entry, text) },
+                            onDelete: { onDelete(entry) }
+                        )
                     }
                 }
                 .padding(16)
@@ -1490,5 +1660,84 @@ private struct MomentDayViewerSheet: View {
                 }
             }
         }
+    }
+}
+
+private struct MomentDayEntryCard: View {
+    let entry: MomentEntry
+    let currentUserId: String
+    let onReact: (String) -> Void
+    let onReply: (String) -> Void
+    let onDelete: () -> Void
+
+    @State private var replyText: String = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(verbatim: entry.authorName)
+                    .font(.subheadline.bold())
+                    .foregroundColor(AppPalette.textPrimary)
+                Spacer()
+                Text(MomentLocalStore.formatTimePill(entry.capturedAtMillis))
+                    .font(.caption2)
+                    .foregroundColor(AppPalette.textSecondary)
+                if entry.authorId == currentUserId {
+                    Button(role: .destructive, action: onDelete) {
+                        Image(systemName: "trash").font(.caption)
+                    }
+                }
+            }
+
+            GeometryReader { geo in
+                MomentThumbnailView(entry: entry)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+            }
+            .aspectRatio(1, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+            if !entry.caption.isEmpty {
+                Text(verbatim: entry.caption)
+                    .font(.subheadline)
+                    .foregroundColor(AppPalette.textPrimary)
+            }
+
+            HStack(spacing: 10) {
+                ForEach(["❤️", "🔥", "😂", "😮", "🥺"], id: \.self) { emoji in
+                    Button {
+                        HapticFeedback.light()
+                        onReact(emoji)
+                    } label: {
+                        Text(emoji)
+                            .font(.title3)
+                            .padding(6)
+                            .background(entry.myReaction == emoji ? AppPalette.primarySoft : AppPalette.surfaceElevated)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if entry.authorId != currentUserId {
+                HStack(spacing: 8) {
+                    TextField("Trả lời khoảnh khắc...", text: $replyText)
+                        .font(.caption)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(AppPalette.surfaceElevated)
+                        .clipShape(Capsule())
+                    Button("Gửi") {
+                        let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        onReply(trimmed)
+                        replyText = ""
+                    }
+                    .font(.caption.bold())
+                    .foregroundColor(MeyinAccent.pink)
+                }
+            }
+        }
+        .solidCard(cornerRadius: 18, padding: 14)
     }
 }

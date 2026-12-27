@@ -30,8 +30,7 @@ struct DeveloperGateView: View {
                     } label: {
                         HStack(spacing: 10) {
                             if isProceeding {
-                                MeyinLoadingView()
-                                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                MeyinLoadingView(tint: .white)
                             } else {
                                 Image(systemName: "arrow.right.circle.fill")
                             }

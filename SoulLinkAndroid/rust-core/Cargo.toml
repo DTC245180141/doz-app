@@ -23,7 +23,7 @@ uniffi = { version = "0.32.2", features = ["tokio"] }
 shared-types = { path = "../../shared-types" }
 
 # Async & Networking (Zero-Trust HTTP + WebSocket + Rustls)
-tokio = { version = "1.40", features = ["full"] }
+tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs"] }
 tokio-util = { version = "0.7", features = ["io"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }

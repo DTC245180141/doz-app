@@ -171,17 +171,36 @@ private struct QrCapturePreviewRepresentable: UIViewControllerRepresentable {
     }
 }
 
+private final class QrScannerWorker: @unchecked Sendable {
+    let captureSession = AVCaptureSession()
+    let sessionQueue = DispatchQueue(label: "com.meyin.ios.qr-scanner")
+    var isConfigured: Bool = false
+
+    func startIfConfigured() {
+        sessionQueue.async {
+            guard self.isConfigured, !self.captureSession.isRunning else { return }
+            self.captureSession.startRunning()
+        }
+    }
+
+    func stop() {
+        sessionQueue.async {
+            if self.captureSession.isRunning {
+                self.captureSession.stopRunning()
+            }
+        }
+    }
+}
+
 private final class QrScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     var isScanningPaused: Bool = false
     var onDetected: ((String) -> Void)?
     var onCameraError: ((String) -> Void)?
 
-    private let captureSession = AVCaptureSession()
+    private let worker = QrScannerWorker()
     private var previewLayer: AVCaptureVideoPreviewLayer?
-    private let sessionQueue = DispatchQueue(label: "com.doffzuck.ios.qr-scanner")
     private var lastDetectedValue: String?
     private var lastDetectedAt: Date = .distantPast
-    private var isConfigured: Bool = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -196,32 +215,22 @@ private final class QrScannerViewController: UIViewController, AVCaptureMetadata
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        sessionQueue.async { [weak self] in
-            guard let self, self.isConfigured, !self.captureSession.isRunning else { return }
-            self.captureSession.startRunning()
-        }
+        worker.startIfConfigured()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        sessionQueue.async { [weak self] in
-            guard let self, self.captureSession.isRunning else { return }
-            self.captureSession.stopRunning()
-        }
+        worker.stop()
     }
 
     deinit {
-        let session = captureSession
-        sessionQueue.async {
-            if session.isRunning {
-                session.stopRunning()
-            }
-        }
+        worker.stop()
     }
 
     private func configureCaptureSession() {
-        sessionQueue.async { [weak self] in
-            guard let self, !self.isConfigured else { return }
+        let worker = self.worker
+        worker.sessionQueue.async { [weak self] in
+            guard !worker.isConfigured else { return }
             guard let device = AVCaptureDevice.default(for: .video) else {
                 DispatchQueue.main.async { [weak self] in
                     self?.onCameraError?("Thiết bị không có camera khả dụng để quét QR.")
@@ -231,42 +240,44 @@ private final class QrScannerViewController: UIViewController, AVCaptureMetadata
 
             do {
                 let input = try AVCaptureDeviceInput(device: device)
-                self.captureSession.beginConfiguration()
-                guard self.captureSession.canAddInput(input) else {
-                    self.captureSession.commitConfiguration()
+                worker.captureSession.beginConfiguration()
+                guard worker.captureSession.canAddInput(input) else {
+                    worker.captureSession.commitConfiguration()
                     DispatchQueue.main.async { [weak self] in
                         self?.onCameraError?("Không thể gắn đầu vào camera.")
                     }
                     return
                 }
-                self.captureSession.addInput(input)
+                worker.captureSession.addInput(input)
 
                 let output = AVCaptureMetadataOutput()
-                guard self.captureSession.canAddOutput(output) else {
-                    self.captureSession.commitConfiguration()
+                guard worker.captureSession.canAddOutput(output) else {
+                    worker.captureSession.commitConfiguration()
                     DispatchQueue.main.async { [weak self] in
                         self?.onCameraError?("Không thể khởi tạo bộ đọc mã QR.")
                     }
                     return
                 }
-                self.captureSession.addOutput(output)
-                output.setMetadataObjectsDelegate(self, queue: DispatchQueue.main)
+                worker.captureSession.addOutput(output)
+                if let delegate = self {
+                    output.setMetadataObjectsDelegate(delegate, queue: DispatchQueue.main)
+                }
                 output.metadataObjectTypes = [.qr]
-                self.captureSession.commitConfiguration()
-                self.isConfigured = true
+                worker.captureSession.commitConfiguration()
+                worker.isConfigured = true
 
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
-                    let layer = AVCaptureVideoPreviewLayer(session: self.captureSession)
+                    let layer = AVCaptureVideoPreviewLayer(session: worker.captureSession)
                     layer.videoGravity = .resizeAspectFill
                     layer.frame = self.view.bounds
                     self.view.layer.addSublayer(layer)
                     self.previewLayer = layer
                 }
 
-                self.captureSession.startRunning()
+                worker.captureSession.startRunning()
             } catch {
-                self.captureSession.commitConfiguration()
+                worker.captureSession.commitConfiguration()
                 DispatchQueue.main.async { [weak self] in
                     self?.onCameraError?("Lỗi mở camera: \(error.localizedDescription)")
                 }
@@ -657,7 +668,7 @@ final class FriendsAreaViewModel: ObservableObject {
         var trimmed = raw.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
         if let url = URL(string: trimmed),
            let scheme = url.scheme?.lowercased(),
-           ["soullink", "doffzuck", "http", "https"].contains(scheme) {
+           ["soullink", "doffzuck", "meyin", "http", "https"].contains(scheme) {
             if let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
                let idOrUser = queryItems.first(where: { ["user_id", "id", "username", "u", "code"].contains($0.name.lowercased()) })?.value,
                !idOrUser.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty {
@@ -670,7 +681,12 @@ final class FriendsAreaViewModel: ObservableObject {
                 return host.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
             }
         }
-        for prefix in ["soullink://user/", "soullink://u/", "doffzuck://user/", "doffzuck://u/", "soullink:", "doffzuck:"] {
+        for prefix in [
+            "soullink://user/", "soullink://u/",
+            "doffzuck://user/", "doffzuck://u/",
+            "meyin://user/", "meyin://u/",
+            "soullink:", "doffzuck:", "meyin:"
+        ] {
             if trimmed.lowercased().hasPrefix(prefix) {
                 trimmed = String(trimmed.dropFirst(prefix.count))
             }
@@ -702,7 +718,27 @@ struct FriendsAreaView: View {
         return "soullink://user/\(engineManager.currentProfile?.id ?? "")"
     }
 
+    private var activeChatPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { activeChatTarget != nil },
+            set: { if !$0 { activeChatTarget = nil } }
+        )
+    }
+
+    private var inspectingUserPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { inspectingUserId != nil },
+            set: { if !$0 { inspectingUserId = nil } }
+        )
+    }
+
     var body: some View {
+        let base = friendsScrollContent
+        let withLifecycle = attachFriendsLifecycle(to: base)
+        return attachFriendsSheetsAndNavigation(to: withLifecycle)
+    }
+
+    private var friendsScrollContent: some View {
         ScrollView {
             LazyVStack(spacing: 14) {
                 searchAndQrToolbar
@@ -734,78 +770,106 @@ struct FriendsAreaView: View {
             .frame(maxWidth: .infinity)
         }
         .background(AppPalette.background.ignoresSafeArea())
-        .refreshable {
-            await vm.refreshAll(using: engineManager)
-        }
-        .task {
-            await vm.loadInitialIfNeeded(using: engineManager)
-        }
-        .onChange(of: searchQuery) { newQuery in
-            searchDebounceTask?.cancel()
-            let trimmed = newQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else {
-                vm.searchResults = []
-                return
+    }
+
+    @MainActor
+    private func attachFriendsLifecycle<Content: View>(to content: Content) -> some View {
+        content
+            .refreshable {
+                await vm.refreshAll(using: engineManager)
             }
-            searchDebounceTask = Task {
-                try? await Task.sleep(nanoseconds: 320_000_000)
-                guard !Task.isCancelled else { return }
-                await vm.searchUsers(query: trimmed, using: engineManager)
+            .task {
+                await vm.loadInitialIfNeeded(using: engineManager)
             }
-        }
-        .sheet(isPresented: $showMyQrSheet) {
-            let profile = engineManager.currentProfile
-            let name = (profile?.displayName.isEmpty == false ? profile?.displayName : profile?.username) ?? "Bạn"
-            MyQrInviteSheet(
-                title: "Mã QR kết bạn của tôi",
-                payloadText: myInvitePayload,
-                subtitle: "\(name) (@\(profile?.username ?? ""))"
-            )
-            .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showQrScannerSheet) {
-            QrFriendLookupSheet(
-                onResolve: { raw in
-                    try await vm.lookupUserByQrOrLink(raw, using: engineManager)
-                },
-                onSendRequest: { userId, relType in
-                    await vm.sendFriendRequest(targetUserId: userId, relationType: relType, using: engineManager)
-                },
-                onOpenProfile: { userId in
-                    showQrScannerSheet = false
-                    inspectingUserId = userId
-                }
-            )
-        }
-        .navigationDestination(isPresented: Binding(
-            get: { activeChatTarget != nil },
-            set: { if !$0 { activeChatTarget = nil } }
-        )) {
-            if let target = activeChatTarget {
-                ChatThreadView(target: target)
-                    .environmentObject(engineManager)
-                    .environmentObject(layoutMetrics)
-                    .toolbar(.visible, for: .navigationBar)
-                    .toolbar(.hidden, for: .tabBar)
+            .onChange(of: searchQuery) { newQuery in
+                scheduleUserSearch(newQuery)
             }
+    }
+
+    @MainActor
+    private func attachFriendsSheetsAndNavigation<Content: View>(to content: Content) -> some View {
+        content
+            .sheet(isPresented: $showMyQrSheet) {
+                myQrInviteSheetContent
+            }
+            .sheet(isPresented: $showQrScannerSheet) {
+                qrScannerSheetContent
+            }
+            .navigationDestination(isPresented: activeChatPresentedBinding) {
+                activeChatDestination
+            }
+            .navigationDestination(isPresented: inspectingUserPresentedBinding) {
+                inspectingUserDestination
+            }
+    }
+
+    private func scheduleUserSearch(_ newQuery: String) {
+        searchDebounceTask?.cancel()
+        let trimmed = newQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            vm.searchResults = []
+            return
         }
-        .navigationDestination(isPresented: Binding(
-            get: { inspectingUserId != nil },
-            set: { if !$0 { inspectingUserId = nil } }
-        )) {
-            if let userId = inspectingUserId {
-                PublicUserProfileView(
-                    userId: userId,
-                    onOpenDirectChat: { target in
-                        inspectingUserId = nil
-                        activeChatTarget = target
-                    }
-                )
+        searchDebounceTask = Task {
+            try? await Task.sleep(nanoseconds: 320_000_000)
+            guard !Task.isCancelled else { return }
+            await vm.searchUsers(query: trimmed, using: engineManager)
+        }
+    }
+
+    @ViewBuilder
+    private var myQrInviteSheetContent: some View {
+        let profile = engineManager.currentProfile
+        let name = (profile?.displayName.isEmpty == false ? profile?.displayName : profile?.username) ?? "Bạn"
+        MyQrInviteSheet(
+            title: "Mã QR kết bạn của tôi",
+            payloadText: myInvitePayload,
+            subtitle: "\(name) (@\(profile?.username ?? ""))"
+        )
+        .environmentObject(engineManager)
+    }
+
+    @ViewBuilder
+    private var qrScannerSheetContent: some View {
+        QrFriendLookupSheet(
+            onResolve: { raw in
+                try await vm.lookupUserByQrOrLink(raw, using: engineManager)
+            },
+            onSendRequest: { userId, relType in
+                await vm.sendFriendRequest(targetUserId: userId, relationType: relType, using: engineManager)
+            },
+            onOpenProfile: { userId in
+                showQrScannerSheet = false
+                inspectingUserId = userId
+            }
+        )
+    }
+
+    @ViewBuilder
+    private var activeChatDestination: some View {
+        if let target = activeChatTarget {
+            ChatThreadView(target: target)
                 .environmentObject(engineManager)
                 .environmentObject(layoutMetrics)
                 .toolbar(.visible, for: .navigationBar)
                 .toolbar(.hidden, for: .tabBar)
-            }
+        }
+    }
+
+    @ViewBuilder
+    private var inspectingUserDestination: some View {
+        if let userId = inspectingUserId {
+            PublicUserProfileView(
+                userId: userId,
+                onOpenDirectChat: { target in
+                    inspectingUserId = nil
+                    activeChatTarget = target
+                }
+            )
+            .environmentObject(engineManager)
+            .environmentObject(layoutMetrics)
+            .toolbar(.visible, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
         }
     }
 
@@ -1402,97 +1466,11 @@ private struct QrFriendLookupSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    VStack(spacing: 10) {
-                        CameraQrScannerView(
-                            isPaused: isResolving || resolvedUser != nil,
-                            onDetected: { raw in
-                                rawInput = raw
-                                Task { await resolve(raw) }
-                            },
-                            onError: { err in
-                                errorMessage = err
-                            }
-                        )
-                        .frame(height: 230)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-                        Text("Quét mã QR kết bạn hoặc dán liên kết `soullink://user/...` bên dưới.")
-                            .font(.caption)
-                            .foregroundColor(AppPalette.textSecondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .solidCard()
-
-                    VStack(spacing: 10) {
-                        TextField("Dán link mời hoặc @username...", text: $rawInput)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .padding(12)
-                            .background(AppPalette.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                        Button {
-                            Task { await resolve(rawInput) }
-                        } label: {
-                            HStack(spacing: 8) {
-                                if isResolving {
-                                    MeyinLoadingView()
-                                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                                }
-                                Text(isResolving ? "Đang tra cứu..." : "Tra cứu tài khoản")
-                            }
-                        }
-                        .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isResolving || rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                        .disabled(isResolving || rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                    .solidCard()
-
-                    if let errorMessage, !errorMessage.isEmpty {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundColor(AppPalette.danger)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(AppPalette.dangerSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-
+                    qrScannerCard
+                    manualLookupCard
+                    lookupErrorBanner
                     if let user = resolvedUser {
-                        VStack(spacing: 12) {
-                            HStack(spacing: 12) {
-                                AvatarCircleView(avatarUrl: user.avatarUrl, displayName: user.displayName, size: 52)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 4) {
-                                        Text(user.displayName.isEmpty ? user.username : user.displayName)
-                                            .font(.headline)
-                                            .foregroundColor(AppPalette.textPrimary)
-                                        if user.isVerifiedRealUser {
-                                            VerifiedRealUserStarBadge(compact: false)
-                                        }
-                                    }
-                                    Text("@\(user.username)")
-                                        .font(.caption)
-                                        .foregroundColor(AppPalette.textSecondary)
-                                }
-                                Spacer()
-                            }
-
-                            HStack(spacing: 10) {
-                                Button("Xem hồ sơ") {
-                                    onOpenProfile(user.id)
-                                }
-                                .buttonStyle(SolidSecondaryButtonStyle())
-
-                                Button("Gửi lời mời kết bạn") {
-                                    Task {
-                                        await onSendRequest(user.id, "friend")
-                                        dismiss()
-                                    }
-                                }
-                                .buttonStyle(SolidPrimaryButtonStyle())
-                            }
-                        }
-                        .solidCard()
+                        resolvedUserCard(user)
                     }
                 }
                 .padding(16)
@@ -1506,6 +1484,106 @@ private struct QrFriendLookupSheet: View {
                 }
             }
         }
+    }
+
+    private var qrScannerCard: some View {
+        VStack(spacing: 10) {
+            CameraQrScannerView(
+                isPaused: isResolving || resolvedUser != nil,
+                onDetected: { raw in
+                    rawInput = raw
+                    Task { await resolve(raw) }
+                },
+                onError: { err in
+                    errorMessage = err
+                }
+            )
+            .frame(height: 230)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            Text("Quét mã QR kết bạn Meyin hoặc dán liên kết mời bên dưới.")
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+                .multilineTextAlignment(.center)
+        }
+        .solidCard()
+    }
+
+    private var manualLookupCard: some View {
+        let isInputEmpty = rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(spacing: 10) {
+            TextField("Dán link mời Meyin hoặc @username...", text: $rawInput)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            Button {
+                Task { await resolve(rawInput) }
+            } label: {
+                HStack(spacing: 8) {
+                    if isResolving {
+                        MeyinLoadingView(tint: .white)
+                    }
+                    Text(isResolving ? "Đang tra cứu..." : "Tra cứu tài khoản")
+                }
+            }
+            .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isResolving || isInputEmpty))
+            .disabled(isResolving || isInputEmpty)
+        }
+        .solidCard()
+    }
+
+    @ViewBuilder
+    private var lookupErrorBanner: some View {
+        if let errorMessage, !errorMessage.isEmpty {
+            Text(verbatim: errorMessage)
+                .font(.caption)
+                .foregroundColor(AppPalette.danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(AppPalette.dangerSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    private func resolvedUserCard(_ user: UserSearchRecord) -> some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                AvatarCircleView(avatarUrl: user.avatarUrl, displayName: user.displayName, size: 52)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Text(verbatim: user.displayName.isEmpty ? user.username : user.displayName)
+                            .font(.headline)
+                            .foregroundColor(AppPalette.textPrimary)
+                        if user.isVerifiedRealUser {
+                            VerifiedRealUserStarBadge(compact: false)
+                        }
+                    }
+                    Text(verbatim: "@\(user.username)")
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                Spacer()
+            }
+
+            HStack(spacing: 10) {
+                Button("Xem hồ sơ") {
+                    onOpenProfile(user.id)
+                }
+                .buttonStyle(SolidSecondaryButtonStyle())
+
+                Button("Gửi lời mời kết bạn") {
+                    Task {
+                        await onSendRequest(user.id, "friend")
+                        dismiss()
+                    }
+                }
+                .buttonStyle(SolidPrimaryButtonStyle())
+            }
+        }
+        .solidCard()
     }
 
     private func resolve(_ text: String) async {

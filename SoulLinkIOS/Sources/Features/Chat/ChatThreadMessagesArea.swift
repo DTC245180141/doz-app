@@ -371,8 +371,7 @@ struct ChatThreadMessagesArea: View {
         } label: {
             HStack(spacing: 10) {
                 if downloadingMessageId == msg.id {
-                    MeyinLoadingView()
-                        .tint(msg.isMine ? .white : AppPalette.primary)
+                    MeyinLoadingView(tint: msg.isMine ? .white : AppPalette.primary)
                 } else {
                     Image(systemName: "doc.fill")
                         .font(.title3)

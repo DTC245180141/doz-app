@@ -108,9 +108,15 @@ struct CommentsSheetView: View {
     @State private var commentPendingDelete: ThreadedCommentItem?
     @State private var isDeletingComment: Bool = false
 
+    private static let activeMentionRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "(?:^|\\s)@([A-Za-z0-9_]*)$"
+    )
+    private static let highlightMentionRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,20}"
+    )
+
     private var activeMentionMatch: (rangeStart: String.Index, query: String)? {
-        let pattern = "(?:^|\\s)@([A-Za-z0-9_]*)$"
-        guard let regex = try? NSRegularExpression(pattern: pattern),
+        guard let regex = Self.activeMentionRegex,
               let match = regex.firstMatch(
                 in: draftText,
                 options: [],
@@ -540,8 +546,7 @@ struct CommentsSheetView: View {
                         .fill(canSend ? AppPalette.primary : AppPalette.primary.opacity(0.4))
                         .frame(width: 40, height: 40)
                     if isSending {
-                        MeyinLoadingView()
-                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                        MeyinLoadingView(tint: .white)
                     } else {
                         Image(systemName: "paperplane.fill")
                             .font(.subheadline.bold())
@@ -571,7 +576,7 @@ struct CommentsSheetView: View {
     private func highlightedCommentText(_ raw: String) -> AttributedString {
         var attr = AttributedString(raw)
         attr.foregroundColor = AppPalette.textPrimary
-        if let regex = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,20}") {
+        if let regex = Self.highlightMentionRegex {
             let nsRange = NSRange(raw.startIndex..<raw.endIndex, in: raw)
             for match in regex.matches(in: raw, options: [], range: nsRange) {
                 if let swiftRange = Range(match.range, in: raw),

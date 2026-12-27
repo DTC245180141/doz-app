@@ -137,7 +137,7 @@ pub fn validate_safe_object_key(object_key: &str) -> bool {
     let mut count = 1usize;
     let mut second_segment: Option<&str> = None;
     for seg in segments {
-        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
+        if seg.is_empty() || seg.starts_with('.') || seg.contains(':') {
             return false;
         }
         if second_segment.is_none() {
@@ -490,6 +490,8 @@ mod tests {
             None
         );
         assert_eq!(normalize_object_key("uploads/videos/../secret.mp4"), None);
+        assert_eq!(normalize_object_key("uploads/.tmp_zero_trust/zt_1.bin"), None);
+        assert_eq!(normalize_object_key("uploads/posts/.hidden.png"), None);
     }
 
     #[test]

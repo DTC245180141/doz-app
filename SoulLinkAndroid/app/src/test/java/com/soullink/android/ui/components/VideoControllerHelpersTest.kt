@@ -19,6 +19,6 @@ class VideoControllerHelpersTest {
         assertEquals("00:00 / 00:00", formatProgressFractionText(-500L, 0L))
         assertEquals("01:05 / 03:20", formatProgressFractionText(65_000L, 200_000L))
         assertEquals(250L, VIDEO_PROGRESS_POLL_INTERVAL_MS)
-        assertEquals(3000L, VIDEO_CONTROLS_AUTO_HIDE_MS)
+        assertEquals(2500L, VIDEO_CONTROLS_AUTO_HIDE_MS)
     }
 }

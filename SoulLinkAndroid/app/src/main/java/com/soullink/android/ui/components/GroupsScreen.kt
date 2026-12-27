@@ -2190,6 +2190,7 @@ internal fun GroupMembersDialog(
                         items(
                             items = members,
                             key = { it.userId },
+                            contentType = { "group_member_row" },
                         ) { member ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

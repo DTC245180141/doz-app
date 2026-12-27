@@ -65,6 +65,19 @@ object SoulLinkNotificationHelper {
     private const val MAX_DEDUP_KEYS = 64
     private val recentNotifiedKeys = LinkedHashSet<String>()
 
+    @Volatile
+    private var cachedLauncherIconBitmap: Bitmap? = null
+
+    private fun getCachedLauncherIcon(appContext: Context): Bitmap? {
+        cachedLauncherIconBitmap?.takeIf { !it.isRecycled }?.let { return it }
+        return synchronized(this) {
+            cachedLauncherIconBitmap?.takeIf { !it.isRecycled }
+                ?: runCatching {
+                    BitmapFactory.decodeResource(appContext.resources, R.mipmap.ic_launcher)
+                }.getOrNull()?.also { cachedLauncherIconBitmap = it }
+        }
+    }
+
     fun ensureNotificationChannels(context: Context) {
         val nm = context.applicationContext.getSystemService(NotificationManager::class.java) ?: return
 
@@ -409,9 +422,7 @@ object SoulLinkNotificationHelper {
         )
 
         val resolvedLargeIcon = largeIconBitmap?.let { toCircularBitmap(it) }
-            ?: runCatching {
-                BitmapFactory.decodeResource(appContext.resources, R.mipmap.ic_launcher)
-            }.getOrNull()
+            ?: getCachedLauncherIcon(appContext)
 
         val category = when (channelId) {
             CHANNEL_ID_MESSAGES -> NotificationCompat.CATEGORY_MESSAGE

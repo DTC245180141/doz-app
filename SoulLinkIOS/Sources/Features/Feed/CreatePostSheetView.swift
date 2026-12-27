@@ -17,7 +17,13 @@ struct CreatePostSheetView: View {
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var selectedVideoItem: PhotosPickerItem?
 
-    @State private var pickedImagesData: [Data] = []
+    private struct PickedPostImage: Identifiable {
+        let id = UUID()
+        let data: Data
+        let preview: UIImage
+    }
+
+    @State private var pickedImages: [PickedPostImage] = []
     @State private var pickedVideoUrl: URL?
     @State private var exportQuality: VideoExportQualityPreset = .hd720
 
@@ -58,55 +64,72 @@ struct CreatePostSheetView: View {
         }
     }
 
+    private var editingImagePresentedBinding: Binding<Bool> {
+        Binding(
+            get: { editingImageIndex != nil },
+            set: { if !$0 { editingImageIndex = nil } }
+        )
+    }
+
     private var composerContent: some View {
+        let base = composerScrollBody
+        let withPickers = attachComposerPickersAndSheets(to: base)
+        return attachComposerPreviewAndLoad(to: withPickers)
+    }
+
+    private var composerScrollBody: some View {
         ScrollView {
-                VStack(spacing: 16) {
-                    authorHeader
-                    textEditorCard
-                    mediaPickerToolbar
-                    selectedMusicBanner
-                    mediaPreviewArea
-                    allowDownloadCard
+            VStack(spacing: 16) {
+                authorHeader
+                textEditorCard
+                mediaPickerToolbar
+                selectedMusicBanner
+                mediaPreviewArea
+                allowDownloadCard
 
-                    if isPublishing {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ProgressView(value: uploadProgress, total: 1.0)
-                                .tint(AppPalette.primary)
-                            Text(statusLabel ?? "Đang xử lý bài viết...")
-                                .font(.caption)
-                                .foregroundColor(AppPalette.textSecondary)
-                        }
-                        .solidCard()
-                    }
-
-                    if let errorMessage, !errorMessage.isEmpty {
-                        Text(errorMessage)
+                if isPublishing {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ProgressView(value: uploadProgress, total: 1.0)
+                            .tint(AppPalette.primary)
+                        Text(verbatim: statusLabel ?? "Đang xử lý bài viết...")
                             .font(.caption)
-                            .foregroundColor(AppPalette.danger)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(AppPalette.dangerSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .foregroundColor(AppPalette.textSecondary)
                     }
-
-                    Button {
-                        Task { await publishPost() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isPublishing {
-                                MeyinLoadingView()
-                                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                            }
-                            Text(isPublishing ? "Đang đăng..." : "Đăng bài viết")
-                        }
-                    }
-                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: !canPublish))
-                    .disabled(!canPublish)
+                    .solidCard()
                 }
+
+                if let errorMessage, !errorMessage.isEmpty {
+                    Text(verbatim: errorMessage)
+                        .font(.caption)
+                        .foregroundColor(AppPalette.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(AppPalette.dangerSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                Button {
+                    Task { await publishPost() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if isPublishing {
+                            MeyinLoadingView(tint: .white)
+                        }
+                        Text(isPublishing ? "Đang đăng..." : "Đăng bài viết")
+                    }
+                }
+                .buttonStyle(SolidPrimaryButtonStyle(isDisabled: !canPublish))
+                .disabled(!canPublish)
+            }
             .padding(18)
         }
         .background(AppPalette.background.ignoresSafeArea())
-        .onChange(of: selectedPhotoItems) { newItems in
+    }
+
+    @MainActor
+    private func attachComposerPickersAndSheets<Content: View>(to content: Content) -> some View {
+        content
+            .onChange(of: selectedPhotoItems) { newItems in
                 Task { await loadPickedImages(newItems) }
             }
             .onChange(of: selectedVideoItem) { newItem in
@@ -120,18 +143,7 @@ struct CreatePostSheetView: View {
                         selectedMusic = track
                     }
                 ) { captured in
-                    errorMessage = nil
-                    switch captured {
-                    case .photo(let data):
-                        if pickedImagesData.count < Self.maxImagesCount {
-                            pickedImagesData.append(data)
-                            editingImageIndex = pickedImagesData.count - 1
-                        } else {
-                            errorMessage = "Chỉ có thể đính kèm tối đa \(Self.maxImagesCount) ảnh trong 1 bài đăng."
-                        }
-                    case .video(let url):
-                        pickedVideoUrl = url
-                    }
+                    handleCameraCapture(captured)
                 }
             }
             .sheet(isPresented: $showMusicPicker) {
@@ -149,25 +161,24 @@ struct CreatePostSheetView: View {
                     }
                 )
             }
+    }
+
+    @MainActor
+    private func attachComposerPreviewAndLoad<Content: View>(to content: Content) -> some View {
+        content
             .task {
-                if let resp = try? await engineManager.sendSignedJsonRequest(
-                    method: "GET",
-                    path: "/api/v1/market/items?mine=true&limit=30&offset=0"
-                ),
-                   let arr = resp["data"] as? [[String: Any]] {
-                    let myId = engineManager.currentProfile?.id ?? ""
-                    myMarketItems = arr.compactMap { MarketViewModel.parseMarketItem($0, myUserId: myId) }
-                        .filter { $0.status.lowercased() == "active" }
-                }
+                await loadMyMarketItemsForAttach()
             }
-            .sheet(isPresented: Binding(
-                get: { editingImageIndex != nil },
-                set: { if !$0 { editingImageIndex = nil } }
-            )) {
-                if let idx = editingImageIndex, pickedImagesData.indices.contains(idx) {
-                    PhotoFilterEditorSheet(sourceImageData: pickedImagesData[idx]) { filteredData in
-                        if pickedImagesData.indices.contains(idx) {
-                            pickedImagesData[idx] = filteredData
+            .sheet(isPresented: editingImagePresentedBinding) {
+                if let idx = editingImageIndex, pickedImages.indices.contains(idx) {
+                    PhotoFilterEditorSheet(sourceImageData: pickedImages[idx].data) { filteredData in
+                        Task {
+                            let preview = await Task.detached(priority: .userInitiated) {
+                                UIImage(data: filteredData)
+                            }.value
+                            if let preview, pickedImages.indices.contains(idx) {
+                                pickedImages[idx] = PickedPostImage(data: filteredData, preview: preview)
+                            }
                         }
                     }
                 }
@@ -180,10 +191,41 @@ struct CreatePostSheetView: View {
             }
     }
 
+    private func handleCameraCapture(_ captured: InAppCapturedMedia) {
+        errorMessage = nil
+        switch captured {
+        case .photo(let data):
+            guard pickedImages.count < Self.maxImagesCount else {
+                errorMessage = "Chỉ có thể đính kèm tối đa \(Self.maxImagesCount) ảnh trong 1 bài đăng."
+                return
+            }
+            Task {
+                if let preview = await Task.detached(priority: .userInitiated, operation: { UIImage(data: data) }).value {
+                    pickedImages.append(PickedPostImage(data: data, preview: preview))
+                    editingImageIndex = pickedImages.count - 1
+                }
+            }
+        case .video(let url):
+            pickedVideoUrl = url
+        }
+    }
+
+    private func loadMyMarketItemsForAttach() async {
+        if let resp = try? await engineManager.sendSignedJsonRequest(
+            method: "GET",
+            path: "/api/v1/market/items?mine=true&limit=30&offset=0"
+        ),
+           let arr = resp["data"] as? [[String: Any]] {
+            let myId = engineManager.currentProfile?.id ?? ""
+            myMarketItems = arr.compactMap { MarketViewModel.parseMarketItem($0, myUserId: myId) }
+                .filter { $0.status.lowercased() == "active" }
+        }
+    }
+
     private var canPublish: Bool {
         guard !isPublishing else { return false }
         let hasText = !contentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return hasText || !pickedImagesData.isEmpty || pickedVideoUrl != nil
+        return hasText || !pickedImages.isEmpty || pickedVideoUrl != nil
     }
 
     private var authorHeader: some View {
@@ -297,11 +339,11 @@ struct CreatePostSheetView: View {
 
             PhotosPicker(
                 selection: $selectedPhotoItems,
-                maxSelectionCount: max(1, Self.maxImagesCount - pickedImagesData.count),
+                maxSelectionCount: max(1, Self.maxImagesCount - pickedImages.count),
                 matching: .images,
                 photoLibrary: .shared()
             ) {
-                Label("Ảnh (\(pickedImagesData.count)/10)", systemImage: "photo.on.rectangle")
+                Label("Ảnh (\(pickedImages.count)/10)", systemImage: "photo.on.rectangle")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(AppPalette.primary)
                     .lineLimit(1)
@@ -315,7 +357,7 @@ struct CreatePostSheetView: View {
                             .stroke(AppPalette.border.opacity(0.5), lineWidth: 0.75)
                     )
             }
-            .disabled(isPublishing || pickedImagesData.count >= Self.maxImagesCount)
+            .disabled(isPublishing || pickedImages.count >= Self.maxImagesCount)
 
             PhotosPicker(
                 selection: $selectedVideoItem,
@@ -399,7 +441,7 @@ struct CreatePostSheetView: View {
 
     @ViewBuilder
     private var allowDownloadCard: some View {
-        if pickedVideoUrl != nil || !pickedImagesData.isEmpty {
+        if pickedVideoUrl != nil || !pickedImages.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Toggle(isOn: Binding(
                     get: { effectiveAllowDownload },
@@ -426,7 +468,7 @@ struct CreatePostSheetView: View {
 
     @ViewBuilder
     private var mediaPreviewArea: some View {
-        if pickedVideoUrl != nil || !pickedImagesData.isEmpty {
+        if pickedVideoUrl != nil || !pickedImages.isEmpty {
             VStack(spacing: 12) {
                 if let videoUrl = pickedVideoUrl {
                     VStack(alignment: .leading, spacing: 10) {
@@ -473,7 +515,7 @@ struct CreatePostSheetView: View {
                         .pickerStyle(.segmented)
                         .disabled(isPublishing)
 
-                        if pickedImagesData.isEmpty {
+                        if pickedImages.isEmpty {
                             Toggle("Đăng thành Video Clip (Reels)", isOn: $publishAsClip)
                                 .font(.caption.weight(.semibold))
                                 .tint(AppPalette.primary)
@@ -487,10 +529,10 @@ struct CreatePostSheetView: View {
                     .solidCard(cornerRadius: 14, padding: 12)
                 }
 
-                if !pickedImagesData.isEmpty {
+                if !pickedImages.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("Ảnh đính kèm (\(pickedImagesData.count)/10)")
+                            Text("Ảnh đính kèm (\(pickedImages.count)/10)")
                                 .font(.caption.weight(.bold))
                                 .foregroundColor(AppPalette.textPrimary)
                             Spacer()
@@ -501,43 +543,41 @@ struct CreatePostSheetView: View {
 
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 10) {
-                                ForEach(Array(pickedImagesData.enumerated()), id: \.offset) { index, imgData in
-                                    if let uiImg = UIImage(data: imgData) {
-                                        ZStack(alignment: .topTrailing) {
-                                            Button {
-                                                HapticFeedback.light()
-                                                editingImageIndex = index
-                                            } label: {
-                                                ZStack(alignment: .bottomLeading) {
-                                                    Image(uiImage: uiImg)
-                                                        .resizable()
-                                                        .scaledToFill()
-                                                        .frame(width: 104, height: 104)
-                                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                ForEach(Array(pickedImages.enumerated()), id: \.element.id) { index, item in
+                                    ZStack(alignment: .topTrailing) {
+                                        Button {
+                                            HapticFeedback.light()
+                                            editingImageIndex = index
+                                        } label: {
+                                            ZStack(alignment: .bottomLeading) {
+                                                Image(uiImage: item.preview)
+                                                    .resizable()
+                                                    .scaledToFill()
+                                                    .frame(width: 104, height: 104)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                                                    Image(systemName: "wand.and.stars")
-                                                        .font(.caption2.bold())
-                                                        .foregroundColor(.white)
-                                                        .padding(5)
-                                                        .background(Color.black.opacity(0.68))
-                                                        .clipShape(Circle())
-                                                        .padding(6)
-                                                }
-                                            }
-                                            .buttonStyle(.plain)
-                                            .disabled(isPublishing)
-
-                                            Button {
-                                                HapticFeedback.light()
-                                                pickedImagesData.remove(at: index)
-                                            } label: {
-                                                Image(systemName: "xmark.circle.fill")
+                                                Image(systemName: "wand.and.stars")
+                                                    .font(.caption2.bold())
                                                     .foregroundColor(.white)
-                                                    .background(Circle().fill(Color.black.opacity(0.72)))
+                                                    .padding(5)
+                                                    .background(Color.black.opacity(0.68))
+                                                    .clipShape(Circle())
+                                                    .padding(6)
                                             }
-                                            .padding(6)
-                                            .disabled(isPublishing)
                                         }
+                                        .buttonStyle(.plain)
+                                        .disabled(isPublishing)
+
+                                        Button {
+                                            HapticFeedback.light()
+                                            pickedImages.removeAll { $0.id == item.id }
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .foregroundColor(.white)
+                                                .background(Circle().fill(Color.black.opacity(0.72)))
+                                        }
+                                        .padding(6)
+                                        .disabled(isPublishing)
                                     }
                                 }
                             }
@@ -555,14 +595,19 @@ struct CreatePostSheetView: View {
         guard !items.isEmpty else { return }
         errorMessage = nil
 
-        var combined = pickedImagesData
+        var combined = pickedImages
         for item in items {
             if combined.count >= Self.maxImagesCount { break }
             if let data = try? await item.loadTransferable(type: Data.self) {
-                combined.append(data)
+                let preview = await Task.detached(priority: .userInitiated) {
+                    UIImage(data: data)
+                }.value
+                if let preview {
+                    combined.append(PickedPostImage(data: data, preview: preview))
+                }
             }
         }
-        pickedImagesData = Array(combined.prefix(Self.maxImagesCount))
+        pickedImages = Array(combined.prefix(Self.maxImagesCount))
         selectedPhotoItems = []
     }
 
@@ -590,7 +635,7 @@ struct CreatePostSheetView: View {
             var uploadedVideoThumbUrl: String? = nil
 
             let hasVideo = pickedVideoUrl != nil
-            let hasImages = !pickedImagesData.isEmpty
+            let hasImages = !pickedImages.isEmpty
 
             if let videoUrl = pickedVideoUrl {
                 statusLabel = "Đang nén & tối ưu video MP4 (\(exportQuality.label))..."
@@ -634,14 +679,17 @@ struct CreatePostSheetView: View {
                 uploadedVideoThumbUrl = videoRec.thumbnailUrl
             }
 
-            if !pickedImagesData.isEmpty {
-                let imagesToUpload = Array(pickedImagesData.prefix(Self.maxImagesCount))
+            if !pickedImages.isEmpty {
+                let imagesToUpload = Array(pickedImages.prefix(Self.maxImagesCount))
                 let total = imagesToUpload.count
                 let baseProg = hasVideo ? 0.74 : 0.08
                 let spanProg = hasVideo ? 0.20 : 0.84
-                for (index, rawData) in imagesToUpload.enumerated() {
+                for (index, item) in imagesToUpload.enumerated() {
                     statusLabel = "Đang nén & tải ảnh \(index + 1)/\(total)..."
-                    let compressed = LocalMediaProcessor.compressImageForUpload(data: rawData) ?? rawData
+                    let rawData = item.data
+                    let compressed = await Task.detached(priority: .userInitiated) {
+                        LocalMediaProcessor.compressImageForUpload(data: rawData)
+                    }.value ?? rawData
                     let url = try await engine.uploadPostImageBytes(imageBytes: compressed)
                     uploadedImageUrls.append(url)
                     uploadProgress = baseProg + (Double(index + 1) / Double(total)) * spanProg
@@ -731,7 +779,7 @@ struct CreatePostSheetView: View {
                 contentText = ""
                 selectedPhotoItems = []
                 selectedVideoItem = nil
-                pickedImagesData = []
+                pickedImages = []
                 pickedVideoUrl = nil
                 selectedMusic = nil
                 publishAsClip = false

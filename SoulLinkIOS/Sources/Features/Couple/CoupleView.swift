@@ -328,52 +328,28 @@ struct CoupleView: View {
         engineManager.currentProfile?.id ?? ""
     }
 
+    private var activePartnerChatBinding: Binding<Bool> {
+        Binding(
+            get: { activePartnerChatTarget != nil },
+            set: { if !$0 { activePartnerChatTarget = nil } }
+        )
+    }
+
     var body: some View {
+        let base = coupleScrollBody
+        let withLifecycle = attachCoupleLifecycle(to: base)
+        let withSheets = attachCoupleSheets(to: withLifecycle)
+        return attachCoupleNavigationAndAlerts(to: withSheets)
+    }
+
+    private var coupleScrollBody: some View {
         ScrollView {
             VStack(spacing: 16) {
-                if let errorMessage = vm.errorMessage, !errorMessage.isEmpty {
-                    errorBanner(errorMessage)
-                }
-
-                if let feedback = vm.feedbackMessage, !feedback.isEmpty {
-                    Text(feedback)
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(vm.feedbackIsError ? AppPalette.danger : AppPalette.success)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .background(vm.feedbackIsError ? AppPalette.dangerSoft : AppPalette.successSoft)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-
-                if let cel = vm.pendingCelebration {
-                    milestoneCelebrationCard(cel)
-                }
-
+                coupleStatusBanners
                 if vm.isLoading && vm.dashboard == nil && vm.widgetSnapshot == nil {
                     loadingStateCard
                 } else {
-                    heroLoveCounterCard
-
-                    if let dash = vm.dashboard, dash.isPaired, dash.coupleStatus.uppercased() == "BREAKUP_PENDING" {
-                        breakupRecoveryCard(dash)
-                    }
-
-                    if let dash = vm.dashboard, dash.isPaired, !dash.milestones.isEmpty {
-                        milestonesCard(dash)
-                    }
-
-                    partnerNicknameCard
-                    widgetGuideCard
-                    memoriesPreviewCard
-                    moodSelectorCard
-                    if !vm.friendsMoods.isEmpty {
-                        friendsMoodsCard
-                    }
-                    anniversariesCard
-
-                    if let dash = vm.dashboard, dash.isPaired, dash.coupleStatus.uppercased() != "BREAKUP_PENDING" {
-                        lifecycleSettingsCard(dash)
-                    }
+                    coupleDashboardCards
                 }
             }
             .padding(.horizontal, layoutMetrics.horizontalPadding)
@@ -398,89 +374,147 @@ struct CoupleView: View {
                 .disabled(vm.isLoading)
             }
         }
-        .refreshable {
-            await vm.refreshDashboard(using: engineManager)
+    }
+
+    @ViewBuilder
+    private var coupleStatusBanners: some View {
+        if let errorMessage = vm.errorMessage, !errorMessage.isEmpty {
+            errorBanner(errorMessage)
         }
-        .task {
-            if !didSeedNickname {
-                nicknameInput = engineManager.currentProfile?.nicknameForPartner ?? ""
-                didSeedNickname = true
-            }
-            if let code = initialPairingCode, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                showPairingSheet = true
-            }
-            await vm.loadInitialIfNeeded(using: engineManager)
+        if let feedback = vm.feedbackMessage, !feedback.isEmpty {
+            Text(verbatim: feedback)
+                .font(.caption.weight(.medium))
+                .foregroundColor(vm.feedbackIsError ? AppPalette.danger : AppPalette.success)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(vm.feedbackIsError ? AppPalette.dangerSoft : AppPalette.successSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .sheet(isPresented: $showPairingSheet) {
-            CouplePairingSheet(
-                initialInviteCode: initialPairingCode ?? vm.dashboard?.inviteCode,
-                onPairedOrSent: { msg in
-                    vm.feedbackIsError = false
-                    vm.feedbackMessage = msg
-                    Task { await vm.refreshDashboard(using: engineManager) }
-                },
-                onNavigateToFriendsTab: {
-                    showPairingSheet = false
-                    onOpenFriendsTab()
+        if let cel = vm.pendingCelebration {
+            milestoneCelebrationCard(cel)
+        }
+    }
+
+    @ViewBuilder
+    private var coupleDashboardCards: some View {
+        heroLoveCounterCard
+
+        if let dash = vm.dashboard, dash.isPaired, dash.coupleStatus.uppercased() == "BREAKUP_PENDING" {
+            breakupRecoveryCard(dash)
+        }
+
+        if let dash = vm.dashboard, dash.isPaired, !dash.milestones.isEmpty {
+            milestonesCard(dash)
+        }
+
+        partnerNicknameCard
+        widgetGuideCard
+        memoriesPreviewCard
+        moodSelectorCard
+        if !vm.friendsMoods.isEmpty {
+            friendsMoodsCard
+        }
+        anniversariesCard
+
+        if let dash = vm.dashboard, dash.isPaired, dash.coupleStatus.uppercased() != "BREAKUP_PENDING" {
+            lifecycleSettingsCard(dash)
+        }
+    }
+
+    @MainActor
+    private func attachCoupleLifecycle<Content: View>(to content: Content) -> some View {
+        content
+            .refreshable {
+                await vm.refreshDashboard(using: engineManager)
+            }
+            .task {
+                if !didSeedNickname {
+                    nicknameInput = engineManager.currentProfile?.nicknameForPartner ?? ""
+                    didSeedNickname = true
                 }
-            )
-            .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showMarrySheet) {
-            MarryCoupleSheet(
-                isBusy: vm.isMutatingLifecycle,
-                alreadyConfirmedByMe: vm.dashboard?.marriageConfirmedBy.contains(where: {
-                    $0.caseInsensitiveCompare(currentUserId) == .orderedSame
-                }) ?? false,
-                onConfirm: { password, requirePartner in
-                    let ok = await vm.marryCouple(
-                        password: password,
-                        pinVerified: false,
-                        requirePartnerConfirm: requirePartner,
-                        using: engineManager
-                    )
-                    if ok {
-                        showMarrySheet = false
+                if let code = initialPairingCode, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    showPairingSheet = true
+                }
+                await vm.loadInitialIfNeeded(using: engineManager)
+            }
+    }
+
+    @MainActor
+    private func attachCoupleSheets<Content: View>(to content: Content) -> some View {
+        content
+            .sheet(isPresented: $showPairingSheet) {
+                CouplePairingSheet(
+                    initialInviteCode: vm.dashboard?.inviteCode,
+                    prefilledPartnerCode: initialPairingCode,
+                    onPairedOrSent: { msg in
+                        vm.feedbackIsError = false
+                        vm.feedbackMessage = msg
+                        Task { await vm.refreshDashboard(using: engineManager) }
+                    },
+                    onNavigateToFriendsTab: {
+                        showPairingSheet = false
+                        onOpenFriendsTab()
                     }
+                )
+                .environmentObject(engineManager)
+            }
+            .sheet(isPresented: $showMarrySheet) {
+                MarryCoupleSheet(
+                    isBusy: vm.isMutatingLifecycle,
+                    alreadyConfirmedByMe: vm.dashboard?.marriageConfirmedBy.contains(where: {
+                        $0.caseInsensitiveCompare(currentUserId) == .orderedSame
+                    }) ?? false,
+                    onConfirm: { password, requirePartner in
+                        let ok = await vm.marryCouple(
+                            password: password,
+                            pinVerified: false,
+                            requirePartnerConfirm: requirePartner,
+                            using: engineManager
+                        )
+                        if ok {
+                            showMarrySheet = false
+                        }
+                    }
+                )
+            }
+    }
+
+    @MainActor
+    private func attachCoupleNavigationAndAlerts<Content: View>(to content: Content) -> some View {
+        content
+            .navigationDestination(isPresented: $showAlbumView) {
+                AlbumMemoriesView(
+                    initialMemories: vm.dashboard?.memories ?? [],
+                    partnerDisplayName: vm.dashboard?.partnerName
+                )
+                .environmentObject(engineManager)
+                .environmentObject(layoutMetrics)
+                .toolbar(.visible, for: .navigationBar)
+            }
+            .navigationDestination(isPresented: activePartnerChatBinding) {
+                if let target = activePartnerChatTarget {
+                    ChatThreadView(target: target)
+                        .environmentObject(engineManager)
+                        .environmentObject(layoutMetrics)
+                        .toolbar(.visible, for: .navigationBar)
                 }
-            )
-        }
-        .navigationDestination(isPresented: $showAlbumView) {
-            AlbumMemoriesView(
-                initialMemories: vm.dashboard?.memories ?? [],
-                partnerDisplayName: vm.dashboard?.partnerName
-            )
-            .environmentObject(engineManager)
-            .environmentObject(layoutMetrics)
-            .toolbar(.visible, for: .navigationBar)
-        }
-        .navigationDestination(isPresented: Binding(
-            get: { activePartnerChatTarget != nil },
-            set: { if !$0 { activePartnerChatTarget = nil } }
-        )) {
-            if let target = activePartnerChatTarget {
-                ChatThreadView(target: target)
-                    .environmentObject(engineManager)
-                    .environmentObject(layoutMetrics)
-                    .toolbar(.visible, for: .navigationBar)
             }
-        }
-        .alert("Chuyển sang trạng thái Chia tay?", isPresented: $showBreakupConfirmAlert) {
-            Button("Giữ lại", role: .cancel) {}
-            Button("Tạm dừng / Chia tay", role: .destructive) {
-                Task { await vm.requestBreakup(using: engineManager) }
+            .alert("Chuyển sang trạng thái Chia tay?", isPresented: $showBreakupConfirmAlert) {
+                Button("Giữ lại", role: .cancel) {}
+                Button("Tạm dừng / Chia tay", role: .destructive) {
+                    Task { await vm.requestBreakup(using: engineManager) }
+                }
+            } message: {
+                Text("Cặp đôi sẽ tạm đóng băng trong 30 ngày. Bạn có thể chọn Quay lại với nhau bất kỳ lúc nào để khôi phục nguyên vẹn số ngày yêu và cột mốc.")
             }
-        } message: {
-            Text("Cặp đôi sẽ tạm đóng băng trong 30 ngày. Bạn có thể chọn Quay lại với nhau bất kỳ lúc nào để khôi phục nguyên vẹn số ngày yêu và cột mốc.")
-        }
-        .alert("Chấm dứt Couple hoàn toàn?", isPresented: $showTerminateConfirmAlert) {
-            Button("Hủy", role: .cancel) {}
-            Button("Xác nhận chấm dứt", role: .destructive) {
-                Task { await vm.confirmPermanentBreakup(cancel: false, using: engineManager) }
+            .alert("Chấm dứt Couple hoàn toàn?", isPresented: $showTerminateConfirmAlert) {
+                Button("Hủy", role: .cancel) {}
+                Button("Xác nhận chấm dứt", role: .destructive) {
+                    Task { await vm.confirmPermanentBreakup(cancel: false, using: engineManager) }
+                }
+            } message: {
+                Text("Dữ liệu ghép đôi sẽ được lên lịch xóa sau 3 ngày nếu không hủy bỏ.")
             }
-        } message: {
-            Text("Dữ liệu ghép đôi sẽ được lên lịch xóa sau 3 ngày nếu không hủy bỏ.")
-        }
     }
 
     // MARK: - Subviews
@@ -864,8 +898,7 @@ struct CoupleView: View {
             } label: {
                 HStack(spacing: 8) {
                     if vm.isSavingNickname {
-                        MeyinLoadingView()
-                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                        MeyinLoadingView(tint: .white)
                     }
                     Text(vm.isSavingNickname ? "Đang lưu..." : "Lưu biệt danh")
                 }
@@ -1156,6 +1189,7 @@ struct CouplePairingSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let initialInviteCode: String?
+    var prefilledPartnerCode: String? = nil
     let onPairedOrSent: (String) -> Void
     let onNavigateToFriendsTab: () -> Void
 
@@ -1186,59 +1220,13 @@ struct CouplePairingSheet: View {
                     .pickerStyle(.segmented)
 
                     if mode == .codeOrId {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Nhập mã mời 6 ký tự, @username hoặc ID người thương")
-                                .font(.caption)
-                                .foregroundColor(AppPalette.textSecondary)
-
-                            TextField("Ví dụ: AB29XY hoặc @nguoithuong", text: $partnerInput)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .padding(12)
-                                .background(AppPalette.surfaceElevated)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                            Button {
-                                Task { await submitPair(partnerInput) }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    if isSubmitting {
-                                        MeyinLoadingView()
-                                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                                    }
-                                    Text(isSubmitting ? "Đang kết nối..." : "Gửi lời mời / Ghép đôi ngay")
-                                }
-                            }
-                            .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSubmitting || partnerInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                            .disabled(isSubmitting || partnerInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                        .solidCard()
+                        partnerCodeInputCard
                     } else {
-                        VStack(spacing: 12) {
-                            CameraQrScannerView(
-                                isPaused: isSubmitting,
-                                onDetected: { raw in
-                                    let normalized = normalizeCoupleQr(raw)
-                                    partnerInput = normalized
-                                    Task { await submitPair(normalized) }
-                                },
-                                onError: { err in
-                                    isError = true
-                                    statusMessage = err
-                                }
-                            )
-                            .frame(height: 240)
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-                            Text("Đưa mã QR ghép đôi của người thương vào khung hình.")
-                                .font(.caption)
-                                .foregroundColor(AppPalette.textSecondary)
-                        }
-                        .solidCard()
+                        qrPairScannerCard
                     }
 
                     if let statusMessage, !statusMessage.isEmpty {
-                        Text(statusMessage)
+                        Text(verbatim: statusMessage)
                             .font(.caption.weight(.medium))
                             .foregroundColor(isError ? AppPalette.danger : AppPalette.success)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1266,9 +1254,67 @@ struct CouplePairingSheet: View {
                 }
             }
             .task {
+                if let prefill = prefilledPartnerCode?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !prefill.isEmpty, partnerInput.isEmpty {
+                    partnerInput = normalizeCoupleQr(prefill)
+                }
                 await loadOrCreateInviteCode()
             }
         }
+    }
+
+    private var partnerCodeInputCard: some View {
+        let isEmptyInput = partnerInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Nhập mã mời 6 ký tự, @username hoặc ID người thương")
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+
+            TextField("Ví dụ: AB29XY hoặc @nguoithuong", text: $partnerInput)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            Button {
+                Task { await submitPair(partnerInput) }
+            } label: {
+                HStack(spacing: 8) {
+                    if isSubmitting {
+                        MeyinLoadingView(tint: .white)
+                    }
+                    Text(isSubmitting ? "Đang kết nối..." : "Gửi lời mời / Ghép đôi ngay")
+                }
+            }
+            .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSubmitting || isEmptyInput))
+            .disabled(isSubmitting || isEmptyInput)
+        }
+        .solidCard()
+    }
+
+    private var qrPairScannerCard: some View {
+        VStack(spacing: 12) {
+            CameraQrScannerView(
+                isPaused: isSubmitting,
+                onDetected: { raw in
+                    let normalized = normalizeCoupleQr(raw)
+                    partnerInput = normalized
+                    Task { await submitPair(normalized) }
+                },
+                onError: { err in
+                    isError = true
+                    statusMessage = err
+                }
+            )
+            .frame(height: 240)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            Text("Đưa mã QR ghép đôi của người thương vào khung hình.")
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+        }
+        .solidCard()
     }
 
     private var myInviteCodeCard: some View {
@@ -1347,7 +1393,7 @@ struct CouplePairingSheet: View {
         var trimmed = raw.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
         if let url = URL(string: trimmed),
            let scheme = url.scheme?.lowercased(),
-           ["soullink", "doffzuck", "http", "https"].contains(scheme) {
+           ["soullink", "doffzuck", "meyin", "http", "https"].contains(scheme) {
             if let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
                let code = queryItems.first(where: { ["code", "invite", "invite_code"].contains($0.name.lowercased()) })?.value,
                !code.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty {
@@ -1360,7 +1406,7 @@ struct CouplePairingSheet: View {
                 return host.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
             }
         }
-        for prefix in ["soullink://couple/", "doffzuck://couple/", "soullink:", "doffzuck:"] {
+        for prefix in ["soullink://couple/", "doffzuck://couple/", "meyin://couple/", "soullink:", "doffzuck:", "meyin:"] {
             if trimmed.lowercased().hasPrefix(prefix) {
                 trimmed = String(trimmed.dropFirst(prefix.count))
             }
@@ -1442,8 +1488,7 @@ private struct MarryCoupleSheet: View {
                     } label: {
                         HStack(spacing: 8) {
                             if isBusy {
-                                MeyinLoadingView()
-                                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                MeyinLoadingView(tint: .white)
                             }
                             Text(isBusy ? "Đang xác nhận..." : "Xác nhận Kết hôn")
                         }

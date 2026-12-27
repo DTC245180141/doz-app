@@ -78,6 +78,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -440,9 +441,13 @@ fun FriendsAreaScreen(
         }
     }
 
-    // Build dynamic filter chips ("Tất cả", "Gần tôi < 5km", plus Province/City/District groups) via Rust Core
-    val filterChips by remember(friends, myLocation.cityDistrict) {
-        derivedStateOf {
+    // Build dynamic filter chips ("Tất cả", "Gần tôi < 5km", plus Province/City/District groups) off Main thread via Rust Core
+    val filterChips by produceState<ImmutableList<uniffi.soullink_core.AreaFilterChipRecord>>(
+        initialValue = persistentListOf(),
+        key1 = friends,
+        key2 = myLocation.cityDistrict,
+    ) {
+        value = withContext(Dispatchers.Default) {
             val geoInputs = friends.map {
                 FriendGeoInput(
                     userId = it.userId,
@@ -456,35 +461,37 @@ fun FriendsAreaScreen(
         }
     }
 
-    val activeFilter by remember(filterChips, selectedFilterId) {
-        derivedStateOf {
-            filterChips.firstOrNull { it.id == selectedFilterId } ?: filterChips.first()
-        }
+    val activeFilter = remember(filterChips, selectedFilterId) {
+        filterChips.firstOrNull { it.id == selectedFilterId } ?: filterChips.firstOrNull()
     }
 
-    val filteredFriends by remember(friends, activeFilter) {
-        derivedStateOf {
-            when (activeFilter.kind) {
-                AreaFilterKind.ALL -> friends
-                AreaFilterKind.NEARBY5KM -> friends.filter {
-                    it.distanceKm != null && it.distanceKm <= 5.0
+    val filteredFriends = remember(friends, activeFilter) {
+        when (activeFilter?.kind) {
+            null,
+            AreaFilterKind.ALL,
+            -> friends
+            AreaFilterKind.NEARBY5KM -> friends.filter {
+                it.distanceKm != null && it.distanceKm <= 5.0
+            }.toImmutableList()
+            AreaFilterKind.AREA -> {
+                val kw = activeFilter.areaKeyword?.lowercase().orEmpty()
+                if (kw.isBlank()) friends
+                else friends.filter {
+                    it.cityDistrict.lowercase().contains(kw)
                 }.toImmutableList()
-                AreaFilterKind.AREA -> {
-                    val kw = activeFilter.areaKeyword?.lowercase().orEmpty()
-                    if (kw.isBlank()) friends
-                    else friends.filter {
-                        it.cityDistrict.lowercase().contains(kw)
-                    }.toImmutableList()
-                }
             }
         }
     }
 
-    val radarBlips by remember(filteredFriends, myLocation) {
-        derivedStateOf {
-            if (filteredFriends.isEmpty()) {
-                persistentListOf()
-            } else {
+    val radarBlips by produceState<ImmutableList<RadarBlipUiModel>>(
+        initialValue = persistentListOf(),
+        key1 = filteredFriends,
+        key2 = myLocation,
+    ) {
+        value = if (filteredFriends.isEmpty()) {
+            persistentListOf()
+        } else {
+            withContext(Dispatchers.Default) {
                 val byId = filteredFriends.associateBy { it.userId }
                 val geoInputs = filteredFriends.map {
                     FriendGeoInput(
@@ -742,9 +749,10 @@ fun FriendsAreaScreen(
                     items(
                         items = filterChips,
                         key = { it.id },
+                        contentType = { "area_filter_chip" },
                     ) { chip ->
                         FilterChip(
-                            selected = chip.id == activeFilter.id,
+                            selected = chip.id == activeFilter?.id,
                             onClick = {
                                 haptics.onSegmentTick()
                                 selectedFilterId = chip.id
@@ -802,7 +810,7 @@ fun FriendsAreaScreen(
                             text = if (friends.isEmpty()) {
                                 "Chưa có bạn bè nào trong danh sách"
                             } else {
-                                "Không có bạn bè trong bộ lọc \"${activeFilter.label}\""
+                                "Không có bạn bè trong bộ lọc \"${activeFilter?.label ?: "Tất cả"}\""
                             },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,

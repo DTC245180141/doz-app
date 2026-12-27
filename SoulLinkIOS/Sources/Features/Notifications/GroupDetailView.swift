@@ -80,7 +80,19 @@ struct CommunityGroupsBrowserView: View {
     @State private var showJoinByInviteSheet: Bool = false
     @State private var selectedGroup: GroupSummaryRecord?
 
+    private var selectedGroupPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { selectedGroup != nil },
+            set: { if !$0 { selectedGroup = nil } }
+        )
+    }
+
     var body: some View {
+        let base = browserMainContent
+        return attachBrowserModalsAndTask(to: base)
+    }
+
+    private var browserMainContent: some View {
         VStack(spacing: 12) {
             Picker("Chế độ nhóm", selection: $selectedSegment) {
                 Text("Nhóm của tôi (\(vm.myGroups.count))").tag(0)
@@ -91,155 +103,178 @@ struct CommunityGroupsBrowserView: View {
             .padding(.top, 8)
 
             if selectedSegment == 1 {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundColor(AppPalette.textSecondary)
-                    TextField("Tìm kiếm nhóm cộng đồng...", text: $searchQuery)
-                        .onSubmit {
-                            Task { await vm.loadAll(query: searchQuery, using: engineManager) }
-                        }
-                    if !searchQuery.isEmpty {
-                        Button {
-                            searchQuery = ""
-                            Task { await vm.loadAll(query: "", using: engineManager) }
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundColor(AppPalette.textSecondary)
-                        }
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(AppPalette.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
-                )
-                .padding(.horizontal, 14)
+                discoverSearchBar
             }
 
-            ScrollView {
-                LazyVStack(spacing: 12) {
-                    if let errorMsg = vm.errorMessage, !errorMsg.isEmpty {
-                        Text(errorMsg)
-                            .font(.caption)
-                            .foregroundColor(AppPalette.danger)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(AppPalette.dangerSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-
-                    let activeList = selectedSegment == 0 ? vm.myGroups : vm.discoveredGroups
-
-                    if vm.isLoading && activeList.isEmpty {
-                        ProgressView("Đang tải danh sách nhóm...")
-                            .padding(.vertical, 40)
-                    } else if activeList.isEmpty {
-                        VStack(spacing: 10) {
-                            Image(systemName: "person.3.fill")
-                                .font(.system(size: 34))
-                                .foregroundColor(AppPalette.primary)
-                            Text(selectedSegment == 0 ? "Bạn chưa tham gia nhóm nào" : "Không tìm thấy nhóm phù hợp")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundColor(AppPalette.textPrimary)
-                            Text("Khám phá các nhóm cộng đồng hoặc tự tạo nhóm mới để chia sẻ bài viết.")
-                                .font(.caption)
-                                .foregroundColor(AppPalette.textSecondary)
-                                .multilineTextAlignment(.center)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 20)
-                        .solidCard()
-                    } else {
-                        ForEach(activeList, id: \.id) { group in
-                            groupRow(group)
-                        }
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 16)
-            }
-            .refreshable {
-                await vm.loadAll(query: searchQuery, using: engineManager)
-            }
+            browserGroupsScrollList
         }
         .background(AppPalette.background.ignoresSafeArea())
         .navigationTitle("Nhóm cộng đồng")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button {
-                    HapticFeedback.light()
-                    showJoinByInviteSheet = true
-                } label: {
-                    Image(systemName: "link.badge.plus")
-                        .foregroundColor(AppPalette.secondary)
-                }
-                .accessibilityLabel("Tham gia bằng mã mời")
-
-                Button {
-                    HapticFeedback.light()
-                    showCreateGroupSheet = true
-                } label: {
-                    Image(systemName: "plus.circle.fill")
-                        .foregroundColor(AppPalette.primary)
-                }
-                .accessibilityLabel("Tạo nhóm mới")
+                browserToolbarButtons
             }
         }
-        .sheet(isPresented: $showJoinByInviteSheet) {
-            JoinGroupByInviteSheet { joined in
-                vm.myGroups.removeAll { $0.id == joined.id }
-                vm.myGroups.insert(joined, at: 0)
+    }
+
+    private var discoverSearchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundColor(AppPalette.textSecondary)
+            TextField("Tìm kiếm nhóm cộng đồng...", text: $searchQuery)
+                .onSubmit {
+                    Task { await vm.loadAll(query: searchQuery, using: engineManager) }
+                }
+            if !searchQuery.isEmpty {
+                Button {
+                    searchQuery = ""
+                    Task { await vm.loadAll(query: "", using: engineManager) }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(AppPalette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
+        )
+        .padding(.horizontal, 14)
+    }
+
+    private var browserGroupsScrollList: some View {
+        let activeList = selectedSegment == 0 ? vm.myGroups : vm.discoveredGroups
+        return ScrollView {
+            LazyVStack(spacing: 12) {
+                if let errorMsg = vm.errorMessage, !errorMsg.isEmpty {
+                    Text(verbatim: errorMsg)
+                        .font(.caption)
+                        .foregroundColor(AppPalette.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(AppPalette.dangerSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                if vm.isLoading && activeList.isEmpty {
+                    ProgressView("Đang tải danh sách nhóm...")
+                        .padding(.vertical, 40)
+                } else if activeList.isEmpty {
+                    emptyGroupsCard
+                } else {
+                    ForEach(activeList, id: \.id) { group in
+                        groupRow(group)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 16)
+        }
+        .refreshable {
+            await vm.loadAll(query: searchQuery, using: engineManager)
+        }
+    }
+
+    private var emptyGroupsCard: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "person.3.fill")
+                .font(.system(size: 34))
+                .foregroundColor(AppPalette.primary)
+            Text(selectedSegment == 0 ? "Bạn chưa tham gia nhóm nào" : "Không tìm thấy nhóm phù hợp")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(AppPalette.textPrimary)
+            Text("Khám phá các nhóm cộng đồng hoặc tự tạo nhóm mới để chia sẻ bài viết.")
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 20)
+        .solidCard()
+    }
+
+    @ViewBuilder
+    private var browserToolbarButtons: some View {
+        Button {
+            HapticFeedback.light()
+            showJoinByInviteSheet = true
+        } label: {
+            Image(systemName: "link.badge.plus")
+                .foregroundColor(AppPalette.secondary)
+        }
+        .accessibilityLabel("Tham gia bằng mã mời")
+
+        Button {
+            HapticFeedback.light()
+            showCreateGroupSheet = true
+        } label: {
+            Image(systemName: "plus.circle.fill")
+                .foregroundColor(AppPalette.primary)
+        }
+        .accessibilityLabel("Tạo nhóm mới")
+    }
+
+    @MainActor
+    private func attachBrowserModalsAndTask<Content: View>(to content: Content) -> some View {
+        content
+            .sheet(isPresented: $showJoinByInviteSheet) {
+                JoinGroupByInviteSheet { joined in
+                    vm.myGroups.removeAll { $0.id == joined.id }
+                    vm.myGroups.insert(joined, at: 0)
+                    selectedGroup = joined
+                }
+                .environmentObject(engineManager)
+            }
+            .navigationDestination(isPresented: selectedGroupPresentedBinding) {
+                if let group = selectedGroup {
+                    GroupDetailView(group: group)
+                        .environmentObject(engineManager)
+                        .toolbar(.hidden, for: .tabBar)
+                }
+            }
+            .sheet(isPresented: $showCreateGroupSheet) {
+                CreateCommunityGroupSheet { name, desc in
+                    let created = try await vm.createCommunityGroup(
+                        name: name,
+                        description: desc,
+                        using: engineManager
+                    )
+                    selectedGroup = created
+                }
+            }
+            .task {
+                await handleInitialLoadAndDeepLink()
+            }
+    }
+
+    private func handleInitialLoadAndDeepLink() async {
+        await vm.loadAll(query: searchQuery, using: engineManager)
+        guard let target = initialGroupOrInvite?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !target.isEmpty else {
+            return
+        }
+        let matched = vm.myGroups.first(where: {
+            $0.id.caseInsensitiveCompare(target) == .orderedSame ||
+                $0.inviteCode.caseInsensitiveCompare(target) == .orderedSame
+        }) ?? vm.discoveredGroups.first(where: {
+            $0.id.caseInsensitiveCompare(target) == .orderedSame ||
+                $0.inviteCode.caseInsensitiveCompare(target) == .orderedSame
+        })
+        if let matched {
+            if matched.isMember {
+                selectedGroup = matched
+            } else if let joined = await vm.joinGroup(matched, using: engineManager) {
                 selectedGroup = joined
             }
-            .environmentObject(engineManager)
-        }
-        .navigationDestination(isPresented: Binding(
-            get: { selectedGroup != nil },
-            set: { if !$0 { selectedGroup = nil } }
-        )) {
-            if let group = selectedGroup {
-                GroupDetailView(group: group)
-                    .environmentObject(engineManager)
-                    .toolbar(.hidden, for: .tabBar)
-            }
-        }
-        .sheet(isPresented: $showCreateGroupSheet) {
-            CreateCommunityGroupSheet { name, desc in
-                let created = try await vm.createCommunityGroup(
-                    name: name,
-                    description: desc,
-                    using: engineManager
-                )
-                selectedGroup = created
-            }
-        }
-        .task {
-            await vm.loadAll(query: searchQuery, using: engineManager)
-            if let target = initialGroupOrInvite?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !target.isEmpty {
-                let matched = vm.myGroups.first(where: {
-                    $0.id.caseInsensitiveCompare(target) == .orderedSame ||
-                        $0.inviteCode.caseInsensitiveCompare(target) == .orderedSame
-                }) ?? vm.discoveredGroups.first(where: {
-                    $0.id.caseInsensitiveCompare(target) == .orderedSame ||
-                        $0.inviteCode.caseInsensitiveCompare(target) == .orderedSame
-                })
-                if let matched {
-                    if matched.isMember {
-                        selectedGroup = matched
-                    } else if let joined = await vm.joinGroup(matched, using: engineManager) {
-                        selectedGroup = joined
-                    }
-                } else {
-                    selectedSegment = 1
-                    searchQuery = target
-                    await vm.loadAll(query: target, using: engineManager)
-                }
-            }
+        } else {
+            selectedSegment = 1
+            searchQuery = target
+            await vm.loadAll(query: target, using: engineManager)
         }
     }
 
@@ -339,7 +374,9 @@ final class GroupDetailViewModel: ObservableObject {
         do {
             var uploadedImages: [String] = []
             if let rawData = imageData {
-                let compressed = LocalMediaProcessor.compressImageForUpload(data: rawData) ?? rawData
+                let compressed = await Task.detached(priority: .userInitiated) {
+                    LocalMediaProcessor.compressImageForUpload(data: rawData)
+                }.value ?? rawData
                 let url = try await engine.uploadPostImageBytes(imageBytes: compressed)
                 uploadedImages.append(url)
             }
@@ -373,6 +410,7 @@ struct GroupDetailView: View {
     @State private var draftText: String = ""
     @State private var pickedPhotoItem: PhotosPickerItem?
     @State private var pickedImageData: Data?
+    @State private var pickedPreviewImage: UIImage?
     @State private var activeEntryForComments: GroupFeedEntryRecord?
     @State private var showMembersSheet: Bool = false
 
@@ -448,8 +486,18 @@ struct GroupDetailView: View {
         }
         .onChange(of: pickedPhotoItem) { newItem in
             Task {
-                guard let newItem else { return }
-                pickedImageData = try? await newItem.loadTransferable(type: Data.self)
+                guard let newItem else {
+                    pickedImageData = nil
+                    pickedPreviewImage = nil
+                    return
+                }
+                if let data = try? await newItem.loadTransferable(type: Data.self) {
+                    let preview = await Task.detached(priority: .userInitiated) {
+                        UIImage(data: data)
+                    }.value
+                    pickedImageData = data
+                    pickedPreviewImage = preview
+                }
             }
         }
         .sheet(item: $activeEntryForComments) { entry in
@@ -489,16 +537,21 @@ struct GroupDetailView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .disabled(vm.isPosting)
 
-            if let data = pickedImageData, let uiImage = UIImage(data: data) {
+            if let uiImage = pickedPreviewImage {
                 ZStack(alignment: .topTrailing) {
-                    Image(uiImage: uiImage)
-                        .resizable()
-                        .scaledToFill()
+                    Color.clear
                         .frame(maxWidth: .infinity)
                         .frame(height: 160)
+                        .overlay(
+                            Image(uiImage: uiImage)
+                                .resizable()
+                                .scaledToFill()
+                        )
+                        .clipped()
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     Button {
                         pickedImageData = nil
+                        pickedPreviewImage = nil
                         pickedPhotoItem = nil
                     } label: {
                         Image(systemName: "xmark.circle.fill")
@@ -534,14 +587,14 @@ struct GroupDetailView: View {
                         if ok {
                             draftText = ""
                             pickedImageData = nil
+                            pickedPreviewImage = nil
                             pickedPhotoItem = nil
                         }
                     }
                 } label: {
                     HStack(spacing: 6) {
                         if vm.isPosting {
-                            MeyinLoadingView()
-                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                            MeyinLoadingView(tint: .white)
                         }
                         Text(vm.isPosting ? "Đang đăng..." : "Đăng bài")
                     }
@@ -800,8 +853,7 @@ private struct CreateCommunityGroupSheet: View {
                 } label: {
                     HStack {
                         if isSubmitting {
-                            MeyinLoadingView()
-                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                            MeyinLoadingView(tint: .white)
                         }
                         Text(isSubmitting ? "Đang tạo..." : "Tạo nhóm cộng đồng")
                     }

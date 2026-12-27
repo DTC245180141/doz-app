@@ -1828,39 +1828,23 @@ pub(crate) async fn record_media_owner(state: &AppState, object_key: &str, user_
         return;
     };
     let redis_key = format!("media_owner:{normalized}");
-    match state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    {
-        Ok(mut conn) => {
-            let res: Result<(), _> = redis::cmd("SET")
-                .arg(&redis_key)
-                .arg(user_id.to_string())
-                .arg("EX")
-                .arg(MEDIA_OWNER_TTL_SECS)
-                .query_async(&mut conn)
-                .await;
-            if let Err(err) = res {
-                tracing::warn!(%user_id, object_key = %normalized, error = %err, "Failed to record media owner in Redis");
-            }
-        }
-        Err(err) => {
-            tracing::warn!(%user_id, object_key = %normalized, error = %err, "Redis unavailable while recording media owner");
-        }
+    let mut conn = state.db.redis_conn.clone();
+    let res: Result<(), _> = redis::cmd("SET")
+        .arg(&redis_key)
+        .arg(user_id.to_string())
+        .arg("EX")
+        .arg(MEDIA_OWNER_TTL_SECS)
+        .query_async(&mut conn)
+        .await;
+    if let Err(err) = res {
+        tracing::warn!(%user_id, object_key = %normalized, error = %err, "Failed to record media owner in Redis");
     }
 }
 
 pub(crate) async fn get_media_owner(state: &AppState, object_key: &str) -> Option<Uuid> {
     let normalized = normalize_object_key(object_key)?;
     let redis_key = format!("media_owner:{normalized}");
-    let mut conn = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-        .ok()?;
+    let mut conn = state.db.redis_conn.clone();
     let raw: Option<String> = redis::cmd("GET")
         .arg(&redis_key)
         .query_async(&mut conn)

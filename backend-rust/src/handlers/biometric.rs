@@ -292,7 +292,7 @@ pub async fn biometric_login(
                 k.public_key_spki \
          FROM users u \
          INNER JOIN user_biometric_keys k ON k.user_id = u.id \
-         WHERE (LOWER(COALESCE(u.login_username, u.username)) = LOWER($1) OR LOWER(u.username) = LOWER($1)) \
+         WHERE (LOWER(u.login_username) = LOWER($1) OR (u.login_username IS NULL AND LOWER(u.username) = LOWER($1))) \
            AND k.device_id = $2 \
          LIMIT 1",
     )
@@ -675,7 +675,7 @@ pub async fn biometric_reset_password(
         "SELECT u.id AS user_id, k.public_key_spki \
          FROM users u \
          INNER JOIN user_biometric_keys k ON k.user_id = u.id \
-         WHERE (LOWER(COALESCE(u.login_username, u.username)) = LOWER($1) OR LOWER(u.username) = LOWER($1)) \
+         WHERE (LOWER(u.login_username) = LOWER($1) OR (u.login_username IS NULL AND LOWER(u.username) = LOWER($1))) \
            AND k.device_id = $2 \
          LIMIT 1",
     )

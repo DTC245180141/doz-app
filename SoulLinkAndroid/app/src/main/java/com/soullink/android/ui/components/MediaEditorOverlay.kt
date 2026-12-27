@@ -137,6 +137,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -1662,7 +1663,7 @@ private fun PhotoEditorCanvasStage(
         val stageWDp = with(density) { stageW.toDp() }
         val stageHDp = with(density) { stageH.toDp() }
 
-        BoxWithConstraints(
+        Box(
             modifier = Modifier
                 .size(stageWDp, stageHDp)
                 .clip(RoundedCornerShape(20.dp))
@@ -1762,14 +1763,11 @@ private fun InteractiveTextOverlayLayer(
             val trimmedText = item.text.trim()
             if (trimmedText.isEmpty()) return@forEach
 
-            var boxSize by remember(item.id) { mutableStateOf(IntSize.Zero) }
             val latestItem by rememberUpdatedState(item)
             val isSelected = isTextEditingActive && activeTextId == item.id
 
             val centerPxX = item.normalizedX.coerceIn(0f, 1f) * stageWidthPx
             val centerPxY = item.normalizedY.coerceIn(0f, 1f) * stageHeightPx
-            val topLeftX = centerPxX - boxSize.width / 2f
-            val topLeftY = centerPxY - boxSize.height / 2f
 
             val fontFamily = item.font.toComposeFontFamily()
             val fontWeight = item.font.toComposeFontWeight()
@@ -1796,8 +1794,14 @@ private fun InteractiveTextOverlayLayer(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .offset { IntOffset(topLeftX.roundToInt(), topLeftY.roundToInt()) }
-                    .onSizeChanged { boxSize = it }
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        val x = (centerPxX - placeable.width / 2f).roundToInt()
+                        val y = (centerPxY - placeable.height / 2f).roundToInt()
+                        layout(placeable.width, placeable.height) {
+                            placeable.place(x, y)
+                        }
+                    }
                     .pointerInput(item.id, stageWidthPx, stageHeightPx) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
@@ -2392,7 +2396,7 @@ private fun PhotoEditorControlsPanel(
             contentPadding = PaddingValues(horizontal = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(PhotoToolTab.entries, key = { it.name }) { tab ->
+            items(PhotoToolTab.entries, key = { it.name }, contentType = { "photo_tool_tab" }) { tab ->
                 val selected = activeTab == tab
                 FilterChip(
                     selected = selected,
@@ -2509,7 +2513,7 @@ private fun PhotoEditorControlsPanel(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        items(cropOptions, key = { it.id }) { aspect ->
+                        items(cropOptions, key = { it.id }, contentType = { "crop_aspect_chip" }) { aspect ->
                             val isSelectedAspect = cropAspect == aspect
                             FilterChip(
                                 selected = isSelectedAspect,
@@ -2641,7 +2645,7 @@ private fun TextOverlayEditorPanel(
                     ),
                 )
             }
-            items(textOverlays, key = { it.id }) { item ->
+            items(textOverlays, key = { it.id }, contentType = { "text_layer_chip" }) { item ->
                 val selected = activeItem?.id == item.id
                 val chipLabel = item.text.trim().ifBlank { "Chữ mới" }.take(12)
                 FilterChip(
@@ -2727,7 +2731,7 @@ private fun TextOverlayEditorPanel(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                items(TextOverlayFont.entries, key = { it.name }) { font ->
+                items(TextOverlayFont.entries, key = { it.name }, contentType = { "text_font_chip" }) { font ->
                     val selected = activeItem.font == font
                     FilterChip(
                         selected = selected,
@@ -2771,7 +2775,7 @@ private fun TextOverlayEditorPanel(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    items(TextOverlayStyle.entries, key = { it.name }) { style ->
+                    items(TextOverlayStyle.entries, key = { it.name }, contentType = { "text_style_chip" }) { style ->
                         val selected = activeItem.style == style
                         FilterChip(
                             selected = selected,
@@ -2845,7 +2849,7 @@ private fun TextOverlayEditorPanel(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                items(EditorTextColors, key = { it }) { argb ->
+                items(EditorTextColors, key = { it }, contentType = { "text_color_swatch" }) { argb ->
                     val selected = activeItem.colorArgb == argb
                     Box(
                         modifier = Modifier
@@ -3582,7 +3586,7 @@ private fun VideoEditorControlsPanel(
                 modifier = Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(QuickPhotoFilters, key = { it.id }) { preset ->
+                items(QuickPhotoFilters, key = { it.id }, contentType = { "quick_filter_chip" }) { preset ->
                     val isPresetSelected = selectedFilter == preset
                     FilterChip(
                         selected = isPresetSelected,
@@ -3712,7 +3716,7 @@ private fun VideoEditorControlsPanel(
                     }
                 }
 
-                items(serverTracks, key = { it.id }) { track ->
+                items(serverTracks, key = { it.id }, contentType = { "inline_music_track" }) { track ->
                     val selected = selectedMusicTrackId == track.id
                     val isDownloading = downloadingInlineTrackId == track.id
                     Surface(
@@ -4153,7 +4157,7 @@ internal fun EditorMusicLibrarySheet(
                         .fillMaxWidth()
                         .heightIn(max = 320.dp),
                 ) {
-                    items(tracks, key = { it.id }) { track ->
+                    items(tracks, key = { it.id }, contentType = { "music_library_track" }) { track ->
                         val isPreviewing = track.id == previewingTrackId
                         val isDownloading = track.id == downloadingTrackId
                         val isCached = remember(track.id, cacheTick) {

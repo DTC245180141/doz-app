@@ -16,7 +16,7 @@ settings:
 packages:
   WebRTC:
     url: https://github.com/stasel/WebRTC.git
-    from: 159.0.0
+    exactVersion: 159.0.0
 
 targets:
   DoffZuck:
@@ -44,6 +44,8 @@ targets:
             CFBundleURLName: com.doffzuck.ios
             CFBundleURLSchemes:
               - doffzuck
+              - soullink
+              - meyin
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIRequiresFullScreen: false
@@ -96,6 +98,9 @@ targets:
           APS_ENVIRONMENT: development
         Release:
           APS_ENVIRONMENT: production
+          SWIFT_COMPILATION_MODE: wholemodule
+          DEAD_CODE_STRIPPING: YES
+          DEBUG_INFORMATION_FORMAT: dwarf
     dependencies:
       # Static .a XCFramework is statically linked into DoffZuck; embed must be false for xcodebuild archive
       - framework: Frameworks/SoulLinkCore.xcframework
@@ -133,7 +138,7 @@ targets:
     info:
       path: WidgetExtension/Info.plist
       properties:
-        CFBundleDisplayName: Meyin
+        CFBundleDisplayName: Meyin Couple
         CFBundleName: Meyin Couple
         CFBundlePackageType: "$(PRODUCT_BUNDLE_PACKAGE_TYPE)"
         NSExtension:
@@ -147,6 +152,7 @@ targets:
         INFOPLIST_FILE: WidgetExtension/Info.plist
         CODE_SIGN_ENTITLEMENTS: WidgetExtension/DoffZuckWidget.entitlements
         SWIFT_VERSION: "5.0"
+        OTHER_SWIFT_FLAGS: "$(inherited) -Xfrontend -warn-long-expression-type-checking=500"
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
@@ -156,6 +162,9 @@ targets:
           APS_ENVIRONMENT: development
         Release:
           APS_ENVIRONMENT: production
+          SWIFT_COMPILATION_MODE: wholemodule
+          DEAD_CODE_STRIPPING: YES
+          DEBUG_INFORMATION_FORMAT: dwarf
     dependencies:
       - sdk: WidgetKit.framework
       - sdk: SwiftUI.framework

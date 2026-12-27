@@ -356,9 +356,6 @@ internal fun postPrivacyIconAndLabel(visibility: String): Pair<ImageVector, Stri
     return option.icon to option.label
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-
 internal fun formatPostLocationBadge(distanceKm: Double?, province: String?): String? {
     if (distanceKm != null && distanceKm.isFinite() && distanceKm >= 0.0) {
         return when {
@@ -372,8 +369,6 @@ internal fun formatPostLocationBadge(distanceKm: Double?, province: String?): St
     }
     return province?.trim()?.takeIf { it.isNotEmpty() }
 }
-
-@Composable
 
 internal fun resolveFeedImageModel(rawPath: String): Any {
     val trimmed = rawPath.trim()
@@ -533,8 +528,6 @@ internal fun saveImageBytesToGallery(context: Context, bytes: ByteArray) {
         throw e
     }
 }
-
-@Composable
 
 internal fun buildPostShareSummaryLine(post: FeedPostUiModel): String {
     val hasVideo = !resolvePostVideoPath(post).isNullOrBlank()

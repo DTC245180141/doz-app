@@ -112,6 +112,7 @@ fn ws_event_lane_key(ev: &WsEvent) -> String {
 const EVENT_LANE_CAPACITY: usize = 256;
 const MAX_ACTIVE_EVENT_LANES: usize = 64;
 const OVERFLOW_EVENT_LANE_KEY: &str = "__overflow_social__";
+const EVENT_LANE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 fn is_transient_ws_event(ev: &WsEvent) -> bool {
     matches!(
@@ -214,6 +215,15 @@ impl RealtimeCoordinator {
             http_ctx_kicked.handle_session_kicked_new_device_for_token(reason, req_token, None, None);
         });
 
+        let http_ctx_banned = Arc::clone(&self.pipeline_deps.http_ctx);
+        let on_device_banned: InvalidateSessionFn = Arc::new(move |_reason| {
+            http_ctx_banned.reset_login_grace_window();
+            http_ctx_banned.clear_session_and_run_cleanup();
+            let _ = http_ctx_banned
+                .local_cache
+                .remove_app_setting("e2ee.needs_key_backup");
+        });
+
         let deps = Arc::clone(&self.pipeline_deps);
         let lanes = Arc::clone(&self.event_lanes);
         let on_event: EventDispatchFn = Arc::new(move |ev| {
@@ -228,6 +238,7 @@ impl RealtimeCoordinator {
                 sync_clock: Some(sync_clock),
                 invalidate_session: Some(invalidate_session),
                 invalidate_kicked_session: Some(invalidate_kicked_session),
+                on_device_banned: Some(on_device_banned),
                 app_version_code: Some(Arc::clone(&self.pipeline_deps.http_ctx.app_version_code)),
             },
             on_event,
@@ -248,8 +259,9 @@ impl RealtimeCoordinator {
         if !guard.contains_key(&lane_key) && guard.len() >= MAX_ACTIVE_EVENT_LANES {
             lane_key = OVERFLOW_EVENT_LANE_KEY.to_string();
         }
+        let mut pending_ev = ev;
         if let Some(tx) = guard.get(&lane_key) {
-            match tx.try_send(ev) {
+            match tx.try_send(pending_ev) {
                 Ok(()) => return,
                 Err(mpsc::error::TrySendError::Full(returned_ev)) => {
                     if transient {
@@ -266,10 +278,10 @@ impl RealtimeCoordinator {
                     }
                     return;
                 }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    tracing::warn!(lane = %lane_key, "Event lane closed unexpectedly; recreating lane");
+                Err(mpsc::error::TrySendError::Closed(returned_ev)) => {
+                    tracing::warn!(lane = %lane_key, "Event lane closed unexpectedly; recreating lane and retrying event");
                     guard.remove(&lane_key);
-                    return;
+                    pending_ev = returned_ev;
                 }
             }
         }
@@ -277,15 +289,21 @@ impl RealtimeCoordinator {
             return;
         };
         let (tx, mut rx) = mpsc::channel::<WsEvent>(EVENT_LANE_CAPACITY);
-        let _ = tx.try_send(ev);
+        let _ = tx.try_send(pending_ev);
         guard.insert(lane_key.clone(), tx);
         drop(guard);
 
         let worker_deps = Arc::clone(deps);
         let lanes_ref = Arc::clone(lanes);
         rt.spawn(async move {
-            while let Some(next_ev) = rx.recv().await {
+            while let Ok(Some(next_ev)) =
+                tokio::time::timeout(EVENT_LANE_IDLE_TIMEOUT, rx.recv()).await
+            {
                 process_ws_event(Arc::clone(&worker_deps), next_ev).await;
+            }
+            rx.close();
+            while let Ok(rem_ev) = rx.try_recv() {
+                process_ws_event(Arc::clone(&worker_deps), rem_ev).await;
             }
             if let Ok(mut g) = lanes_ref.lock()
                 && g.get(&lane_key).is_some_and(mpsc::Sender::is_closed)

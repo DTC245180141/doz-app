@@ -601,7 +601,8 @@ pub async fn toggle_ban_device(
     let linked_user_id: Option<Uuid> = row.try_get("user_id")?;
     let is_banned: bool = row.try_get("is_banned")?;
 
-    if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
+    {
+        let mut conn = state.db.redis_conn.clone();
         let _: Result<i64, _> = redis::cmd("DEL")
             .arg(format!("ban_check:dev:{saved_device_id}"))
             .query_async(&mut conn)
@@ -830,7 +831,8 @@ pub async fn toggle_ban_user(
     let username: String = updated.try_get("username")?;
     let locked_at: Option<DateTime<Utc>> = updated.try_get("locked_at").ok().flatten();
 
-    if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
+    {
+        let mut conn = state.db.redis_conn.clone();
         let _: Result<i64, _> = redis::cmd("DEL")
             .arg(format!("ban_check:user:{user_id}"))
             .arg(format!("user_account_status:{user_id}"))
@@ -889,11 +891,7 @@ pub async fn toggle_ban_user(
 }
 
 async fn revoke_all_sessions_internal(state: &AppState, user_id: Uuid) -> AppResult<(usize, i64)> {
-    let mut conn = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await?;
+    let mut conn = state.db.redis_conn.clone();
 
     // Quét và xóa toàn bộ refresh token keys của user trên Redis
     let pattern = format!("refresh:{user_id}:*");
@@ -1074,12 +1072,8 @@ pub async fn ban_cloudflare_ip(
     .fetch_one(&state.db.pg_pool)
     .await?;
 
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
     {
+        let mut conn = state.db.redis_conn.clone();
         let _: Result<String, _> = redis::cmd("SET")
             .arg(format!("banned_ip:{ip}"))
             .arg("1")
@@ -1131,12 +1125,8 @@ pub async fn unban_cloudflare_ip(
         .execute(&state.db.pg_pool)
         .await?;
 
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
     {
+        let mut conn = state.db.redis_conn.clone();
         let _: Result<i64, _> = redis::cmd("DEL")
             .arg(format!("banned_ip:{clean_ip}"))
             .arg(format!("ip_ban_cache:{clean_ip}"))
@@ -1955,12 +1945,8 @@ pub async fn get_system_status(
     let mut uptime_seconds = 0_i64;
     let mut total_keys = 0_i64;
 
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
     {
+        let mut conn = state.db.redis_conn.clone();
         if let Ok(info) = redis::cmd("INFO").query_async::<String>(&mut conn).await {
             if let Some(mem) = parse_redis_info_field(&info, "used_memory_human") {
                 used_memory_human = mem;
@@ -2060,12 +2046,8 @@ pub async fn toggle_maintenance_mode(
         guard.clone()
     };
 
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
     {
+        let mut conn = state.db.redis_conn.clone();
         let _: Result<String, _> = redis::cmd("SET")
             .arg("system:maintenance_mode")
             .arg(if payload.enabled { "1" } else { "0" })
@@ -2178,11 +2160,7 @@ pub async fn send_test_notification(
     let encoded = serde_json::to_string(&event)
         .map_err(|err| AppError::Internal(format!("serialize notification failed: {err}")))?;
 
-    let mut conn = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await?;
+    let mut conn = state.db.redis_conn.clone();
     let _: i64 = redis::cmd("PUBLISH")
         .arg(format!("user_channel:{user_id}"))
         .arg(&encoded)

@@ -29,6 +29,7 @@ const MAX_SCAN_DEPTH: usize = 4;
 const MUSIC_STREAM_CACHE_CONTROL: &str = "public, max-age=2592000, immutable";
 const MUSIC_COVER_CACHE_CONTROL: &str = "public, max-age=86400";
 const MUSIC_CACHE_TTL: Duration = Duration::from_secs(60);
+const MUSIC_404_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
 const MAX_MUSIC_COVER_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
@@ -93,9 +94,27 @@ async fn find_cover_file_for_track(
 }
 
 static LAST_MUSIC_SCAN: OnceLock<RwLock<Option<Instant>>> = OnceLock::new();
+static LAST_MUSIC_404_REFRESH: OnceLock<RwLock<Option<Instant>>> = OnceLock::new();
 
 fn last_music_scan_lock() -> &'static RwLock<Option<Instant>> {
     LAST_MUSIC_SCAN.get_or_init(|| RwLock::new(None))
+}
+
+fn last_music_404_refresh_lock() -> &'static RwLock<Option<Instant>> {
+    LAST_MUSIC_404_REFRESH.get_or_init(|| RwLock::new(None))
+}
+
+async fn refresh_music_library_on_miss_throttled(state: &AppState) {
+    {
+        let mut guard = last_music_404_refresh_lock().write().await;
+        if let Some(last) = *guard
+            && last.elapsed() < MUSIC_404_REFRESH_COOLDOWN
+        {
+            return;
+        }
+        *guard = Some(Instant::now());
+    }
+    let _ = refresh_music_library(state).await;
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -228,81 +247,86 @@ pub fn estimate_audio_duration_ms(file_size_bytes: u64) -> u64 {
 
 /// Quét toàn bộ file nhạc hợp lệ từ danh sách thư mục cấu hình (`music_import` & `media/music`).
 pub async fn scan_music_directories(dirs: &[&Path]) -> HashMap<String, IndexedMusicTrack> {
-    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
-    let mut stack: Vec<(PathBuf, usize)> = Vec::new();
+    let owned_dirs: Vec<PathBuf> = dirs.iter().map(|d| d.to_path_buf()).collect();
+    tokio::task::spawn_blocking(move || {
+        let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
+        let mut stack: Vec<(PathBuf, usize)> = Vec::new();
 
-    for &dir in dirs {
-        if !dir.exists() {
-            continue;
+        for dir in owned_dirs {
+            if !dir.exists() {
+                continue;
+            }
+            let canonical = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+            if seen_dirs.insert(canonical) {
+                stack.push((dir, 0));
+            }
         }
-        let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        if seen_dirs.insert(canonical) {
-            stack.push((dir.to_path_buf(), 0));
-        }
-    }
 
-    let mut tracks: HashMap<String, IndexedMusicTrack> = HashMap::new();
+        let mut tracks: HashMap<String, IndexedMusicTrack> = HashMap::new();
 
-    while let Some((current_dir, depth)) = stack.pop() {
-        let Ok(mut entries) = tokio::fs::read_dir(&current_dir).await else {
-            continue;
-        };
-
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let path = entry.path();
-            let Ok(file_type) = entry.file_type().await else {
+        while let Some((current_dir, depth)) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&current_dir) else {
                 continue;
             };
 
-            if file_type.is_dir() {
-                if depth < MAX_SCAN_DEPTH {
-                    let canonical =
-                        std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                    if seen_dirs.insert(canonical) {
-                        stack.push((path, depth + 1));
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+
+                if file_type.is_dir() {
+                    if depth < MAX_SCAN_DEPTH {
+                        let canonical =
+                            std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                        if seen_dirs.insert(canonical) {
+                            stack.push((path, depth + 1));
+                        }
                     }
+                    continue;
                 }
-                continue;
+
+                if !file_type.is_file() || !is_valid_audio_file(&path) {
+                    continue;
+                }
+
+                let Some(filename) = path.file_name().and_then(|f| f.to_str()).map(str::to_string)
+                else {
+                    continue;
+                };
+
+                let id = stable_track_id(&filename);
+                if tracks.contains_key(&id) {
+                    continue;
+                }
+
+                let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                let duration_ms = estimate_audio_duration_ms(size_bytes);
+                let (title, artist) = parse_music_title_and_artist(&filename);
+                let content_type = audio_content_type(&path);
+
+                tracks.insert(
+                    id.clone(),
+                    IndexedMusicTrack {
+                        id,
+                        title,
+                        artist,
+                        duration_ms,
+                        size_bytes,
+                        filename,
+                        path,
+                        content_type,
+                        artwork_url: None,
+                        owner_id: None,
+                    },
+                );
             }
-
-            if !file_type.is_file() || !is_valid_audio_file(&path) {
-                continue;
-            }
-
-            let Some(filename) = path.file_name().and_then(|f| f.to_str()).map(str::to_string)
-            else {
-                continue;
-            };
-
-            let id = stable_track_id(&filename);
-            if tracks.contains_key(&id) {
-                continue;
-            }
-
-            let size_bytes = entry.metadata().await.map(|m| m.len()).unwrap_or(0);
-            let duration_ms = estimate_audio_duration_ms(size_bytes);
-            let (title, artist) = parse_music_title_and_artist(&filename);
-            let content_type = audio_content_type(&path);
-
-            tracks.insert(
-                id.clone(),
-                IndexedMusicTrack {
-                    id,
-                    title,
-                    artist,
-                    duration_ms,
-                    size_bytes,
-                    filename,
-                    path,
-                    content_type,
-                    artwork_url: None,
-                    owner_id: None,
-                },
-            );
         }
-    }
 
-    tracks
+        tracks
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// Quét lại kho nhạc từ `music_import_dir` và `media_music_dir`, đồng bộ vào `AppState.music_library`.
@@ -452,7 +476,7 @@ pub async fn stream_music_track(
     };
 
     if track.is_none() {
-        let _ = refresh_music_library(&state).await;
+        refresh_music_library_on_miss_throttled(&state).await;
         let guard = state.music_library.read().await;
         track = guard.get(&id).cloned();
     }
@@ -526,7 +550,7 @@ pub async fn upload_music_cover(
     let track_owner = match track_owner {
         Some(owner) => owner,
         None => {
-            let _ = refresh_music_library(&state).await;
+            refresh_music_library_on_miss_throttled(&state).await;
             let guard = state.music_library.read().await;
             match guard.get(&id) {
                 Some(t) => t.owner_id.clone(),
@@ -547,9 +571,11 @@ pub async fn upload_music_cover(
         .map_err(|err| AppError::Internal(format!("Không thể tạo thư mục ảnh bìa: {err}")))?;
 
     for old_ext in ["webp", "jpg", "png"] {
-        let old_path = covers_dir.join(format!("{id}.{old_ext}"));
-        if old_ext != ext && old_path.exists() {
-            let _ = tokio::fs::remove_file(old_path).await;
+        if old_ext != ext {
+            let old_path = covers_dir.join(format!("{id}.{old_ext}"));
+            if tokio::fs::try_exists(&old_path).await.unwrap_or(false) {
+                let _ = tokio::fs::remove_file(old_path).await;
+            }
         }
     }
 

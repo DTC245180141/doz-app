@@ -52,77 +52,23 @@ impl LocalCacheDb {
             reason: format!("Failed to clear cached_feed_posts bucket {norm_bucket}: {err}"),
         })?;
 
-        for (idx, post) in posts.iter().enumerate() {
-            let images_json =
-                serde_json::to_string(&post.image_urls).unwrap_or_else(|_| "[]".to_string());
-            let sort_order = i64::try_from(idx).unwrap_or(i64::MAX);
-            let visibility = if post.visibility.trim().eq_ignore_ascii_case("COUPLE") {
-                "COUPLE"
-            } else {
-                "PUBLIC"
-            };
-            let post_kind = if post.post_kind.trim().is_empty() {
-                "post"
-            } else {
-                post.post_kind.trim()
-            };
-            let effective_thumb = post
-                .video_thumbnail_url
-                .clone()
-                .or_else(|| post.thumbnail_url.clone());
-            let attached_title = post.attached_product.as_ref().map(|p| p.title.clone());
-            let attached_price = post.attached_product.as_ref().map(|p| p.price);
-            let attached_thumb = post
-                .attached_product
-                .as_ref()
-                .and_then(|p| p.thumbnail_url.clone());
-            tx.execute(
-                "INSERT INTO cached_feed_posts (
-                     id, bucket, author_id, author_username, author_display_name,
-                     author_avatar_url, author_is_verified_real_user, content,
-                     image_urls_json, video_url, video_thumbnail_url, video_thumbnail_media_id,
-                     media_type, post_kind, visibility, likes_count, comments_count, is_liked, is_bookmarked,
-                     allow_download, music_id, has_music, attached_product_id, attached_product_title,
-                     attached_product_price, attached_product_thumbnail_url, created_at, sort_order, cached_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
-                params![
-                    post.id,
-                    norm_bucket,
-                    post.author_id,
-                    post.author_username,
-                    post.author_display_name,
-                    post.author_avatar_url,
-                    i32::from(post.author_is_verified_real_user),
-                    post.content,
-                    images_json,
-                    post.video_url,
-                    effective_thumb,
-                    post.video_thumbnail_media_id,
-                    post.media_type,
-                    post_kind,
-                    visibility,
-                    post.likes_count,
-                    post.comments_count,
-                    i32::from(post.is_liked),
-                    i32::from(post.is_bookmarked),
-                    i32::from(post.allow_download),
-                    post.music_id,
-                    i32::from(post.has_music),
-                    post.attached_product_id,
-                    attached_title,
-                    attached_price,
-                    attached_thumb,
-                    post.created_at,
-                    sort_order,
-                    now,
-                ],
-            )
-            .map_err(|err| SoulLinkError::Storage {
-                reason: format!("Failed to cache feed post in bucket {norm_bucket}: {err}"),
-            })?;
-
-            if let Some(video_url) = post.video_url.as_deref().filter(|v| !v.trim().is_empty()) {
-                let _ = tx.execute(
+        {
+            let mut post_stmt = tx
+                .prepare_cached(
+                    "INSERT INTO cached_feed_posts (
+                         id, bucket, author_id, author_username, author_display_name,
+                         author_avatar_url, author_is_verified_real_user, content,
+                         image_urls_json, video_url, video_thumbnail_url, video_thumbnail_media_id,
+                         media_type, post_kind, visibility, likes_count, comments_count, is_liked, is_bookmarked,
+                         allow_download, music_id, has_music, attached_product_id, attached_product_title,
+                         attached_product_price, attached_product_thumbnail_url, created_at, sort_order, cached_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
+                )
+                .map_err(|err| SoulLinkError::Storage {
+                    reason: format!("Failed to prepare cached_feed_posts insert: {err}"),
+                })?;
+            let mut video_stmt = tx
+                .prepare_cached(
                     "INSERT INTO cached_video_meta (
                          video_url, video_id, thumb_media_id, width, height, duration_ms,
                          size_bytes, partition, last_accessed_at
@@ -130,8 +76,80 @@ impl LocalCacheDb {
                      ON CONFLICT(video_url) DO UPDATE SET
                          thumb_media_id = COALESCE(excluded.thumb_media_id, cached_video_meta.thumb_media_id),
                          last_accessed_at = excluded.last_accessed_at",
-                    params![video_url, post.id, post.video_thumbnail_media_id, now],
-                );
+                )
+                .map_err(|err| SoulLinkError::Storage {
+                    reason: format!("Failed to prepare cached_video_meta upsert: {err}"),
+                })?;
+
+            for (idx, post) in posts.iter().enumerate() {
+                let images_json =
+                    serde_json::to_string(&post.image_urls).unwrap_or_else(|_| "[]".to_string());
+                let sort_order = i64::try_from(idx).unwrap_or(i64::MAX);
+                let visibility = if post.visibility.trim().eq_ignore_ascii_case("COUPLE") {
+                    "COUPLE"
+                } else {
+                    "PUBLIC"
+                };
+                let post_kind = if post.post_kind.trim().is_empty() {
+                    "post"
+                } else {
+                    post.post_kind.trim()
+                };
+                let effective_thumb = post
+                    .video_thumbnail_url
+                    .clone()
+                    .or_else(|| post.thumbnail_url.clone());
+                let attached_title = post.attached_product.as_ref().map(|p| p.title.clone());
+                let attached_price = post.attached_product.as_ref().map(|p| p.price);
+                let attached_thumb = post
+                    .attached_product
+                    .as_ref()
+                    .and_then(|p| p.thumbnail_url.clone());
+                post_stmt
+                    .execute(params![
+                        post.id,
+                        norm_bucket,
+                        post.author_id,
+                        post.author_username,
+                        post.author_display_name,
+                        post.author_avatar_url,
+                        i32::from(post.author_is_verified_real_user),
+                        post.content,
+                        images_json,
+                        post.video_url,
+                        effective_thumb,
+                        post.video_thumbnail_media_id,
+                        post.media_type,
+                        post_kind,
+                        visibility,
+                        post.likes_count,
+                        post.comments_count,
+                        i32::from(post.is_liked),
+                        i32::from(post.is_bookmarked),
+                        i32::from(post.allow_download),
+                        post.music_id,
+                        i32::from(post.has_music),
+                        post.attached_product_id,
+                        attached_title,
+                        attached_price,
+                        attached_thumb,
+                        post.created_at,
+                        sort_order,
+                        now,
+                    ])
+                    .map_err(|err| SoulLinkError::Storage {
+                        reason: format!("Failed to cache feed post in bucket {norm_bucket}: {err}"),
+                    })?;
+
+                if let Some(video_url) = post.video_url.as_deref().filter(|v| !v.trim().is_empty())
+                {
+                    let _ = video_stmt.execute(params![
+                        video_url,
+                        post.id,
+                        post.video_thumbnail_media_id,
+                        now
+                    ]);
+                }
             }
         }
 

@@ -18,14 +18,7 @@ const ACCOUNT_STATUS_CACHE_TTL_SECS: i64 = 60;
 /// Updates `users.last_active_at = NOW()` at most once every 5 minutes per active user via Redis debounce.
 pub async fn touch_user_activity(state: &AppState, user_id: Uuid) {
     let key = format!("user_activity_debounce:{user_id}");
-    let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    else {
-        return;
-    };
+    let mut conn = state.db.redis_conn.clone();
 
     let set_res: Result<Option<String>, _> = redis::cmd("SET")
         .arg(&key)
@@ -75,15 +68,11 @@ async fn load_account_status_cached(
     user_id: Uuid,
 ) -> Option<(String, Option<DateTime<Utc>>)> {
     let cache_key = format!("user_account_status:{user_id}");
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
+    let mut conn = state.db.redis_conn.clone();
+    if let Ok(Some(raw)) = redis::cmd("GET")
+        .arg(&cache_key)
+        .query_async::<Option<String>>(&mut conn)
         .await
-        && let Ok(Some(raw)) = redis::cmd("GET")
-            .arg(&cache_key)
-            .query_async::<Option<String>>(&mut conn)
-            .await
         && let Some((status, ts_raw)) = raw.split_once('|')
     {
         let locked_at = if ts_raw.is_empty() {
@@ -109,24 +98,17 @@ async fn load_account_status_cached(
         .unwrap_or_else(|_| "active".to_string());
     let locked_at: Option<DateTime<Utc>> = row.try_get("locked_at").ok().flatten();
 
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    {
-        let encoded = match locked_at {
-            Some(ts) => format!("{account_status}|{}", ts.timestamp()),
-            None => format!("{account_status}|"),
-        };
-        let _: Result<String, _> = redis::cmd("SET")
-            .arg(&cache_key)
-            .arg(encoded)
-            .arg("EX")
-            .arg(ACCOUNT_STATUS_CACHE_TTL_SECS)
-            .query_async(&mut conn)
-            .await;
-    }
+    let encoded = match locked_at {
+        Some(ts) => format!("{account_status}|{}", ts.timestamp()),
+        None => format!("{account_status}|"),
+    };
+    let _: Result<String, _> = redis::cmd("SET")
+        .arg(&cache_key)
+        .arg(encoded)
+        .arg("EX")
+        .arg(ACCOUNT_STATUS_CACHE_TTL_SECS)
+        .query_async(&mut conn)
+        .await;
 
     Some((account_status, locked_at))
 }

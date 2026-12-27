@@ -1,3 +1,4 @@
+import AVFoundation
 import AVKit
 import Combine
 import SwiftUI
@@ -16,7 +17,7 @@ struct StoryViewerView: View {
     @StateObject private var videoMonitor = PlayerItemMonitor()
     @State private var currentBucketIndex: Int = 0
     @State private var currentStoryIndex: Int = 0
-    @State private var progress: Double = 0.0
+    @State private var progressResetNonce: Int = 0
     @State private var isPaused: Bool = false
     @State private var markedStoryIds: Set<String> = []
     @State private var videoPlayer: AVPlayer?
@@ -29,7 +30,6 @@ struct StoryViewerView: View {
     @State private var replyStatusNotice: String?
     @FocusState private var isReplyFieldFocused: Bool
 
-    private let tickTimer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
     private let photoStoryDurationSeconds: Double = 5.5
 
     private var activeBucket: StoryAuthorBucketRecord? {
@@ -55,113 +55,13 @@ struct StoryViewerView: View {
             Color.black.ignoresSafeArea()
 
             if let bucket = activeBucket, let story = activeStory {
-                storyMediaLayer(story: story)
-
-                // Invisible tap zones for previous / next navigation
-                HStack(spacing: 0) {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            goPrevious()
-                        }
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            goNext()
-                        }
-                }
-                .ignoresSafeArea()
-
-                if story.mediaType.lowercased() == "video" {
-                    if isPreparingVideo {
-                        VStack(spacing: 10) {
-                            MeyinLoadingView()
-                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                                .scaleEffect(1.1)
-                            Text("Đang tải video Story...")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(Color.black.opacity(0.65))
-                                .clipShape(Capsule())
-                        }
-                    } else if let errText = activeVideoError {
-                        VStack(spacing: 12) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 34))
-                                .foregroundColor(AppPalette.warning)
-                            Text(errText)
-                                .font(.caption)
-                                .foregroundColor(.white)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, 24)
-                            Button("Thử lại") {
-                                HapticFeedback.light()
-                                prepareActiveStory()
-                            }
-                            .font(.caption.weight(.bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                            .background(AppPalette.primary)
-                            .clipShape(Capsule())
-                        }
-                        .padding(18)
-                        .background(Color.black.opacity(0.75))
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .padding(.horizontal, 24)
-                    }
-                }
-
-                VStack(spacing: 12) {
-                    progressBarsRow(total: bucket.stories.count)
-                    headerBar(bucket: bucket, story: story)
-                    Spacer()
-                    if !story.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        captionBox(story: story)
-                    }
-                    if let notice = replyStatusNotice, !notice.isEmpty {
-                        Text(notice)
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Color.black.opacity(0.72))
-                            .clipShape(Capsule())
-                            .task(id: notice) {
-                                try? await Task.sleep(nanoseconds: 2_200_000_000)
-                                if replyStatusNotice == notice {
-                                    replyStatusNotice = nil
-                                }
-                            }
-                    }
-                    if !story.isMine {
-                        storyReplyBar(bucket: bucket, story: story)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-                .padding(.bottom, 18)
+                storyActiveContent(bucket: bucket, story: story)
             } else {
-                VStack(spacing: 12) {
-                    Text("Không có Story để hiển thị")
-                        .foregroundColor(.white)
-                    Button("Đóng") { dismiss() }
-                        .foregroundColor(AppPalette.primary)
-                }
+                emptyStoryFallbackView
             }
         }
         .onAppear {
-            let safeIdx = max(0, min(initialBucketIndex, max(0, buckets.count - 1)))
-            currentBucketIndex = safeIdx
-            if let bucket = buckets[safe: safeIdx],
-               let firstUnviewed = bucket.stories.firstIndex(where: { !$0.isViewed }) {
-                currentStoryIndex = firstUnviewed
-            } else {
-                currentStoryIndex = 0
-            }
-            prepareActiveStory()
+            initializeStoryCursor()
         }
         .onReceive(AudioPlaybackCoordinator.shared.yieldVideoPublisher) { exceptId in
             let currentId = activeStory.map { "story-\($0.id)" }
@@ -173,19 +73,6 @@ struct StoryViewerView: View {
         .onDisappear {
             teardownVideo()
         }
-        .onReceive(tickTimer) { _ in
-            guard !isPaused && !isReplyFieldFocused && !isSendingReply, let story = activeStory else { return }
-            if story.mediaType.lowercased() == "video" {
-                updateVideoProgress()
-            } else {
-                let step = 0.05 / photoStoryDurationSeconds
-                if progress + step >= 1.0 {
-                    goNext()
-                } else {
-                    progress += step
-                }
-            }
-        }
         .onChange(of: isReplyFieldFocused) { focused in
             if focused {
                 videoPlayer?.pause()
@@ -193,6 +80,133 @@ struct StoryViewerView: View {
                 videoPlayer?.play()
             }
         }
+    }
+
+    @ViewBuilder
+    private func storyActiveContent(bucket: StoryAuthorBucketRecord, story: StoryRecord) -> some View {
+        storyMediaLayer(story: story)
+        storyTapNavigationLayer
+        if story.mediaType.lowercased() == "video" {
+            storyVideoStatusOverlay
+        }
+        storyForegroundChrome(bucket: bucket, story: story)
+    }
+
+    private var storyTapNavigationLayer: some View {
+        HStack(spacing: 0) {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { goPrevious() }
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { goNext() }
+        }
+        .ignoresSafeArea()
+    }
+
+    @ViewBuilder
+    private var storyVideoStatusOverlay: some View {
+        if isPreparingVideo {
+            VStack(spacing: 10) {
+                MeyinLoadingView(tint: .white)
+                    .scaleEffect(1.1)
+                Text("Đang tải video Story...")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.65))
+                    .clipShape(Capsule())
+            }
+        } else if let errText = activeVideoError {
+            VStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 34))
+                    .foregroundColor(AppPalette.warning)
+                Text(verbatim: errText)
+                    .font(.caption)
+                    .foregroundColor(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+                Button("Thử lại") {
+                    HapticFeedback.light()
+                    prepareActiveStory()
+                }
+                .font(.caption.weight(.bold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(AppPalette.primary)
+                .clipShape(Capsule())
+            }
+            .padding(18)
+            .background(Color.black.opacity(0.75))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.horizontal, 24)
+        }
+    }
+
+    private func storyForegroundChrome(bucket: StoryAuthorBucketRecord, story: StoryRecord) -> some View {
+        VStack(spacing: 12) {
+            StoryProgressBarsView(
+                total: bucket.stories.count,
+                currentIndex: currentStoryIndex,
+                storyId: story.id,
+                isVideo: story.mediaType.lowercased() == "video",
+                isPaused: isPaused || isReplyFieldFocused || isSendingReply,
+                videoPlayer: videoPlayer,
+                photoDurationSeconds: photoStoryDurationSeconds,
+                resetNonce: progressResetNonce,
+                onComplete: { goNext() }
+            )
+            headerBar(bucket: bucket, story: story)
+            Spacer()
+            if !story.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                captionBox(story: story)
+            }
+            if let notice = replyStatusNotice, !notice.isEmpty {
+                Text(verbatim: notice)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.72))
+                    .clipShape(Capsule())
+                    .task(id: notice) {
+                        try? await Task.sleep(nanoseconds: 2_200_000_000)
+                        if replyStatusNotice == notice {
+                            replyStatusNotice = nil
+                        }
+                    }
+            }
+            if !story.isMine {
+                storyReplyBar(bucket: bucket, story: story)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 18)
+    }
+
+    private var emptyStoryFallbackView: some View {
+        VStack(spacing: 12) {
+            Text("Không có Story để hiển thị")
+                .foregroundColor(.white)
+            Button("Đóng") { dismiss() }
+                .foregroundColor(AppPalette.primary)
+        }
+    }
+
+    private func initializeStoryCursor() {
+        let safeIdx = max(0, min(initialBucketIndex, max(0, buckets.count - 1)))
+        currentBucketIndex = safeIdx
+        if let bucket = buckets[safe: safeIdx],
+           let firstUnviewed = bucket.stories.firstIndex(where: { !$0.isViewed }) {
+            currentStoryIndex = firstUnviewed
+        } else {
+            currentStoryIndex = 0
+        }
+        prepareActiveStory()
     }
 
     @ViewBuilder
@@ -218,32 +232,7 @@ struct StoryViewerView: View {
         }
     }
 
-    private func progressBarsRow(total: Int) -> some View {
-        HStack(spacing: 4) {
-            ForEach(0..<max(1, total), id: \.self) { idx in
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.white.opacity(0.32))
-                        Capsule()
-                            .fill(Color.white)
-                            .frame(width: barWidth(index: idx, totalWidth: geo.size.width))
-                    }
-                }
-                .frame(height: 3)
-            }
-        }
-    }
-
-    private func barWidth(index: Int, totalWidth: CGFloat) -> CGFloat {
-        if index < currentStoryIndex {
-            return totalWidth
-        }
-        if index == currentStoryIndex {
-            return totalWidth * CGFloat(max(0.0, min(1.0, progress)))
-        }
-        return 0
-    }
+    // Progress timer is isolated in `StoryProgressBarsView` so only the 3pt bar redraws at 20fps.
 
     private func headerBar(bucket: StoryAuthorBucketRecord, story: StoryRecord) -> some View {
         let authorName = bucket.authorDisplayName.isEmpty ? bucket.authorUsername : bucket.authorDisplayName
@@ -333,8 +322,7 @@ struct StoryViewerView: View {
                         .fill(cleanText.isEmpty || isSendingReply ? Color.white.opacity(0.22) : AppPalette.primary)
                         .frame(width: 40, height: 40)
                     if isSendingReply {
-                        MeyinLoadingView()
-                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                        MeyinLoadingView(tint: .white)
                     } else {
                         Image(systemName: "paperplane.fill")
                             .font(.subheadline.bold())
@@ -377,7 +365,7 @@ struct StoryViewerView: View {
     // MARK: - Playback & Navigation
 
     private func prepareActiveStory() {
-        progress = 0
+        progressResetNonce += 1
         isPaused = false
         teardownVideo()
 
@@ -432,17 +420,6 @@ struct StoryViewerView: View {
         }
     }
 
-    private func updateVideoProgress() {
-        guard let player = videoPlayer, let item = player.currentItem else { return }
-        let duration = CMTimeGetSeconds(item.duration)
-        let current = CMTimeGetSeconds(player.currentTime())
-        guard duration.isFinite && duration > 0 && current.isFinite else { return }
-        progress = max(0.0, min(1.0, current / duration))
-        if current >= duration - 0.12 {
-            goNext()
-        }
-    }
-
     private func goNext() {
         guard let bucket = activeBucket else {
             dismiss()
@@ -471,12 +448,13 @@ struct StoryViewerView: View {
             currentStoryIndex = max(0, prevCount - 1)
             prepareActiveStory()
         } else {
-            progress = 0
+            progressResetNonce += 1
             videoPlayer?.seek(to: .zero)
         }
     }
 
     private func teardownVideo() {
+        let activeId = activeStory.map { "story-\($0.id)" }
         activeVideoLoadToken = nil
         videoLoadTask?.cancel()
         videoLoadTask = nil
@@ -486,6 +464,9 @@ struct StoryViewerView: View {
         videoPlayer = nil
         isPreparingVideo = false
         videoLoadError = nil
+        if let activeId {
+            AudioPlaybackCoordinator.shared.releaseFocus(owner: .video(id: activeId))
+        }
     }
 
     private func argbToColor(_ argb: Int64) -> Color {
@@ -494,6 +475,82 @@ struct StoryViewerView: View {
         let g = Double((argb >> 8) & 0xFF) / 255.0
         let b = Double(argb & 0xFF) / 255.0
         return Color(red: r, green: g, blue: b)
+    }
+}
+
+private struct StoryProgressBarsView: View {
+    let total: Int
+    let currentIndex: Int
+    let storyId: String
+    let isVideo: Bool
+    let isPaused: Bool
+    let videoPlayer: AVPlayer?
+    let photoDurationSeconds: Double
+    let resetNonce: Int
+    let onComplete: () -> Void
+
+    @State private var progress: Double = 0.0
+    @State private var completedToken: String = ""
+
+    private let tickTimer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
+
+    private var currentToken: String {
+        "\(storyId)#\(resetNonce)"
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<max(1, total), id: \.self) { idx in
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.32))
+                        Capsule()
+                            .fill(Color.white)
+                            .frame(width: barWidth(index: idx, totalWidth: geo.size.width))
+                    }
+                }
+                .frame(height: 3)
+            }
+        }
+        .onChange(of: storyId) { _ in
+            progress = 0.0
+        }
+        .onChange(of: resetNonce) { _ in
+            progress = 0.0
+        }
+        .onReceive(tickTimer) { _ in
+            guard !isPaused else { return }
+            let token = currentToken
+            guard completedToken != token else { return }
+
+            if isVideo {
+                guard let player = videoPlayer, let item = player.currentItem else { return }
+                let duration = CMTimeGetSeconds(item.duration)
+                let current = CMTimeGetSeconds(player.currentTime())
+                guard duration.isFinite && duration > 0 && current.isFinite else { return }
+                progress = max(0.0, min(1.0, current / duration))
+                if current >= duration - 0.12 {
+                    completedToken = token
+                    onComplete()
+                }
+            } else {
+                let step = 0.05 / max(0.5, photoDurationSeconds)
+                if progress + step >= 1.0 {
+                    progress = 1.0
+                    completedToken = token
+                    onComplete()
+                } else {
+                    progress += step
+                }
+            }
+        }
+    }
+
+    private func barWidth(index: Int, totalWidth: CGFloat) -> CGFloat {
+        if index < currentIndex { return totalWidth }
+        if index == currentIndex { return totalWidth * CGFloat(max(0.0, min(1.0, progress))) }
+        return 0
     }
 }
 

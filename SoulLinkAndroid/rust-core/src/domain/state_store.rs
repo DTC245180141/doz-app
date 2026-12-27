@@ -4,6 +4,8 @@ use crate::events::{CoreEvent, CoreEventBus, FeedStateRecord};
 use crate::storage::LocalCacheDb;
 use crate::FeedPostRecord;
 
+const MAX_FEED_POSTS_IN_RAM: usize = 500;
+
 #[derive(Debug, Default, Clone)]
 struct FeedBuckets {
     feed_posts: Vec<FeedPostRecord>,
@@ -214,6 +216,9 @@ impl FeedStateStore {
                 *existing = post.clone();
             } else {
                 buckets.feed_posts.insert(0, post.clone());
+                if buckets.feed_posts.len() > MAX_FEED_POSTS_IN_RAM {
+                    buckets.feed_posts.truncate(MAX_FEED_POSTS_IN_RAM);
+                }
             }
             for slice in [
                 buckets.bookmarked_posts.as_mut_slice(),

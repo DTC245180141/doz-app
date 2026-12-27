@@ -165,6 +165,14 @@ final class LocationTrackerService: NSObject, ObservableObject, CLLocationManage
                 try await withCheckedThrowingContinuation { continuation in
                     self.pendingLocationContinuation = continuation
                     self.manager.requestLocation()
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 15_000_000_000)
+                        guard let self, let pending = self.pendingLocationContinuation else { return }
+                        self.pendingLocationContinuation = nil
+                        pending.resume(throwing: SoulLinkError.Network(
+                            reason: "Không lấy được vị trí GPS (hết thời gian chờ 15 giây)."
+                        ))
+                    }
                 }
             }
             inFlightLocationTask = task

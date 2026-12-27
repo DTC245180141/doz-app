@@ -19,6 +19,8 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import com.soullink.android.call.CallActivity
 import com.soullink.android.call.CallSignalingClient
 import com.soullink.android.call.WebRtcCallManager
@@ -337,7 +339,12 @@ class CallForegroundService : Service() {
             )
             _callState.value = state
 
-            val startedAsFgs = if (resolveForegroundServiceType(appContext, isVideoCall, allowCameraFgs = false) != 0) {
+            val isAppForeground = ProcessLifecycleOwner.get().lifecycle.currentState
+                .isAtLeast(Lifecycle.State.STARTED)
+            val startedAsFgs = if (
+                isAppForeground &&
+                resolveForegroundServiceType(appContext, isVideoCall, allowCameraFgs = false) != 0
+            ) {
                 startCallService(
                     context = appContext,
                     callId = callId,
@@ -353,7 +360,7 @@ class CallForegroundService : Service() {
                 false
             }
             if (!startedAsFgs) {
-                Log.w(TAG, "Posting incoming call notification directly (FGS unavailable or missing mic permission) for callId=$callId")
+                Log.i(TAG, "Posting incoming call FullScreenIntent CallStyle notification directly (foreground=$isAppForeground) for callId=$callId")
                 appContext.getSystemService(NotificationManager::class.java)
                     ?.notify(NOTIFICATION_ID, buildCallNotification(appContext, state))
             }

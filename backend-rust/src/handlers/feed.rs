@@ -207,14 +207,7 @@ async fn publish_post_updated(
     let Ok(payload) = serde_json::to_string(&event) else {
         return;
     };
-    let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    else {
-        return;
-    };
+    let mut conn = state.db.redis_conn.clone();
 
     match visibility {
         PostVisibility::Couple => {
@@ -1264,12 +1257,8 @@ pub async fn get_feed(
 
         let seen_key = format!("feed_seen_discover:{}", auth.user_id);
         let mut seen_discover_ids: Vec<Uuid> = Vec::new();
-        if let Ok(mut conn) = state
-            .db
-            .redis_client
-            .get_multiplexed_async_connection()
-            .await
         {
+            let mut conn = state.db.redis_conn.clone();
             if is_fresh_page {
                 let _: Result<i64, _> = redis::cmd("DEL").arg(&seen_key).query_async(&mut conn).await;
             } else if query.offset.is_none()
@@ -1596,24 +1585,19 @@ pub async fn get_feed(
             .iter()
             .filter_map(|r| r.try_get::<Uuid, _>("id").ok().map(|id| id.to_string()))
             .collect();
-        if !new_discover_ids.is_empty() && query.offset.is_none()
-            && let Ok(mut conn) = state
-                .db
-                .redis_client
-                .get_multiplexed_async_connection()
-                .await
-            {
-                let _: Result<i64, _> = redis::cmd("SADD")
-                    .arg(&seen_key)
-                    .arg(&new_discover_ids)
-                    .query_async(&mut conn)
-                    .await;
-                let _: Result<i64, _> = redis::cmd("EXPIRE")
-                    .arg(&seen_key)
-                    .arg(600)
-                    .query_async(&mut conn)
-                    .await;
-            }
+        if !new_discover_ids.is_empty() && query.offset.is_none() {
+            let mut conn = state.db.redis_conn.clone();
+            let _: Result<i64, _> = redis::cmd("SADD")
+                .arg(&seen_key)
+                .arg(&new_discover_ids)
+                .query_async(&mut conn)
+                .await;
+            let _: Result<i64, _> = redis::cmd("EXPIRE")
+                .arg(&seen_key)
+                .arg(600)
+                .query_async(&mut conn)
+                .await;
+        }
 
         // Interleave ~70% friend / ~30% discover, keeping a friend post at the very end when available
         // so cursor pagination `(next_before_ts, next_before_id)` advances cleanly on friend timestamps.
@@ -1835,7 +1819,12 @@ pub(crate) async fn hydrate_feed_posts_from_rows(
         }
     }
 
-    let live_hosts = crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool).await;
+    let author_ids: Vec<Uuid> = rows
+        .iter()
+        .filter_map(|r| r.try_get::<Uuid, _>("author_id").ok())
+        .collect();
+    let live_hosts =
+        crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool, &author_ids).await;
     let mut posts = Vec::with_capacity(rows.len());
     for row in rows {
         let id: Uuid = row.try_get("id")?;
@@ -2852,12 +2841,8 @@ async fn record_user_search_keyword(state: &AppState, user_id: Uuid, raw_query: 
     }
     let key = search_history_redis_key(user_id);
     let now_ms = Utc::now().timestamp_millis() as f64;
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
     {
+        let mut conn = state.db.redis_conn.clone();
         let _: Result<i64, _> = redis::cmd("ZADD")
             .arg(&key)
             .arg(now_ms)
@@ -2880,20 +2865,16 @@ async fn record_user_search_keyword(state: &AppState, user_id: Uuid, raw_query: 
 
 async fn load_user_search_keywords(state: &AppState, user_id: Uuid) -> Vec<String> {
     let key = search_history_redis_key(user_id);
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
+    let mut conn = state.db.redis_conn.clone();
+    if let Ok(items) = redis::cmd("ZREVRANGE")
+        .arg(&key)
+        .arg(0)
+        .arg(9)
+        .query_async::<Vec<String>>(&mut conn)
         .await
-        && let Ok(items) = redis::cmd("ZREVRANGE")
-            .arg(&key)
-            .arg(0)
-            .arg(9)
-            .query_async::<Vec<String>>(&mut conn)
-            .await
-        {
-            return items;
-        }
+    {
+        return items;
+    }
     Vec::new()
 }
 
@@ -3180,12 +3161,8 @@ pub async fn clear_search_history(
     Extension(auth): Extension<AuthenticatedUser>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<SearchHistoryResponse>>)> {
     let key = search_history_redis_key(auth.user_id);
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
     {
+        let mut conn = state.db.redis_conn.clone();
         let _: Result<i64, _> = redis::cmd("DEL").arg(&key).query_async(&mut conn).await;
     }
     Ok((

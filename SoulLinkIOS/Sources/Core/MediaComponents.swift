@@ -103,6 +103,8 @@ enum VietnameseTimeFormatter {
     static func parseDate(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        dateFormatterLock.lock()
+        defer { dateFormatterLock.unlock() }
         return isoWithFractional.date(from: trimmed) ?? isoBasic.date(from: trimmed)
     }
 
@@ -161,6 +163,10 @@ final class ImageMemoryCache: @unchecked Sendable {
     func store(_ image: UIImage, for key: String) {
         let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
         cache.setObject(image, forKey: key as NSString, cost: max(1, cost))
+    }
+
+    func clearMemoryOnly() {
+        cache.removeAllObjects()
     }
 
     func clearAll() {
@@ -339,6 +345,22 @@ final class MediaDiskCache: @unchecked Sendable {
                 try? fileManager.removeItem(at: item.url)
                 current -= item.size
             }
+        }
+    }
+
+    func clearImagesSync() {
+        ioQueue.sync { [weak self, fileManager, imagesDirectory] in
+            try? fileManager.removeItem(at: imagesDirectory)
+            try? fileManager.createDirectory(at: imagesDirectory, withIntermediateDirectories: true)
+            self?.markExcludedFromBackup(imagesDirectory)
+        }
+    }
+
+    func clearVideosSync() {
+        ioQueue.sync { [weak self, fileManager, videosDirectory] in
+            try? fileManager.removeItem(at: videosDirectory)
+            try? fileManager.createDirectory(at: videosDirectory, withIntermediateDirectories: true)
+            self?.markExcludedFromBackup(videosDirectory)
         }
     }
 
@@ -674,7 +696,7 @@ struct AvatarCircleView: View {
 
     private var initialLetter: String {
         let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "D" : String(trimmed.prefix(1)).uppercased()
+        return trimmed.isEmpty ? "M" : String(trimmed.prefix(1)).uppercased()
     }
 
     var body: some View {
@@ -737,122 +759,9 @@ struct FeedVideoPlayerView: View {
             AppPalette.surfaceElevated
 
             if let player, isStarted, activeErrorMessage == nil {
-                VideoPlayer(player: player)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: height)
-                    .overlay(alignment: .topTrailing) {
-                        HStack(spacing: 8) {
-                            Button {
-                                HapticFeedback.light()
-                                player.pause()
-                                showFullScreenPlayer = true
-                            } label: {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                    .font(.caption.bold())
-                                    .foregroundColor(.white)
-                                    .frame(width: 32, height: 32)
-                                    .aspectRatio(1, contentMode: .fit)
-                                    .background(Color.black.opacity(0.68))
-                                    .clipShape(Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .fixedSize()
-                            .accessibilityLabel("Xem toàn màn hình")
-
-                            Button {
-                                HapticFeedback.light()
-                                isMuted.toggle()
-                                player.isMuted = isMuted
-                                if !isMuted && player.timeControlStatus != .paused {
-                                    AudioPlaybackCoordinator.shared.claimVideoFocus(id: "inline-\(videoPath)", hasSound: true)
-                                }
-                            } label: {
-                                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                    .font(.caption.bold())
-                                    .foregroundColor(.white)
-                                    .frame(width: 32, height: 32)
-                                    .aspectRatio(1, contentMode: .fit)
-                                    .background(Color.black.opacity(0.68))
-                                    .clipShape(Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .fixedSize()
-                            .accessibilityLabel(isMuted ? "Bật âm thanh" : "Tắt âm thanh")
-                        }
-                        .padding(10)
-                    }
+                activeVideoPlayerView(player)
             } else {
-                ZStack {
-                    if let thumb = effectiveThumbnailSource {
-                        ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: height)
-                            .clipped()
-                    } else {
-                        Rectangle()
-                            .fill(Color.black.opacity(0.85))
-                            .frame(maxWidth: .infinity)
-                            .frame(height: height)
-                    }
-
-                    Color.black.opacity(activeErrorMessage != nil ? 0.62 : 0.28)
-
-                    VStack(spacing: 10) {
-                        if isPreparing {
-                            MeyinLoadingView()
-                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                                .scaleEffect(1.1)
-                            Text("Đang tải video...")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(Color.black.opacity(0.65))
-                                .clipShape(Capsule())
-                        } else if let errText = activeErrorMessage {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.title2)
-                                .foregroundColor(AppPalette.warning)
-                            Text(errText)
-                                .font(.caption)
-                                .foregroundColor(.white)
-                                .multilineTextAlignment(.center)
-                                .lineLimit(3)
-                                .padding(.horizontal, 14)
-                            Button {
-                                HapticFeedback.light()
-                                startPlayback()
-                            } label: {
-                                Label("Thử phát lại", systemImage: "arrow.clockwise")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 7)
-                                    .background(AppPalette.primary)
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        } else {
-                            Button {
-                                HapticFeedback.light()
-                                startPlayback()
-                            } label: {
-                                ZStack {
-                                    Circle()
-                                        .fill(Color.black.opacity(0.72))
-                                        .frame(width: 56, height: 56)
-                                        .aspectRatio(1, contentMode: .fit)
-                                    Image(systemName: "play.fill")
-                                        .font(.title2)
-                                        .foregroundColor(.white)
-                                        .offset(x: 2)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                }
+                videoPosterAndStatusOverlay
             }
         }
         .frame(maxWidth: .infinity)
@@ -869,6 +778,130 @@ struct FeedVideoPlayerView: View {
         .fullScreenCover(isPresented: $showFullScreenPlayer) {
             FullScreenVideoPlayerSheet(videoPath: videoPath)
                 .environmentObject(engineManager)
+        }
+    }
+
+    private func activeVideoPlayerView(_ activePlayer: AVPlayer) -> some View {
+        VideoPlayer(player: activePlayer)
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .overlay(alignment: .topTrailing) {
+                HStack(spacing: 8) {
+                    Button {
+                        HapticFeedback.light()
+                        activePlayer.pause()
+                        showFullScreenPlayer = true
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.caption.bold())
+                            .foregroundColor(.white)
+                            .frame(width: 32, height: 32)
+                            .aspectRatio(1, contentMode: .fit)
+                            .background(Color.black.opacity(0.68))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .accessibilityLabel("Xem toàn màn hình")
+
+                    Button {
+                        HapticFeedback.light()
+                        isMuted.toggle()
+                        activePlayer.isMuted = isMuted
+                        if !isMuted && activePlayer.timeControlStatus != .paused {
+                            AudioPlaybackCoordinator.shared.claimVideoFocus(id: "inline-\(videoPath)", hasSound: true)
+                        }
+                    } label: {
+                        Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.caption.bold())
+                            .foregroundColor(.white)
+                            .frame(width: 32, height: 32)
+                            .aspectRatio(1, contentMode: .fit)
+                            .background(Color.black.opacity(0.68))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .accessibilityLabel(isMuted ? "Bật âm thanh" : "Tắt âm thanh")
+                }
+                .padding(10)
+            }
+    }
+
+    private var videoPosterAndStatusOverlay: some View {
+        ZStack {
+            if let thumb = effectiveThumbnailSource {
+                ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: height)
+                    .clipped()
+            } else {
+                Rectangle()
+                    .fill(Color.black.opacity(0.85))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: height)
+            }
+
+            Color.black.opacity(activeErrorMessage != nil ? 0.62 : 0.28)
+            videoStatusControlOverlay
+                .padding(.horizontal, 12)
+        }
+    }
+
+    @ViewBuilder
+    private var videoStatusControlOverlay: some View {
+        VStack(spacing: 10) {
+            if isPreparing {
+                MeyinLoadingView(tint: .white)
+                    .scaleEffect(1.1)
+                Text("Đang tải video...")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.65))
+                    .clipShape(Capsule())
+            } else if let errText = activeErrorMessage {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.title2)
+                    .foregroundColor(AppPalette.warning)
+                Text(verbatim: errText)
+                    .font(.caption)
+                    .foregroundColor(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .padding(.horizontal, 14)
+                Button {
+                    HapticFeedback.light()
+                    startPlayback()
+                } label: {
+                    Label("Thử phát lại", systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(AppPalette.primary)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    HapticFeedback.light()
+                    startPlayback()
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(Color.black.opacity(0.72))
+                            .frame(width: 56, height: 56)
+                            .aspectRatio(1, contentMode: .fit)
+                        Image(systemName: "play.fill")
+                            .font(.title2)
+                            .foregroundColor(.white)
+                            .offset(x: 2)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 
@@ -920,6 +953,7 @@ struct FeedVideoPlayerView: View {
         player = nil
         isPreparing = false
         isStarted = false
+        AudioPlaybackCoordinator.shared.releaseFocus(owner: .video(id: "inline-\(videoPath)"))
     }
 }
 
@@ -1096,8 +1130,13 @@ struct SquareImageCropSheet: View {
     @State private var lastScale: CGFloat = 1.0
     @State private var offset: CGSize = .zero
     @State private var lastOffset: CGSize = .zero
+    @State private var isRenderingCrop: Bool = false
 
     private let cropSide: CGFloat = 280
+
+    private var isBusy: Bool {
+        isSaving || isRenderingCrop
+    }
 
     private var baseImageSize: CGSize {
         let w = max(1, sourceImage.size.width)
@@ -1110,90 +1149,8 @@ struct SquareImageCropSheet: View {
         NavigationStack {
             VStack(spacing: 20) {
                 Spacer(minLength: 8)
-
-                ZStack {
-                    Color.black.opacity(0.92)
-                    Image(uiImage: sourceImage)
-                        .resizable()
-                        .frame(width: baseImageSize.width, height: baseImageSize.height)
-                        .scaleEffect(scale)
-                        .offset(offset)
-                        .gesture(
-                            DragGesture()
-                                .onChanged { value in
-                                    let proposed = CGSize(
-                                        width: lastOffset.width + value.translation.width,
-                                        height: lastOffset.height + value.translation.height
-                                    )
-                                    offset = clampedOffset(proposed, for: scale)
-                                }
-                                .onEnded { _ in
-                                    lastOffset = offset
-                                }
-                        )
-                        .simultaneousGesture(
-                            MagnificationGesture()
-                                .onChanged { value in
-                                    let next = min(max(1.0, lastScale * value), 4.0)
-                                    scale = next
-                                    offset = clampedOffset(offset, for: next)
-                                }
-                                .onEnded { _ in
-                                    lastScale = scale
-                                    lastOffset = offset
-                                }
-                        )
-
-                    if isCircularMask {
-                        Circle()
-                            .stroke(Color.white.opacity(0.9), lineWidth: 2)
-                            .frame(width: cropSide, height: cropSide)
-                            .allowsHitTesting(false)
-                    } else {
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .stroke(Color.white.opacity(0.9), lineWidth: 2)
-                            .frame(width: cropSide, height: cropSide)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .frame(width: cropSide, height: cropSide)
-                .clipShape(
-                    isCircularMask
-                        ? AnyShape(Circle())
-                        : AnyShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                )
-                .overlay(
-                    isCircularMask
-                        ? AnyView(Circle().stroke(AppPalette.border.opacity(0.5), lineWidth: 1))
-                        : AnyView(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(AppPalette.border.opacity(0.5), lineWidth: 1))
-                )
-
-                if let previewSubtitle, !previewSubtitle.isEmpty {
-                    Text(previewSubtitle)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(AppPalette.textPrimary)
-                }
-
-                Text("Kéo để căn chỉnh · Chụm hai ngón tay để phóng to / thu nhỏ")
-                    .font(.caption)
-                    .foregroundColor(AppPalette.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
-
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        scale = 1.0
-                        lastScale = 1.0
-                        offset = .zero
-                        lastOffset = .zero
-                    }
-                } label: {
-                    Label("Đặt lại khung hình", systemImage: "arrow.counterclockwise")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(AppPalette.primary)
-                }
-                .disabled(isSaving)
-
+                cropPreviewCanvas
+                cropFooterControls
                 Spacer(minLength: 8)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1202,26 +1159,159 @@ struct SquareImageCropSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Hủy") {
-                        onCancel()
-                    }
-                    .disabled(isSaving)
+                    Button("Hủy") { onCancel() }
+                        .disabled(isBusy)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    if isSaving {
-                        ProgressView()
-                    } else {
-                        Button("Lưu") {
-                            let rendered = renderCroppedImage()
-                            let jpeg = rendered.jpegData(compressionQuality: 0.86) ?? Data()
-                            onConfirm(jpeg, rendered)
-                        }
-                        .fontWeight(.bold)
-                    }
+                    confirmToolbarButton
                 }
             }
         }
-        .interactiveDismissDisabled(isSaving)
+        .interactiveDismissDisabled(isBusy)
+    }
+
+    private var cropPreviewCanvas: some View {
+        ZStack {
+            Color.black.opacity(0.92)
+            Image(uiImage: sourceImage)
+                .resizable()
+                .frame(width: baseImageSize.width, height: baseImageSize.height)
+                .scaleEffect(scale)
+                .offset(offset)
+                .gesture(panGesture)
+                .simultaneousGesture(zoomGesture)
+            cropMaskStroke
+        }
+        .frame(width: cropSide, height: cropSide)
+        .clipShape(
+            isCircularMask
+                ? AnyShape(Circle())
+                : AnyShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        )
+        .overlay(cropOuterBorder)
+    }
+
+    private var panGesture: some Gesture {
+        DragGesture()
+            .onChanged { value in
+                let proposed = CGSize(
+                    width: lastOffset.width + value.translation.width,
+                    height: lastOffset.height + value.translation.height
+                )
+                offset = clampedOffset(proposed, for: scale)
+            }
+            .onEnded { _ in
+                lastOffset = offset
+            }
+    }
+
+    private var zoomGesture: some Gesture {
+        MagnificationGesture()
+            .onChanged { value in
+                let next = min(max(1.0, lastScale * value), 4.0)
+                scale = next
+                offset = clampedOffset(offset, for: next)
+            }
+            .onEnded { _ in
+                lastScale = scale
+                lastOffset = offset
+            }
+    }
+
+    @ViewBuilder
+    private var cropMaskStroke: some View {
+        if isCircularMask {
+            Circle()
+                .stroke(Color.white.opacity(0.9), lineWidth: 2)
+                .frame(width: cropSide, height: cropSide)
+                .allowsHitTesting(false)
+        } else {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.white.opacity(0.9), lineWidth: 2)
+                .frame(width: cropSide, height: cropSide)
+                .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private var cropOuterBorder: some View {
+        if isCircularMask {
+            Circle().stroke(AppPalette.border.opacity(0.5), lineWidth: 1)
+        } else {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(AppPalette.border.opacity(0.5), lineWidth: 1)
+        }
+    }
+
+    @ViewBuilder
+    private var cropFooterControls: some View {
+        if let previewSubtitle, !previewSubtitle.isEmpty {
+            Text(verbatim: previewSubtitle)
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(AppPalette.textPrimary)
+        }
+
+        Text("Kéo để căn chỉnh · Chụm hai ngón tay để phóng to / thu nhỏ")
+            .font(.caption)
+            .foregroundColor(AppPalette.textSecondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24)
+
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                scale = 1.0
+                lastScale = 1.0
+                offset = .zero
+                lastOffset = .zero
+            }
+        } label: {
+            Label("Đặt lại khung hình", systemImage: "arrow.counterclockwise")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(AppPalette.primary)
+        }
+        .disabled(isBusy)
+    }
+
+    @ViewBuilder
+    private var confirmToolbarButton: some View {
+        if isBusy {
+            MeyinLoadingView(size: 18)
+        } else {
+            Button("Lưu") {
+                commitCroppedImage()
+            }
+            .fontWeight(.bold)
+        }
+    }
+
+    private func commitCroppedImage() {
+        guard !isBusy else { return }
+        isRenderingCrop = true
+        let img = sourceImage
+        let baseSize = baseImageSize
+        let currentScale = scale
+        let currentOffset = offset
+        let side = cropSide
+        let targetSide = max(128, outputSize)
+
+        Task {
+            let result: (Data, UIImage) = await Task.detached(priority: .userInitiated) {
+                let rendered = Self.renderCroppedImage(
+                    sourceImage: img,
+                    baseImageSize: baseSize,
+                    scale: currentScale,
+                    offset: currentOffset,
+                    cropSide: side,
+                    targetSide: targetSide
+                )
+                let jpeg = rendered.jpegData(compressionQuality: 0.86) ?? Data()
+                return (jpeg, rendered)
+            }.value
+            await MainActor.run {
+                isRenderingCrop = false
+                onConfirm(result.0, result.1)
+            }
+        }
     }
 
     private func clampedOffset(_ proposed: CGSize, for currentScale: CGFloat) -> CGSize {
@@ -1235,8 +1325,14 @@ struct SquareImageCropSheet: View {
         )
     }
 
-    private func renderCroppedImage() -> UIImage {
-        let targetSide = max(128, outputSize)
+    private static func renderCroppedImage(
+        sourceImage: UIImage,
+        baseImageSize: CGSize,
+        scale: CGFloat,
+        offset: CGSize,
+        cropSide: CGFloat,
+        targetSide: CGFloat
+    ) -> UIImage {
         let factor = targetSide / cropSide
         let drawW = baseImageSize.width * scale * factor
         let drawH = baseImageSize.height * scale * factor

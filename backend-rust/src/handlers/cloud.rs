@@ -26,6 +26,7 @@ pub const CLOUD_QUOTA_BYTES: i64 = 1_073_741_824; // 1GB hard cap
 const DEFAULT_EXPORT_LIMIT: i64 = 100;
 const MAX_EXPORT_LIMIT: i64 = 500;
 const MAX_ACK_IDS: usize = 500;
+const MAX_SYNC_BACKUP_ITEMS: usize = 500;
 
 #[derive(Debug, Deserialize)]
 pub struct ExportBackupQuery {
@@ -141,11 +142,16 @@ pub async fn sync_cloud_backup(
     if payload.items.is_empty() {
         return Err(AppError::BadRequest("items cannot be empty".to_string()));
     }
+    if payload.items.len() > MAX_SYNC_BACKUP_ITEMS {
+        return Err(AppError::BadRequest(format!(
+            "Tối đa {MAX_SYNC_BACKUP_ITEMS} mục sao lưu mỗi lần đồng bộ"
+        )));
+    }
 
     let mut tx = state.db.pg_pool.begin().await?;
 
     let user_row = sqlx::query(
-        "SELECT cloud_backup_enabled, cloud_storage_used_bytes \
+        "SELECT cloud_backup_enabled \
          FROM users WHERE id = $1 FOR UPDATE",
     )
     .bind(auth.user_id)
@@ -168,18 +174,20 @@ pub async fn sync_cloud_backup(
             .into_response());
     }
 
-    let current_used: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(payload_size_bytes), 0)::BIGINT \
-         FROM messages \
-         WHERE (sender_id = $1 OR receiver_id = $1) AND is_encrypted_backup = TRUE",
-    )
-    .bind(auth.user_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let _ = user_row.try_get::<i64, _>("cloud_storage_used_bytes").unwrap_or(current_used);
-
     let synced_count = payload.items.len();
     let mut verified_peers: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
+    let mut deduped_by_id: std::collections::HashMap<Uuid, usize> =
+        std::collections::HashMap::with_capacity(synced_count);
+    struct PreparedBackupRow {
+        msg_id: Uuid,
+        peer_id: Uuid,
+        msg_type: String,
+        encrypted_payload: String,
+        nonce: String,
+        payload_size: i64,
+        created_at: DateTime<Utc>,
+    }
+    let mut prepared: Vec<PreparedBackupRow> = Vec::with_capacity(synced_count);
 
     for item in payload.items {
         let msg_id = item.message_id.unwrap_or_else(Uuid::now_v7);
@@ -232,41 +240,73 @@ pub async fn sync_cloud_backup(
             verified_peers.insert(peer_id);
         }
 
-        let msg_type = item.msg_type.as_deref().unwrap_or("TEXT");
-        let nonce = item.nonce.as_deref().unwrap_or("");
-        let created_at = item.created_at.unwrap_or_else(Utc::now);
-        let payload_size = i64::try_from(item.encrypted_payload.len()).unwrap_or(i64::MAX);
-
-        let upsert_res = sqlx::query(
-            "INSERT INTO messages \
-                 (id, sender_id, receiver_id, msg_type, ciphertext, nonce, is_read, \
-                  is_encrypted_backup, encrypted_payload, payload_size_bytes, delivered_to_local, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, TRUE, TRUE, $7, $8, TRUE, $9) \
-             ON CONFLICT (id) DO UPDATE SET \
-                 is_encrypted_backup = TRUE, \
-                 encrypted_payload = EXCLUDED.encrypted_payload, \
-                 payload_size_bytes = EXCLUDED.payload_size_bytes, \
-                 delivered_to_local = TRUE \
-             WHERE (messages.sender_id = $2 AND messages.receiver_id = $3) \
-                OR (messages.sender_id = $3 AND messages.receiver_id = $2)",
-        )
-        .bind(msg_id)
-        .bind(auth.user_id)
-        .bind(peer_id)
-        .bind(msg_type)
-        .bind(&item.encrypted_payload)
-        .bind(nonce)
-        .bind(&item.encrypted_payload)
-        .bind(payload_size)
-        .bind(created_at)
-        .execute(&mut *tx)
-        .await?;
-
-        if upsert_res.rows_affected() == 0 {
-            return Err(AppError::Forbidden(
-                "Không có quyền đồng bộ bản sao lưu cho tin nhắn không thuộc về bạn".to_string(),
-            ));
+        let row = PreparedBackupRow {
+            msg_id,
+            peer_id,
+            msg_type: item.msg_type.unwrap_or_else(|| "TEXT".to_string()),
+            payload_size: i64::try_from(item.encrypted_payload.len()).unwrap_or(i64::MAX),
+            encrypted_payload: item.encrypted_payload,
+            nonce: item.nonce.unwrap_or_default(),
+            created_at: item.created_at.unwrap_or_else(Utc::now),
+        };
+        if let Some(&idx) = deduped_by_id.get(&msg_id) {
+            prepared[idx] = row;
+        } else {
+            deduped_by_id.insert(msg_id, prepared.len());
+            prepared.push(row);
         }
+    }
+
+    let expected_rows = u64::try_from(prepared.len()).unwrap_or(0);
+    let mut msg_ids = Vec::with_capacity(prepared.len());
+    let mut peer_ids = Vec::with_capacity(prepared.len());
+    let mut msg_types = Vec::with_capacity(prepared.len());
+    let mut payloads = Vec::with_capacity(prepared.len());
+    let mut nonces = Vec::with_capacity(prepared.len());
+    let mut payload_sizes = Vec::with_capacity(prepared.len());
+    let mut created_ats = Vec::with_capacity(prepared.len());
+    for row in prepared {
+        msg_ids.push(row.msg_id);
+        peer_ids.push(row.peer_id);
+        msg_types.push(row.msg_type);
+        payloads.push(row.encrypted_payload);
+        nonces.push(row.nonce);
+        payload_sizes.push(row.payload_size);
+        created_ats.push(row.created_at);
+    }
+
+    let upsert_res = sqlx::query(
+        "INSERT INTO messages \
+             (id, sender_id, receiver_id, msg_type, ciphertext, nonce, is_read, \
+              is_encrypted_backup, encrypted_payload, payload_size_bytes, delivered_to_local, created_at) \
+         SELECT v.id, $1, v.peer_id, v.msg_type, v.payload, v.nonce, TRUE, \
+                TRUE, v.payload, v.payload_size, TRUE, v.created_at \
+         FROM UNNEST( \
+             $2::uuid[], $3::uuid[], $4::text[], $5::text[], $6::text[], $7::bigint[], $8::timestamptz[] \
+         ) AS v(id, peer_id, msg_type, payload, nonce, payload_size, created_at) \
+         ON CONFLICT (id) DO UPDATE SET \
+             is_encrypted_backup = TRUE, \
+             encrypted_payload = EXCLUDED.encrypted_payload, \
+             payload_size_bytes = EXCLUDED.payload_size_bytes, \
+             delivered_to_local = TRUE \
+         WHERE (messages.sender_id = $1 AND messages.receiver_id = EXCLUDED.receiver_id) \
+            OR (messages.sender_id = EXCLUDED.receiver_id AND messages.receiver_id = $1)",
+    )
+    .bind(auth.user_id)
+    .bind(&msg_ids)
+    .bind(&peer_ids)
+    .bind(&msg_types)
+    .bind(&payloads)
+    .bind(&nonces)
+    .bind(&payload_sizes)
+    .bind(&created_ats)
+    .execute(&mut *tx)
+    .await?;
+
+    if upsert_res.rows_affected() < expected_rows {
+        return Err(AppError::Forbidden(
+            "Không có quyền đồng bộ bản sao lưu cho tin nhắn không thuộc về bạn".to_string(),
+        ));
     }
 
     let exact_used: i64 = sqlx::query_scalar(
@@ -500,13 +540,12 @@ pub async fn reactivate_account(
         .execute(&state.db.pg_pool)
         .await?;
 
-        if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
-            let _: Result<i64, _> = redis::cmd("DEL")
-                .arg(format!("user_account_status:{}", auth.user_id))
-                .arg(format!("ban_check:user:{}", auth.user_id))
-                .query_async(&mut conn)
-                .await;
-        }
+        let mut conn = state.db.redis_conn.clone();
+        let _: Result<i64, _> = redis::cmd("DEL")
+            .arg(format!("user_account_status:{}", auth.user_id))
+            .arg(format!("ban_check:user:{}", auth.user_id))
+            .query_async(&mut conn)
+            .await;
     }
 
     Ok((

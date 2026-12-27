@@ -154,6 +154,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -500,6 +501,8 @@ internal fun ProfileFullScreenImageViewerDialog(
     }
 }
 
+private class CropViewportSizeHolder(var value: IntSize = IntSize.Zero)
+
 @Composable
 internal fun SquareImageCropAndPreviewDialog(
     uri: Uri,
@@ -521,7 +524,7 @@ internal fun SquareImageCropAndPreviewDialog(
     var zoom by remember(uri) { mutableFloatStateOf(1f) }
     var offsetX by remember(uri) { mutableFloatStateOf(0f) }
     var offsetY by remember(uri) { mutableFloatStateOf(0f) }
-    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    val boxSizeHolder = remember(uri) { CropViewportSizeHolder() }
     var isPreviewStep by remember(uri) { mutableStateOf(false) }
     var pendingCropRect by remember(uri) { mutableStateOf<NormalizedCropRect?>(null) }
     var croppedPreviewBitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
@@ -536,21 +539,24 @@ internal fun SquareImageCropAndPreviewDialog(
     fun applyClampedTransform(nextZoom: Float, nextX: Float, nextY: Float) {
         val clampedZoom = nextZoom.coerceIn(1f, 4f)
         val bmp = previewBitmap
-        if (bmp != null && boxSize.width > 0 && boxSize.height > 0) {
+        val curSize = boxSizeHolder.value
+        if (bmp != null && curSize.width > 0 && curSize.height > 0) {
             val (maxX, maxY) = ImageFilterProcessor.computeViewportPanBounds(
                 imageWidth = bmp.width,
                 imageHeight = bmp.height,
-                viewportWidth = boxSize.width.toFloat(),
-                viewportHeight = boxSize.height.toFloat(),
+                viewportWidth = curSize.width.toFloat(),
+                viewportHeight = curSize.height.toFloat(),
                 zoom = clampedZoom,
             )
-            zoom = clampedZoom
-            offsetX = nextX.coerceIn(-maxX, maxX)
-            offsetY = nextY.coerceIn(-maxY, maxY)
+            val clampedX = nextX.coerceIn(-maxX, maxX)
+            val clampedY = nextY.coerceIn(-maxY, maxY)
+            if (zoom != clampedZoom) zoom = clampedZoom
+            if (offsetX != clampedX) offsetX = clampedX
+            if (offsetY != clampedY) offsetY = clampedY
         } else {
-            zoom = clampedZoom
-            offsetX = nextX
-            offsetY = nextY
+            if (zoom != clampedZoom) zoom = clampedZoom
+            if (offsetX != nextX) offsetX = nextX
+            if (offsetY != nextY) offsetY = nextY
         }
     }
 
@@ -617,10 +623,9 @@ internal fun SquareImageCropAndPreviewDialog(
                             .clipToBounds()
                             .background(Color.Black)
                             .onSizeChanged { newSize ->
-                                boxSize = newSize
-                                applyClampedTransform(zoom, offsetX, offsetY)
+                                boxSizeHolder.value = newSize
                             }
-                            .pointerInput(uri, previewBitmap, boxSize) {
+                            .pointerInput(uri, previewBitmap) {
                                 detectTransformGestures { _, pan, gestureZoom, _ ->
                                     val nextZoom = (zoom * gestureZoom).coerceIn(1f, 4f)
                                     applyClampedTransform(
@@ -646,48 +651,54 @@ internal fun SquareImageCropAndPreviewDialog(
                                         translationY = offsetY
                                     },
                             )
-                            Canvas(
+                            Spacer(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
-                            ) {
-                                drawRect(Color.Black.copy(alpha = 0.56f))
-                                if (isCircularMask) {
-                                    val r = size.minDimension / 2f
-                                    drawCircle(
-                                        color = Color.Transparent,
-                                        radius = r,
-                                        center = center,
-                                        blendMode = BlendMode.Clear,
-                                    )
-                                    drawCircle(
-                                        color = Color.White.copy(alpha = 0.9f),
-                                        radius = r,
-                                        center = center,
-                                        style = Stroke(width = 1.5.dp.toPx()),
-                                    )
-                                } else {
-                                    val pad = 8.dp.toPx()
-                                    val side = (size.minDimension - pad * 2f).coerceAtLeast(1f)
-                                    val left = (size.width - side) / 2f
-                                    val top = (size.height - side) / 2f
-                                    val corner = androidx.compose.ui.geometry.CornerRadius(20.dp.toPx())
-                                    drawRoundRect(
-                                        color = Color.Transparent,
-                                        topLeft = Offset(left, top),
-                                        size = androidx.compose.ui.geometry.Size(side, side),
-                                        cornerRadius = corner,
-                                        blendMode = BlendMode.Clear,
-                                    )
-                                    drawRoundRect(
-                                        color = Color.White.copy(alpha = 0.9f),
-                                        topLeft = Offset(left, top),
-                                        size = androidx.compose.ui.geometry.Size(side, side),
-                                        cornerRadius = corner,
-                                        style = Stroke(width = 1.5.dp.toPx()),
-                                    )
-                                }
-                            }
+                                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                    .drawWithCache {
+                                        val scrimColor = Color.Black.copy(alpha = 0.56f)
+                                        val borderColor = Color.White.copy(alpha = 0.9f)
+                                        val stroke = Stroke(width = 1.5.dp.toPx())
+                                        val radius = size.minDimension / 2f
+                                        val pad = 8.dp.toPx()
+                                        val side = (size.minDimension - pad * 2f).coerceAtLeast(1f)
+                                        val rectTopLeft = Offset((size.width - side) / 2f, (size.height - side) / 2f)
+                                        val rectSize = androidx.compose.ui.geometry.Size(side, side)
+                                        val corner = androidx.compose.ui.geometry.CornerRadius(20.dp.toPx())
+                                        onDrawBehind {
+                                            drawRect(scrimColor)
+                                            if (isCircularMask) {
+                                                drawCircle(
+                                                    color = Color.Transparent,
+                                                    radius = radius,
+                                                    center = center,
+                                                    blendMode = BlendMode.Clear,
+                                                )
+                                                drawCircle(
+                                                    color = borderColor,
+                                                    radius = radius,
+                                                    center = center,
+                                                    style = stroke,
+                                                )
+                                            } else {
+                                                drawRoundRect(
+                                                    color = Color.Transparent,
+                                                    topLeft = rectTopLeft,
+                                                    size = rectSize,
+                                                    cornerRadius = corner,
+                                                    blendMode = BlendMode.Clear,
+                                                )
+                                                drawRoundRect(
+                                                    color = borderColor,
+                                                    topLeft = rectTopLeft,
+                                                    size = rectSize,
+                                                    cornerRadius = corner,
+                                                    style = stroke,
+                                                )
+                                            }
+                                        }
+                                    },
+                            )
                         } else {
                             DoffZuckRefreshIndicator(size = 36.dp)
                         }
@@ -734,12 +745,14 @@ internal fun SquareImageCropAndPreviewDialog(
                         Button(
                             onClick = {
                                 val bmp = previewBitmap ?: return@Button
+                                val curSize = boxSizeHolder.value
+                                if (curSize.width <= 0 || curSize.height <= 0) return@Button
                                 haptics.onSegmentTick()
                                 val rect = ImageFilterProcessor.computeViewportNormalizedCropRect(
                                     imageWidth = bmp.width,
                                     imageHeight = bmp.height,
-                                    viewportWidth = boxSize.width.coerceAtLeast(1).toFloat(),
-                                    viewportHeight = boxSize.height.coerceAtLeast(1).toFloat(),
+                                    viewportWidth = curSize.width.coerceAtLeast(1).toFloat(),
+                                    viewportHeight = curSize.height.coerceAtLeast(1).toFloat(),
                                     zoom = zoom,
                                     offsetX = offsetX,
                                     offsetY = offsetY,
@@ -754,7 +767,7 @@ internal fun SquareImageCropAndPreviewDialog(
                                 pendingCropRect = rect
                                 isPreviewStep = true
                             },
-                            enabled = !isUploading && previewBitmap != null && boxSize.width > 0,
+                            enabled = !isUploading && previewBitmap != null,
                         ) {
                             Text("Xem trước")
                         }
@@ -881,26 +894,29 @@ internal fun CoverPhotoCropDialog(
     var zoom by remember(uri) { mutableFloatStateOf(1f) }
     var offsetX by remember(uri) { mutableFloatStateOf(0f) }
     var offsetY by remember(uri) { mutableFloatStateOf(0f) }
-    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    val boxSizeHolder = remember(uri) { CropViewportSizeHolder() }
 
     fun applyClampedCoverTransform(nextZoom: Float, nextX: Float, nextY: Float) {
         val clampedZoom = nextZoom.coerceIn(1f, 3f)
         val bmp = previewBitmap
-        if (bmp != null && boxSize.width > 0 && boxSize.height > 0) {
+        val curSize = boxSizeHolder.value
+        if (bmp != null && curSize.width > 0 && curSize.height > 0) {
             val (maxX, maxY) = ImageFilterProcessor.computeViewportPanBounds(
                 imageWidth = bmp.width,
                 imageHeight = bmp.height,
-                viewportWidth = boxSize.width.toFloat(),
-                viewportHeight = boxSize.height.toFloat(),
+                viewportWidth = curSize.width.toFloat(),
+                viewportHeight = curSize.height.toFloat(),
                 zoom = clampedZoom,
             )
-            zoom = clampedZoom
-            offsetX = nextX.coerceIn(-maxX, maxX)
-            offsetY = nextY.coerceIn(-maxY, maxY)
+            val clampedX = nextX.coerceIn(-maxX, maxX)
+            val clampedY = nextY.coerceIn(-maxY, maxY)
+            if (zoom != clampedZoom) zoom = clampedZoom
+            if (offsetX != clampedX) offsetX = clampedX
+            if (offsetY != clampedY) offsetY = clampedY
         } else {
-            zoom = clampedZoom
-            offsetX = nextX
-            offsetY = nextY
+            if (zoom != clampedZoom) zoom = clampedZoom
+            if (offsetX != nextX) offsetX = nextX
+            if (offsetY != nextY) offsetY = nextY
         }
     }
 
@@ -971,10 +987,9 @@ internal fun CoverPhotoCropDialog(
                             RoundedCornerShape(16.dp),
                         )
                         .onSizeChanged { newSize ->
-                            boxSize = newSize
-                            applyClampedCoverTransform(zoom, offsetX, offsetY)
+                            boxSizeHolder.value = newSize
                         }
-                        .pointerInput(uri, previewBitmap, boxSize) {
+                        .pointerInput(uri, previewBitmap) {
                             detectTransformGestures { _, pan, gestureZoom, _ ->
                                 applyClampedCoverTransform(
                                     nextZoom = (zoom * gestureZoom).coerceIn(1f, 3f),
@@ -1041,19 +1056,21 @@ internal fun CoverPhotoCropDialog(
                     Button(
                         onClick = {
                             val bmp = previewBitmap ?: return@Button
+                            val curSize = boxSizeHolder.value
+                            if (curSize.width <= 0 || curSize.height <= 0) return@Button
                             haptics.onSegmentTick()
                             val rect = ImageFilterProcessor.computeViewportNormalizedCropRect(
                                 imageWidth = bmp.width,
                                 imageHeight = bmp.height,
-                                viewportWidth = boxSize.width.coerceAtLeast(1).toFloat(),
-                                viewportHeight = boxSize.height.coerceAtLeast(1).toFloat(),
+                                viewportWidth = curSize.width.coerceAtLeast(1).toFloat(),
+                                viewportHeight = curSize.height.coerceAtLeast(1).toFloat(),
                                 zoom = zoom,
                                 offsetX = offsetX,
                                 offsetY = offsetY,
                             )
                             onConfirm(rect)
                         },
-                        enabled = !isUploading && previewBitmap != null && boxSize.width > 0,
+                        enabled = !isUploading && previewBitmap != null,
                     ) {
                         if (isUploading) {
                             MeyinLoadingIndicator(

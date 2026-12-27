@@ -33,7 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,8 +50,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.requireLayoutCoordinates
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -106,6 +109,69 @@ enum class FeedReaction(
 }
 
 /**
+ * Handle truy vấn tọa độ window theo yêu cầu (on-demand) qua [Modifier.Node.requireLayoutCoordinates],
+ * loại bỏ hoàn toàn listener [onGloballyPositioned] chạy trên từng khung hình cuộn LazyColumn/Pager.
+ */
+internal class OnDemandWindowCoordsHandle {
+    internal var node: OnDemandCoordsNode? = null
+
+    fun positionInWindow(): Offset {
+        val current = node ?: return Offset.Zero
+        if (!current.isAttached) return Offset.Zero
+        val coords = current.requireLayoutCoordinates()
+        return if (coords.isAttached) coords.positionInWindow() else Offset.Zero
+    }
+
+    fun boundsInWindow(): Rect? {
+        val current = node ?: return null
+        if (!current.isAttached) return null
+        val coords = current.requireLayoutCoordinates()
+        return if (coords.isAttached) coords.boundsInWindow() else null
+    }
+}
+
+internal fun Modifier.onDemandWindowCoords(handle: OnDemandWindowCoordsHandle): Modifier =
+    this then OnDemandCoordsElement(handle)
+
+private data class OnDemandCoordsElement(
+    val handle: OnDemandWindowCoordsHandle,
+) : ModifierNodeElement<OnDemandCoordsNode>() {
+    override fun create(): OnDemandCoordsNode = OnDemandCoordsNode(handle)
+
+    override fun update(node: OnDemandCoordsNode) {
+        if (node.handle !== handle) {
+            if (node.handle.node === node) {
+                node.handle.node = null
+            }
+            node.handle = handle
+            if (node.isAttached) {
+                handle.node = node
+            }
+        }
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "onDemandWindowCoords"
+    }
+}
+
+internal class OnDemandCoordsNode(
+    var handle: OnDemandWindowCoordsHandle,
+) : Modifier.Node() {
+    override fun onAttach() {
+        handle.node = this
+    }
+
+    override fun onDetach() {
+        if (handle.node === this) {
+            handle.node = null
+        }
+    }
+}
+
+private class DockBoundsHolder(var value: Rect? = null)
+
+/**
  * Nút thả cảm xúc dùng chung cho Bài viết (PostCard) & Bình luận (CommentItem):
  * - Tap nhanh: Thả "heart" nếu chưa thả, hoặc gỡ cảm xúc hiện tại nếu đã thả.
  * - Nhấn giữ + kéo ngang (Long-Press + Drag): Mở dock 6 cảm xúc, phóng to 1.45x + dịch lên -12.dp
@@ -131,8 +197,8 @@ fun ReactionButton(
 
     var showDock by remember { mutableStateOf(false) }
     var hoveredReaction by remember { mutableStateOf<FeedReaction?>(null) }
-    var buttonWindowOffset by remember { mutableStateOf(Offset.Zero) }
-    var dockWindowBounds by remember { mutableStateOf<Rect?>(null) }
+    val buttonCoordsHandle = remember { OnDemandWindowCoordsHandle() }
+    val dockBoundsHolder = remember { DockBoundsHolder() }
 
     val latestOnQuickTap by rememberUpdatedState(onQuickTap)
     val latestOnReactionSelect by rememberUpdatedState(onReactionSelect)
@@ -142,14 +208,19 @@ fun ReactionButton(
     }
     val activeTint = activeReaction?.tintColor ?: defaultHeartColor
 
-    // Hiệu ứng nảy spring nhẹ khi người dùng đổi hoặc thả cảm xúc
+    // Hiệu ứng nảy spring nhẹ khi người dùng đổi hoặc thả cảm xúc (không chạy coroutine thừa trên từng item cuộn)
     var bounceTrigger by remember { mutableStateOf(false) }
-    LaunchedEffect(activeReaction?.key, isReacted) {
-        if (isReacted) {
+    var previousReacted by remember { mutableStateOf(isReacted) }
+    var previousReactionKey by remember { mutableStateOf(activeReaction?.key) }
+    SideEffect(activeReaction?.key, isReacted) {
+        val currentKey = activeReaction?.key
+        if (isReacted && (!previousReacted || previousReactionKey != currentKey)) {
             bounceTrigger = true
         }
+        previousReacted = isReacted
+        previousReactionKey = currentKey
     }
-    val iconScale by animateFloatAsState(
+    val iconScaleState = animateFloatAsState(
         targetValue = if (bounceTrigger) 1.18f else 1.0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -188,9 +259,7 @@ fun ReactionButton(
                 )
                 .clip(RoundedCornerShape(999.dp))
                 .background(pillBackground)
-                .onGloballyPositioned { coords ->
-                    buttonWindowOffset = coords.positionInWindow()
-                }
+                .onDemandWindowCoords(buttonCoordsHandle)
                 .pointerInput(Unit) {
                     val touchSlop = viewConfiguration.touchSlop
                     val longPressTimeout = viewConfiguration.longPressTimeoutMillis
@@ -200,7 +269,7 @@ fun ReactionButton(
                     val yBottomPaddingPx = with(density) { 120.dp.toPx() }
 
                     fun resolveHovered(windowPos: Offset): FeedReaction? {
-                        val bounds = dockWindowBounds ?: return null
+                        val bounds = dockBoundsHolder.value ?: return null
                         if (windowPos.y < bounds.top - yTopPaddingPx || windowPos.y > bounds.bottom + yBottomPaddingPx) {
                             return null
                         }
@@ -256,6 +325,7 @@ fun ReactionButton(
                         }
 
                         hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                        val buttonOriginInWindow = buttonCoordsHandle.positionInWindow()
                         hoveredReaction = null
                         showDock = true
 
@@ -273,7 +343,7 @@ fun ReactionButton(
                             if (dist > maxDistanceFromStart) {
                                 maxDistanceFromStart = dist
                             }
-                            val nextHovered = resolveHovered(buttonWindowOffset + change.position)
+                            val nextHovered = resolveHovered(buttonOriginInWindow + change.position)
                             if (nextHovered != hoveredReaction) {
                                 hoveredReaction = nextHovered
                                 if (nextHovered != null) {
@@ -307,8 +377,9 @@ fun ReactionButton(
                     text = activeReaction.emoji,
                     fontSize = if (compact) 13.sp else 18.sp,
                     modifier = Modifier.graphicsLayer {
-                        scaleX = iconScale
-                        scaleY = iconScale
+                        val s = iconScaleState.value
+                        scaleX = s
+                        scaleY = s
                     },
                 )
                 if (compact) {
@@ -364,7 +435,7 @@ fun ReactionButton(
         ReactionPickerPopup(
             visible = showDock,
             hoveredReaction = hoveredReaction,
-            onDockBoundsChanged = { bounds -> dockWindowBounds = bounds },
+            onDockBoundsChanged = { bounds -> dockBoundsHolder.value = bounds },
             onDismissRequest = {
                 hoveredReaction = null
                 showDock = false
@@ -418,7 +489,7 @@ fun ReactionPickerPopup(
                     color = MaterialTheme.colorScheme.outlineVariant,
                 ),
                 modifier = Modifier
-                    .onGloballyPositioned { coords ->
+                    .onPlaced { coords ->
                         onDockBoundsChanged?.invoke(coords.boundsInWindow())
                     },
             ) {

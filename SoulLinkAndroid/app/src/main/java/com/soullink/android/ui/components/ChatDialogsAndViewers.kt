@@ -1082,7 +1082,11 @@ internal fun MessageUserSearchDialog(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                items(suggestedPartners, key = { it.userId }) { partner ->
+                                items(
+                                    items = suggestedPartners,
+                                    key = { it.userId },
+                                    contentType = { "recent_chat_partner" },
+                                ) { partner ->
                                     MessageSearchPartnerRow(
                                         displayName = partner.displayName,
                                         username = partner.username,
@@ -1112,7 +1116,11 @@ internal fun MessageUserSearchDialog(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            items(results, key = { it.id }) { user ->
+                            items(
+                                items = results,
+                                key = { it.id },
+                                contentType = { "search_chat_user" },
+                            ) { user ->
                                 MessageSearchPartnerRow(
                                     displayName = user.displayName,
                                     username = user.username,

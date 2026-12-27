@@ -50,14 +50,7 @@ async fn check_online_flags(state: &AppState, user_ids: &[Uuid]) -> Vec<bool> {
     }
 
     let keys: Vec<String> = user_ids.iter().map(|id| format!("presence:{id}")).collect();
-    let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    else {
-        return vec![false; user_ids.len()];
-    };
+    let mut conn = state.db.redis_conn.clone();
 
     let result: Result<Vec<Option<String>>, redis::RedisError> =
         redis::cmd("MGET").arg(&keys).query_async(&mut conn).await;
@@ -196,7 +189,8 @@ pub async fn search_friends(
         .map(|r| r.try_get::<Uuid, _>("id").unwrap_or_default())
         .collect();
     let online_flags = check_online_flags(&state, &user_ids).await;
-    let live_hosts = crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool).await;
+    let live_hosts =
+        crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool, &user_ids).await;
 
     let mut results = Vec::with_capacity(rows.len());
     for (i, row) in rows.into_iter().enumerate() {
@@ -388,19 +382,14 @@ pub async fn send_request(
             created_at,
         };
 
-        if let Ok(encoded) = serde_json::to_string(&event)
-            && let Ok(mut conn) = state
-                .db
-                .redis_client
-                .get_multiplexed_async_connection()
-                .await
-            {
-                let _: Result<i64, _> = redis::cmd("PUBLISH")
-                    .arg(format!("user_channel:{target_user_id}"))
-                    .arg(&encoded)
-                    .query_async(&mut conn)
-                    .await;
-            }
+        if let Ok(encoded) = serde_json::to_string(&event) {
+            let mut conn = state.db.redis_conn.clone();
+            let _: Result<i64, _> = redis::cmd("PUBLISH")
+                .arg(format!("user_channel:{target_user_id}"))
+                .arg(&encoded)
+                .query_async(&mut conn)
+                .await;
+        }
     }
 
     let notif_kind = if rel_type == "couple" {
@@ -588,24 +577,19 @@ async fn accept_friendship_internal(
                     status: CoupleStatus::Active,
                 };
 
-                if let Ok(encoded_couple) = serde_json::to_string(&couple_event)
-                    && let Ok(mut conn) = state
-                        .db
-                        .redis_client
-                        .get_multiplexed_async_connection()
-                        .await
-                    {
-                        let _: Result<i64, _> = redis::cmd("PUBLISH")
-                            .arg(format!("user_channel:{requester_id}"))
-                            .arg(&encoded_couple)
-                            .query_async(&mut conn)
-                            .await;
-                        let _: Result<i64, _> = redis::cmd("PUBLISH")
-                            .arg(format!("user_channel:{accepter_id}"))
-                            .arg(&encoded_couple)
-                            .query_async(&mut conn)
-                            .await;
-                    }
+                if let Ok(encoded_couple) = serde_json::to_string(&couple_event) {
+                    let mut conn = state.db.redis_conn.clone();
+                    let _: Result<i64, _> = redis::cmd("PUBLISH")
+                        .arg(format!("user_channel:{requester_id}"))
+                        .arg(&encoded_couple)
+                        .query_async(&mut conn)
+                        .await;
+                    let _: Result<i64, _> = redis::cmd("PUBLISH")
+                        .arg(format!("user_channel:{accepter_id}"))
+                        .arg(&encoded_couple)
+                        .query_async(&mut conn)
+                        .await;
+                }
             }
         }
     }
@@ -619,19 +603,14 @@ async fn accept_friendship_internal(
             accepted_at: Utc::now(),
         };
 
-        if let Ok(encoded) = serde_json::to_string(&event)
-            && let Ok(mut conn) = state
-                .db
-                .redis_client
-                .get_multiplexed_async_connection()
-                .await
-            {
-                let _: Result<i64, _> = redis::cmd("PUBLISH")
-                    .arg(format!("user_channel:{requester_id}"))
-                    .arg(&encoded)
-                    .query_async(&mut conn)
-                    .await;
-            }
+        if let Ok(encoded) = serde_json::to_string(&event) {
+            let mut conn = state.db.redis_conn.clone();
+            let _: Result<i64, _> = redis::cmd("PUBLISH")
+                .arg(format!("user_channel:{requester_id}"))
+                .arg(&encoded)
+                .query_async(&mut conn)
+                .await;
+        }
     }
 
     Ok(RespondFriendRequestResult {
@@ -772,7 +751,8 @@ pub async fn list_friends(
          FROM friendships f \
          JOIN users u ON u.id = CASE WHEN f.requester_id = $1 THEN f.addressee_id ELSE f.requester_id END \
          WHERE (f.requester_id = $1 OR f.addressee_id = $1) AND f.status = 'accepted' \
-         ORDER BY u.is_verified_real_user DESC, u.display_name ASC",
+         ORDER BY u.is_verified_real_user DESC, u.display_name ASC \
+         LIMIT 5000",
     )
     .bind(auth.user_id)
     .fetch_all(&state.db.pg_pool)
@@ -783,7 +763,8 @@ pub async fn list_friends(
         .map(|r| r.try_get::<Uuid, _>("user_id").unwrap_or_default())
         .collect();
     let online_flags = check_online_flags(&state, &user_ids).await;
-    let live_hosts = crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool).await;
+    let live_hosts =
+        crate::handlers::live::load_active_live_hosts_map(&state.db.pg_pool, &user_ids).await;
 
     let mut friends = Vec::with_capacity(rows.len());
     for (i, row) in rows.into_iter().enumerate() {
@@ -889,14 +870,7 @@ async fn redis_geosearch_distances(
     radius_km: f64,
 ) -> HashMap<Uuid, f64> {
     let mut distances = HashMap::new();
-    let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    else {
-        return distances;
-    };
+    let mut conn = state.db.redis_conn.clone();
 
     let res: Result<Vec<(String, String)>, redis::RedisError> = redis::cmd("GEOSEARCH")
         .arg(REDIS_LOCATIONS_GEO_KEY)

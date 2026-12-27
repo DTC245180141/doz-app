@@ -126,19 +126,14 @@ pub(crate) async fn create_and_push_notification(
     };
 
     let event = WsEvent::NotificationReceived { notification: dto };
-    if let Ok(encoded) = serde_json::to_string(&event)
-        && let Ok(mut conn) = state
-            .db
-            .redis_client
-            .get_multiplexed_async_connection()
-            .await
-        {
-            let _: Result<i64, _> = redis::cmd("PUBLISH")
-                .arg(format!("user_channel:{recipient_id}"))
-                .arg(&encoded)
-                .query_async(&mut conn)
-                .await;
-        }
+    if let Ok(encoded) = serde_json::to_string(&event) {
+        let mut conn = state.db.redis_conn.clone();
+        let _: Result<i64, _> = redis::cmd("PUBLISH")
+            .arg(format!("user_channel:{recipient_id}"))
+            .arg(&encoded)
+            .query_async(&mut conn)
+            .await;
+    }
 }
 
 pub(crate) async fn create_and_push_system_notification(
@@ -217,19 +212,14 @@ pub(crate) async fn create_and_push_system_notification(
     };
 
     let event = WsEvent::NotificationReceived { notification: dto };
-    if let Ok(encoded) = serde_json::to_string(&event)
-        && let Ok(mut conn) = state
-            .db
-            .redis_client
-            .get_multiplexed_async_connection()
-            .await
-        {
-            let _: Result<i64, _> = redis::cmd("PUBLISH")
-                .arg(format!("user_channel:{recipient_id}"))
-                .arg(&encoded)
-                .query_async(&mut conn)
-                .await;
-        }
+    if let Ok(encoded) = serde_json::to_string(&event) {
+        let mut conn = state.db.redis_conn.clone();
+        let _: Result<i64, _> = redis::cmd("PUBLISH")
+            .arg(format!("user_channel:{recipient_id}"))
+            .arg(&encoded)
+            .query_async(&mut conn)
+            .await;
+    }
 }
 
 pub(crate) async fn remove_post_like_notification(
@@ -271,7 +261,7 @@ pub async fn list_notifications(
          INNER JOIN users u ON u.id = n.actor_id \
          WHERE n.recipient_id = $1 \
            AND n.created_at >= NOW() - INTERVAL '30 days' \
-           AND n.notification_type IN ('POST_LIKE', 'POST_COMMENT', 'FRIEND_REQUEST', 'COUPLE_REQUEST', 'MENTION') \
+           AND n.notification_type IN ('POST_LIKE', 'POST_COMMENT', 'FRIEND_REQUEST', 'COUPLE_REQUEST', 'MENTION', 'POST_MODERATION', 'ACCOUNT_MODERATION') \
          ORDER BY n.created_at DESC, n.id DESC \
          LIMIT $2",
     )
@@ -311,7 +301,7 @@ pub async fn list_notifications(
         "SELECT COUNT(*)::BIGINT FROM notifications \
          WHERE recipient_id = $1 AND is_read = FALSE \
            AND created_at >= NOW() - INTERVAL '30 days' \
-           AND notification_type IN ('POST_LIKE', 'POST_COMMENT', 'FRIEND_REQUEST', 'COUPLE_REQUEST', 'MENTION')",
+           AND notification_type IN ('POST_LIKE', 'POST_COMMENT', 'FRIEND_REQUEST', 'COUPLE_REQUEST', 'MENTION', 'POST_MODERATION', 'ACCOUNT_MODERATION')",
     )
     .bind(auth.user_id)
     .fetch_one(&state.db.pg_pool)
@@ -367,7 +357,7 @@ pub async fn mark_notifications_read(
         "SELECT COUNT(*)::BIGINT FROM notifications \
          WHERE recipient_id = $1 AND is_read = FALSE \
            AND created_at >= NOW() - INTERVAL '30 days' \
-           AND notification_type IN ('POST_LIKE', 'POST_COMMENT', 'FRIEND_REQUEST', 'COUPLE_REQUEST', 'MENTION')",
+           AND notification_type IN ('POST_LIKE', 'POST_COMMENT', 'FRIEND_REQUEST', 'COUPLE_REQUEST', 'MENTION', 'POST_MODERATION', 'ACCOUNT_MODERATION')",
     )
     .bind(auth.user_id)
     .fetch_one(&state.db.pg_pool)

@@ -325,8 +325,7 @@ struct ReelsClipsView: View {
 
     private var reelsLoadingView: some View {
         VStack(spacing: 12) {
-            MeyinLoadingView()
-                .tint(.white)
+            MeyinLoadingView(tint: .white)
             Text("Đang tải Reels / Video Clips...")
                 .font(.footnote)
                 .foregroundColor(.white.opacity(0.82))
@@ -857,199 +856,229 @@ private struct ReelClipPageView: View {
     }
 
     var body: some View {
+        let base = reelPageCanvas
+        let withPlaybackLifecycle = attachPlaybackLifecycle(to: base)
+        return attachAudioAndVisibilityHandlers(to: withPlaybackLifecycle)
+    }
+
+    private var reelPageCanvas: some View {
         GeometryReader { geo in
             ZStack {
-                Color.black
-
-                if let thumb = clip.videoThumbnailUrl ?? clip.thumbnailUrl, !thumb.isEmpty {
-                    ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fit)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color.black)
-                        .ignoresSafeArea()
-                }
-
-                if let player {
-                    ReelAVPlayerLayerView(player: player)
-                        .ignoresSafeArea()
-                }
-
-                // Bottom OLED readability gradient
-                VStack {
-                    Spacer()
-                    LinearGradient(
-                        colors: [.clear, Color.black.opacity(0.45), Color.black.opacity(0.84)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: 250)
-                }
-                .allowsHitTesting(false)
-
-                // Center Play/Pause status indicator
-                if isHoldPaused {
-                    HStack(spacing: 6) {
-                        Image(systemName: "pause.fill")
-                        Text("Đang tạm dừng")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Color.black.opacity(0.65))
-                    .clipShape(Capsule())
-                    .allowsHitTesting(false)
-                } else if isManuallyPaused {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 46, weight: .bold))
-                        .foregroundColor(.white.opacity(0.85))
-                        .shadow(color: .black.opacity(0.5), radius: 10)
-                        .allowsHitTesting(false)
-                }
-
-                // 3 TikTok Gesture Layer:
-                // 1) Long press -> pause, release -> resume
-                // 2) Double / multi-tap -> floating heart burst at finger position + like API
-                // 3) Horizontal drag -> fast scrub seekbar (auto-hide after 2s)
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onLongPressGesture(
-                        minimumDuration: 0.22,
-                        maximumDistance: 28,
-                        pressing: { isPressing in
-                            if !isPressing && isHoldPaused {
-                                isHoldPaused = false
-                                lastLongPressEndedAt = Date()
-                                syncPlayback()
-                            }
-                        },
-                        perform: {
-                            pendingSingleTapTask?.cancel()
-                            HapticFeedback.light()
-                            isHoldPaused = true
-                            player?.pause()
-                        }
-                    )
-                    .simultaneousGesture(
-                        SpatialTapGesture(count: 1)
-                            .onEnded { value in
-                                guard Date().timeIntervalSince(lastLongPressEndedAt) > 0.2 else { return }
-                                handleTap(at: value.location)
-                            }
-                    )
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 16, coordinateSpace: .local)
-                            .onChanged { value in
-                                guard !isHoldPaused else { return }
-                                let dx = value.translation.width
-                                let dy = value.translation.height
-                                if !isHorizontalScrubbing {
-                                    guard abs(dx) > abs(dy) * 1.35, durationSeconds > 0.5 else { return }
-                                    isHorizontalScrubbing = true
-                                    isScrubbing = true
-                                    scrubStartSeconds = currentSeconds
-                                    revealSeekbarOverlay(autoHide: false)
-                                }
-                                let span = max(geo.size.width, 220)
-                                let delta = Double(dx / span) * min(max(durationSeconds, 10), 90)
-                                scrubSeconds = max(0, min(durationSeconds, scrubStartSeconds + delta))
-                            }
-                            .onEnded { _ in
-                                guard isHorizontalScrubbing else { return }
-                                isHorizontalScrubbing = false
-                                seekPlayer(toSeconds: scrubSeconds)
-                                isScrubbing = false
-                                revealSeekbarOverlay(autoHide: true)
-                            }
-                    )
-
-                // Floating hearts spawned at exact tap coordinates
+                reelVideoAndBackdropLayer
+                reelPlaybackStatusIndicator
+                reelGestureLayer(width: geo.size.width)
                 ForEach(floatingHearts) { burst in
                     FloatingHeartBurstView(burst: burst)
                         .allowsHitTesting(false)
                 }
+                reelForegroundOverlay(width: geo.size.width)
+            }
+        }
+    }
 
-                // Foreground HUD overlay (clean shadow icons, zero heavy circles)
-                VStack(spacing: 8) {
-                    Spacer()
+    @ViewBuilder
+    private var reelVideoAndBackdropLayer: some View {
+        Color.black
 
-                    if isHorizontalScrubbing {
-                        Text("\(formatMediaTime(scrubSeconds)) / \(formatMediaTime(durationSeconds))")
-                            .font(.subheadline.bold().monospacedDigit())
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
-                            .background(Color.black.opacity(0.75))
-                            .clipShape(Capsule())
+        if let thumb = clip.videoThumbnailUrl ?? clip.thumbnailUrl, !thumb.isEmpty {
+            ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fit)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black)
+                .ignoresSafeArea()
+        }
+
+        if let player {
+            ReelAVPlayerLayerView(player: player)
+                .ignoresSafeArea()
+        }
+
+        VStack {
+            Spacer()
+            LinearGradient(
+                colors: [.clear, Color.black.opacity(0.45), Color.black.opacity(0.84)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 250)
+        }
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private var reelPlaybackStatusIndicator: some View {
+        if isHoldPaused {
+            HStack(spacing: 6) {
+                Image(systemName: "pause.fill")
+                Text("Đang tạm dừng")
+                    .font(.caption.weight(.semibold))
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.black.opacity(0.65))
+            .clipShape(Capsule())
+            .allowsHitTesting(false)
+        } else if isManuallyPaused {
+            Image(systemName: "play.fill")
+                .font(.system(size: 46, weight: .bold))
+                .foregroundColor(.white.opacity(0.85))
+                .shadow(color: .black.opacity(0.5), radius: 10)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func reelGestureLayer(width: CGFloat) -> some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onLongPressGesture(
+                minimumDuration: 0.22,
+                maximumDistance: 28,
+                pressing: { isPressing in
+                    if !isPressing && isHoldPaused {
+                        isHoldPaused = false
+                        lastLongPressEndedAt = Date()
+                        syncPlayback()
                     }
-
-                    HStack(alignment: .bottom, spacing: 14) {
-                        bottomCaptionInfo
-                        Spacer(minLength: 8)
-                        rightActionRail
-                    }
-
-                    if (showSeekbarOverlay || isScrubbing) && durationSeconds > 0.2 {
-                        reelsThinSeekbar(trackWidth: max(120, geo.size.width - 32))
-                            .transition(.opacity)
-                    }
+                },
+                perform: {
+                    pendingSingleTapTask?.cancel()
+                    HapticFeedback.light()
+                    isHoldPaused = true
+                    player?.pause()
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, bottomOverlayPadding)
+            )
+            .simultaneousGesture(
+                SpatialTapGesture(count: 1)
+                    .onEnded { value in
+                        guard Date().timeIntervalSince(lastLongPressEndedAt) > 0.2 else { return }
+                        handleTap(at: value.location)
+                    }
+            )
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                    .onChanged { value in
+                        handleHorizontalScrubChanged(value, containerWidth: width)
+                    }
+                    .onEnded { _ in
+                        handleHorizontalScrubEnded()
+                    }
+            )
+    }
+
+    private func handleHorizontalScrubChanged(_ value: DragGesture.Value, containerWidth: CGFloat) {
+        guard !isHoldPaused else { return }
+        let dx = value.translation.width
+        let dy = value.translation.height
+        if !isHorizontalScrubbing {
+            guard abs(dx) > abs(dy) * 1.35, durationSeconds > 0.5 else { return }
+            isHorizontalScrubbing = true
+            isScrubbing = true
+            scrubStartSeconds = currentSeconds
+            revealSeekbarOverlay(autoHide: false)
+        }
+        let span = max(containerWidth, 220)
+        let delta = Double(dx / span) * min(max(durationSeconds, 10), 90)
+        scrubSeconds = max(0, min(durationSeconds, scrubStartSeconds + delta))
+    }
+
+    private func handleHorizontalScrubEnded() {
+        guard isHorizontalScrubbing else { return }
+        isHorizontalScrubbing = false
+        seekPlayer(toSeconds: scrubSeconds)
+        isScrubbing = false
+        revealSeekbarOverlay(autoHide: true)
+    }
+
+    private func reelForegroundOverlay(width: CGFloat) -> some View {
+        VStack(spacing: 8) {
+            Spacer()
+
+            if isHorizontalScrubbing {
+                Text("\(formatMediaTime(scrubSeconds)) / \(formatMediaTime(durationSeconds))")
+                    .font(.subheadline.bold().monospacedDigit())
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Color.black.opacity(0.75))
+                    .clipShape(Capsule())
+            }
+
+            HStack(alignment: .bottom, spacing: 14) {
+                bottomCaptionInfo
+                Spacer(minLength: 8)
+                rightActionRail
+            }
+
+            if (showSeekbarOverlay || isScrubbing) && durationSeconds > 0.2 {
+                reelsThinSeekbar(trackWidth: max(120, width - 32))
+                    .transition(.opacity)
             }
         }
-        .onAppear {
-            if canPlayNow {
-                syncPlayback()
-            } else {
-                player?.pause()
+        .padding(.horizontal, 16)
+        .padding(.bottom, bottomOverlayPadding)
+    }
+
+    @MainActor
+    private func attachPlaybackLifecycle<Content: View>(to content: Content) -> some View {
+        content
+            .onAppear {
+                if canPlayNow {
+                    syncPlayback()
+                } else {
+                    player?.pause()
+                }
             }
-        }
-        .onChange(of: isActive) { active in
-            if !active {
+            .onChange(of: isActive) { active in
+                if !active {
+                    pendingSingleTapTask?.cancel()
+                    pendingSingleTapTask = nil
+                    isManuallyPaused = false
+                    isHoldPaused = false
+                    showSeekbarOverlay = false
+                    seekbarAutoHideTask?.cancel()
+                    teardownPlayer()
+                } else {
+                    syncPlayback()
+                }
+            }
+            .onChange(of: scenePhase) { newPhase in
+                if newPhase != .active {
+                    pendingSingleTapTask?.cancel()
+                    pendingSingleTapTask = nil
+                    preparePlayerTask?.cancel()
+                    preparePlayerTask = nil
+                    isHoldPaused = false
+                    player?.pause()
+                    AudioPlaybackCoordinator.shared.releaseFocus(owner: .video(id: clip.id), deactivateSession: true)
+                } else {
+                    syncPlayback()
+                }
+            }
+    }
+
+    @MainActor
+    private func attachAudioAndVisibilityHandlers<Content: View>(to content: Content) -> some View {
+        content
+            .onChange(of: isMuted) { muted in
+                player?.isMuted = muted
+                if !muted && canPlayNow {
+                    AudioPlaybackCoordinator.shared.claimVideoFocus(id: clip.id, hasSound: true)
+                } else if muted {
+                    AudioPlaybackCoordinator.shared.releaseFocus(owner: .video(id: clip.id), deactivateSession: true)
+                }
+            }
+            .onReceive(AudioPlaybackCoordinator.shared.yieldVideoPublisher) { exceptId in
+                guard exceptId != clip.id else { return }
+                if player != nil || preparePlayerTask != nil {
+                    isManuallyPaused = true
+                    player?.pause()
+                }
+            }
+            .onDisappear {
                 pendingSingleTapTask?.cancel()
-                pendingSingleTapTask = nil
-                isManuallyPaused = false
-                isHoldPaused = false
-                showSeekbarOverlay = false
                 seekbarAutoHideTask?.cancel()
                 teardownPlayer()
-            } else {
-                syncPlayback()
             }
-        }
-        .onChange(of: scenePhase) { newPhase in
-            if newPhase != .active {
-                pendingSingleTapTask?.cancel()
-                pendingSingleTapTask = nil
-                preparePlayerTask?.cancel()
-                preparePlayerTask = nil
-                isHoldPaused = false
-                player?.pause()
-                AudioPlaybackCoordinator.shared.releaseFocus(owner: .video(id: clip.id), deactivateSession: true)
-            } else {
-                syncPlayback()
-            }
-        }
-        .onChange(of: isMuted) { muted in
-            player?.isMuted = muted
-            if !muted && canPlayNow {
-                AudioPlaybackCoordinator.shared.claimVideoFocus(id: clip.id, hasSound: true)
-            } else if muted {
-                AudioPlaybackCoordinator.shared.releaseFocus(owner: .video(id: clip.id), deactivateSession: true)
-            }
-        }
-        .onReceive(AudioPlaybackCoordinator.shared.yieldVideoPublisher) { exceptId in
-            guard exceptId != clip.id else { return }
-            if player != nil || preparePlayerTask != nil {
-                isManuallyPaused = true
-                player?.pause()
-            }
-        }
-        .onDisappear {
-            pendingSingleTapTask?.cancel()
-            seekbarAutoHideTask?.cancel()
-            teardownPlayer()
-        }
     }
 
     private var bottomCaptionInfo: some View {

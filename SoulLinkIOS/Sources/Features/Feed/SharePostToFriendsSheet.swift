@@ -84,7 +84,7 @@ struct SharePostToFriendsSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 10) {
                         if hasDownloadableVideo {
                             let isAllowed = post.allowDownload

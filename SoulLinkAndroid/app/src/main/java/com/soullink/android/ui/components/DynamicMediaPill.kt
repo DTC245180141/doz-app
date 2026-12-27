@@ -425,7 +425,7 @@ private fun AudioWaveformIndicator(
         return
     }
 
-    val transition = rememberInfiniteTransition(label = "dozWaveform")
+    val transition = rememberInfiniteTransition(label = "meyinWaveform")
     // Vẽ 3 cột sóng âm trực tiếp trong pha Draw (không recompose / relayout mỗi frame)
     val bar1 = transition.animateFloat(
         initialValue = 0.35f,

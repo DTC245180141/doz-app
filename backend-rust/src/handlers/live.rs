@@ -26,14 +26,7 @@ pub(crate) async fn publish_global_live_event(state: &AppState, event: &WsEvent)
     let Ok(encoded) = serde_json::to_string(event) else {
         return;
     };
-    let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    else {
-        return;
-    };
+    let mut conn = state.db.redis_conn.clone();
     let _: Result<i64, _> = redis::cmd("PUBLISH")
         .arg(LIVE_GLOBAL_CHANNEL)
         .arg(&encoded)
@@ -41,14 +34,21 @@ pub(crate) async fn publish_global_live_event(state: &AppState, event: &WsEvent)
         .await;
 }
 
-/// Fetches a map of `host_user_id -> active_live_room_id` for all currently active live rooms.
+/// Fetches a map of `host_user_id -> active_live_room_id` for the specified candidate user IDs.
 pub(crate) async fn load_active_live_hosts_map(
     pool: &sqlx::PgPool,
+    user_ids: &[Uuid],
 ) -> std::collections::HashMap<Uuid, Uuid> {
+    if user_ids.is_empty() {
+        return std::collections::HashMap::new();
+    }
     let Ok(rows) = sqlx::query(
         "SELECT host_user_id, id FROM live_rooms \
-         WHERE is_active = TRUE AND started_at > NOW() - INTERVAL '12 hours'",
+         WHERE is_active = TRUE \
+           AND started_at > NOW() - INTERVAL '12 hours' \
+           AND host_user_id = ANY($1)",
     )
+    .bind(user_ids)
     .fetch_all(pool)
     .await
     else {
@@ -67,14 +67,7 @@ pub(crate) async fn publish_to_live_room(state: &AppState, room_id: Uuid, event:
     let Ok(encoded) = serde_json::to_string(event) else {
         return;
     };
-    let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    else {
-        return;
-    };
+    let mut conn = state.db.redis_conn.clone();
     let _: Result<i64, _> = redis::cmd("PUBLISH")
         .arg(live_room_redis_channel(room_id))
         .arg(&encoded)

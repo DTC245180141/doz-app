@@ -34,8 +34,11 @@ const MAX_TIMESTAMP_DRIFT_SECS: i64 = 30;
 const MAX_MEDIA_TIMESTAMP_DRIFT_SECS: i64 = 300;
 const NONCE_TTL_SECS: u64 = 60;
 const MAX_BODY_BYTES: usize = 1024 * 1024; // 1 MiB limit for normal API requests
-const MAX_COVER_BODY_BYTES: usize = 2 * 1024 * 1024; // 2 MiB limit for user cover & market image uploads
+const MAX_COVER_BODY_BYTES: usize = 2 * 1024 * 1024; // 2 MiB limit for user cover, avatar, post/memory/market image uploads
+const MAX_MUSIC_COVER_BODY_BYTES: usize = 3 * 1024 * 1024; // 3 MiB limit for music cover uploads
 const MAX_CHUNK_BODY_BYTES: usize = 5 * 1024 * 1024; // 5 MiB limit for chunked video upload slices (2 MB chunk + overhead)
+const MAX_CONV_BG_BODY_BYTES: usize = 14 * 1024 * 1024; // 14 MiB limit for conversation background uploads
+const MAX_MOMENT_BODY_BYTES: usize = 16 * 1024 * 1024; // 16 MiB limit for moment photo uploads
 const MAX_CLOUD_BACKUP_BODY_BYTES: usize = 20 * 1024 * 1024; // 20 MiB limit for cloud backup sync
 const MAX_REPORT_EVIDENCE_BODY_BYTES: usize = 50 * 1024 * 1024; // 50 MiB limit for report evidence uploads
 const MAX_CHAT_UPLOAD_BODY_BYTES: usize = 51 * 1024 * 1024; // 51 MiB limit for chat attachment uploads
@@ -110,11 +113,23 @@ pub fn validate_timestamp_drift_with_window(
     Ok(timestamp)
 }
 
+fn is_conv_bg_upload_path(req_path: &str) -> bool {
+    req_path.starts_with("/api/v1/conversations/")
+        && (req_path.ends_with("/background/upload")
+            || req_path.ends_with("/background/upload-json"))
+}
+
+fn is_music_cover_upload_path(req_path: &str) -> bool {
+    req_path.starts_with("/api/v1/music/library/") && req_path.ends_with("/cover")
+}
+
 fn is_media_upload_path(method: &axum::http::Method, req_path: &str) -> bool {
     (*method == axum::http::Method::PUT && req_path.starts_with("/api/v1/media/video/chunk/"))
         || (*method == axum::http::Method::POST
             && (req_path.starts_with("/api/v1/media/")
                 || req_path.starts_with("/api/media/upload/")
+                || is_conv_bg_upload_path(req_path)
+                || is_music_cover_upload_path(req_path)
                 || matches!(
                     req_path,
                     "/api/v1/media"
@@ -126,9 +141,13 @@ fn is_media_upload_path(method: &axum::http::Method, req_path: &str) -> bool {
                         | "/api/v1/posts/upload-image"
                         | "/api/v1/market/upload-image"
                         | "/api/v1/couple/memories/upload"
+                        | "/api/v1/users/avatar"
+                        | "/api/users/me/avatar"
                         | "/api/v1/users/cover"
                         | "/api/v1/users/me/cover"
                         | "/api/users/me/cover"
+                        | "/api/v1/moments"
+                        | "/api/v1/moments/upload-json"
                 )))
 }
 
@@ -157,12 +176,24 @@ fn max_body_limit_for_request(method: &axum::http::Method, req_path: &str) -> us
     } else if *method == axum::http::Method::POST && req_path == "/api/v1/cloud/backup/sync" {
         MAX_CLOUD_BACKUP_BODY_BYTES
     } else if *method == axum::http::Method::POST
+        && matches!(req_path, "/api/v1/moments" | "/api/v1/moments/upload-json")
+    {
+        MAX_MOMENT_BODY_BYTES
+    } else if *method == axum::http::Method::POST && is_conv_bg_upload_path(req_path) {
+        MAX_CONV_BG_BODY_BYTES
+    } else if *method == axum::http::Method::POST && is_music_cover_upload_path(req_path) {
+        MAX_MUSIC_COVER_BODY_BYTES
+    } else if *method == axum::http::Method::POST
         && matches!(
             req_path,
             "/api/v1/users/cover"
                 | "/api/v1/users/me/cover"
                 | "/api/users/me/cover"
+                | "/api/v1/users/avatar"
+                | "/api/users/me/avatar"
                 | "/api/v1/market/upload-image"
+                | "/api/v1/posts/upload-image"
+                | "/api/v1/couple/memories/upload"
         )
     {
         MAX_COVER_BODY_BYTES
@@ -227,6 +258,7 @@ pub fn verify_zero_trust_signature(
     let body_sha256 = hex::encode(Sha256::digest(body_bytes));
     verify_zero_trust_signature_from_digest(
         secret,
+        None,
         method,
         path,
         timestamp_raw,
@@ -240,6 +272,7 @@ pub fn verify_zero_trust_signature(
 #[allow(clippy::too_many_arguments)]
 fn verify_zero_trust_signature_from_digest(
     secret: &str,
+    cached_secret_fp: Option<&str>,
     method: &str,
     path: &str,
     timestamp_raw: &str,
@@ -251,12 +284,19 @@ fn verify_zero_trust_signature_from_digest(
     let canonical =
         build_canonical_string_from_digest(method, path, timestamp_raw, nonce, body_sha256_hex);
 
-    let secret_fp_full = hex::encode(Sha256::digest(secret.as_bytes()));
-    let secret_fp = format!("sha256:{}", &secret_fp_full[..8]);
+    let compute_secret_fp = || -> String {
+        if let Some(fp) = cached_secret_fp {
+            fp.to_string()
+        } else {
+            let full = hex::encode(Sha256::digest(secret.as_bytes()));
+            format!("sha256:{}", &full[..8])
+        }
+    };
 
     let provided_signature = match hex::decode(signature_hex) {
         Ok(sig) => sig,
         Err(_) => {
+            let secret_fp = compute_secret_fp();
             tracing::warn!(
                 method = %method,
                 path_and_query = %path,
@@ -274,6 +314,7 @@ fn verify_zero_trust_signature_from_digest(
         .map_err(|err| AppError::Internal(format!("HMAC initialization failed: {err}")))?;
     verify_mac.update(canonical.as_bytes());
     if verify_mac.verify_slice(&provided_signature).is_err() {
+        let secret_fp = compute_secret_fp();
         tracing::warn!(
             method = %method,
             path_and_query = %path,
@@ -287,6 +328,19 @@ fn verify_zero_trust_signature_from_digest(
     }
 
     Ok(())
+}
+
+fn remove_temp_file_async_or_sync(path: PathBuf) {
+    if path.as_os_str().is_empty() {
+        return;
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            let _ = tokio::fs::remove_file(path).await;
+        });
+    } else {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 struct TempPathGuard {
@@ -305,10 +359,8 @@ impl TempPathGuard {
 
 impl Drop for TempPathGuard {
     fn drop(&mut self) {
-        if let Some(path) = self.path.take()
-            && !path.as_os_str().is_empty()
-        {
-            let _ = std::fs::remove_file(path);
+        if let Some(path) = self.path.take() {
+            remove_temp_file_async_or_sync(path);
         }
     }
 }
@@ -329,9 +381,7 @@ impl Stream for TempFileCleanupStream {
 impl Drop for TempFileCleanupStream {
     fn drop(&mut self) {
         let path = std::mem::take(&mut self.temp_path);
-        if !path.as_os_str().is_empty() {
-            let _ = std::fs::remove_file(path);
-        }
+        remove_temp_file_async_or_sync(path);
     }
 }
 
@@ -429,11 +479,7 @@ async fn verify_zero_trust_inner(state: AppState, request: Request) -> AppResult
     // 3. For large uploads (> 1 MiB), verify JWT + revocation + nonce BEFORE buffering body into RAM
     let max_body = max_body_limit_for_request(&parts.method, req_path);
     let redis_key = format!("nonce:{device_id}:{nonce}");
-    let mut redis_conn = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await?;
+    let mut redis_conn = state.db.redis_conn.clone();
 
     if max_body > MAX_BODY_BYTES {
         let claims = crate::jwt::authenticate_access_request(
@@ -451,6 +497,16 @@ async fn verify_zero_trust_inner(state: AppState, request: Request) -> AppResult
             req_path,
         )
         .await?;
+
+        parts.extensions.insert(crate::middleware::jwt_auth::AuthenticatedUser {
+            user_id: claims.sub,
+            device_id: claims.device_id,
+            jti: claims.jti,
+            iat: claims.iat,
+        });
+        parts
+            .extensions
+            .insert(crate::middleware::jwt_auth::JwtRevocationChecked);
 
         let already_used: i64 = redis::cmd("EXISTS")
             .arg(&redis_key)
@@ -497,6 +553,7 @@ async fn verify_zero_trust_inner(state: AppState, request: Request) -> AppResult
 
         verify_zero_trust_signature_from_digest(
             &state.config.hmac_secret,
+            Some(&state.config.hmac_secret_fingerprint),
             method,
             path,
             &timestamp_raw,
@@ -539,13 +596,16 @@ async fn verify_zero_trust_inner(state: AppState, request: Request) -> AppResult
             AppError::BadRequest("Request body exceeds maximum allowed size".to_string())
         })?;
 
-        verify_zero_trust_signature(
+        let body_sha256_hex = hex::encode(Sha256::digest(&body_bytes));
+        verify_zero_trust_signature_from_digest(
             &state.config.hmac_secret,
+            Some(&state.config.hmac_secret_fingerprint),
             method,
             path,
             &timestamp_raw,
             &nonce,
-            &body_bytes,
+            &body_sha256_hex,
+            body_bytes.len(),
             &signature_hex,
         )?;
 
@@ -568,12 +628,12 @@ async fn verify_zero_trust_inner(state: AppState, request: Request) -> AppResult
             let decompressed = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
                 let decoder = zstd::stream::read::Decoder::new(compressed.as_slice())
                     .map_err(|err| format!("invalid zstd stream: {err}"))?;
-                let mut limited = decoder.take((MAX_BODY_BYTES + 1) as u64);
+                let mut limited = decoder.take((max_body + 1) as u64);
                 let mut out = Vec::new();
                 limited
                     .read_to_end(&mut out)
                     .map_err(|err| format!("zstd decompression failed: {err}"))?;
-                if out.len() > MAX_BODY_BYTES {
+                if out.len() > max_body {
                     return Err("decompressed body exceeds maximum allowed size".to_string());
                 }
                 Ok(out)

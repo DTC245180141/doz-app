@@ -161,7 +161,6 @@ fun parseStoryReplyQuote(rawJson: String?): StoryReplyQuoteUiModel? {
     }.getOrNull()
 }
 
-@Immutable
 data class MessageUiModel(
     val id: String,
     val type: ChatMessageType,
@@ -284,7 +283,6 @@ data class AttachedProductSummaryUiModel(
     val thumbnailUrl: String? = null,
 )
 
-@Immutable
 data class FeedPostUiModel(
     val id: String,
     val authorId: String,
@@ -778,7 +776,6 @@ data class GroupMemberUiModel(
     val joinedAt: String,
 )
 
-@Immutable
 data class GroupFeedEntryUiModel(
     val id: String,
     val groupId: String,
@@ -1000,7 +997,6 @@ fun NotificationRecord.toUiModel(): NotificationUiModel = NotificationUiModel(
     relativeTimeLabel = formatRelativeTimeViShared(createdAt),
 )
 
-@Immutable
 data class PublicUserProfileUiModel(
     val id: String,
     val displayName: String,
@@ -1139,8 +1135,11 @@ data class LiveRoomUiModel(
     val isActive: Boolean,
 )
 
+private val liveChatMessageIdSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
 @Immutable
 data class LiveChatMessageUiModel(
+    val id: String = "live_msg_${liveChatMessageIdSeq.incrementAndGet()}",
     val roomId: String,
     val senderId: String,
     val senderName: String,

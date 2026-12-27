@@ -92,6 +92,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -2572,8 +2575,8 @@ private fun ReelsRightActionColumn(
 
     var showReactionDock by remember { mutableStateOf(false) }
     var hoveredReaction by remember { mutableStateOf<FeedReaction?>(null) }
-    var buttonWindowOffset by remember { mutableStateOf(Offset.Zero) }
-    var dockWindowBounds by remember { mutableStateOf<Rect?>(null) }
+    val buttonCoordsHandle = remember { OnDemandWindowCoordsHandle() }
+    val dockBoundsHolder = remember { ReelsDockBoundsHolder() }
 
     var likeBounceStep by remember { mutableIntStateOf(0) }
     val likeScale by animateFloatAsState(
@@ -2650,9 +2653,7 @@ private fun ReelsRightActionColumn(
                         scaleDown = IosPressScale.ICON_OR_SMALL,
                         alphaDown = IosPressScale.ALPHA_DOWN,
                     )
-                    .onGloballyPositioned { coords ->
-                        buttonWindowOffset = coords.positionInWindow()
-                    }
+                    .onDemandWindowCoords(buttonCoordsHandle)
                     .pointerInput(post.id) {
                         val touchSlop = viewConfiguration.touchSlop
                         val longPressTimeout = viewConfiguration.longPressTimeoutMillis
@@ -2662,7 +2663,7 @@ private fun ReelsRightActionColumn(
                         val yBottomPaddingPx = with(density) { 140.dp.toPx() }
 
                         fun resolveHovered(windowPos: Offset): FeedReaction? {
-                            val bounds = dockWindowBounds ?: return null
+                            val bounds = dockBoundsHolder.value ?: return null
                             if (windowPos.y < bounds.top - yTopPaddingPx || windowPos.y > bounds.bottom + yBottomPaddingPx) {
                                 return null
                             }
@@ -2717,6 +2718,7 @@ private fun ReelsRightActionColumn(
                             }
 
                             hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                            val buttonOriginInWindow = buttonCoordsHandle.positionInWindow()
                             hoveredReaction = null
                             showReactionDock = true
 
@@ -2734,7 +2736,7 @@ private fun ReelsRightActionColumn(
                                 if (dist > maxDistanceFromStart) {
                                     maxDistanceFromStart = dist
                                 }
-                                val nextHovered = resolveHovered(buttonWindowOffset + change.position)
+                                val nextHovered = resolveHovered(buttonOriginInWindow + change.position)
                                 if (nextHovered != hoveredReaction) {
                                     hoveredReaction = nextHovered
                                     if (nextHovered != null) {
@@ -2791,7 +2793,7 @@ private fun ReelsRightActionColumn(
             ReactionPickerPopup(
                 visible = showReactionDock,
                 hoveredReaction = hoveredReaction,
-                onDockBoundsChanged = { bounds -> dockWindowBounds = bounds },
+                onDockBoundsChanged = { bounds -> dockBoundsHolder.value = bounds },
                 onDismissRequest = {
                     hoveredReaction = null
                     showReactionDock = false
@@ -2922,6 +2924,9 @@ private fun formatCompactViewCount(count: Long): String {
     }
 }
 
+private class ReelsDockBoundsHolder(var value: Rect? = null)
+private class SeekbarWidthHolder(var widthPx: Int = 1)
+
 @Composable
 private fun ReelsBottomThinSeekbar(
     post: FeedPostUiModel,
@@ -2938,7 +2943,7 @@ private fun ReelsBottomThinSeekbar(
     val safeDurationMs = durationMs.coerceAtLeast(0L)
     val progress = calculateScrubProgress(displayPositionMs, safeDurationMs).coerceIn(0f, 1f)
     val density = LocalDensity.current
-    var barWidthPx by remember { mutableIntStateOf(1) }
+    val barWidthHolder = remember { SeekbarWidthHolder(1) }
 
     val hasCachedThumb by produceState(initialValue = false, key1 = post.videoThumbnailMediaId, key2 = engine) {
         val mediaId = post.videoThumbnailMediaId
@@ -2966,13 +2971,16 @@ private fun ReelsBottomThinSeekbar(
                 if (isScrubbing) {
                     val previewWidthDp = 64.dp
                     val previewWidthPx = with(density) { previewWidthDp.toPx() }
-                    val clampedOffsetPx = ((scrubFraction * barWidthPx) - (previewWidthPx / 2f))
-                        .coerceIn(0f, (barWidthPx - previewWidthPx).coerceAtLeast(0f))
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.offset { IntOffset(clampedOffsetPx.roundToInt(), 0) },
+                        modifier = Modifier.offset {
+                            val w = barWidthHolder.widthPx.coerceAtLeast(1)
+                            val clampedOffsetPx = ((scrubFraction * w) - (previewWidthPx / 2f))
+                                .coerceIn(0f, (w - previewWidthPx).coerceAtLeast(0f))
+                            IntOffset(clampedOffsetPx.roundToInt(), 0)
+                        },
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
@@ -3050,17 +3058,17 @@ private fun ReelsBottomThinSeekbar(
             }
         }
 
-        // Vùng chạm luôn sẵn sàng ở sát đáy khung video; thanh tua chỉ hiện khi chạm hoặc tua
+        // Vùng chạm luôn sẵn sàng ở sát đáy khung video; thanh tua vẽ trực tiếp trong Draw phase
         Box(
-            contentAlignment = Alignment.CenterStart,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(28.dp)
-                .onSizeChanged { barWidthPx = it.width.coerceAtLeast(1) }
+                .onSizeChanged { barWidthHolder.widthPx = it.width.coerceAtLeast(1) }
                 .pointerInput(safeDurationMs) {
                     if (safeDurationMs <= 0L) return@pointerInput
                     detectTapGestures { offset ->
-                        val fraction = (offset.x / barWidthPx.toFloat()).coerceIn(0f, 1f)
+                        val widthF = size.width.coerceAtLeast(1).toFloat()
+                        val fraction = (offset.x / widthF).coerceIn(0f, 1f)
                         onScrubbingChange(calculateSeekTargetMs(fraction, safeDurationMs), fraction)
                         onScrubFinished()
                     }
@@ -3069,47 +3077,50 @@ private fun ReelsBottomThinSeekbar(
                     if (safeDurationMs <= 0L) return@pointerInput
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
-                            val fraction = (offset.x / barWidthPx.toFloat()).coerceIn(0f, 1f)
+                            val widthF = size.width.coerceAtLeast(1).toFloat()
+                            val fraction = (offset.x / widthF).coerceIn(0f, 1f)
                             onScrubbingChange(calculateSeekTargetMs(fraction, safeDurationMs), fraction)
                         },
                         onHorizontalDrag = { change, _ ->
                             change.consume()
-                            val fraction = (change.position.x / barWidthPx.toFloat()).coerceIn(0f, 1f)
+                            val widthF = size.width.coerceAtLeast(1).toFloat()
+                            val fraction = (change.position.x / widthF).coerceIn(0f, 1f)
                             onScrubbingChange(calculateSeekTargetMs(fraction, safeDurationMs), fraction)
                         },
                         onDragEnd = { onScrubFinished() },
                         onDragCancel = { onScrubFinished() },
                     )
-                },
-        ) {
-            if (isVisible && safeDurationMs > 0L) {
-                val trackHeight = if (isScrubbing) 4.dp else 2.5.dp
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(trackHeight)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.White.copy(alpha = 0.28f)),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(progress)
-                            .height(trackHeight)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color.White),
-                    )
                 }
-                val thumbSizeDp = if (isScrubbing) 12.dp else 8.dp
-                val thumbOffsetPx = ((progress * barWidthPx) - with(density) { (thumbSizeDp / 2).toPx() })
-                    .coerceIn(0f, (barWidthPx - with(density) { thumbSizeDp.toPx() }).coerceAtLeast(0f))
-                Box(
-                    modifier = Modifier
-                        .offset(x = with(density) { thumbOffsetPx.toDp() })
-                        .size(thumbSizeDp)
-                        .clip(CircleShape)
-                        .background(Color.White),
-                )
-            }
-        }
+                .drawBehind {
+                    if (isVisible && safeDurationMs > 0L) {
+                        val trackHeightPx = (if (isScrubbing) 4.dp else 2.5.dp).toPx()
+                        val trackCorner = CornerRadius(trackHeightPx / 2f, trackHeightPx / 2f)
+                        val trackTop = (size.height - trackHeightPx) / 2f
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.28f),
+                            topLeft = Offset(0f, trackTop),
+                            size = Size(size.width, trackHeightPx),
+                            cornerRadius = trackCorner,
+                        )
+                        val filledWidth = (size.width * progress).coerceIn(0f, size.width)
+                        if (filledWidth > 0f) {
+                            drawRoundRect(
+                                color = Color.White,
+                                topLeft = Offset(0f, trackTop),
+                                size = Size(filledWidth, trackHeightPx),
+                                cornerRadius = trackCorner,
+                            )
+                        }
+                        val thumbRadiusPx = (if (isScrubbing) 6.dp else 4.dp).toPx()
+                        val maxCenterX = (size.width - thumbRadiusPx).coerceAtLeast(thumbRadiusPx)
+                        val thumbCenterX = filledWidth.coerceIn(thumbRadiusPx, maxCenterX)
+                        drawCircle(
+                            color = Color.White,
+                            radius = thumbRadiusPx,
+                            center = Offset(thumbCenterX, size.height / 2f),
+                        )
+                    }
+                },
+        )
     }
 }

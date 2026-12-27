@@ -120,6 +120,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -1491,7 +1492,7 @@ private fun RecordingTimerPill(
     maxDurationMs: Long,
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "rec_dot_pulse")
-    val dotAlpha by infiniteTransition.animateFloat(
+    val dotAlphaState = infiniteTransition.animateFloat(
         initialValue = 1f,
         targetValue = 0.25f,
         animationSpec = infiniteRepeatable(
@@ -1525,8 +1526,9 @@ private fun RecordingTimerPill(
             Box(
                 modifier = Modifier
                     .size(9.dp)
+                    .graphicsLayer { alpha = dotAlphaState.value }
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = dotAlpha)),
+                    .background(Color.White),
             )
             Text(
                 text = timeLabel,
@@ -1558,7 +1560,7 @@ private fun CameraShutterButton(
 
     var isPressed by remember { mutableStateOf(false) }
 
-    val outerScale by animateFloatAsState(
+    val outerScaleState = animateFloatAsState(
         targetValue = when {
             isRecording -> 1.14f
             isPressed -> 0.94f
@@ -1596,7 +1598,11 @@ private fun CameraShutterButton(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(82.dp)
-            .scale(outerScale)
+            .graphicsLayer {
+                val s = outerScaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .clip(CircleShape)
             .border(width = 4.dp, color = ringColor, shape = CircleShape)
             .semantics {

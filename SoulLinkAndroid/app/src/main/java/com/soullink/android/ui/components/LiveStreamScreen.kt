@@ -74,17 +74,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,7 +102,7 @@ import coil3.ImageLoader
 import com.soullink.android.service.DozMediaPlaybackController
 import com.soullink.android.ui.SoulLinkStateViewModel
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
-import com.soullink.android.ui.media.PerformanceConfig
+import com.soullink.android.ui.media.LocalIsLowEndDevice
 import com.soullink.android.ui.model.LiveRoomUiModel
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -222,7 +225,7 @@ fun LiveStreamScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = LocalSoulLinkHaptics.current
     val scope = rememberCoroutineScope()
-    val isLowEnd = remember(context) { PerformanceConfig.detect(context).isLowEndDevice }
+    val isLowEnd = LocalIsLowEndDevice.current
 
     var hasCamAudioPerms by remember {
         mutableStateOf(
@@ -244,7 +247,7 @@ fun LiveStreamScreen(
         }
     }
 
-    // Audio Focus: tạm dừng nhạc nền DoffZuck & app nhạc ngoài khi xem/phát Live
+    // Audio Focus: tạm dừng nhạc nền Meyin & app nhạc ngoài khi xem/phát Live
     DisposableEffect(room.id) {
         DozMediaPlaybackController.pauseIfPlaying()
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -357,11 +360,15 @@ fun LiveStreamScreen(
         }
     }
 
-    // Join/Leave WS Live room
+    // Join/Leave WS Live room (offloaded off Main thread)
     DisposableEffect(room.id) {
-        runCatching { engine.joinLiveRoom(room.id) }
+        scope.launch(Dispatchers.IO) {
+            runCatching { engine.joinLiveRoom(room.id) }
+        }
         onDispose {
-            runCatching { engine.leaveLiveRoom(room.id) }
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                runCatching { engine.leaveLiveRoom(room.id) }
+            }
             if (isHost && hasEndedLiveRef.compareAndSet(false, true)) {
                 val rec = activeRecording
                 runCatching { rec?.stop() }
@@ -388,34 +395,21 @@ fun LiveStreamScreen(
     var useFrontCamera by remember { mutableStateOf(true) }
     var micMuted by remember { mutableStateOf(false) }
     var chatInput by remember { mutableStateOf("") }
+    var lastLiveChatSendAtMs by remember { mutableLongStateOf(0L) }
+    var lastLiveHeartSendAtMs by remember { mutableLongStateOf(0L) }
     var remoteVideoTrack by remember { mutableStateOf<VideoTrack?>(null) }
     val floatingHearts = remember { mutableStateListOf<Long>() }
 
-    // WebRTC Factory & PeerConnections
-    val eglBase = remember { EglBase.create() }
-    val peerFactory = remember {
-        PeerConnectionFactory.initialize(
-            PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
-                .createInitializationOptions(),
-        )
-        PeerConnectionFactory.builder()
-            .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
-            .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
-            .createPeerConnectionFactory()
+    // WebRTC Factory & PeerConnections offloaded onto a dedicated single-thread executor
+    val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+    val rtcExecutor = remember(room.id) {
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "MeyinLiveRtc").apply { isDaemon = true }
+        }
     }
-    val hostVideoSource = remember(isHost) {
-        if (isHost) peerFactory.createVideoSource(false) else null
-    }
-    val hostAudioSource = remember(isHost) {
-        if (isHost) peerFactory.createAudioSource(MediaConstraints()) else null
-    }
-    val hostVideoTrack = remember(hostVideoSource) {
-        hostVideoSource?.let { peerFactory.createVideoTrack("LIVE_V_${room.id}", it) }
-    }
-    val hostAudioTrack = remember(hostAudioSource) {
-        hostAudioSource?.let { peerFactory.createAudioTrack("LIVE_A_${room.id}", it) }
-    }
-    val peerConnections = remember { ConcurrentHashMap<String, PeerConnection>() }
+    val rtcDisposed = remember(room.id) { AtomicBoolean(false) }
+    var rtcSession by remember(room.id) { mutableStateOf<LiveWebRtcSession?>(null) }
+    val peerConnections = remember(room.id) { ConcurrentHashMap<String, PeerConnection>() }
     var activeRenderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
 
     fun releaseRendererSafely(renderer: SurfaceViewRenderer?) {
@@ -429,65 +423,162 @@ fun LiveStreamScreen(
         }
     }
 
-    LaunchedEffect(micMuted, hostAudioTrack) {
-        hostAudioTrack?.setEnabled(!micMuted)
-    }
+    DisposableEffect(room.id, isHost) {
+        val appContext = context.applicationContext
+        rtcExecutor.execute {
+            if (rtcDisposed.get()) return@execute
+            val created = runCatching {
+                val egl = EglBase.create()
+                PeerConnectionFactory.initialize(
+                    PeerConnectionFactory.InitializationOptions.builder(appContext)
+                        .createInitializationOptions(),
+                )
+                val factory = PeerConnectionFactory.builder()
+                    .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
+                    .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
+                    .createPeerConnectionFactory()
+                val videoSource = if (isHost) factory.createVideoSource(false) else null
+                val audioSource = if (isHost) factory.createAudioSource(MediaConstraints()) else null
+                val videoTrack = videoSource?.let { factory.createVideoTrack("LIVE_V_${room.id}", it) }
+                val audioTrack = audioSource?.let { factory.createAudioTrack("LIVE_A_${room.id}", it) }
+                LiveWebRtcSession(
+                    eglBase = egl,
+                    peerFactory = factory,
+                    hostVideoSource = videoSource,
+                    hostAudioSource = audioSource,
+                    hostVideoTrack = videoTrack,
+                    hostAudioTrack = audioTrack,
+                )
+            }.getOrNull() ?: return@execute
 
-    DisposableEffect(Unit) {
+            if (rtcDisposed.get()) {
+                created.disposeAll()
+                return@execute
+            }
+            mainExecutor.execute {
+                if (rtcDisposed.get()) {
+                    rtcExecutor.execute { created.disposeAll() }
+                } else {
+                    rtcSession = created
+                }
+            }
+        }
         onDispose {
+            rtcDisposed.set(true)
             releaseRendererSafely(activeRenderer)
             activeRenderer = null
             remoteVideoTrack = null
-            peerConnections.values.forEach { pc ->
-                runCatching {
-                    pc.senders.forEach { sender -> runCatching { sender.setTrack(null, false) } }
+            val sessionToDispose = rtcSession
+            rtcSession = null
+            runCatching {
+                rtcExecutor.execute {
+                    val snapshot = peerConnections.values.toList()
+                    peerConnections.clear()
+                    snapshot.forEach { pc ->
+                        runCatching {
+                            pc.senders.forEach { sender -> runCatching { sender.setTrack(null, false) } }
+                        }
+                        runCatching { pc.close() }
+                        runCatching { pc.dispose() }
+                    }
+                    sessionToDispose?.disposeAll()
                 }
-                runCatching { pc.close(); pc.dispose() }
             }
-            peerConnections.clear()
-            runCatching { hostVideoTrack?.dispose() }
-            runCatching { hostAudioTrack?.dispose() }
-            runCatching { hostVideoSource?.dispose() }
-            runCatching { hostAudioSource?.dispose() }
-            runCatching { peerFactory.dispose() }
-            runCatching { eglBase.release() }
+            runCatching { rtcExecutor.shutdown() }
         }
     }
 
-    val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+    LaunchedEffect(micMuted, rtcSession) {
+        val audioTrack = rtcSession?.hostAudioTrack ?: return@LaunchedEffect
+        if (!rtcDisposed.get()) {
+            runCatching {
+                rtcExecutor.execute {
+                    if (!rtcDisposed.get()) {
+                        runCatching { audioTrack.setEnabled(!micMuted) }
+                    }
+                }
+            }
+        }
+    }
 
-    fun createLivePeerConnection(remoteUserId: String): PeerConnection? {
+    fun closeAndDisposePeerConnectionLocked(remoteUserId: String, expected: PeerConnection? = null) {
+        val target = if (expected != null) {
+            if (peerConnections.remove(remoteUserId, expected)) expected else null
+        } else {
+            peerConnections.remove(remoteUserId)
+        }
+        if (target != null) {
+            runCatching {
+                target.senders.forEach { sender -> runCatching { sender.setTrack(null, false) } }
+            }
+            runCatching { target.close() }
+            runCatching { target.dispose() }
+        }
+        if (!isHost && peerConnections.isEmpty() && !rtcDisposed.get()) {
+            mainExecutor.execute {
+                if (!rtcDisposed.get()) {
+                    remoteVideoTrack = null
+                }
+            }
+        }
+    }
+
+    fun createLivePeerConnectionOnRtcThread(
+        session: LiveWebRtcSession,
+        remoteUserId: String,
+    ): PeerConnection? {
+        if (rtcDisposed.get()) return null
+        closeAndDisposePeerConnectionLocked(remoteUserId)
         val iceServers = listOf(
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
         )
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         }
-        return peerFactory.createPeerConnection(
+        var createdRef: PeerConnection? = null
+        val pc = session.peerFactory.createPeerConnection(
             rtcConfig,
             object : PeerConnection.Observer {
                 override fun onIceCandidate(candidate: IceCandidate?) {
                     candidate ?: return
-                    runCatching {
-                        engine.sendLiveIceCandidate(
-                            roomId = room.id,
-                            targetUserId = remoteUserId,
-                            candidate = candidate.sdp,
-                            sdpMid = candidate.sdpMid,
-                            sdpMlineIndex = candidate.sdpMLineIndex,
-                        )
+                    scope.launch(Dispatchers.IO) {
+                        runCatching {
+                            engine.sendLiveIceCandidate(
+                                roomId = room.id,
+                                targetUserId = remoteUserId,
+                                candidate = candidate.sdp,
+                                sdpMid = candidate.sdpMid,
+                                sdpMlineIndex = candidate.sdpMLineIndex,
+                            )
+                        }
                     }
                 }
                 override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
                     val track = receiver?.track()
-                    if (track is VideoTrack) {
+                    if (track is VideoTrack && !rtcDisposed.get()) {
                         mainExecutor.execute {
-                            remoteVideoTrack = track
+                            if (!rtcDisposed.get()) {
+                                remoteVideoTrack = track
+                            }
                         }
                     }
                 }
                 override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
-                override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {}
+                override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+                    if (state == PeerConnection.IceConnectionState.DISCONNECTED ||
+                        state == PeerConnection.IceConnectionState.FAILED ||
+                        state == PeerConnection.IceConnectionState.CLOSED
+                    ) {
+                        val ref = createdRef
+                        if (!rtcDisposed.get()) {
+                            runCatching {
+                                rtcExecutor.execute {
+                                    closeAndDisposePeerConnectionLocked(remoteUserId, expected = ref)
+                                }
+                            }
+                        }
+                    }
+                }
                 override fun onIceConnectionReceivingChange(b: Boolean) {}
                 override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {}
                 override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
@@ -496,63 +587,107 @@ fun LiveStreamScreen(
                 override fun onDataChannel(dc: DataChannel?) {}
                 override fun onRenegotiationNeeded() {}
             },
-        )?.also { pc ->
-            peerConnections[remoteUserId] = pc
-        }
+        ) ?: return null
+        createdRef = pc
+        peerConnections[remoteUserId] = pc
+        return pc
     }
 
-    // WebRTC Signaling Listener
-    LaunchedEffect(room.id) {
+    // WebRTC Signaling Listener (executes PeerConnection ops on rtcExecutor, FFI sends on Dispatchers.IO)
+    LaunchedEffect(room.id, rtcSession) {
+        val session = rtcSession ?: return@LaunchedEffect
         stateViewModel.liveSignalEvents.collect { event ->
+            if (rtcDisposed.get()) return@collect
             when (event) {
                 is CoreEvent.LiveViewerJoined -> if (isHost && event.roomId == room.id) {
-                    val pc = createLivePeerConnection(event.viewerId) ?: return@collect
-                    hostVideoTrack?.let { pc.addTrack(it, listOf("LIVE_STREAM")) }
-                    hostAudioTrack?.let { pc.addTrack(it, listOf("LIVE_STREAM")) }
-                    pc.createOffer(
-                        object : SimpleSdpObserver() {
-                            override fun onCreateSuccess(desc: SessionDescription?) {
-                                desc ?: return
-                                pc.setLocalDescription(SimpleSdpObserver(), desc)
-                                runCatching {
-                                    engine.sendLiveOffer(room.id, event.viewerId, desc.description)
-                                }
-                            }
-                        },
-                        MediaConstraints(),
-                    )
-                }
-                is CoreEvent.LiveOfferReceived -> if (!isHost && event.roomId == room.id) {
-                    val pc = peerConnections[event.fromUserId] ?: createLivePeerConnection(event.fromUserId) ?: return@collect
-                    val offer = SessionDescription(SessionDescription.Type.OFFER, event.sdp)
-                    pc.setRemoteDescription(
-                        object : SimpleSdpObserver() {
-                            override fun onSetSuccess() {
-                                pc.createAnswer(
-                                    object : SimpleSdpObserver() {
-                                        override fun onCreateSuccess(desc: SessionDescription?) {
-                                            desc ?: return
-                                            pc.setLocalDescription(SimpleSdpObserver(), desc)
-                                            runCatching {
-                                                engine.sendLiveAnswer(room.id, event.fromUserId, desc.description)
+                    runCatching {
+                        rtcExecutor.execute {
+                            val pc = createLivePeerConnectionOnRtcThread(session, event.viewerId) ?: return@execute
+                            session.hostVideoTrack?.let { pc.addTrack(it, listOf("LIVE_STREAM")) }
+                            session.hostAudioTrack?.let { pc.addTrack(it, listOf("LIVE_STREAM")) }
+                            pc.createOffer(
+                                object : SimpleSdpObserver() {
+                                    override fun onCreateSuccess(desc: SessionDescription?) {
+                                        desc ?: return
+                                        runCatching {
+                                            rtcExecutor.execute {
+                                                if (!rtcDisposed.get() && peerConnections[event.viewerId] === pc) {
+                                                    pc.setLocalDescription(SimpleSdpObserver(), desc)
+                                                }
                                             }
                                         }
-                                    },
-                                    MediaConstraints(),
-                                )
-                            }
-                        },
-                        offer,
-                    )
+                                        scope.launch(Dispatchers.IO) {
+                                            runCatching {
+                                                engine.sendLiveOffer(room.id, event.viewerId, desc.description)
+                                            }
+                                        }
+                                    }
+                                },
+                                MediaConstraints(),
+                            )
+                        }
+                    }
+                }
+                is CoreEvent.LiveOfferReceived -> if (!isHost && event.roomId == room.id) {
+                    runCatching {
+                        rtcExecutor.execute {
+                            val pc = peerConnections[event.fromUserId]
+                                ?: createLivePeerConnectionOnRtcThread(session, event.fromUserId)
+                                ?: return@execute
+                            val offer = SessionDescription(SessionDescription.Type.OFFER, event.sdp)
+                            pc.setRemoteDescription(
+                                object : SimpleSdpObserver() {
+                                    override fun onSetSuccess() {
+                                        runCatching {
+                                            rtcExecutor.execute {
+                                                if (rtcDisposed.get() || peerConnections[event.fromUserId] !== pc) return@execute
+                                                pc.createAnswer(
+                                                    object : SimpleSdpObserver() {
+                                                        override fun onCreateSuccess(desc: SessionDescription?) {
+                                                            desc ?: return
+                                                            runCatching {
+                                                                rtcExecutor.execute {
+                                                                    if (!rtcDisposed.get() && peerConnections[event.fromUserId] === pc) {
+                                                                        pc.setLocalDescription(SimpleSdpObserver(), desc)
+                                                                    }
+                                                                }
+                                                            }
+                                                            scope.launch(Dispatchers.IO) {
+                                                                runCatching {
+                                                                    engine.sendLiveAnswer(room.id, event.fromUserId, desc.description)
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    MediaConstraints(),
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                offer,
+                            )
+                        }
+                    }
                 }
                 is CoreEvent.LiveAnswerReceived -> if (isHost && event.roomId == room.id) {
-                    val pc = peerConnections[event.fromUserId] ?: return@collect
-                    val ans = SessionDescription(SessionDescription.Type.ANSWER, event.sdp)
-                    pc.setRemoteDescription(SimpleSdpObserver(), ans)
+                    runCatching {
+                        rtcExecutor.execute {
+                            if (rtcDisposed.get()) return@execute
+                            val pc = peerConnections[event.fromUserId] ?: return@execute
+                            val ans = SessionDescription(SessionDescription.Type.ANSWER, event.sdp)
+                            pc.setRemoteDescription(SimpleSdpObserver(), ans)
+                        }
+                    }
                 }
                 is CoreEvent.LiveIceCandidateReceived -> if (event.roomId == room.id) {
-                    val pc = peerConnections[event.fromUserId] ?: return@collect
-                    pc.addIceCandidate(IceCandidate(event.sdpMid, event.sdpMlineIndex, event.candidate))
+                    runCatching {
+                        rtcExecutor.execute {
+                            if (rtcDisposed.get()) return@execute
+                            val pc = peerConnections[event.fromUserId] ?: return@execute
+                            pc.addIceCandidate(IceCandidate(event.sdpMid, event.sdpMlineIndex, event.candidate))
+                        }
+                    }
                 }
                 else -> Unit
             }
@@ -593,7 +728,7 @@ fun LiveStreamScreen(
                         lifecycleOwner = lifecycleOwner,
                         roomId = room.id,
                         useFrontCamera = useFrontCamera,
-                        videoSource = hostVideoSource,
+                        videoSource = rtcSession?.hostVideoSource,
                         replaySegments = replaySegments,
                         segmentSeq = segmentSeq,
                         onRecordingChanged = { rec, deferred ->
@@ -615,6 +750,7 @@ fun LiveStreamScreen(
                     }
                 }
             } else {
+                val activeRtcSession = rtcSession
                 if (!liveState.isActive) {
                     Column(
                         modifier = Modifier.align(Alignment.Center).padding(24.dp),
@@ -626,12 +762,12 @@ fun LiveStreamScreen(
                             Text("Quay lại", color = Color.White)
                         }
                     }
-                } else if (remoteVideoTrack != null) {
+                } else if (remoteVideoTrack != null && activeRtcSession != null) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             SurfaceViewRenderer(ctx).apply {
-                                init(eglBase.eglBaseContext, null)
+                                init(activeRtcSession.eglBase.eglBaseContext, null)
                                 setMirror(false)
                                 setEnableHardwareScaler(true)
                                 val track = remoteVideoTrack
@@ -807,7 +943,12 @@ fun LiveStreamScreen(
                         .size(width = 64.dp, height = 200.dp),
                 ) {
                     floatingHearts.forEach { keyId ->
-                        FloatingLiveHeart(keyId = keyId)
+                        key(keyId) {
+                            FloatingLiveHeart(
+                                keyId = keyId,
+                                onFinished = { finishedId -> floatingHearts.remove(finishedId) },
+                            )
+                        }
                     }
                 }
             }
@@ -829,12 +970,11 @@ fun LiveStreamScreen(
                         .heightIn(max = 180.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    itemsIndexed(
+                    items(
                         items = stateViewModel.liveChatMessages,
-                        key = { index, msg ->
-                            "${msg.roomId}_${msg.senderId}_${msg.createdAt}_${msg.text.hashCode()}_$index"
-                        },
-                    ) { _, msg ->
+                        key = { msg -> msg.id },
+                        contentType = { "live_chat_msg" },
+                    ) { msg ->
                         Surface(
                             color = Color.Black.copy(alpha = 0.52f),
                             shape = RoundedCornerShape(14.dp),
@@ -872,9 +1012,15 @@ fun LiveStreamScreen(
                             if (chatInput.isNotBlank()) {
                                 IconButton(
                                     onClick = {
+                                        val now = SystemClock.elapsedRealtime()
                                         val clean = chatInput.trim()
-                                        chatInput = ""
-                                        runCatching { engine.sendLiveChat(room.id, clean) }
+                                        if (clean.isNotEmpty() && now - lastLiveChatSendAtMs >= 400L) {
+                                            lastLiveChatSendAtMs = now
+                                            chatInput = ""
+                                            scope.launch(Dispatchers.IO) {
+                                                runCatching { engine.sendLiveChat(room.id, clean) }
+                                            }
+                                        }
                                     },
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Gửi", tint = Color.White)
@@ -916,8 +1062,14 @@ fun LiveStreamScreen(
                     } else {
                         IconButton(
                             onClick = {
-                                haptics.onSegmentTick()
-                                runCatching { engine.sendLiveHeart(room.id) }
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - lastLiveHeartSendAtMs >= 250L) {
+                                    lastLiveHeartSendAtMs = now
+                                    haptics.onSegmentTick()
+                                    scope.launch(Dispatchers.IO) {
+                                        runCatching { engine.sendLiveHeart(room.id) }
+                                    }
+                                }
                             },
                             modifier = Modifier
                                 .size(46.dp)
@@ -938,22 +1090,28 @@ fun LiveStreamScreen(
 }
 
 @Composable
-private fun FloatingLiveHeart(keyId: Long) {
+private fun FloatingLiveHeart(
+    keyId: Long,
+    onFinished: (Long) -> Unit,
+) {
     val progress = remember(keyId) { Animatable(0f) }
+    val currentOnFinished by rememberUpdatedState(onFinished)
     LaunchedEffect(keyId) {
         progress.animateTo(1f, animationSpec = tween(durationMillis = 1200))
+        currentOnFinished(keyId)
     }
-    if (progress.value < 1f) {
-        Icon(
-            imageVector = Icons.Rounded.Favorite,
-            contentDescription = null,
-            tint = Color(0xFFFF3B30),
-            modifier = Modifier
-                .offset { IntOffset(0, (-170f * progress.value).roundToInt()) }
-                .alpha(1f - progress.value)
-                .size(26.dp),
-        )
-    }
+    Icon(
+        imageVector = Icons.Rounded.Favorite,
+        contentDescription = null,
+        tint = Color(0xFFFF3B30),
+        modifier = Modifier
+            .size(26.dp)
+            .graphicsLayer {
+                val p = progress.value
+                translationY = -170f * p
+                alpha = (1f - p).coerceIn(0f, 1f)
+            },
+    )
 }
 
 @SuppressLint("MissingPermission")
@@ -1102,6 +1260,24 @@ private fun HostCameraXLivePreview(
         modifier = Modifier.fillMaxSize(),
         factory = { previewView },
     )
+}
+
+private class LiveWebRtcSession(
+    val eglBase: EglBase,
+    val peerFactory: PeerConnectionFactory,
+    val hostVideoSource: VideoSource?,
+    val hostAudioSource: AudioSource?,
+    val hostVideoTrack: VideoTrack?,
+    val hostAudioTrack: AudioTrack?,
+) {
+    fun disposeAll() {
+        runCatching { hostVideoTrack?.dispose() }
+        runCatching { hostAudioTrack?.dispose() }
+        runCatching { hostVideoSource?.dispose() }
+        runCatching { hostAudioSource?.dispose() }
+        runCatching { peerFactory.dispose() }
+        runCatching { eglBase.release() }
+    }
 }
 
 private class RendererTrackBinding(

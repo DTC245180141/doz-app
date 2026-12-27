@@ -289,9 +289,14 @@ internal fun ProfileSettingsSubScreen(
     var showCccdDialog by rememberSaveable { mutableStateOf(false) }
     var showRevokeCccdDialog by rememberSaveable { mutableStateOf(false) }
     var showCloudStorageSubScreen by rememberSaveable { mutableStateOf(false) }
-    val sensitiveLockInstant = remember(profile.id) {
-        DeviceFingerprintProvider.parseIsoInstant(engine.getSensitiveChangeLockedUntil())
+    val sensitiveLockInstantState = produceState<Instant?>(initialValue = null, profile.id, engine) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                DeviceFingerprintProvider.parseIsoInstant(engine.getSensitiveChangeLockedUntil())
+            }.getOrNull()
+        }
     }
+    val sensitiveLockInstant = sensitiveLockInstantState.value
     val isSensitiveLocked = sensitiveLockInstant != null && sensitiveLockInstant.isAfter(Instant.now())
 
     if (showCloudStorageSubScreen) {

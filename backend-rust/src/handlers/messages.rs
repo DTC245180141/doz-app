@@ -490,11 +490,7 @@ pub async fn mark_messages_read(
             peer_id,
             read_at,
         };
-        if let Ok(mut conn) = state
-            .db
-            .redis_client
-            .get_multiplexed_async_connection()
-            .await
+        let mut conn = state.db.redis_conn.clone();
         {
             if let Ok(encoded_room) = serde_json::to_string(&room_event) {
                 let _: Result<i64, _> = redis::cmd("PUBLISH")
@@ -595,22 +591,17 @@ pub async fn recall_message(
             sender_id: auth.user_id,
             recalled_at,
         };
-        if let Ok(encoded) = serde_json::to_string(&event)
-            && let Ok(mut conn) = state
-                .db
-                .redis_client
-                .get_multiplexed_async_connection()
-                .await
-            {
-                for target_user_id in [receiver_id, auth.user_id] {
-                    let channel = format!("user_channel:{target_user_id}");
-                    let _: Result<i64, _> = redis::cmd("PUBLISH")
-                        .arg(&channel)
-                        .arg(&encoded)
-                        .query_async(&mut conn)
-                        .await;
-                }
+        if let Ok(encoded) = serde_json::to_string(&event) {
+            let mut conn = state.db.redis_conn.clone();
+            for target_user_id in [receiver_id, auth.user_id] {
+                let channel = format!("user_channel:{target_user_id}");
+                let _: Result<i64, _> = redis::cmd("PUBLISH")
+                    .arg(&channel)
+                    .arg(&encoded)
+                    .query_async(&mut conn)
+                    .await;
             }
+        }
 
         return Ok((
             StatusCode::OK,
@@ -856,27 +847,22 @@ pub(crate) async fn react_to_message_internal(
             sender_id,
             receiver_id,
         } => {
-            if let Ok(encoded) = serde_json::to_string(&event)
-                && let Ok(mut conn) = state
-                    .db
-                    .redis_client
-                    .get_multiplexed_async_connection()
-                    .await
-                {
+            if let Ok(encoded) = serde_json::to_string(&event) {
+                let mut conn = state.db.redis_conn.clone();
+                let _: Result<i64, _> = redis::cmd("PUBLISH")
+                    .arg(conversation_redis_channel(cid))
+                    .arg(&encoded)
+                    .query_async(&mut conn)
+                    .await;
+                for target_user_id in [sender_id, receiver_id] {
+                    let channel = format!("user_channel:{target_user_id}");
                     let _: Result<i64, _> = redis::cmd("PUBLISH")
-                        .arg(conversation_redis_channel(cid))
+                        .arg(&channel)
                         .arg(&encoded)
                         .query_async(&mut conn)
                         .await;
-                    for target_user_id in [sender_id, receiver_id] {
-                        let channel = format!("user_channel:{target_user_id}");
-                        let _: Result<i64, _> = redis::cmd("PUBLISH")
-                            .arg(&channel)
-                            .arg(&encoded)
-                            .query_async(&mut conn)
-                            .await;
-                    }
                 }
+            }
         }
         MessageTarget::Group { group_id, .. } => {
             publish_event_to_group_members(state, group_id, None, &event).await;
@@ -1265,44 +1251,34 @@ pub async fn clear_conversation_messages(
         };
 
         if conv_kind == ConversationKind::Direct {
-            if let Ok(encoded) = serde_json::to_string(&event)
-                && let Ok(mut conn) = state
-                    .db
-                    .redis_client
-                    .get_multiplexed_async_connection()
-                    .await
-                {
-                    let _: Result<i64, _> = redis::cmd("PUBLISH")
-                        .arg(conversation_redis_channel(&canonical_conv_id))
-                        .arg(&encoded)
-                        .query_async(&mut conn)
-                        .await;
-                    let _: Result<i64, _> = redis::cmd("PUBLISH")
-                        .arg(format!("user_channel:{}", auth.user_id))
-                        .arg(&encoded)
-                        .query_async(&mut conn)
-                        .await;
-                    let _: Result<i64, _> = redis::cmd("PUBLISH")
-                        .arg(format!("user_channel:{target_id}"))
-                        .arg(&encoded)
-                        .query_async(&mut conn)
-                        .await;
-                }
+            if let Ok(encoded) = serde_json::to_string(&event) {
+                let mut conn = state.db.redis_conn.clone();
+                let _: Result<i64, _> = redis::cmd("PUBLISH")
+                    .arg(conversation_redis_channel(&canonical_conv_id))
+                    .arg(&encoded)
+                    .query_async(&mut conn)
+                    .await;
+                let _: Result<i64, _> = redis::cmd("PUBLISH")
+                    .arg(format!("user_channel:{}", auth.user_id))
+                    .arg(&encoded)
+                    .query_async(&mut conn)
+                    .await;
+                let _: Result<i64, _> = redis::cmd("PUBLISH")
+                    .arg(format!("user_channel:{target_id}"))
+                    .arg(&encoded)
+                    .query_async(&mut conn)
+                    .await;
+            }
         } else {
             publish_event_to_group_members(&state, target_id, None, &event).await;
-            if let Ok(encoded) = serde_json::to_string(&event)
-                && let Ok(mut conn) = state
-                    .db
-                    .redis_client
-                    .get_multiplexed_async_connection()
-                    .await
-                {
-                    let _: Result<i64, _> = redis::cmd("PUBLISH")
-                        .arg(conversation_redis_channel(&canonical_conv_id))
-                        .arg(&encoded)
-                        .query_async(&mut conn)
-                        .await;
-                }
+            if let Ok(encoded) = serde_json::to_string(&event) {
+                let mut conn = state.db.redis_conn.clone();
+                let _: Result<i64, _> = redis::cmd("PUBLISH")
+                    .arg(conversation_redis_channel(&canonical_conv_id))
+                    .arg(&encoded)
+                    .query_async(&mut conn)
+                    .await;
+            }
         }
 
         now
@@ -1601,24 +1577,15 @@ fn validate_background_filename(filename: &str) -> Option<&'static str> {
     }
 }
 
-fn detect_bg_image_ext(bytes: &[u8], content_type: Option<&str>) -> &'static str {
-    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
-        "png"
+fn detect_bg_image_ext(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+        Some("png")
     } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        "webp"
+        Some("webp")
     } else if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
-        "jpg"
-    } else if let Some(ct) = content_type {
-        let lower = ct.to_ascii_lowercase();
-        if lower.contains("png") {
-            "png"
-        } else if lower.contains("webp") {
-            "webp"
-        } else {
-            "jpg"
-        }
+        Some("jpg")
     } else {
-        "jpg"
+        None
     }
 }
 
@@ -1804,7 +1771,37 @@ pub async fn set_conversation_background(
     let (conv_id, _, _) = resolve_conversation_membership(&state, auth.user_id, &conv_id).await?;
     let theme_type = normalize_bg_theme_type(&payload.theme_type)?;
     let image_url = if theme_type == "IMAGE" {
-        payload.image_url.filter(|s| !s.trim().is_empty())
+        match payload
+            .image_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            None => None,
+            Some(url) => {
+                let exists_for_conv: bool = sqlx::query_scalar(
+                    "SELECT EXISTS( \
+                         SELECT 1 FROM conversation_background_images \
+                         WHERE conversation_id = $1 AND image_url = $2 \
+                     )",
+                )
+                .bind(&conv_id)
+                .bind(url)
+                .fetch_one(&state.db.pg_pool)
+                .await?;
+
+                let valid_internal_path = (url.starts_with("/uploads/")
+                    || url.starts_with("/media/"))
+                    && crate::storage::normalize_object_key(url).is_some();
+
+                if !exists_for_conv && !valid_internal_path {
+                    return Err(AppError::BadRequest(
+                        "image_url không hợp lệ cho hình nền cuộc trò chuyện".to_string(),
+                    ));
+                }
+                Some(url.to_string())
+            }
+        }
     } else {
         None
     };
@@ -1866,7 +1863,6 @@ pub async fn upload_conversation_background(
     let (conv_id, _, _) = resolve_conversation_membership(&state, auth.user_id, &conv_id).await?;
 
     let mut file_bytes: Option<Vec<u8>> = None;
-    let mut ext = "jpg".to_string();
 
     while let Some(field) = multipart
         .next_field()
@@ -1874,12 +1870,6 @@ pub async fn upload_conversation_background(
         .map_err(|e| AppError::BadRequest(format!("Multipart error: {e}")))?
     {
         if field.name() == Some("file") || field.name() == Some("image") {
-            if let Some(raw_ext) = field.file_name().and_then(|fname| fname.rsplit('.').next()) {
-                let clean = raw_ext.trim().to_ascii_lowercase();
-                if matches!(clean.as_str(), "jpg" | "jpeg" | "png" | "webp") {
-                    ext = clean;
-                }
-            }
             let data = field
                 .bytes()
                 .await
@@ -1893,7 +1883,11 @@ pub async fn upload_conversation_background(
     }
 
     let bytes = file_bytes.ok_or_else(|| AppError::BadRequest("Thiếu file ảnh nền".to_string()))?;
-    let detected_ext = detect_bg_image_ext(&bytes, Some(&ext));
+    let detected_ext = detect_bg_image_ext(&bytes).ok_or_else(|| {
+        AppError::BadRequest(
+            "Định dạng ảnh nền không hợp lệ (chỉ hỗ trợ JPEG, PNG, WebP)".to_string(),
+        )
+    })?;
     let resp = persist_conversation_background_bytes(&state, auth.user_id, &conv_id, &bytes, detected_ext).await?;
 
     Ok((StatusCode::OK, Json(ApiResponse::ok(resp))))
@@ -1926,7 +1920,12 @@ pub async fn upload_conversation_background_json(
     let bytes = BASE64_STANDARD
         .decode(clean_b64)
         .map_err(|_| AppError::BadRequest("Dữ liệu image_base64 không hợp lệ".to_string()))?;
-    let ext = detect_bg_image_ext(&bytes, payload.content_type.as_deref());
+    let _ = &payload.content_type;
+    let ext = detect_bg_image_ext(&bytes).ok_or_else(|| {
+        AppError::BadRequest(
+            "Định dạng ảnh nền không hợp lệ (chỉ hỗ trợ JPEG, PNG, WebP)".to_string(),
+        )
+    })?;
     let resp = persist_conversation_background_bytes(&state, auth.user_id, &conv_id, &bytes, ext).await?;
 
     Ok((StatusCode::OK, Json(ApiResponse::ok(resp))))

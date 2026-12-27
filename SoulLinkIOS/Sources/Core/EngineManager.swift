@@ -102,6 +102,16 @@ final class EngineManager: ObservableObject {
     private var lastFullSyncAt: Date = .distantPast
     private var wasPreviouslyDisconnected: Bool = false
     private var isInitializingEngine: Bool = false
+    private var isEvaluatingE2eeBackupPrompt: Bool = false
+    private var lastE2eeBackupPromptCheckAt: Date = .distantPast
+    private let apiSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.timeoutIntervalForRequest = 25
+        cfg.timeoutIntervalForResource = 60
+        return URLSession(configuration: cfg)
+    }()
     private let networkMonitor = NWPathMonitor()
     private let networkMonitorQueue = DispatchQueue(label: "com.doffzuck.ios.network-monitor")
     private var hasStartedNetworkMonitor = false
@@ -426,32 +436,36 @@ final class EngineManager: ObservableObject {
             }
             guard !Task.isCancelled, self.stage == .main else { return }
 
-            // 3. Friends & Direct Conversation metadata
+            // 3. Friends & Direct Conversation metadata (offload SQLite writes off MainActor)
             let friends = await engine.getFriendsByArea(areaFilter: nil)
-            for f in friends {
-                try? engine.cacheConversationMetadata(
-                    conversationType: "DIRECT",
-                    targetId: f.userId,
-                    title: f.displayName.isEmpty ? f.username : f.displayName,
-                    subtitle: "@\(f.username)",
-                    avatarUrl: f.avatarUrl,
-                    lastMessagePreview: nil
-                )
-            }
+            await Task.detached(priority: .utility) {
+                for f in friends {
+                    try? engine.cacheConversationMetadata(
+                        conversationType: "DIRECT",
+                        targetId: f.userId,
+                        title: f.displayName.isEmpty ? f.username : f.displayName,
+                        subtitle: "@\(f.username)",
+                        avatarUrl: f.avatarUrl,
+                        lastMessagePreview: nil
+                    )
+                }
+            }.value
             guard !Task.isCancelled, self.stage == .main else { return }
 
             // 4. Groups (chat & community)
             if let groups = try? await engine.fetchMyGroups() {
-                for g in groups where g.groupType.uppercased() == "CHAT" {
-                    try? engine.cacheConversationMetadata(
-                        conversationType: "GROUP",
-                        targetId: g.id,
-                        title: g.name,
-                        subtitle: "Nhóm · \(g.membersCount) thành viên",
-                        avatarUrl: g.avatarUrl,
-                        lastMessagePreview: g.lastMessagePreview
-                    )
-                }
+                await Task.detached(priority: .utility) {
+                    for g in groups where g.groupType.uppercased() == "CHAT" {
+                        try? engine.cacheConversationMetadata(
+                            conversationType: "GROUP",
+                            targetId: g.id,
+                            title: g.name,
+                            subtitle: "Nhóm · \(g.membersCount) thành viên",
+                            avatarUrl: g.avatarUrl,
+                            lastMessagePreview: g.lastMessagePreview
+                        )
+                    }
+                }.value
             }
             guard !Task.isCancelled, self.stage == .main else { return }
 
@@ -1017,7 +1031,7 @@ final class EngineManager: ObservableObject {
                 self.forceUpdateNotice = nil
                 return
             }
-            print("[DoffZuck iOS] Cảnh báo phiên bản (không khóa màn hình): current=\(currentCode), min=\(minCode), latest=\(latestCode), url=\(updateUrl), msg=\(message)")
+            print("[Meyin iOS] Cảnh báo phiên bản (không khóa màn hình): current=\(currentCode), min=\(minCode), latest=\(latestCode), url=\(updateUrl), msg=\(message)")
 
         case .deviceBanned(let reason):
             self.deviceBannedReason = reason
@@ -1036,7 +1050,7 @@ final class EngineManager: ObservableObject {
     func handleIncomingDeepLink(_ url: URL) {
         let scheme = (url.scheme ?? "").lowercased()
         let parts: [String]
-        if scheme == "doffzuck" || scheme == "soullink" {
+        if scheme == "doffzuck" || scheme == "soullink" || scheme == "meyin" {
             let host = (url.host ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let pathSegs = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
             parts = (host.isEmpty ? [] : [host]) + pathSegs
@@ -1199,7 +1213,7 @@ final class EngineManager: ObservableObject {
         }
 #if DEBUG
         let loginDevId = engine.getCoreStatus().deviceId
-        print("[DoffZuck ZeroTrust DEBUG] Login request -> POST /api/v1/auth/login | baseUrl=\(apiBaseUrl) | deviceId=\(loginDevId) | clockOffsetSecs=\(lastClockOffsetSecs?.description ?? "nil")")
+        print("[Meyin ZeroTrust DEBUG] Login request -> POST /api/v1/auth/login | baseUrl=\(apiBaseUrl) | deviceId=\(loginDevId) | clockOffsetSecs=\(lastClockOffsetSecs?.description ?? "nil")")
 #endif
         do {
             let session = try await engine.login(
@@ -1213,7 +1227,7 @@ final class EngineManager: ObservableObject {
         } catch {
 #if DEBUG
             let formatted = Self.formatCoreError(error)
-            print("[DoffZuck ZeroTrust DEBUG] Login failed: \(formatted)")
+            print("[Meyin ZeroTrust DEBUG] Login failed: \(formatted)")
 #endif
             throw error
         }
@@ -1878,7 +1892,7 @@ final class EngineManager: ObservableObject {
         ].joined(separator: "\n")
         print(
             """
-            [DoffZuck ZeroTrust DEBUG] \(method.uppercased()) \(signPath) (body_bytes=\(bodyData.count))
+            [Meyin ZeroTrust DEBUG] \(method.uppercased()) \(signPath) (body_bytes=\(bodyData.count))
             headers: x-device-id=\(deviceId) | x-timestamp=\(timestamp) | x-nonce=\(nonce) | x-signature=\(signature)
             canonical:
             \(canonical)
@@ -1939,6 +1953,7 @@ final class EngineManager: ObservableObject {
 
             var request = URLRequest(url: url)
             request.httpMethod = upperMethod
+            request.cachePolicy = .reloadIgnoringLocalCacheData
             request.timeoutInterval = 25
             request.setValue(auth.authorization, forHTTPHeaderField: "Authorization")
             request.setValue(signed.deviceId, forHTTPHeaderField: "x-device-id")
@@ -1954,7 +1969,7 @@ final class EngineManager: ObservableObject {
                 request.httpBody = bodyData
             }
 
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await apiSession.data(for: request)
             guard let httpResp = response as? HTTPURLResponse else {
                 throw SoulLinkError.Network(reason: "Phản hồi HTTP không hợp lệ.")
             }
@@ -2185,9 +2200,15 @@ final class EngineManager: ObservableObject {
     func evaluatePostAuthE2eeBackupPrompts() {
         guard let engine, stage == .main else { return }
         guard !hasDismissedE2eeBackupPromptInSession else { return }
+        guard !isEvaluatingE2eeBackupPrompt else { return }
+        guard Date().timeIntervalSince(lastE2eeBackupPromptCheckAt) >= 60.0 else { return }
+
         if engine.needsE2eeKeyBackup() {
             guard !engine.hasPinKeyBackupPrompted() else { return }
+            isEvaluatingE2eeBackupPrompt = true
+            lastE2eeBackupPromptCheckAt = Date()
             Task { @MainActor [weak self] in
+                defer { self?.isEvaluatingE2eeBackupPrompt = false }
                 guard let self, !self.hasDismissedE2eeBackupPromptInSession else { return }
                 let hasCloud = (try? await engine.fetchCloudKeyBackup()) != nil
                 if hasCloud && !self.hasDismissedE2eeBackupPromptInSession && !engine.hasPinKeyBackupPrompted() {
@@ -2195,7 +2216,10 @@ final class EngineManager: ObservableObject {
                 }
             }
         } else if !engine.hasPinKeyBackupLocal() && !engine.hasPinKeyBackupPrompted() {
+            isEvaluatingE2eeBackupPrompt = true
+            lastE2eeBackupPromptCheckAt = Date()
             Task { @MainActor [weak self] in
+                defer { self?.isEvaluatingE2eeBackupPrompt = false }
                 guard let self, !self.hasDismissedE2eeBackupPromptInSession else { return }
                 let hasCloud = (try? await engine.fetchCloudKeyBackup()) != nil
                 if !hasCloud && !self.hasDismissedE2eeBackupPromptInSession && !engine.hasPinKeyBackupPrompted() {

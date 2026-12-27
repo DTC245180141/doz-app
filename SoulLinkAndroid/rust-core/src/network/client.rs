@@ -1,8 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
@@ -52,7 +52,7 @@ impl ZeroTrustDebugTrace {
         sign_path: &str,
         body_sha256_hex: &str,
         body_len: usize,
-        hmac_secret: &str,
+        secret_fp: String,
     ) -> Self {
         let hdr_val = |name: &str| -> String {
             headers
@@ -71,7 +71,7 @@ impl ZeroTrustDebugTrace {
             method: method.to_string(),
             sign_path: sign_path.to_string(),
             body_len,
-            secret_fp: secret_fingerprint_label(hmac_secret),
+            secret_fp,
             device_id,
             timestamp,
             nonce,
@@ -313,12 +313,18 @@ pub struct CoreHttpContext {
     pub refresh_lock: Arc<tokio::sync::Mutex<()>>,
     pub app_version_code: Arc<AtomicI32>,
     pub app_version_name: Arc<RwLock<String>>,
-    pub last_login_epoch_ms: Arc<AtomicI64>,
+    pub last_login_instant: Arc<RwLock<Option<Instant>>>,
+    pub hmac_secret_fp_cache: Arc<OnceLock<String>>,
     pub session_generation: Arc<AtomicU64>,
     pub(crate) session_cleanup_hook: Arc<RwLock<Option<SessionCleanupHook>>>,
 }
 
 impl CoreHttpContext {
+    fn hmac_secret_fingerprint(&self, hmac_secret: &str) -> String {
+        self.hmac_secret_fp_cache
+            .get_or_init(|| secret_fingerprint_label(hmac_secret))
+            .clone()
+    }
     pub fn effective_device_id(&self) -> String {
         if let Ok(guard) = self.device_fingerprint.read()
             && let Some(fp) = guard.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty())
@@ -350,6 +356,52 @@ impl CoreHttpContext {
         }
     }
 
+    fn persist_session_snapshot_sync(
+        session_file_path: &Path,
+        snapshot: &PersistedSession,
+    ) -> Result<(), SoulLinkError> {
+        let encoded = serde_json::to_string_pretty(snapshot).map_err(|err| {
+            SoulLinkError::Storage {
+                reason: format!("Failed to serialize session: {err}"),
+            }
+        })?;
+        if let Some(parent) = session_file_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|err| SoulLinkError::Storage {
+                reason: format!("Failed to create session directory: {err}"),
+            })?;
+        }
+        let file_name = session_file_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("session.json");
+        let tmp_path = session_file_path
+            .with_file_name(format!("{file_name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+        let write_result = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut file = fs::File::create(&tmp_path)?;
+            file.write_all(encoded.as_bytes())?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&tmp_path);
+            tracing::error!(path = %session_file_path.display(), error = %err, "Failed to write temporary session file");
+            return Err(SoulLinkError::Storage {
+                reason: format!("Failed to persist session: {err}"),
+            });
+        }
+        if let Err(err) = fs::rename(&tmp_path, session_file_path) {
+            let _ = fs::remove_file(&tmp_path);
+            tracing::error!(path = %session_file_path.display(), error = %err, "Failed to atomically replace session.json");
+            return Err(SoulLinkError::Storage {
+                reason: format!("Failed to atomically replace session: {err}"),
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn update_session<F>(&self, updater: F) -> Result<(), SoulLinkError>
     where
         F: FnOnce(&mut PersistedSession),
@@ -361,48 +413,34 @@ impl CoreHttpContext {
             updater(&mut guard);
             guard.clone()
         };
-        let encoded = serde_json::to_string_pretty(&snapshot).map_err(|err| {
-            SoulLinkError::Storage {
-                reason: format!("Failed to serialize session: {err}"),
-            }
-        })?;
-        if let Some(parent) = self.session_file_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|err| SoulLinkError::Storage {
-                reason: format!("Failed to create session directory: {err}"),
+        Self::persist_session_snapshot_sync(&self.session_file_path, &snapshot)
+    }
+
+    pub(crate) async fn update_session_async<F>(&self, updater: F) -> Result<(), SoulLinkError>
+    where
+        F: FnOnce(&mut PersistedSession),
+    {
+        let snapshot = {
+            let mut guard = self.session.write().map_err(|_| SoulLinkError::Storage {
+                reason: "Session lock poisoned".to_string(),
             })?;
-        }
-        let file_name = self
-            .session_file_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("session.json");
-        let tmp_path = self
-            .session_file_path
-            .with_file_name(format!("{file_name}.{}.tmp", uuid::Uuid::new_v4().simple()));
-        let write_result = (|| -> std::io::Result<()> {
-            use std::io::Write;
-            let mut file = fs::File::create(&tmp_path)?;
-            file.write_all(encoded.as_bytes())?;
-            file.sync_all()?;
-            Ok(())
-        })();
-        if let Err(err) = write_result {
-            let _ = fs::remove_file(&tmp_path);
-            tracing::error!(path = %self.session_file_path.display(), error = %err, "Failed to write temporary session file");
-            return Err(SoulLinkError::Storage {
-                reason: format!("Failed to persist session: {err}"),
-            });
-        }
-        if let Err(err) = fs::rename(&tmp_path, &self.session_file_path) {
-            let _ = fs::remove_file(&tmp_path);
-            tracing::error!(path = %self.session_file_path.display(), error = %err, "Failed to atomically replace session.json");
-            return Err(SoulLinkError::Storage {
-                reason: format!("Failed to atomically replace session: {err}"),
-            });
-        }
-        Ok(())
+            updater(&mut guard);
+            guard.clone()
+        };
+        let path = self.session_file_path.clone();
+        tokio::task::spawn_blocking(move || Self::persist_session_snapshot_sync(&path, &snapshot))
+            .await
+            .map_err(|err| SoulLinkError::Storage {
+                reason: format!("Failed to join session persistence task: {err}"),
+            })?
+    }
+
+    pub fn has_refresh_token(&self) -> bool {
+        self.session
+            .read()
+            .ok()
+            .and_then(|s| s.refresh_token.clone())
+            .is_some_and(|t| !t.trim().is_empty())
     }
 
     pub fn current_bearer_token(&self) -> Option<String> {
@@ -702,13 +740,14 @@ impl CoreHttpContext {
                 bearer,
             )?;
 
+            let secret_fp = self.hmac_secret_fingerprint(&self.vault.hmac_secret());
             let trace = ZeroTrustDebugTrace::capture(
                 &headers,
                 method.as_str(),
                 &sign_path,
                 &body_sha256_hex,
                 body_bytes.len(),
-                &self.vault.hmac_secret(),
+                secret_fp,
             );
             trace.log_request_if_debug();
 
@@ -899,30 +938,40 @@ impl CoreHttpContext {
 
     pub fn mark_login_grace_window(&self) {
         self.bump_session_generation();
-        self.last_login_epoch_ms
-            .store(Utc::now().timestamp_millis(), Ordering::Relaxed);
+        if let Ok(mut guard) = self.last_login_instant.write() {
+            *guard = Some(Instant::now());
+        }
     }
 
     pub fn reset_login_grace_window(&self) {
-        self.last_login_epoch_ms.store(0, Ordering::Relaxed);
+        if let Ok(mut guard) = self.last_login_instant.write() {
+            *guard = None;
+        }
     }
 
     pub fn is_within_login_grace_window(&self) -> bool {
-        let last_ms = self.last_login_epoch_ms.load(Ordering::Relaxed);
-        if last_ms <= 0 {
-            return false;
-        }
-        let elapsed_ms = Utc::now().timestamp_millis().saturating_sub(last_ms);
-        (0..5_000).contains(&elapsed_ms)
+        self.last_login_instant
+            .read()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|started| started.elapsed() < Duration::from_secs(5))
     }
 
     /// Trả lỗi an toàn khi thiếu token hoặc làm mới thất bại trong grace window 5s sau login:
     /// tuyệt đối không trả `ERR_SESSION_EXPIRED` để tránh caller đá oan user về màn hình đăng nhập.
+    /// Nếu vẫn còn `refresh_token`, không tự ý xóa phiên để tránh hủy phiên có thể phục hồi.
     pub fn missing_token_error(&self, reason: &str) -> SoulLinkError {
         if self.is_within_login_grace_window() {
             return SoulLinkError::Api {
                 code: "ERR_AUTH_RETRY_GRACE".to_string(),
                 detail: "Phiên đăng nhập vừa được cập nhật, vui lòng thử lại.".to_string(),
+            };
+        }
+        if self.has_refresh_token() {
+            return SoulLinkError::Api {
+                code: "ERR_UNAUTHORIZED".to_string(),
+                detail: "Phiên tạm thời thiếu access token, cần làm mới phiên đăng nhập."
+                    .to_string(),
             };
         }
         self.clear_auth_tokens_and_emit_session_expired(reason);
@@ -932,9 +981,21 @@ impl CoreHttpContext {
         }
     }
 
+    /// Lấy bearer token hiện tại; nếu thiếu access token nhưng vẫn còn refresh token thì thử
+    /// làm mới single-flight thay vì xóa phiên ngay lập tức.
+    pub async fn require_bearer_token(&self, reason: &str) -> Result<String, SoulLinkError> {
+        if let Some(token) = self.current_bearer_token() {
+            return Ok(token);
+        }
+        if self.has_refresh_token() {
+            return self.try_refresh_access_token(None).await;
+        }
+        Err(self.missing_token_error(reason))
+    }
+
     /// Dọn sạch phiên đăng nhập, cache nội bộ, ngắt WebSocket/reset store qua `session_cleanup_hook`
     /// và xóa toàn bộ diagnostics. Dùng chung cho các luồng hủy phiên (SessionExpired, kicked, DEVICE_BANNED).
-    fn clear_session_and_run_cleanup(&self) {
+    pub(crate) fn clear_session_and_run_cleanup(&self) {
         self.bump_session_generation();
         if let Err(err) = self.update_session(|s| {
             s.access_token = None;
@@ -1254,13 +1315,16 @@ impl CoreHttpContext {
             });
         }
 
-        if let Err(err) = self.update_session(|s| {
-            s.access_token = Some(auth.access_token.clone());
-            s.refresh_token = Some(auth.refresh_token.clone());
-            s.user_id = Some(auth.user.id.to_string());
-            s.username = Some(auth.user.username.clone());
-            s.display_name = Some(auth.user.display_name.clone());
-        }) {
+        if let Err(err) = self
+            .update_session_async(|s| {
+                s.access_token = Some(auth.access_token.clone());
+                s.refresh_token = Some(auth.refresh_token.clone());
+                s.user_id = Some(auth.user.id.to_string());
+                s.username = Some(auth.user.username.clone());
+                s.display_name = Some(auth.user.display_name.clone());
+            })
+            .await
+        {
             tracing::error!(error = %err, "Failed to persist refreshed session tokens");
             return Err(err);
         }
@@ -1295,8 +1359,8 @@ impl CoreHttpContext {
     {
         let endpoint = self.full_endpoint_url(path);
         let token = self
-            .current_bearer_token()
-            .ok_or_else(|| self.missing_token_error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."))?;
+            .require_bearer_token("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.")
+            .await?;
 
         let first = self
             .send_signed::<Req, Res>(method.clone(), path, body, Some(&token))
@@ -1356,8 +1420,8 @@ impl CoreHttpContext {
         bytes: Vec<u8>,
     ) -> Result<Res, SoulLinkError> {
         let token = self
-            .current_bearer_token()
-            .ok_or_else(|| self.missing_token_error("Bạn chưa đăng nhập phiên tài khoản hợp lệ"))?;
+            .require_bearer_token("Bạn chưa đăng nhập phiên tài khoản hợp lệ")
+            .await?;
 
         let outcome = self
             .send_signed_raw::<Res>(
@@ -1449,13 +1513,14 @@ impl CoreHttpContext {
             if let Ok(hv) = HeaderValue::from_str(&content_len.to_string()) {
                 headers.insert(CONTENT_LENGTH, hv);
             }
+            let secret_fp = self.hmac_secret_fingerprint(&self.vault.hmac_secret());
             let trace = ZeroTrustDebugTrace::capture(
                 &headers,
                 "POST",
                 &sign_path,
                 body_sha256_hex,
                 content_len as usize,
-                &self.vault.hmac_secret(),
+                secret_fp,
             );
             trace.log_request_if_debug();
 
@@ -1539,8 +1604,8 @@ impl CoreHttpContext {
         file_path: &Path,
     ) -> Result<Res, SoulLinkError> {
         let token = self
-            .current_bearer_token()
-            .ok_or_else(|| self.missing_token_error("Bạn chưa đăng nhập phiên tài khoản hợp lệ"))?;
+            .require_bearer_token("Bạn chưa đăng nhập phiên tài khoản hợp lệ")
+            .await?;
 
         let (body_sha256_hex, content_len) = Self::compute_file_sha256_and_len(file_path).await?;
         let outcome = self
@@ -1600,8 +1665,8 @@ impl CoreHttpContext {
         let chunk_timeout = Duration::from_secs(120);
 
         let mut token = self
-            .current_bearer_token()
-            .ok_or_else(|| self.missing_token_error("Bạn chưa đăng nhập phiên tài khoản hợp lệ"))?;
+            .require_bearer_token("Bạn chưa đăng nhập phiên tài khoản hợp lệ")
+            .await?;
 
         let mut last_err: Option<SoulLinkError> = None;
         let max_attempts = 4usize; // 1 lần đầu + tối đa 3 lần retry
@@ -1681,10 +1746,24 @@ impl CoreHttpContext {
                 }
                 if let Ok(parsed_err) =
                     serde_json::from_str::<crate::ApiResponse<serde_json::Value>>(&raw_body)
-                    && parsed_err.error_code.as_deref() == Some("ERR_TIMESTAMP_EXPIRED")
                 {
-                    let _ = self.sync_server_time_offset().await;
-                    continue;
+                    if matches!(
+                        parsed_err.error_code.as_deref(),
+                        Some("ERR_TIMESTAMP_EXPIRED" | "ERR_REQUEST_EXPIRED")
+                    ) {
+                        let _ = self.sync_server_time_offset().await;
+                        continue;
+                    }
+                    if parsed_err.error_code.as_deref() == Some("ERR_INVALID_SIGNATURE") {
+                        let detail = parsed_err
+                            .message
+                            .filter(|m| !m.trim().is_empty())
+                            .unwrap_or_else(|| "Invalid Zero-Trust signature".to_string());
+                        return Err(SoulLinkError::Api {
+                            code: "ERR_INVALID_SIGNATURE".to_string(),
+                            detail,
+                        });
+                    }
                 }
                 match self.try_refresh_access_token(Some(&token)).await {
                     Ok(new_tok) => {
@@ -1865,8 +1944,8 @@ impl CoreHttpContext {
         let sign_path = Self::canonical_sign_path_from_url(&parsed_target);
         let target_url = parsed_target.as_str().to_string();
         let mut token = self
-            .current_bearer_token()
-            .ok_or_else(|| self.missing_token_error("Bạn chưa đăng nhập phiên tài khoản hợp lệ"))?;
+            .require_bearer_token("Bạn chưa đăng nhập phiên tài khoản hợp lệ")
+            .await?;
 
         let max_attempts = 4usize;
         let mut did_resync_clock = false;
@@ -1929,6 +2008,19 @@ impl CoreHttpContext {
                     );
                     return Err(SoulLinkError::Api {
                         code: "ERR_SESSION_KICKED_NEW_DEVICE".to_string(),
+                        detail,
+                    });
+                }
+                let is_sig_error = err_body.contains("ERR_INVALID_SIGNATURE");
+                if is_sig_error {
+                    let snippet: String = err_body.trim().chars().take(200).collect();
+                    let detail = if snippet.is_empty() {
+                        format!("Chữ ký Zero-Trust không hợp lệ (HTTP 401) tại {target_url}")
+                    } else {
+                        format!("Chữ ký Zero-Trust không hợp lệ (HTTP 401) tại {target_url}: {snippet}")
+                    };
+                    return Err(SoulLinkError::Api {
+                        code: "ERR_INVALID_SIGNATURE".to_string(),
                         detail,
                     });
                 }
@@ -2193,8 +2285,8 @@ impl CoreHttpContext {
         let clean_path = Self::canonical_sign_path_from_url(&parsed_target);
 
         let token = self
-            .current_bearer_token()
-            .ok_or_else(|| self.missing_token_error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."))?;
+            .require_bearer_token("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.")
+            .await?;
 
         let (body_bytes, content_type) = match json_body {
             Some(raw) => (raw.as_bytes().to_vec(), Some("application/json")),
@@ -2505,7 +2597,8 @@ mod tests {
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
-            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            last_login_instant: Arc::new(RwLock::new(None)),
+            hmac_secret_fp_cache: Arc::new(OnceLock::new()),
             session_generation: Arc::new(AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         };
@@ -2586,7 +2679,8 @@ mod tests {
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             app_version_code: Arc::new(AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
-            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            last_login_instant: Arc::new(RwLock::new(None)),
+            hmac_secret_fp_cache: Arc::new(OnceLock::new()),
             session_generation: Arc::new(AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         };
@@ -2681,7 +2775,8 @@ mod tests {
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             app_version_code: Arc::new(AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
-            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            last_login_instant: Arc::new(RwLock::new(None)),
+            hmac_secret_fp_cache: Arc::new(OnceLock::new()),
             session_generation: Arc::new(AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         };
@@ -2766,7 +2861,8 @@ mod tests {
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             app_version_code: Arc::new(AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
-            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            last_login_instant: Arc::new(RwLock::new(None)),
+            hmac_secret_fp_cache: Arc::new(OnceLock::new()),
             session_generation: Arc::new(AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         };
@@ -2836,7 +2932,8 @@ mod tests {
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             app_version_code: Arc::new(AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
-            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            last_login_instant: Arc::new(RwLock::new(None)),
+            hmac_secret_fp_cache: Arc::new(OnceLock::new()),
             session_generation: Arc::new(AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         };
@@ -2931,7 +3028,8 @@ mod tests {
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             app_version_code: Arc::new(AtomicI32::new(1)),
             app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
-            last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+            last_login_instant: Arc::new(RwLock::new(None)),
+            hmac_secret_fp_cache: Arc::new(OnceLock::new()),
             session_generation: Arc::new(AtomicU64::new(0)),
             session_cleanup_hook: Arc::new(RwLock::new(None)),
         };

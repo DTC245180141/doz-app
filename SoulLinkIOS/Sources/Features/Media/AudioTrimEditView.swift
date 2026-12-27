@@ -621,16 +621,16 @@ struct AudioTrimEditView: View {
         player.volume = Float(volumePercent / 100.0)
 
         let interval = CMTime(seconds: 0.05, preferredTimescale: 600)
-        previewTimeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
+        previewTimeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak player] time in
             Task { @MainActor in
                 let ms = CMTimeGetSeconds(time) * 1000.0
                 guard ms.isFinite && ms >= 0 else { return }
                 playheadMs = ms
                 if isPreviewPlaying && ms >= endMs {
-                    player.pause()
+                    player?.pause()
                     isPreviewPlaying = false
                     playheadMs = startMs
-                    player.seek(
+                    player?.seek(
                         to: CMTime(value: Int64(startMs), timescale: 1000),
                         toleranceBefore: .zero,
                         toleranceAfter: .zero
@@ -935,7 +935,7 @@ struct AudioTrimEditView: View {
                     Self.scaleInt16PcmBuffer(sampleBuffer, gain: gain)
                 }
                 while !writerInput.isReadyForMoreMediaData && writer.status == .writing {
-                    Thread.sleep(forTimeInterval: 0.005)
+                    try? await Task.sleep(nanoseconds: 5_000_000)
                 }
                 if writer.status != .writing { break }
                 writerInput.append(sampleBuffer)

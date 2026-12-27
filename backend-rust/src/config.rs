@@ -9,6 +9,7 @@ use std::{
 };
 
 use argon2::password_hash::rand_core::{OsRng, RngCore};
+use sha2::{Digest, Sha256};
 use shared_types::AppVersionPolicyResponse;
 
 use crate::error::{AppError, AppResult};
@@ -129,6 +130,7 @@ pub struct AppConfig {
     pub redis_url: String,
     pub db_max_connections: u32,
     pub hmac_secret: String,
+    pub hmac_secret_fingerprint: String,
     pub jwt_secret: String,
     /// Khóa quản trị chính dùng cho nhóm API `/api/admin/*` và Web Dashboard `/admin`
     pub admin_master_key: String,
@@ -430,6 +432,8 @@ impl AppConfig {
                 "SOULLINK_HMAC_SECRET must not use the insecure development mock secret",
             ));
         }
+        let hmac_secret_fp_full = hex::encode(Sha256::digest(hmac_secret.as_bytes()));
+        let hmac_secret_fingerprint = format!("sha256:{}", &hmac_secret_fp_full[..8]);
 
         const MIN_JWT_SECRET_LEN: usize = 32;
         let jwt_secret = std::env::var("JWT_SECRET")
@@ -659,6 +663,7 @@ impl AppConfig {
             redis_url,
             db_max_connections,
             hmac_secret,
+            hmac_secret_fingerprint,
             jwt_secret,
             admin_master_key,
             admin_master_key_was_generated,

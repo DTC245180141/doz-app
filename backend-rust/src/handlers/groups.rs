@@ -91,14 +91,7 @@ async fn check_online_flags(state: &AppState, user_ids: &[Uuid]) -> Vec<bool> {
         return Vec::new();
     }
     let keys: Vec<String> = user_ids.iter().map(|id| format!("presence:{id}")).collect();
-    let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    else {
-        return vec![false; user_ids.len()];
-    };
+    let mut conn = state.db.redis_conn.clone();
     let result: Result<Vec<Option<String>>, redis::RedisError> =
         redis::cmd("MGET").arg(&keys).query_async(&mut conn).await;
     match result {
@@ -178,14 +171,7 @@ pub(crate) async fn publish_event_to_group_members(
         return;
     };
 
-    let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    else {
-        return;
-    };
+    let mut conn = state.db.redis_conn.clone();
 
     if exclude_user_id.is_none() {
         let conv_channel = conversation_redis_channel(&group_conversation_id(group_id));
@@ -1436,13 +1422,8 @@ pub async fn delete_group(
         scope: "everyone".to_string(),
         cleared_at: Utc::now(),
     };
-    if let Ok(encoded) = serde_json::to_string(&event)
-        && let Ok(mut conn) = state
-            .db
-            .redis_client
-            .get_multiplexed_async_connection()
-            .await
-    {
+    if let Ok(encoded) = serde_json::to_string(&event) {
+        let mut conn = state.db.redis_conn.clone();
         let _: Result<i64, _> = redis::cmd("PUBLISH")
             .arg(conversation_redis_channel(&conv_id))
             .arg(&encoded)

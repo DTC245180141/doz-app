@@ -242,12 +242,7 @@ pub async fn resolve_viewer_reference_location(
 }
 
 pub async fn get_cached_user_location(state: &AppState, user_id: Uuid) -> Option<CachedLocation> {
-    let mut conn = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-        .ok()?;
+    let mut conn = state.db.redis_conn.clone();
 
     let key = redis_location_hash_key(user_id);
     let fields: HashMap<String, String> = redis::cmd("HGETALL")
@@ -291,14 +286,7 @@ pub async fn cache_user_location_in_redis(
     is_sharing_enabled: bool,
     updated_at: DateTime<Utc>,
 ) {
-    let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    else {
-        return;
-    };
+    let mut conn = state.db.redis_conn.clone();
 
     let hash_key = redis_location_hash_key(user_id);
     let updated_str = updated_at.to_rfc3339();
@@ -489,29 +477,24 @@ pub async fn update_location(
         updated_at: now,
     };
 
-    if let Ok(encoded) = serde_json::to_string(&event)
-        && let Ok(mut conn) = state
-            .db
-            .redis_client
-            .get_multiplexed_async_connection()
-            .await
-        {
-            for row in friend_rows {
-                if let Ok(friend_id) = row.try_get::<Uuid, _>("friend_id") {
-                    let _: Result<i64, _> = redis::cmd("PUBLISH")
-                        .arg(format!("user_channel:{friend_id}"))
-                        .arg(&encoded)
-                        .query_async(&mut conn)
-                        .await;
-                }
+    if let Ok(encoded) = serde_json::to_string(&event) {
+        let mut conn = state.db.redis_conn.clone();
+        for row in friend_rows {
+            if let Ok(friend_id) = row.try_get::<Uuid, _>("friend_id") {
+                let _: Result<i64, _> = redis::cmd("PUBLISH")
+                    .arg(format!("user_channel:{friend_id}"))
+                    .arg(&encoded)
+                    .query_async(&mut conn)
+                    .await;
             }
-            // Echo to user's own channel for multi-device sync
-            let _: Result<i64, _> = redis::cmd("PUBLISH")
-                .arg(format!("user_channel:{}", auth.user_id))
-                .arg(&encoded)
-                .query_async(&mut conn)
-                .await;
         }
+        // Echo to user's own channel for multi-device sync
+        let _: Result<i64, _> = redis::cmd("PUBLISH")
+            .arg(format!("user_channel:{}", auth.user_id))
+            .arg(&encoded)
+            .query_async(&mut conn)
+            .await;
+    }
 
     Ok((
         StatusCode::OK,

@@ -27,7 +27,7 @@ use crate::{
 /// 3. Trạng thái cấm (`is_banned = true`) của `user_devices` hoặc `users`.
 pub async fn require_unbanned_device(
     State(state): State<AppState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     // 0. Kiểm tra chế độ bảo trì toàn hệ thống
@@ -55,16 +55,12 @@ pub async fn require_unbanned_device(
         let mut ip_banned = false;
         let mut ip_cache_hit = false;
         let ip_cache_key = format!("ip_ban_cache:{client_ip}");
-        if let Ok(mut conn) = state
-            .db
-            .redis_client
-            .get_multiplexed_async_connection()
+        let mut conn = state.db.redis_conn.clone();
+        if let Ok(vals) = redis::cmd("MGET")
+            .arg(format!("banned_ip:{client_ip}"))
+            .arg(&ip_cache_key)
+            .query_async::<Vec<Option<String>>>(&mut conn)
             .await
-            && let Ok(vals) = redis::cmd("MGET")
-                .arg(format!("banned_ip:{client_ip}"))
-                .arg(&ip_cache_key)
-                .query_async::<Vec<Option<String>>>(&mut conn)
-                .await
         {
             if vals.first().and_then(|v| v.as_ref()).is_some() {
                 ip_banned = true;
@@ -83,20 +79,13 @@ pub async fn require_unbanned_device(
             .await
         {
             ip_banned = exists_pg;
-            if let Ok(mut conn) = state
-                .db
-                .redis_client
-                .get_multiplexed_async_connection()
-                .await
-            {
-                let _: Result<String, _> = redis::cmd("SET")
-                    .arg(&ip_cache_key)
-                    .arg(if exists_pg { "1" } else { "0" })
-                    .arg("EX")
-                    .arg(60)
-                    .query_async(&mut conn)
-                    .await;
-            }
+            let _: Result<String, _> = redis::cmd("SET")
+                .arg(&ip_cache_key)
+                .arg(if exists_pg { "1" } else { "0" })
+                .arg("EX")
+                .arg(60)
+                .query_async(&mut conn)
+                .await;
         }
         if ip_banned {
             tracing::warn!(ip = %client_ip, path = %request.uri().path(), "Rejected request from banned IP");
@@ -109,41 +98,51 @@ pub async fn require_unbanned_device(
     }
 
     // 2. Lấy device_id đã xác thực từ middleware Zero-Trust (hoặc fallback từ header)
-    let device_id: Option<String> = request
+    let verified_device_id = request
         .extensions()
         .get::<VerifiedDevice>()
-        .map(|dev| dev.device_id.clone())
-        .or_else(|| {
-            request
-                .headers()
-                .get("x-device-id")
-                .and_then(|v| v.to_str().ok())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-        });
+        .map(|dev| dev.device_id.clone());
+    let device_id: Option<String> = verified_device_id.clone().or_else(|| {
+        request
+            .headers()
+            .get("x-device-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    });
 
-    // 3. Lấy user_id nếu request có mang Bearer Access Token hợp lệ hoặc đã qua require_jwt_auth
+    // 3. Lấy user_id từ AuthenticatedUser đã cache hoặc giải mã Bearer Access Token 1 lần duy nhất
     let is_ws_path = matches!(request.uri().path(), "/api/v1/ws" | "/api/v1/ws/chat");
-    let user_id: Option<Uuid> = request
-        .extensions()
-        .get::<AuthenticatedUser>()
-        .map(|auth| auth.user_id)
-        .or_else(|| {
-            let token = extract_bearer_token(request.headers())
-                .map(ToString::to_string)
-                .ok()
-                .or_else(|| {
-                    if is_ws_path {
-                        extract_query_param(request.uri(), "token")
-                            .or_else(|| extract_query_param(request.uri(), "access_token"))
-                    } else {
-                        None
-                    }
-                })?;
-            let claims = verify_access_token(&state.config.jwt_secret, &token).ok()?;
-            Some(claims.sub)
-        });
+    let user_id: Option<Uuid> = if let Some(auth) = request.extensions().get::<AuthenticatedUser>() {
+        Some(auth.user_id)
+    } else {
+        let token = extract_bearer_token(request.headers())
+            .map(ToString::to_string)
+            .ok()
+            .or_else(|| {
+                if is_ws_path {
+                    extract_query_param(request.uri(), "token")
+                        .or_else(|| extract_query_param(request.uri(), "access_token"))
+                } else {
+                    None
+                }
+            });
+        token
+            .and_then(|tok| verify_access_token(&state.config.jwt_secret, &tok).ok())
+            .map(|claims| {
+                let uid = claims.sub;
+                if verified_device_id.as_deref() == Some(claims.device_id.as_str()) {
+                    request.extensions_mut().insert(AuthenticatedUser {
+                        user_id: claims.sub,
+                        device_id: claims.device_id,
+                        jti: claims.jti,
+                        iat: claims.iat,
+                    });
+                }
+                uid
+            })
+    };
 
     // 4. Kiểm tra nhanh Redis Set `banned_devices` + cache `ban_check:*` + PostgreSQL (`banned_devices`, `user_devices`, `users`)
     if device_id.is_some() || user_id.is_some() {
@@ -151,40 +150,39 @@ pub async fn require_unbanned_device(
         let mut dev_clean_cached = device_id.is_none();
         let mut user_clean_cached = user_id.is_none();
 
-        if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
-            if let Some(dev_id) = device_id.as_deref() {
-                if let Ok(is_member) = redis::cmd("SISMEMBER")
-                    .arg("banned_devices")
-                    .arg(dev_id)
-                    .query_async::<i64>(&mut conn)
-                    .await
-                    && is_member > 0
-                {
-                    redis_banned = true;
-                } else if let Ok(Some(cached)) = redis::cmd("GET")
-                    .arg(format!("ban_check:dev:{dev_id}"))
-                    .query_async::<Option<String>>(&mut conn)
-                    .await
-                {
-                    if cached == "1" {
-                        redis_banned = true;
-                    } else if cached == "0" {
-                        dev_clean_cached = true;
-                    }
-                }
-            }
-            if !redis_banned
-                && let Some(uid) = user_id
-                && let Ok(Some(cached)) = redis::cmd("GET")
-                    .arg(format!("ban_check:user:{uid}"))
-                    .query_async::<Option<String>>(&mut conn)
-                    .await
+        let mut conn = state.db.redis_conn.clone();
+        if let Some(dev_id) = device_id.as_deref() {
+            if let Ok(is_member) = redis::cmd("SISMEMBER")
+                .arg("banned_devices")
+                .arg(dev_id)
+                .query_async::<i64>(&mut conn)
+                .await
+                && is_member > 0
+            {
+                redis_banned = true;
+            } else if let Ok(Some(cached)) = redis::cmd("GET")
+                .arg(format!("ban_check:dev:{dev_id}"))
+                .query_async::<Option<String>>(&mut conn)
+                .await
             {
                 if cached == "1" {
                     redis_banned = true;
                 } else if cached == "0" {
-                    user_clean_cached = true;
+                    dev_clean_cached = true;
                 }
+            }
+        }
+        if !redis_banned
+            && let Some(uid) = user_id
+            && let Ok(Some(cached)) = redis::cmd("GET")
+                .arg(format!("ban_check:user:{uid}"))
+                .query_async::<Option<String>>(&mut conn)
+                .await
+        {
+            if cached == "1" {
+                redis_banned = true;
+            } else if cached == "0" {
+                user_clean_cached = true;
             }
         }
 
@@ -214,9 +212,7 @@ pub async fn require_unbanned_device(
             .fetch_one(&state.db.pg_pool)
             .await;
 
-            if let Ok((dev_banned, user_banned)) = res
-                && let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await
-            {
+            if let Ok((dev_banned, user_banned)) = res {
                 if let Some(dev_id) = device_id.as_deref() {
                     let _: Result<String, _> = redis::cmd("SET")
                         .arg(format!("ban_check:dev:{dev_id}"))

@@ -101,6 +101,8 @@ object DozMediaPlaybackController {
 
     private var activeQueue: List<DozMusicQueueItem> = emptyList()
     private var mediaController: MediaController? = null
+    private var controllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
+    private var sessionGeneration: Long = 0L
     private var isConnecting = false
     private var positionTickerJob: Job? = null
     private var artworkFetchJob: Job? = null
@@ -710,15 +712,27 @@ object DozMediaPlaybackController {
     }
 
     fun stopAndClear() {
+        sessionGeneration += 1L
         stopPositionTicker()
         cancelSleepTimer()
+        artworkFetchJob?.cancel()
+        artworkFetchJob = null
         _positionMs.value = 0L
         activeQueue = emptyList()
-        mediaController?.let { controller ->
+        isConnecting = false
+        val existingController = mediaController
+        mediaController = null
+        existingController?.let { controller ->
             runCatching {
+                controller.removeListener(playerListener)
                 controller.stop()
                 controller.clearMediaItems()
             }
+        }
+        val futureToRelease = controllerFuture
+        controllerFuture = null
+        if (futureToRelease != null) {
+            runCatching { MediaController.releaseFuture(futureToRelease) }
         }
         _state.update {
             it.copy(
@@ -743,6 +757,7 @@ object DozMediaPlaybackController {
         appContext: Context,
         onReady: (MediaController) -> Unit,
     ) {
+        val requestGeneration = sessionGeneration
         mediaController?.let { existing ->
             onReady(existing)
             return
@@ -750,11 +765,13 @@ object DozMediaPlaybackController {
         if (isConnecting) {
             scope.launch {
                 var attempts = 0
-                while (mediaController == null && attempts < 20) {
+                while (mediaController == null && isConnecting && sessionGeneration == requestGeneration && attempts < 20) {
                     delay(100)
                     attempts++
                 }
-                mediaController?.let(onReady)
+                if (sessionGeneration == requestGeneration) {
+                    mediaController?.let(onReady)
+                }
             }
             return
         }
@@ -764,10 +781,21 @@ object DozMediaPlaybackController {
             ComponentName(appContext, DozMediaPlaybackService::class.java),
         )
         val future = MediaController.Builder(appContext, token).buildAsync()
+        controllerFuture = future
         future.addListener(
             {
+                if (controllerFuture !== future || sessionGeneration != requestGeneration) {
+                    runCatching { MediaController.releaseFuture(future) }
+                    return@addListener
+                }
                 isConnecting = false
-                val controller = runCatching { future.get() }.getOrNull() ?: return@addListener
+                val controller = runCatching { future.get() }.getOrNull()
+                if (controller == null) {
+                    if (controllerFuture === future) {
+                        controllerFuture = null
+                    }
+                    return@addListener
+                }
                 controller.addListener(playerListener)
                 mediaController = controller
                 onReady(controller)

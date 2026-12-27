@@ -606,6 +606,7 @@ internal fun SharePostToFriendsBottomSheet(
                             items(
                                 items = filteredFriends,
                                 key = { "share_friend_${it.userId}" },
+                                contentType = { "share_friend_chip" },
                             ) { friend ->
                                 val isSendingFriend = friend.userId in sendingUserIds
                                 val isSentFriend = friend.userId in sentUserIds

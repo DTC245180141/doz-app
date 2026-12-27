@@ -419,7 +419,6 @@ internal suspend fun downloadAndOpenChatFile(
     }
 }
 
-@Immutable
 internal data class PostShareCardPayload(
     val postId: String,
     val title: String,
@@ -528,9 +527,6 @@ internal enum class InboxNotificationFolder {
     INTERACTION,
     SYSTEM,
 }
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
 
 internal fun Modifier.dismissKeyboardOnEmptyTap(
     focusManager: FocusManager,

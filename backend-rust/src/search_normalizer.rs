@@ -157,15 +157,62 @@ fn token_matches_haystack(
     (substr_match, false)
 }
 
-/// Chấm điểm độ liên quan của một bài viết/video dựa trên:
-/// 1. Khớp chính xác cụm từ trong caption / hashtag / tác giả (ưu tiên cao nhất)
-/// 2. Khớp từng từ khóa (có hỗ trợ tiếng Việt không dấu & số ít/nhiều tiếng Anh)
-/// 3. Độ phủ từ khóa & tương tác + độ mới nhất (tie-breaker)
-pub fn compute_post_relevance_score(
+struct PreNormalizedPost {
+    content_norm: String,
+    content_tokens: Vec<String>,
+    content_lemmas: Vec<String>,
+    hashtags: Vec<String>,
+    display_norm: String,
+    display_tokens: Vec<String>,
+    display_lemmas: Vec<String>,
+    username_norm: String,
+    username_tokens: Vec<String>,
+    username_lemmas: Vec<String>,
+}
+
+impl PreNormalizedPost {
+    fn new(content: &str, author_display_name: &str, author_username: &str) -> Self {
+        let content_norm = normalize_for_search(content);
+        let content_tokens = tokenize_normalized(&content_norm);
+        let content_lemmas: Vec<String> = content_tokens
+            .iter()
+            .map(|t| normalize_english_lemma(t))
+            .collect();
+
+        let hashtags = extract_normalized_hashtags(content);
+        let display_norm = normalize_for_search(author_display_name);
+        let display_tokens = tokenize_normalized(&display_norm);
+        let display_lemmas: Vec<String> = display_tokens
+            .iter()
+            .map(|t| normalize_english_lemma(t))
+            .collect();
+
+        let username_clean = author_username.trim().trim_start_matches('@');
+        let username_norm = normalize_for_search(username_clean);
+        let username_tokens = tokenize_normalized(&username_norm);
+        let username_lemmas: Vec<String> = username_tokens
+            .iter()
+            .map(|t| normalize_english_lemma(t))
+            .collect();
+
+        Self {
+            content_norm,
+            content_tokens,
+            content_lemmas,
+            hashtags,
+            display_norm,
+            display_tokens,
+            display_lemmas,
+            username_norm,
+            username_tokens,
+            username_lemmas,
+        }
+    }
+}
+
+fn score_query_against_post(
     raw_query: &str,
-    content: &str,
-    author_display_name: &str,
-    author_username: &str,
+    post: &PreNormalizedPost,
     likes_count: i64,
     comments_count: i64,
     age_hours: f64,
@@ -189,39 +236,18 @@ pub fn compute_post_relevance_score(
     }
 
     let query_compact = query_norm.replace(' ', "");
-    let content_norm = normalize_for_search(content);
-    let content_tokens = tokenize_normalized(&content_norm);
-    let content_lemmas: Vec<String> = content_tokens
-        .iter()
-        .map(|t| normalize_english_lemma(t))
-        .collect();
-
-    let hashtags = extract_normalized_hashtags(content);
-    let display_norm = normalize_for_search(author_display_name);
-    let display_tokens = tokenize_normalized(&display_norm);
-    let display_lemmas: Vec<String> = display_tokens
-        .iter()
-        .map(|t| normalize_english_lemma(t))
-        .collect();
-
-    let username_clean = author_username.trim().trim_start_matches('@');
-    let username_norm = normalize_for_search(username_clean);
-    let username_tokens = tokenize_normalized(&username_norm);
-    let username_lemmas: Vec<String> = username_tokens
-        .iter()
-        .map(|t| normalize_english_lemma(t))
-        .collect();
 
     let mut score = 0.0_f64;
     let mut matched_fields: Vec<&'static str> = Vec::new();
 
     // 1. Exact phrase matches (highest priority)
-    if content_norm.contains(&query_norm) {
+    if post.content_norm.contains(&query_norm) {
         score += 120.0;
         matched_fields.push("content");
     }
 
-    if hashtags
+    if post
+        .hashtags
         .iter()
         .any(|tag| tag == &query_compact || tag.contains(&query_compact))
     {
@@ -231,15 +257,15 @@ pub fn compute_post_relevance_score(
         }
     }
 
-    if !display_norm.is_empty() && display_norm.contains(&query_norm) {
+    if !post.display_norm.is_empty() && post.display_norm.contains(&query_norm) {
         score += 85.0;
         if !matched_fields.contains(&"author_name") {
             matched_fields.push("author_name");
         }
     }
 
-    if !username_norm.is_empty()
-        && (username_norm == query_compact || username_norm.contains(&query_compact))
+    if !post.username_norm.is_empty()
+        && (post.username_norm == query_compact || post.username_norm.contains(&query_compact))
     {
         score += 90.0;
         if !matched_fields.contains(&"author_username") {
@@ -256,9 +282,9 @@ pub fn compute_post_relevance_score(
         let (in_content, exact_in_content) = token_matches_haystack(
             token,
             &lemma,
-            &content_norm,
-            &content_tokens,
-            &content_lemmas,
+            &post.content_norm,
+            &post.content_tokens,
+            &post.content_lemmas,
         );
         if in_content {
             token_hit = true;
@@ -268,7 +294,8 @@ pub fn compute_post_relevance_score(
             }
         }
 
-        if hashtags
+        if post
+            .hashtags
             .iter()
             .any(|tag| tag == token || tag == &lemma || tag.contains(token))
         {
@@ -282,9 +309,9 @@ pub fn compute_post_relevance_score(
         let (in_display, exact_in_display) = token_matches_haystack(
             token,
             &lemma,
-            &display_norm,
-            &display_tokens,
-            &display_lemmas,
+            &post.display_norm,
+            &post.display_tokens,
+            &post.display_lemmas,
         );
         if in_display {
             token_hit = true;
@@ -297,9 +324,9 @@ pub fn compute_post_relevance_score(
         let (in_username, exact_in_username) = token_matches_haystack(
             token,
             &lemma,
-            &username_norm,
-            &username_tokens,
-            &username_lemmas,
+            &post.username_norm,
+            &post.username_tokens,
+            &post.username_lemmas,
         );
         if in_username {
             token_hit = true;
@@ -340,6 +367,31 @@ pub fn compute_post_relevance_score(
     }
 }
 
+/// Chấm điểm độ liên quan của một bài viết/video dựa trên:
+/// 1. Khớp chính xác cụm từ trong caption / hashtag / tác giả (ưu tiên cao nhất)
+/// 2. Khớp từng từ khóa (có hỗ trợ tiếng Việt không dấu & số ít/nhiều tiếng Anh)
+/// 3. Độ phủ từ khóa & tương tác + độ mới nhất (tie-breaker)
+pub fn compute_post_relevance_score(
+    raw_query: &str,
+    content: &str,
+    author_display_name: &str,
+    author_username: &str,
+    likes_count: i64,
+    comments_count: i64,
+    age_hours: f64,
+) -> RelevanceResult {
+    let query_norm = normalize_for_search(raw_query);
+    if query_norm.is_empty() {
+        return RelevanceResult {
+            score: 0.0,
+            matched: false,
+            matched_fields: Vec::new(),
+        };
+    }
+    let post = PreNormalizedPost::new(content, author_display_name, author_username);
+    score_query_against_post(raw_query, &post, likes_count, comments_count, age_hours)
+}
+
 /// Tính điểm ưu tiên đề xuất (affinity boost) dựa trên danh sách từ khóa tìm kiếm gần đây
 /// (sắp xếp từ mới nhất đến cũ hơn).
 pub fn compute_keyword_affinity_boost(
@@ -352,18 +404,11 @@ pub fn compute_keyword_affinity_boost(
         return 0.0;
     }
 
+    let post = PreNormalizedPost::new(content, author_display_name, author_username);
     let mut best_boost = 0.0_f64;
     for (idx, kw) in recent_keywords.iter().enumerate() {
         let recency_weight = 1.0 / (1.0 + (idx as f64 * 0.35));
-        let res = compute_post_relevance_score(
-            kw,
-            content,
-            author_display_name,
-            author_username,
-            0,
-            0,
-            24.0,
-        );
+        let res = score_query_against_post(kw, &post, 0, 0, 24.0);
         if res.matched {
             let weighted = res.score * recency_weight;
             if weighted > best_boost {

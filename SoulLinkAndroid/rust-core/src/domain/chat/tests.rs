@@ -1,4 +1,4 @@
-﻿use super::*;
+use super::*;
 use crate::PersistedSession;
 use crate::core_vault::build_vault;
 use crate::events::CoreEventListener;
@@ -53,7 +53,8 @@ fn make_test_chat_service(
         refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
         app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
         app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
-        last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+        last_login_instant: Arc::new(RwLock::new(None)),
+        hmac_secret_fp_cache: Arc::new(std::sync::OnceLock::new()),
         session_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         session_cleanup_hook: Arc::new(RwLock::new(None)),
     });
@@ -363,7 +364,8 @@ async fn auto_refreshes_peer_public_key_from_server_on_decrypt_failure() {
         refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
         app_version_code: Arc::new(std::sync::atomic::AtomicI32::new(1)),
         app_version_name: Arc::new(RwLock::new("1.0.0".to_string())),
-        last_login_epoch_ms: Arc::new(AtomicI64::new(0)),
+        last_login_instant: Arc::new(RwLock::new(None)),
+        hmac_secret_fp_cache: Arc::new(std::sync::OnceLock::new()),
         session_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         session_cleanup_hook: Arc::new(RwLock::new(None)),
     });

@@ -393,32 +393,38 @@ struct NotificationsTabView: View {
     @State private var selectedAlertDetail: NotificationAlertDetail?
     @State private var unavailablePostAlert: String?
 
-    private var allItems: [UnifiedNotificationItem] {
-        UnifiedNotificationHelper.mergedAndSorted(
-            interactions: engineManager.interactionNotifications,
-            system: engineManager.systemNotifications
+    private var selectedAlertPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { selectedAlertDetail != nil },
+            set: { if !$0 { selectedAlertDetail = nil } }
         )
     }
 
-    private var visibleItems: [UnifiedNotificationItem] {
-        UnifiedNotificationHelper.filter(allItems, by: activeFilter)
-    }
-
-    private var unreadTotalCount: Int {
-        allItems.filter { !$0.isRead }.count
+    private var unavailablePostPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { unavailablePostAlert != nil },
+            set: { if !$0 { unavailablePostAlert = nil } }
+        )
     }
 
     var body: some View {
-        let content = scrollContent
+        let merged = UnifiedNotificationHelper.mergedAndSorted(
+            interactions: engineManager.interactionNotifications,
+            system: engineManager.systemNotifications
+        )
+        let visible = UnifiedNotificationHelper.filter(merged, by: activeFilter)
+        let unreadCount = merged.reduce(0) { $0 + ($1.isRead ? 0 : 1) }
+
+        let content = scrollContent(visibleItems: visible, unreadTotalCount: unreadCount)
         let withOverlays = attachOverlays(to: content)
         return attachAlerts(to: withOverlays)
     }
 
     @MainActor
-    private var scrollContent: some View {
+    private func scrollContent(visibleItems: [UnifiedNotificationItem], unreadTotalCount: Int) -> some View {
         ScrollView {
             LazyVStack(spacing: 12) {
-                headerCard
+                headerCard(unreadTotalCount: unreadTotalCount)
                 Picker("Bộ lọc thông báo", selection: $activeFilter) {
                     ForEach(NotificationFilterTab.allCases) { tab in
                         Text(tab.title).tag(tab)
@@ -430,7 +436,7 @@ struct NotificationsTabView: View {
                     errorBanner(errorMsg)
                 }
 
-                listStateView
+                listStateView(visibleItems: visibleItems)
             }
             .padding(.horizontal, layoutMetrics.horizontalPadding)
             .padding(.top, 12)
@@ -471,10 +477,7 @@ struct NotificationsTabView: View {
         content
             .alert(
                 selectedAlertDetail?.title ?? "Thông báo hệ thống",
-                isPresented: Binding(
-                    get: { selectedAlertDetail != nil },
-                    set: { if !$0 { selectedAlertDetail = nil } }
-                )
+                isPresented: selectedAlertPresentedBinding
             ) {
                 Button("Đã hiểu", role: .cancel) { selectedAlertDetail = nil }
             } message: {
@@ -482,10 +485,7 @@ struct NotificationsTabView: View {
             }
             .alert(
                 "Không thể mở bài viết",
-                isPresented: Binding(
-                    get: { unavailablePostAlert != nil },
-                    set: { if !$0 { unavailablePostAlert = nil } }
-                )
+                isPresented: unavailablePostPresentedBinding
             ) {
                 Button("Đóng", role: .cancel) { unavailablePostAlert = nil }
             } message: {
@@ -494,7 +494,7 @@ struct NotificationsTabView: View {
     }
 
     @ViewBuilder
-    private var listStateView: some View {
+    private func listStateView(visibleItems: [UnifiedNotificationItem]) -> some View {
         if vm.isLoading && visibleItems.isEmpty {
             VStack(spacing: 10) {
                 MeyinLoadingView()
@@ -552,7 +552,7 @@ struct NotificationsTabView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    private var headerCard: some View {
+    private func headerCard(unreadTotalCount: Int) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(unreadTotalCount > 0

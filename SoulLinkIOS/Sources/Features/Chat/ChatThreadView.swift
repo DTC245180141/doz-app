@@ -37,6 +37,7 @@ final class ChatDraftAndScrollStore: ObservableObject {
     @Published private(set) var drafts: [String: String] = [:]
     private var scrollMessageIds: [String: String] = [:]
     private var loadedUserId: String?
+    private var persistDraftsTask: Task<Void, Never>?
 
     private init() {}
 
@@ -69,6 +70,8 @@ final class ChatDraftAndScrollStore: ObservableObject {
     }
 
     func clearInMemoryCache() {
+        persistDraftsTask?.cancel()
+        persistDraftsTask = nil
         loadedUserId = nil
         drafts.removeAll()
         scrollMessageIds.removeAll()
@@ -86,7 +89,17 @@ final class ChatDraftAndScrollStore: ObservableObject {
         } else {
             drafts[conversationKey] = text
         }
-        UserDefaults.standard.set(drafts, forKey: storageKey(for: uid))
+        schedulePersistDrafts(for: uid)
+    }
+
+    private func schedulePersistDrafts(for userId: String) {
+        persistDraftsTask?.cancel()
+        let key = storageKey(for: userId)
+        persistDraftsTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, let self, self.loadedUserId == userId else { return }
+            UserDefaults.standard.set(self.drafts, forKey: key)
+        }
     }
 
     func savedScrollMessageId(for conversationKey: String) -> String? {
@@ -422,7 +435,9 @@ final class ChatThreadViewModel: ObservableObject {
             var uploadedUrls: [String] = []
             uploadedUrls.reserveCapacity(batch.count)
             for rawData in batch {
-                let compressed = LocalMediaProcessor.compressImageForUpload(data: rawData) ?? rawData
+                let compressed = await Task.detached(priority: .userInitiated) {
+                    LocalMediaProcessor.compressImageForUpload(data: rawData)
+                }.value ?? rawData
                 let uploadedUrl = try await engine.uploadPostImageBytes(imageBytes: compressed)
                 uploadedUrls.append(uploadedUrl)
             }

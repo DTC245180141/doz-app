@@ -34,7 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -249,13 +249,12 @@ class MainActivity : FragmentActivity() {
             }
 
             // Reactively update Status Bar & Navigation Bar icon appearance without overriding transparent edge-to-edge bars
-            DisposableEffect(isDarkTheme) {
+            SideEffect(isDarkTheme) {
                 window.isNavigationBarContrastEnforced = false
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
                 controller.isAppearanceLightStatusBars = !isDarkTheme
                 controller.isAppearanceLightNavigationBars = !isDarkTheme
                 lockMaxRefreshRate()
-                onDispose {}
             }
 
             val haptics = rememberSoulLinkHaptics()

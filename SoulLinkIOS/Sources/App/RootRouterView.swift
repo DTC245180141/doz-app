@@ -6,82 +6,29 @@ struct RootRouterView: View {
     @ObservedObject private var callManager = CallSessionManager.shared
     @Environment(\.scenePhase) private var scenePhase
 
+    private var sessionKickedPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { engineManager.sessionKickedNotice != nil },
+            set: { if !$0 { engineManager.dismissSessionKickedNotice() } }
+        )
+    }
+
     var body: some View {
         GeometryReader { proxy in
             let boundedWidth: CGFloat? = proxy.size.width > 0 ? proxy.size.width : nil
             let minHeight = max(proxy.size.height, 0)
-
-            ZStack {
-                AppPalette.background.ignoresSafeArea()
-
-                Group {
-                    switch engineManager.stage {
-                    case .loading:
-                        loadingView(maxWidth: boundedWidth, minHeight: minHeight)
-                    case .error(let message):
-                        initErrorView(message: message, maxWidth: boundedWidth, minHeight: minHeight)
-                    case .gate:
-                        DeveloperGateView()
-                    case .auth:
-                        AuthView()
-                    case .main:
-                        MainHomeView()
-                    }
-                }
+            rootLayersStack(boundedWidth: boundedWidth, minHeight: minHeight)
                 .frame(width: boundedWidth)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                if engineManager.stage == .main && callManager.activeCall != nil {
-                    CallOverlayView(callManager: callManager)
-                        .frame(width: boundedWidth)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .transition(.opacity)
-                        .zIndex(15)
+                .animation(MeyinMotion.standard, value: engineManager.stage)
+                .animation(MeyinMotion.standard, value: engineManager.isAppLocked)
+                .animation(MeyinMotion.standard, value: callManager.activeCall != nil)
+                .onAppear {
+                    layoutMetrics.update(for: proxy.size)
                 }
-
-                if engineManager.stage == .main && engineManager.isLockedGracePeriod {
-                    GracePeriodView()
-                        .frame(width: boundedWidth)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .transition(.opacity)
-                        .zIndex(20)
+                .onChange(of: proxy.size) { newSize in
+                    layoutMetrics.update(for: newSize)
                 }
-
-                if engineManager.stage == .main && engineManager.isAppLocked {
-                    PinLockOverlay()
-                        .frame(width: boundedWidth)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .transition(.opacity)
-                        .zIndex(25)
-                }
-
-                if let forceUpdate = engineManager.forceUpdateNotice,
-                   forceUpdate.minSupportedVersionCode > EngineManager.resolvedAppVersionCode() {
-                    forceUpdateBlockingView(notice: forceUpdate, maxWidth: boundedWidth, minHeight: minHeight)
-                        .zIndex(30)
-                }
-
-                if engineManager.shouldShowAppSwitcherPrivacyMask && (scenePhase == .inactive || scenePhase == .background) {
-                    privacyShieldView(maxWidth: boundedWidth, minHeight: minHeight)
-                        .zIndex(35)
-                }
-
-                if let banReason = engineManager.deviceBannedReason {
-                    deviceBannedBlockingView(reason: banReason, maxWidth: boundedWidth, minHeight: minHeight)
-                        .zIndex(40)
-                }
-            }
-            .frame(width: boundedWidth)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(MeyinMotion.standard, value: engineManager.stage)
-            .animation(MeyinMotion.standard, value: engineManager.isAppLocked)
-            .animation(MeyinMotion.standard, value: callManager.activeCall != nil)
-            .onAppear {
-                layoutMetrics.update(for: proxy.size)
-            }
-            .onChange(of: proxy.size) { newSize in
-                layoutMetrics.update(for: newSize)
-            }
         }
         .background(AppPalette.background.ignoresSafeArea())
         .onAppear {
@@ -93,15 +40,75 @@ struct RootRouterView: View {
         .onChange(of: scenePhase) { newPhase in
             engineManager.handleScenePhaseChange(newPhase)
         }
-        .alert("Tài khoản đã đăng nhập ở nơi khác", isPresented: Binding(
-            get: { engineManager.sessionKickedNotice != nil },
-            set: { if !$0 { engineManager.dismissSessionKickedNotice() } }
-        )) {
+        .alert("Tài khoản đã đăng nhập ở nơi khác", isPresented: sessionKickedPresentedBinding) {
             Button("Đã hiểu", role: .cancel) {
                 engineManager.dismissSessionKickedNotice()
             }
         } message: {
-            Text(engineManager.sessionKickedNotice?.formattedMessage ?? "")
+            Text(verbatim: engineManager.sessionKickedNotice?.formattedMessage ?? "")
+        }
+    }
+
+    private func rootLayersStack(boundedWidth: CGFloat?, minHeight: CGFloat) -> some View {
+        ZStack {
+            AppPalette.background.ignoresSafeArea()
+
+            Group {
+                switch engineManager.stage {
+                case .loading:
+                    loadingView(maxWidth: boundedWidth, minHeight: minHeight)
+                case .error(let message):
+                    initErrorView(message: message, maxWidth: boundedWidth, minHeight: minHeight)
+                case .gate:
+                    DeveloperGateView()
+                case .auth:
+                    AuthView()
+                case .main:
+                    MainHomeView()
+                }
+            }
+            .frame(width: boundedWidth)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if engineManager.stage == .main && callManager.activeCall != nil {
+                CallOverlayView(callManager: callManager)
+                    .frame(width: boundedWidth)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+                    .zIndex(15)
+            }
+
+            if engineManager.stage == .main && engineManager.isLockedGracePeriod {
+                GracePeriodView()
+                    .frame(width: boundedWidth)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+                    .zIndex(20)
+            }
+
+            if engineManager.stage == .main && engineManager.isAppLocked {
+                PinLockOverlay()
+                    .frame(width: boundedWidth)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+                    .zIndex(25)
+            }
+
+            if let forceUpdate = engineManager.forceUpdateNotice,
+               forceUpdate.minSupportedVersionCode > EngineManager.resolvedAppVersionCode() {
+                forceUpdateBlockingView(notice: forceUpdate, maxWidth: boundedWidth, minHeight: minHeight)
+                    .zIndex(30)
+            }
+
+            if engineManager.shouldShowAppSwitcherPrivacyMask && (scenePhase == .inactive || scenePhase == .background) {
+                privacyShieldView(maxWidth: boundedWidth, minHeight: minHeight)
+                    .zIndex(35)
+            }
+
+            if let banReason = engineManager.deviceBannedReason {
+                deviceBannedBlockingView(reason: banReason, maxWidth: boundedWidth, minHeight: minHeight)
+                    .zIndex(40)
+            }
         }
     }
 

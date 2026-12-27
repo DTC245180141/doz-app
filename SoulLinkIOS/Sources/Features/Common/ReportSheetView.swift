@@ -55,7 +55,8 @@ struct ReportEvidenceDraft: Identifiable {
     let id = UUID()
     let fileName: String
     let mimeType: String
-    let data: Data
+    let data: Data?
+    let videoFileUrl: URL?
     let previewImage: UIImage?
     let isVideo: Bool
 }
@@ -250,26 +251,56 @@ struct ReportSheetView: View {
         .solidCard()
     }
 
+    private static let maxEvidenceVideoBytes: Int64 = 50 * 1024 * 1024
+
     private func loadPickedEvidence(_ items: [PhotosPickerItem]) async {
         defer { pickerItems = [] }
         for item in items {
             guard evidenceItems.count < 5 else { break }
-            guard let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty else {
-                continue
-            }
             let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
-            let mime = isVideo ? "video/mp4" : "image/jpeg"
-            let ext = isVideo ? "mp4" : "jpg"
-            let preview = isVideo ? nil : UIImage(data: data)
-            evidenceItems.append(
-                ReportEvidenceDraft(
-                    fileName: "evidence_\(Int(Date().timeIntervalSince1970)).\(ext)",
-                    mimeType: mime,
-                    data: data,
-                    previewImage: preview,
-                    isVideo: isVideo
+            if isVideo {
+                guard let movie = try? await item.loadTransferable(type: PickedMovieFile.self) else {
+                    errorMessage = "Không thể đọc tệp video đã chọn."
+                    continue
+                }
+                let attrs = try? FileManager.default.attributesOfItem(atPath: movie.url.path)
+                let fileSize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                if fileSize <= 0 || fileSize > Self.maxEvidenceVideoBytes {
+                    try? FileManager.default.removeItem(at: movie.url)
+                    errorMessage = "Video bằng chứng vượt quá giới hạn 50 MB."
+                    HapticFeedback.error()
+                    continue
+                }
+                let ext = movie.url.pathExtension.isEmpty ? "mp4" : movie.url.pathExtension.lowercased()
+                let mime = (ext == "mov") ? "video/quicktime" : "video/mp4"
+                evidenceItems.append(
+                    ReportEvidenceDraft(
+                        fileName: "evidence_\(UUID().uuidString.prefix(8)).\(ext)",
+                        mimeType: mime,
+                        data: nil,
+                        videoFileUrl: movie.url,
+                        previewImage: nil,
+                        isVideo: true
+                    )
                 )
-            )
+            } else {
+                guard let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty else {
+                    continue
+                }
+                let preview = await Task.detached(priority: .userInitiated) {
+                    UIImage(data: data)
+                }.value
+                evidenceItems.append(
+                    ReportEvidenceDraft(
+                        fileName: "evidence_\(UUID().uuidString.prefix(8)).jpg",
+                        mimeType: "image/jpeg",
+                        data: data,
+                        videoFileUrl: nil,
+                        previewImage: preview,
+                        isVideo: false
+                    )
+                )
+            }
         }
     }
 
@@ -285,14 +316,29 @@ struct ReportSheetView: View {
                 let bytes: Data
                 let finalMime: String
                 let finalName: String
-                if !item.isVideo, let compressed = LocalMediaProcessor.compressImageForUpload(data: item.data) {
-                    bytes = compressed
-                    finalMime = "image/webp"
-                    finalName = "evidence_\(Int(Date().timeIntervalSince1970)).webp"
-                } else {
-                    bytes = item.data
+                if !item.isVideo, let rawData = item.data {
+                    let compressed = await Task.detached(priority: .userInitiated) {
+                        LocalMediaProcessor.compressImageForUpload(data: rawData)
+                    }.value
+                    bytes = compressed ?? rawData
+                    finalMime = "image/jpeg"
+                    finalName = "evidence_\(UUID().uuidString.prefix(8)).jpg"
+                } else if let videoUrl = item.videoFileUrl {
+                    let loaded = try await Task.detached(priority: .userInitiated) {
+                        try Data(contentsOf: videoUrl, options: .mappedIfSafe)
+                    }.value
+                    guard Int64(loaded.count) <= Self.maxEvidenceVideoBytes else {
+                        throw SoulLinkError.InvalidInput(reason: "Video bằng chứng vượt quá giới hạn 50 MB.")
+                    }
+                    bytes = loaded
                     finalMime = item.mimeType
                     finalName = item.fileName
+                } else if let rawData = item.data {
+                    bytes = rawData
+                    finalMime = item.mimeType
+                    finalName = item.fileName
+                } else {
+                    continue
                 }
                 let url = try await engine.uploadReportEvidenceBytes(
                     fileName: finalName,
@@ -311,6 +357,11 @@ struct ReportSheetView: View {
                 reason: combinedReason,
                 evidenceUrls: uploadedUrls
             )
+            for item in evidenceItems {
+                if let videoUrl = item.videoFileUrl {
+                    try? FileManager.default.removeItem(at: videoUrl)
+                }
+            }
             HapticFeedback.success()
             onSubmitted?(reportId)
             dismiss()

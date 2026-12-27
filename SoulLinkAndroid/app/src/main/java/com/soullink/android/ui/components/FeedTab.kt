@@ -162,7 +162,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -203,6 +205,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.packInts
+import androidx.compose.ui.util.unpackInt1
+import androidx.compose.ui.util.unpackInt2
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
@@ -320,6 +325,7 @@ fun FeedTabContent(
     onInquireAttachedProduct: (FeedPostUiModel) -> Unit = {},
     onOpenMusicPlayer: () -> Unit = {},
     onOpenFeedDrawer: () -> Unit = {},
+    isHostOverlayActive: Boolean = false,
 ) {
     val context = LocalContext.current
     val hardwareProfile = LocalDeviceHardwareProfile.current
@@ -341,14 +347,6 @@ fun FeedTabContent(
     var isStartingLive by remember { mutableStateOf(false) }
     var isLoadingLiveRooms by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        val rooms = withContext(Dispatchers.IO) {
-            runCatching { engine.fetchActiveLiveRooms().map { it.toUiModel() } }.getOrNull()
-        }
-        if (rooms != null) {
-            stateViewModel.activeLiveRooms = rooms.toImmutableList()
-        }
-    }
     val friendIds = remember(stateViewModel.cachedFriends, stateViewModel.friendsAreaList) {
         (stateViewModel.cachedFriends.asSequence() + stateViewModel.friendsAreaList.asSequence())
             .map { it.userId.trim().lowercase() }
@@ -356,25 +354,20 @@ fun FeedTabContent(
             .toHashSet()
     }
     var displayedPosts by remember { mutableStateOf<ImmutableList<FeedPostUiModel>>(posts) }
+    var videoPosts by remember { mutableStateOf<ImmutableList<FeedPostUiModel>>(persistentListOf()) }
     LaunchedEffect(posts, filterFriendsOnly, friendIds) {
-        val computed = withContext(Dispatchers.Default) {
-            stateViewModel.buildHomeDisplayedPosts(
+        val (computedDisplayed, computedVideos) = withContext(Dispatchers.Default) {
+            val homePosts = stateViewModel.buildHomeDisplayedPosts(
                 posts = posts,
                 filterFriendsOnly = filterFriendsOnly,
                 friendIds = friendIds,
             )
-        }
-        displayedPosts = computed
-    }
-    var videoPosts by remember { mutableStateOf<ImmutableList<FeedPostUiModel>>(persistentListOf()) }
-    LaunchedEffect(posts, filterFriendsOnly, friendIds) {
-        val computed = withContext(Dispatchers.Default) {
             val clips = posts.filter { post ->
                 val hasVideo = !resolvePostVideoPath(post).isNullOrBlank()
                 val isClip = post.postKind.equals("clip", ignoreCase = true)
                 hasVideo && isClip
             }
-            if (!filterFriendsOnly) {
+            val resolvedVideos = if (!filterFriendsOnly) {
                 clips.toImmutableList()
             } else {
                 val friendClips = clips.filter { post ->
@@ -384,8 +377,10 @@ fun FeedTabContent(
                 }
                 (if (friendClips.isNotEmpty()) friendClips else clips).toImmutableList()
             }
+            homePosts to resolvedVideos
         }
-        videoPosts = computed
+        displayedPosts = computedDisplayed
+        videoPosts = computedVideos
     }
 
     var isLoadingFeed by rememberSaveable { mutableStateOf(false) }
@@ -424,12 +419,12 @@ fun FeedTabContent(
     val feedInactivityTracker = rememberMeyinInactivityTracker()
     LaunchedEffect(feedListState) {
         snapshotFlow {
-            feedListState.firstVisibleItemIndex to feedListState.firstVisibleItemScrollOffset
+            packInts(feedListState.firstVisibleItemIndex, feedListState.firstVisibleItemScrollOffset)
         }
             .distinctUntilChanged()
-            .collect { (idx, offset) ->
+            .collect { packed ->
                 feedInactivityTracker.notifyInteraction()
-                stateViewModel.updateFeedScroll(idx, offset)
+                stateViewModel.updateFeedScroll(unpackInt1(packed), unpackInt2(packed))
             }
     }
 
@@ -503,10 +498,10 @@ fun FeedTabContent(
         isComposerDialogOpen ||
         showStoryCreator ||
         viewingStoryBucketIndex != null
-    val isPlaybackSuppressed = !isLifecycleActive || isModalOverlayOpen
+    val isPlaybackSuppressed = !isLifecycleActive || isModalOverlayOpen || isHostOverlayActive
 
-    LaunchedEffect(activeFeedExoPlayer, isFeedVideoMuted) {
-        val player = activeFeedExoPlayer ?: return@LaunchedEffect
+    SideEffect(activeFeedExoPlayer, isFeedVideoMuted) {
+        val player = activeFeedExoPlayer ?: return@SideEffect
         VideoProcessor.applyVideoAudioFocus(player, isMuted = isFeedVideoMuted)
         if (!isFeedVideoMuted && (player.isPlaying || player.playWhenReady)) {
             DozMediaPlaybackController.pauseIfPlaying()
@@ -514,11 +509,21 @@ fun FeedTabContent(
     }
 
     LaunchedEffect(Unit) {
-        DozMediaPlaybackController.musicPlaybackStartedEvents.collect {
-            val player = activeFeedExoPlayer ?: return@collect
-            if (!isFeedVideoMuted && (player.isPlaying || player.playWhenReady)) {
-                isFeedVideoManuallyPaused = true
-                player.pause()
+        launch {
+            val rooms = withContext(Dispatchers.IO) {
+                runCatching { engine.fetchActiveLiveRooms().map { it.toUiModel() } }.getOrNull()
+            }
+            if (rooms != null) {
+                stateViewModel.activeLiveRooms = rooms.toImmutableList()
+            }
+        }
+        launch {
+            DozMediaPlaybackController.musicPlaybackStartedEvents.collect {
+                val player = activeFeedExoPlayer ?: return@collect
+                if (!isFeedVideoMuted && (player.isPlaying || player.playWhenReady)) {
+                    isFeedVideoManuallyPaused = true
+                    player.pause()
+                }
             }
         }
     }
@@ -548,7 +553,7 @@ fun FeedTabContent(
         }
     }
 
-    val activeVideoPostId by remember(feedListState, videoUrlsByPostId) {
+    val activeVideoPostIdState = remember(feedListState, videoUrlsByPostId) {
         derivedStateOf {
             if (videoUrlsByPostId.isEmpty()) {
                 null
@@ -564,6 +569,7 @@ fun FeedTabContent(
             }
         }
     }
+    val activeVideoPostId by activeVideoPostIdState
 
     val postsById = remember(displayedPosts) {
         displayedPosts.associateBy { it.id }
@@ -575,10 +581,10 @@ fun FeedTabContent(
     // Pre-caching thông minh: Khi người dùng đang xem bài viết số i trên Feed,
     // tự động chạy coroutine tải trước 1.5MB đầu tiên (~3–4 giây đầu) của video ở bài viết i + 1 và i + 2
     // (cùng 2 bài video kế tiếp) vào Singleton SimpleCache bằng CacheWriter để phát tức thì 0ms độ trễ.
-    val currentViewingPostIndex by remember(feedListState, postIndexById, activeVideoPostId) {
+    val currentViewingPostIndex by remember(feedListState, postIndexById, activeVideoPostIdState) {
         derivedStateOf {
             if (postIndexById.isEmpty()) return@derivedStateOf -1
-            val activeIdx = activeVideoPostId?.let { postIndexById[it] } ?: -1
+            val activeIdx = activeVideoPostIdState.value?.let { postIndexById[it] } ?: -1
             if (activeIdx >= 0) return@derivedStateOf activeIdx
             val visibleKeys = feedListState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
             for (k in visibleKeys) {
@@ -687,7 +693,7 @@ fun FeedTabContent(
             }
     }
 
-    LaunchedEffect(activeVideoPostId) {
+    SideEffect(activeVideoPostId) {
         if (isFeedVideoIdleReleased) {
             isFeedVideoIdleReleased = false
         }
@@ -695,7 +701,7 @@ fun FeedTabContent(
     }
 
     MeyinVideoInactivityCheck(
-        isScreenActive = isLifecycleActive && !isModalOverlayOpen && !showLiveTab,
+        isScreenActive = isLifecycleActive && !isModalOverlayOpen && !isHostOverlayActive && !showLiveTab,
         isVideoVisible = activeVideoPostId != null && !isFeedVideoIdleReleased,
         isVideoPlaying = isFeedVideoPlaying,
         isVideoPausedOrStopped = isFeedVideoManuallyPaused ||
@@ -1104,15 +1110,21 @@ fun FeedTabContent(
         }
     }
 
+    var lastHandledHomeReselect by remember { mutableIntStateOf(stateViewModel.homeReselectTrigger) }
     LaunchedEffect(stateViewModel.homeReselectTrigger) {
-        if (stateViewModel.homeReselectTrigger > 0) {
+        val currentTrigger = stateViewModel.homeReselectTrigger
+        if (currentTrigger > 0 && currentTrigger != lastHandledHomeReselect) {
+            lastHandledHomeReselect = currentTrigger
             feedListState.animateScrollToItem(0)
             refreshFeed()
         }
     }
 
+    var lastHandledHomeFilterSelect by remember { mutableIntStateOf(stateViewModel.homeFilterSelectTrigger) }
     LaunchedEffect(stateViewModel.homeFilterSelectTrigger) {
-        if (stateViewModel.homeFilterSelectTrigger > 0) {
+        val currentTrigger = stateViewModel.homeFilterSelectTrigger
+        if (currentTrigger > 0 && currentTrigger != lastHandledHomeFilterSelect) {
+            lastHandledHomeFilterSelect = currentTrigger
             showLiveTab = false
             if (stateViewModel.homeFeedMode != HomeFeedMode.NEARBY) {
                 showLocationPermissionBanner = false
@@ -1183,7 +1195,7 @@ fun FeedTabContent(
     }
 
     var wasPublishingPost by remember { mutableStateOf(false) }
-    LaunchedEffect(isPublishing, draftContent, selectedMedia) {
+    SideEffect(isPublishing, draftContent, selectedMedia) {
         if (wasPublishingPost && !isPublishing && draftContent.isBlank() && selectedMedia == null) {
             isComposerDialogOpen = false
         }
@@ -1469,8 +1481,8 @@ fun FeedTabContent(
     val feedTextColor = if (isDarkFeedTheme) Color(0xFFFFFFFF) else Color(0xFF111827)
     val feedUnselectedTabColor = if (isDarkFeedTheme) IosLabelSecondary else Color(0xFF6B7280)
     val feedDividerColor = if (isDarkFeedTheme) IosDividerColor else Color(0xFFE5E5EA)
-    val isFeedScrolled by remember {
-        derivedStateOf {
+    val isFeedScrolled by remember(feedListState) {
+        computedStateOf {
             feedListState.firstVisibleItemIndex > 0 || feedListState.firstVisibleItemScrollOffset > 12
         }
     }

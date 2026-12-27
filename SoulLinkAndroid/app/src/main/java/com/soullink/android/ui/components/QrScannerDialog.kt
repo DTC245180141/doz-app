@@ -54,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -465,46 +466,63 @@ private fun QrActionPillButton(
 private fun QrScannerViewfinderOverlay(
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
-        val boxSize = (size.minDimension * 0.66f).coerceIn(220.dp.toPx(), 300.dp.toPx())
-        val left = (size.width - boxSize) / 2f
-        val top = (size.height - boxSize) / 2f - 28.dp.toPx()
-        val rect = Rect(left, top, left + boxSize, top + boxSize)
-        val radius = 22.dp.toPx()
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val boxSize = (size.minDimension * 0.66f).coerceIn(220.dp.toPx(), 300.dp.toPx())
+            val left = (size.width - boxSize) / 2f
+            val top = (size.height - boxSize) / 2f - 28.dp.toPx()
+            val rect = Rect(left, top, left + boxSize, top + boxSize)
+            val radius = 22.dp.toPx()
+            val cornerRadius = CornerRadius(radius, radius)
+            val rectSize = androidx.compose.ui.geometry.Size(boxSize, boxSize)
+            val rectTopLeft = Offset(left, top)
 
-        val cutoutPath = Path().apply {
-            addRoundRect(RoundRect(rect, CornerRadius(radius, radius)))
-        }
-        clipPath(cutoutPath, clipOp = ClipOp.Difference) {
-            drawRect(color = Color.Black.copy(alpha = 0.65f))
-        }
+            val cutoutPath = Path().apply {
+                addRoundRect(RoundRect(rect, cornerRadius))
+            }
+            val scrimColor = Color.Black.copy(alpha = 0.65f)
+            val borderColor = Color.White.copy(alpha = 0.22f)
+            val borderStroke = Stroke(width = 1.dp.toPx())
 
-        val strokeWidth = 3.dp.toPx()
-        val bracketLen = 28.dp.toPx()
-        val accent = Color(0xFF7C6BFF)
+            val bracketStroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+            val bracketLen = 28.dp.toPx()
+            val accent = Color(0xFF7C6BFF)
+            val bracketsPath = Path().apply {
+                // Top-left
+                moveTo(left, top + bracketLen)
+                lineTo(left, top)
+                lineTo(left + bracketLen, top)
+                // Top-right
+                moveTo(left + boxSize - bracketLen, top)
+                lineTo(left + boxSize, top)
+                lineTo(left + boxSize, top + bracketLen)
+                // Bottom-left
+                moveTo(left, top + boxSize - bracketLen)
+                lineTo(left, top + boxSize)
+                lineTo(left + bracketLen, top + boxSize)
+                // Bottom-right
+                moveTo(left + boxSize - bracketLen, top + boxSize)
+                lineTo(left + boxSize, top + boxSize)
+                lineTo(left + boxSize, top + boxSize - bracketLen)
+            }
 
-        drawRoundRect(
-            color = Color.White.copy(alpha = 0.22f),
-            topLeft = Offset(left, top),
-            size = androidx.compose.ui.geometry.Size(boxSize, boxSize),
-            cornerRadius = CornerRadius(radius, radius),
-            style = Stroke(width = 1.dp.toPx()),
-        )
-
-        // 4 góc khung ngắm
-        val corners = listOf(
-            // Top-left
-            Pair(Offset(left, top + bracketLen), Offset(left, top)) to Offset(left + bracketLen, top),
-            // Top-right
-            Pair(Offset(left + boxSize - bracketLen, top), Offset(left + boxSize, top)) to Offset(left + boxSize, top + bracketLen),
-            // Bottom-left
-            Pair(Offset(left, top + boxSize - bracketLen), Offset(left, top + boxSize)) to Offset(left + bracketLen, top + boxSize),
-            // Bottom-right
-            Pair(Offset(left + boxSize - bracketLen, top + boxSize), Offset(left + boxSize, top + boxSize)) to Offset(left + boxSize, top + boxSize - bracketLen),
-        )
-        corners.forEach { (seg1, end) ->
-            drawLine(accent, seg1.first, seg1.second, strokeWidth = strokeWidth, cap = StrokeCap.Round)
-            drawLine(accent, seg1.second, end, strokeWidth = strokeWidth, cap = StrokeCap.Round)
-        }
-    }
+            onDrawBehind {
+                clipPath(cutoutPath, clipOp = ClipOp.Difference) {
+                    drawRect(color = scrimColor)
+                }
+                drawRoundRect(
+                    color = borderColor,
+                    topLeft = rectTopLeft,
+                    size = rectSize,
+                    cornerRadius = cornerRadius,
+                    style = borderStroke,
+                )
+                drawPath(
+                    path = bracketsPath,
+                    color = accent,
+                    style = bracketStroke,
+                )
+            }
+        },
+    )
 }

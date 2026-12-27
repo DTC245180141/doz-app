@@ -1,5 +1,7 @@
+use std::collections::HashMap;
+
 use chrono::Utc;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, params, params_from_iter};
 
 use crate::{NotificationRecord, error::SoulLinkError, storage::LocalCacheDb};
 
@@ -70,6 +72,110 @@ impl LocalCacheDb {
             .map_err(|err| SoulLinkError::Storage {
                 reason: format!("Failed to remove app_setting '{clean}': {err}"),
             })?;
+        Ok(())
+    }
+
+    pub fn get_app_settings_batch(
+        &self,
+        keys: &[&str],
+    ) -> Result<HashMap<String, String>, SoulLinkError> {
+        let clean_keys: Vec<&str> = keys
+            .iter()
+            .map(|k| k.trim())
+            .filter(|k| !k.is_empty())
+            .collect();
+        if clean_keys.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let placeholders = vec!["?"; clean_keys.len()].join(", ");
+        let sql = format!("SELECT key, value FROM app_settings WHERE key IN ({placeholders})");
+        let conn = self.conn.lock().map_err(|_| SoulLinkError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        let mut stmt = conn.prepare(&sql).map_err(|err| SoulLinkError::Storage {
+            reason: format!("Failed to prepare batch app_settings query: {err}"),
+        })?;
+        let rows = stmt
+            .query_map(params_from_iter(clean_keys.iter().copied()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|err| SoulLinkError::Storage {
+                reason: format!("Failed to query batch app_settings: {err}"),
+            })?;
+        let mut out = HashMap::with_capacity(clean_keys.len());
+        for row in rows {
+            let (k, v) = row.map_err(|err| SoulLinkError::Storage {
+                reason: format!("Failed to decode batch app_settings row: {err}"),
+            })?;
+            out.insert(k, v);
+        }
+        Ok(out)
+    }
+
+    pub fn apply_app_settings_batch(
+        &self,
+        sets: &[(&str, &str)],
+        removes: &[&str],
+    ) -> Result<(), SoulLinkError> {
+        if sets.is_empty() && removes.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|_| SoulLinkError::Storage {
+            reason: "SQLite mutex poisoned".to_string(),
+        })?;
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|err| SoulLinkError::Storage {
+                reason: format!("Failed to begin app_settings batch transaction: {err}"),
+            })?;
+        {
+            if !sets.is_empty() {
+                let mut upsert_stmt = tx
+                    .prepare_cached(
+                        "INSERT INTO app_settings (key, value, updated_at)
+                         VALUES (?1, ?2, ?3)
+                         ON CONFLICT(key) DO UPDATE SET
+                             value = excluded.value,
+                             updated_at = excluded.updated_at",
+                    )
+                    .map_err(|err| SoulLinkError::Storage {
+                        reason: format!("Failed to prepare app_settings batch upsert: {err}"),
+                    })?;
+                for &(key, value) in sets {
+                    let clean = key.trim();
+                    if clean.is_empty() {
+                        continue;
+                    }
+                    upsert_stmt
+                        .execute(params![clean, value, now])
+                        .map_err(|err| SoulLinkError::Storage {
+                            reason: format!("Failed to write app_setting '{clean}': {err}"),
+                        })?;
+                }
+            }
+            if !removes.is_empty() {
+                let mut del_stmt = tx
+                    .prepare_cached("DELETE FROM app_settings WHERE key = ?1")
+                    .map_err(|err| SoulLinkError::Storage {
+                        reason: format!("Failed to prepare app_settings batch delete: {err}"),
+                    })?;
+                for &key in removes {
+                    let clean = key.trim();
+                    if clean.is_empty() {
+                        continue;
+                    }
+                    del_stmt
+                        .execute(params![clean])
+                        .map_err(|err| SoulLinkError::Storage {
+                            reason: format!("Failed to remove app_setting '{clean}': {err}"),
+                        })?;
+                }
+            }
+        }
+        tx.commit().map_err(|err| SoulLinkError::Storage {
+            reason: format!("Failed to commit app_settings batch transaction: {err}"),
+        })?;
         Ok(())
     }
 
@@ -170,19 +276,31 @@ impl LocalCacheDb {
             .map_err(|err| SoulLinkError::Storage {
                 reason: format!("Failed to clear notifications_cache: {err}"),
             })?;
-        for item in items {
-            let payload_json =
-                serde_json::to_string(item).map_err(|err| SoulLinkError::Storage {
-                    reason: format!("Failed to serialize NotificationRecord: {err}"),
+        {
+            let mut insert_stmt = tx
+                .prepare_cached(
+                    "INSERT INTO notifications_cache (id, payload_json, is_read, created_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                )
+                .map_err(|err| SoulLinkError::Storage {
+                    reason: format!("Failed to prepare notifications_cache insert: {err}"),
                 })?;
-            tx.execute(
-                "INSERT INTO notifications_cache (id, payload_json, is_read, created_at)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![item.id, payload_json, i32::from(item.is_read), item.created_at],
-            )
-            .map_err(|err| SoulLinkError::Storage {
-                reason: format!("Failed to insert notifications_cache: {err}"),
-            })?;
+            for item in items {
+                let payload_json =
+                    serde_json::to_string(item).map_err(|err| SoulLinkError::Storage {
+                        reason: format!("Failed to serialize NotificationRecord: {err}"),
+                    })?;
+                insert_stmt
+                    .execute(params![
+                        item.id,
+                        payload_json,
+                        i32::from(item.is_read),
+                        item.created_at
+                    ])
+                    .map_err(|err| SoulLinkError::Storage {
+                        reason: format!("Failed to insert notifications_cache: {err}"),
+                    })?;
+            }
         }
         tx.commit().map_err(|err| SoulLinkError::Storage {
             reason: format!("Failed to commit notifications_cache: {err}"),

@@ -30,6 +30,8 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>doffzuck</string>
+				<string>soullink</string>
+				<string>meyin</string>
 			</array>
 		</dict>
 	</array>
@@ -46,6 +48,7 @@
 		<string>voip</string>
 		<string>audio</string>
 		<string>remote-notification</string>
+		<string>fetch</string>
 		<string>location</string>
 	</array>
 	<key>UISupportedInterfaceOrientations</key>

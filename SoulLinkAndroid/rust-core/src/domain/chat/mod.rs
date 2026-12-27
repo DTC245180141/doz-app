@@ -102,6 +102,9 @@ impl ChatDomainService {
         if let Ok(mut guard) = self.threads.write() {
             guard.clear();
         }
+        if let Ok(mut guard) = self.thread_lru.write() {
+            guard.clear();
+        }
         if let Ok(mut guard) = self.typing.write() {
             guard.clear();
         }
@@ -110,13 +113,22 @@ impl ChatDomainService {
         }
         let dir = self.current_chat_media_dir();
         if dir.is_dir() {
-            let _ = std::fs::remove_dir_all(&dir);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || {
+                    let _ = std::fs::remove_dir_all(&dir);
+                });
+            } else {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
         }
         self.unread_messages_count.store(0, Ordering::Relaxed);
     }
 
     pub fn clear_threads_cache(&self) {
         if let Ok(mut guard) = self.threads.write() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = self.thread_lru.write() {
             guard.clear();
         }
     }

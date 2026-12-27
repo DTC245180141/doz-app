@@ -214,25 +214,6 @@ async fn enrich_couple_with_milestones(
         None
     };
 
-    if sync_unlocks && matches!(couple.status, CoupleStatus::Active | CoupleStatus::Married) {
-        for (days, icon_key, title, _emoji) in canonical_milestone_specs(total_days) {
-            if total_days >= days {
-                let days_i32 = i32::try_from(days).unwrap_or(i32::MAX);
-                sqlx::query(
-                    "INSERT INTO couple_milestones (couple_id, milestone_days, icon_key, title, unlocked_at) \
-                     VALUES ($1, $2, $3, $4, NOW()) \
-                     ON CONFLICT (couple_id, milestone_days) DO NOTHING",
-                )
-                .bind(couple.id)
-                .bind(days_i32)
-                .bind(&icon_key)
-                .bind(&title)
-                .execute(&state.db.pg_pool)
-                .await?;
-            }
-        }
-    }
-
     let existing_rows = sqlx::query(
         "SELECT milestone_days, unlocked_at FROM couple_milestones WHERE couple_id = $1",
     )
@@ -245,6 +226,42 @@ async fn enrich_couple_with_milestones(
         let days_i32: i32 = row.try_get("milestone_days")?;
         let unlocked_at: DateTime<Utc> = row.try_get("unlocked_at")?;
         unlocked_map.insert(i64::from(days_i32), unlocked_at);
+    }
+
+    if sync_unlocks && matches!(couple.status, CoupleStatus::Active | CoupleStatus::Married) {
+        let mut missing_days: Vec<i32> = Vec::new();
+        let mut missing_icons: Vec<String> = Vec::new();
+        let mut missing_titles: Vec<String> = Vec::new();
+
+        for (days, icon_key, title, _emoji) in canonical_milestone_specs(total_days) {
+            if total_days >= days && !unlocked_map.contains_key(&days) {
+                missing_days.push(i32::try_from(days).unwrap_or(i32::MAX));
+                missing_icons.push(icon_key);
+                missing_titles.push(title);
+            }
+        }
+
+        if !missing_days.is_empty() {
+            let inserted_rows = sqlx::query(
+                "INSERT INTO couple_milestones (couple_id, milestone_days, icon_key, title, unlocked_at) \
+                 SELECT $1, v.days, v.icon_key, v.title, NOW() \
+                 FROM UNNEST($2::integer[], $3::text[], $4::text[]) AS v(days, icon_key, title) \
+                 ON CONFLICT (couple_id, milestone_days) DO NOTHING \
+                 RETURNING milestone_days, unlocked_at",
+            )
+            .bind(couple.id)
+            .bind(&missing_days)
+            .bind(&missing_icons)
+            .bind(&missing_titles)
+            .fetch_all(&state.db.pg_pool)
+            .await?;
+
+            for row in inserted_rows {
+                let days_i32: i32 = row.try_get("milestone_days")?;
+                let unlocked_at: DateTime<Utc> = row.try_get("unlocked_at")?;
+                unlocked_map.insert(i64::from(days_i32), unlocked_at);
+            }
+        }
     }
 
     let (milestones, next_milestone_days, latest_unlocked) =
@@ -313,22 +330,14 @@ async fn fetch_partner_contact(
         return Ok(None);
     };
 
-    let is_online = if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
+    let mut conn = state.db.redis_conn.clone();
+    let key = format!("presence:{partner_id}");
+    let is_online = redis::cmd("EXISTS")
+        .arg(&key)
+        .query_async::<i32>(&mut conn)
         .await
-    {
-        let key = format!("presence:{partner_id}");
-        redis::cmd("EXISTS")
-            .arg(&key)
-            .query_async::<i32>(&mut conn)
-            .await
-            .map(|exists| exists > 0)
-            .unwrap_or(false)
-    } else {
-        false
-    };
+        .map(|exists| exists > 0)
+        .unwrap_or(false);
 
     Ok(Some(UserContactDto {
         id: row.try_get("id")?,
@@ -346,23 +355,18 @@ async fn publish_ws_event_to_users(state: &AppState, user_ids: &[Uuid], event: &
     let Ok(payload) = serde_json::to_string(event) else {
         return;
     };
-    let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-    else {
+    if user_ids.is_empty() {
         return;
-    };
-
-    for user_id in user_ids {
-        let channel = format!("user_channel:{user_id}");
-        let _: Result<i64, _> = redis::cmd("PUBLISH")
-            .arg(&channel)
-            .arg(&payload)
-            .query_async(&mut conn)
-            .await;
     }
+    let mut conn = state.db.redis_conn.clone();
+    let mut pipe = redis::pipe();
+    for user_id in user_ids {
+        pipe.cmd("PUBLISH")
+            .arg(format!("user_channel:{user_id}"))
+            .arg(&payload)
+            .ignore();
+    }
+    let _: Result<(), _> = pipe.query_async(&mut conn).await;
 }
 
 pub async fn purge_expired_breakups(state: &AppState) -> AppResult<u64> {

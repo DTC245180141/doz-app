@@ -517,6 +517,7 @@ pub struct EncryptedMessageDto {
     pub msg_type: MessageType,
     pub ciphertext: String,
     pub nonce: String,
+    #[serde(default)]
     pub is_read: bool,
     #[serde(default)]
     pub is_recalled: bool,
@@ -1010,15 +1011,21 @@ pub struct PostAuthorDto {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ReactionCountsDto {
+    #[serde(default)]
     pub like: i64,
+    #[serde(default)]
     pub love: i64,
+    #[serde(default)]
     pub haha: i64,
     #[serde(default)]
     pub care: i64,
+    #[serde(default)]
     pub sad: i64,
+    #[serde(default)]
     pub angry: i64,
     #[serde(default)]
     pub rage: i64,
+    #[serde(default)]
     pub total: i64,
 }
 
@@ -1081,6 +1088,7 @@ pub struct FeedPostDto {
     pub id: Uuid,
     pub author: PostAuthorDto,
     pub content: String,
+    #[serde(default)]
     pub image_urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_url: Option<String>,
@@ -2359,12 +2367,17 @@ pub struct StoryDto {
     pub media_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail_url: Option<String>,
+    #[serde(default)]
     pub caption: String,
+    #[serde(default)]
     pub caption_color_argb: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub music_track_id: Option<String>,
+    #[serde(default)]
     pub is_archived: bool,
+    #[serde(default)]
     pub is_viewed: bool,
+    #[serde(default)]
     pub is_expired: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_reaction: Option<String>,
@@ -2948,9 +2961,12 @@ pub struct LiveRoomDto {
     #[serde(default)]
     pub host_is_verified_real_user: bool,
     pub title: String,
+    #[serde(default)]
     pub viewer_count: i32,
+    #[serde(default)]
     pub like_count: i64,
     pub started_at: DateTime<Utc>,
+    #[serde(default)]
     pub is_active: bool,
 }
 

@@ -1024,7 +1024,7 @@ struct FeedTabView: View {
             HStack(spacing: layoutMetrics.isCompact ? 8 : 10) {
                 AvatarCircleView(
                     avatarUrl: engineManager.currentProfile?.avatarUrl,
-                    displayName: engineManager.currentProfile?.displayName ?? "D",
+                    displayName: engineManager.currentProfile?.displayName ?? "M",
                     size: layoutMetrics.isCompact ? 34 : 36
                 )
 
@@ -1389,35 +1389,6 @@ struct FeedHomeDrawerContent: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-}
-
-// MARK: - Feed Home Menu Sheet (Legacy Compatibility Wrapper)
-
-struct FeedHomeMenuSheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    let activeMode: FeedTabMode
-    let onOpenMusicPlayer: () -> Void
-    let onSelectMode: (FeedTabMode) -> Void
-    let onOpenSavedPosts: () -> Void
-    let onOpenNearbyFriends: () -> Void
-    let onClearCache: () -> Void
-
-    var body: some View {
-        FeedHomeDrawerContent(
-            activeMode: activeMode,
-            cacheSizeLabel: nil,
-            onClose: { dismiss() },
-            onOpenMusicPlayer: { dismiss(); onOpenMusicPlayer() },
-            onSelectMode: { mode in onSelectMode(mode); dismiss() },
-            onOpenStore: { dismiss() },
-            onOpenSavedPosts: { dismiss(); onOpenSavedPosts() },
-            onOpenNearbyFriends: { dismiss(); onOpenNearbyFriends() },
-            onOpenCouple: { dismiss() },
-            onOpenCacheManager: { onClearCache(); dismiss() }
-        )
-        .presentationDetents([.medium, .large])
     }
 }
 

@@ -76,8 +76,7 @@ struct GracePeriodView: View {
                     } label: {
                         HStack(spacing: 8) {
                             if isReactivating {
-                                MeyinLoadingView()
-                                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                MeyinLoadingView(tint: .white)
                             } else {
                                 Image(systemName: "arrow.uturn.backward.circle.fill")
                             }

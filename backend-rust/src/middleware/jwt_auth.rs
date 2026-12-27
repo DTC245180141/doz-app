@@ -17,7 +17,11 @@ pub struct AuthenticatedUser {
     pub user_id: Uuid,
     pub device_id: String,
     pub jti: Uuid,
+    pub iat: i64,
 }
+
+#[derive(Debug, Clone, Copy)]
+pub struct JwtRevocationChecked;
 
 fn is_ws_route(path: &str) -> bool {
     path == "/api/v1/ws" || path == "/api/v1/ws/chat"
@@ -58,17 +62,7 @@ pub(crate) async fn ensure_token_not_revoked(
     is_ws: bool,
     req_path: &str,
 ) -> AppResult<()> {
-    let mut conn = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
-        .map_err(|err| {
-            tracing::error!(error = %err, "Redis unavailable while verifying token revocation (fail-closed)");
-            AppError::ServiceUnavailable(
-                "Dịch vụ xác thực tạm thời gián đoạn, vui lòng thử lại sau.".to_string(),
-            )
-        })?;
+    let mut conn = state.db.redis_conn.clone();
 
     let jti_key = format!("revoked_jti:{jti}");
     let user_revoked_key = format!("revoked_after:{user_id}");
@@ -138,51 +132,73 @@ pub async fn require_jwt_auth(
             err
         })?;
 
-    let claims = if is_ws {
-        authenticate_ws_access_request(
-            request.headers(),
-            request.uri(),
-            &state.config.jwt_secret,
-            &device_id,
-        )
+    let auth_user = if let Some(cached) = request
+        .extensions()
+        .get::<AuthenticatedUser>()
+        .filter(|u| u.device_id == device_id)
+        .cloned()
+    {
+        cached
     } else {
-        authenticate_access_request(
-            request.headers(),
-            &state.config.jwt_secret,
-            &device_id,
-        )
-    }
-    .map_err(|err| {
-        if is_ws {
-            tracing::warn!(
-                path = %req_path,
-                device_id = %device_id,
-                reason = %err,
-                "WebSocket handshake JWT auth failed"
-            );
+        let claims = if is_ws {
+            authenticate_ws_access_request(
+                request.headers(),
+                request.uri(),
+                &state.config.jwt_secret,
+                &device_id,
+            )
+        } else {
+            authenticate_access_request(
+                request.headers(),
+                &state.config.jwt_secret,
+                &device_id,
+            )
         }
-        err
-    })?;
+        .map_err(|err| {
+            if is_ws {
+                tracing::warn!(
+                    path = %req_path,
+                    device_id = %device_id,
+                    reason = %err,
+                    "WebSocket handshake JWT auth failed"
+                );
+            }
+            err
+        })?;
 
-    // Kiểm tra jti bị thu hồi (fail-closed -> 503 nếu Redis lỗi)
-    ensure_token_not_revoked(
-        &state,
-        claims.jti,
-        claims.sub,
-        &claims.device_id,
-        claims.iat,
-        is_ws,
-        &req_path,
-    )
-    .await?;
+        let user = AuthenticatedUser {
+            user_id: claims.sub,
+            device_id: device_id.clone(),
+            jti: claims.jti,
+            iat: claims.iat,
+        };
+        request.extensions_mut().insert(user.clone());
+        user
+    };
+
+    // Kiểm tra jti bị thu hồi (fail-closed -> 503 nếu Redis lỗi), bỏ qua nếu middleware trước đã kiểm tra
+    if request.extensions().get::<JwtRevocationChecked>().is_none() {
+        ensure_token_not_revoked(
+            &state,
+            auth_user.jti,
+            auth_user.user_id,
+            &auth_user.device_id,
+            auth_user.iat,
+            is_ws,
+            &req_path,
+        )
+        .await?;
+        request.extensions_mut().insert(JwtRevocationChecked);
+    }
 
     if let Err(err) =
-        crate::handlers::auth::check_active_device_or_kicked(&state, claims.sub, &device_id).await
+        crate::handlers::auth::check_active_device_or_kicked(&state, auth_user.user_id, &device_id)
+            .await
     {
         if is_ws {
             tracing::warn!(
                 path = %req_path,
-                user_id = %claims.sub,
+                user_id = %auth_user.user_id,
                 device_id = %device_id,
                 reason = %err,
                 "WebSocket handshake rejected: session kicked by new device"
@@ -191,13 +207,12 @@ pub async fn require_jwt_auth(
         return Err(err);
     }
 
-    request.extensions_mut().insert(AuthenticatedUser {
-        user_id: claims.sub,
-        device_id,
-        jti: claims.jti,
-    });
+    let mut response = next.run(request).await;
+    if response.status().as_u16() >= 400 {
+        response.extensions_mut().insert(auth_user);
+    }
 
-    Ok(next.run(request).await)
+    Ok(response)
 }
 
 #[cfg(test)]

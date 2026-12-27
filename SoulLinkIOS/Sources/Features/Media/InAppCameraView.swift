@@ -86,7 +86,6 @@ final class InAppCameraController: NSObject, ObservableObject {
         recordingTimer = nil
         let session = self.session
         let movieOutput = self.movieOutput
-        let state = self.workerState
         sessionQueue.async {
             if movieOutput.isRecording {
                 movieOutput.stopRecording()

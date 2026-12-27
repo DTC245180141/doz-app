@@ -2,7 +2,7 @@ import Combine
 import Foundation
 
 /// UniFFI `CoreEventListener` bridge that receives push events from Rust Core's
-/// background `soullink-evt` thread and forwards every `CoreEvent` onto `@MainActor`
+/// background `meyin-evt` thread and forwards every `CoreEvent` onto `@MainActor`
 /// in strict FIFO order via `DispatchQueue.main.async`.
 final class CoreEventBridge: CoreEventListener, @unchecked Sendable {
     private let subject = PassthroughSubject<CoreEvent, Never>()

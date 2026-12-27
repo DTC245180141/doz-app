@@ -26,7 +26,27 @@ struct FeedTabModalsModifier: ViewModifier {
     @Binding var inspectingProfileUserId: String?
     @Binding var activeStoryBucketIndex: Int?
 
+    private var inspectingProfilePresentedBinding: Binding<Bool> {
+        Binding(
+            get: { inspectingProfileUserId != nil },
+            set: { if !$0 { inspectingProfileUserId = nil } }
+        )
+    }
+
+    private var activeStoryPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { activeStoryBucketIndex != nil },
+            set: { if !$0 { activeStoryBucketIndex = nil } }
+        )
+    }
+
     func body(content: Content) -> some View {
+        let withCreationSheets = attachCreationAndDiscoverySheets(to: content)
+        return attachInteractionAndViewerSheets(to: withCreationSheets)
+    }
+
+    @MainActor
+    private func attachCreationAndDiscoverySheets<V: View>(to content: V) -> some View {
         content
             .sheet(isPresented: $showCreatePostSheet) {
                 CreatePostSheetView { created in
@@ -60,6 +80,11 @@ struct FeedTabModalsModifier: ViewModifier {
                 .environmentObject(engineManager)
                 .environmentObject(layoutMetrics)
             }
+    }
+
+    @MainActor
+    private func attachInteractionAndViewerSheets<V: View>(to content: V) -> some View {
+        content
             .sheet(item: $commentingPost) { activePost in
                 CommentsSheetView(
                     post: activePost,
@@ -88,33 +113,10 @@ struct FeedTabModalsModifier: ViewModifier {
                 )
                 .environmentObject(engineManager)
             }
-            .sheet(isPresented: Binding(
-                get: { inspectingProfileUserId != nil },
-                set: { if !$0 { inspectingProfileUserId = nil } }
-            )) {
-                if let uid = inspectingProfileUserId {
-                    NavigationStack {
-                        PublicUserProfileView(userId: uid) { target in
-                            inspectingProfileUserId = nil
-                            engineManager.activeChatSwitchTarget = target
-                            onOpenMessages()
-                        }
-                        .environmentObject(engineManager)
-                        .environmentObject(layoutMetrics)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("Đóng") { inspectingProfileUserId = nil }
-                            }
-                        }
-                    }
-                }
+            .sheet(isPresented: inspectingProfilePresentedBinding) {
+                inspectingProfileSheetContent
             }
-            .fullScreenCover(
-                isPresented: Binding(
-                    get: { activeStoryBucketIndex != nil },
-                    set: { if !$0 { activeStoryBucketIndex = nil } }
-                )
-            ) {
+            .fullScreenCover(isPresented: activeStoryPresentedBinding) {
                 StoryViewerView(
                     buckets: vm.storyBuckets,
                     initialBucketIndex: activeStoryBucketIndex ?? 0
@@ -124,5 +126,25 @@ struct FeedTabModalsModifier: ViewModifier {
                 .environmentObject(engineManager)
                 .environmentObject(layoutMetrics)
             }
+    }
+
+    @ViewBuilder
+    private var inspectingProfileSheetContent: some View {
+        if let uid = inspectingProfileUserId {
+            NavigationStack {
+                PublicUserProfileView(userId: uid) { target in
+                    inspectingProfileUserId = nil
+                    engineManager.activeChatSwitchTarget = target
+                    onOpenMessages()
+                }
+                .environmentObject(engineManager)
+                .environmentObject(layoutMetrics)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Đóng") { inspectingProfileUserId = nil }
+                    }
+                }
+            }
+        }
     }
 }

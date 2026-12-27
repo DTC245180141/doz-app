@@ -111,109 +111,137 @@ struct MainHomeView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            tabContentContainer
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(AppPalette.background.ignoresSafeArea())
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    bottomChromeArea
-                }
-                .toolbar(.hidden, for: .navigationBar)
-                .overlay(alignment: .top) {
-                    notificationBannerOverlay
-                }
-                .navigationDestination(isPresented: $showFriendsSubScreen) {
-                    FriendsAreaView()
-                        .environmentObject(engineManager)
-                        .environmentObject(layoutMetrics)
-                        .navigationTitle("Bạn bè & Tìm kiếm")
-                        .toolbar(.visible, for: .navigationBar)
-                        .toolbar(.hidden, for: .tabBar)
-                }
-                .navigationDestination(isPresented: $showStoreSubScreen) {
-                    storeDestinationView
-                }
-                .navigationDestination(isPresented: $showCoupleSubScreen) {
-                    coupleDestinationView
-                }
-                .navigationDestination(isPresented: $showCommunityGroupsSubScreen) {
-                    groupsDestinationView
-                }
-                .navigationDestination(isPresented: $showCloudStorageSettings) {
-                    CloudStorageSettingsView()
-                        .environmentObject(engineManager)
-                        .environmentObject(layoutMetrics)
-                        .toolbar(.visible, for: .navigationBar)
-                        .toolbar(.hidden, for: .tabBar)
-                }
-                .navigationDestination(isPresented: $showMusicPlayer) {
-                    MusicPlayerView()
-                        .environmentObject(engineManager)
-                        .environmentObject(layoutMetrics)
-                        .toolbar(.hidden, for: .navigationBar)
-                        .toolbar(.hidden, for: .tabBar)
-                }
-                .navigationDestination(isPresented: $showSavedAndLiked) {
-                    SavedAndLikedView()
-                        .environmentObject(engineManager)
-                        .toolbar(.visible, for: .navigationBar)
-                        .toolbar(.hidden, for: .tabBar)
-                }
-                .navigationDestination(isPresented: $showNotificationsSubScreen) {
-                    notificationsDestinationView
-                }
-                .navigationDestination(isPresented: $showProfileSettings) {
-                    ProfileSettingsView(
-                        onOpenCloudStorage: { showCloudStorageSettings = true },
-                        onOpenPinSettings: { showPinSettingsSheet = true },
-                        openCccdOnStart: $openCccdOnProfileAppear,
-                        onBack: { showProfileSettings = false }
-                    )
+        let navRoot = NavigationStack {
+            let base = mainTabsChromeRoot
+            let withPrimary = attachPrimaryDestinations(to: base)
+            attachSecondaryDestinations(to: withPrimary)
+        }
+        let withModals = attachModalSheets(to: navRoot)
+        return attachLifecycleObservers(to: withModals)
+    }
+
+    private var mainTabsChromeRoot: some View {
+        tabContentContainer
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(AppPalette.background.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                bottomChromeArea
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .overlay(alignment: .top) {
+                notificationBannerOverlay
+            }
+    }
+
+    @MainActor
+    private func attachPrimaryDestinations<Content: View>(to content: Content) -> some View {
+        content
+            .navigationDestination(isPresented: $showFriendsSubScreen) {
+                FriendsAreaView()
+                    .environmentObject(engineManager)
+                    .environmentObject(layoutMetrics)
+                    .navigationTitle("Bạn bè & Tìm kiếm")
+                    .toolbar(.visible, for: .navigationBar)
+                    .toolbar(.hidden, for: .tabBar)
+            }
+            .navigationDestination(isPresented: $showStoreSubScreen) {
+                storeDestinationView
+            }
+            .navigationDestination(isPresented: $showCoupleSubScreen) {
+                coupleDestinationView
+            }
+            .navigationDestination(isPresented: $showCommunityGroupsSubScreen) {
+                groupsDestinationView
+            }
+            .navigationDestination(isPresented: $showCloudStorageSettings) {
+                CloudStorageSettingsView()
+                    .environmentObject(engineManager)
+                    .environmentObject(layoutMetrics)
+                    .toolbar(.visible, for: .navigationBar)
+                    .toolbar(.hidden, for: .tabBar)
+            }
+    }
+
+    @MainActor
+    private func attachSecondaryDestinations<Content: View>(to content: Content) -> some View {
+        content
+            .navigationDestination(isPresented: $showMusicPlayer) {
+                MusicPlayerView()
                     .environmentObject(engineManager)
                     .environmentObject(layoutMetrics)
                     .toolbar(.hidden, for: .navigationBar)
                     .toolbar(.hidden, for: .tabBar)
-                }
-        }
-        .sheet(isPresented: $showPinSettingsSheet) {
-            PinSecuritySettingsSheet()
+            }
+            .navigationDestination(isPresented: $showSavedAndLiked) {
+                SavedAndLikedView()
+                    .environmentObject(engineManager)
+                    .toolbar(.visible, for: .navigationBar)
+                    .toolbar(.hidden, for: .tabBar)
+            }
+            .navigationDestination(isPresented: $showNotificationsSubScreen) {
+                notificationsDestinationView
+            }
+            .navigationDestination(isPresented: $showProfileSettings) {
+                ProfileSettingsView(
+                    onOpenCloudStorage: { showCloudStorageSettings = true },
+                    onOpenPinSettings: { showPinSettingsSheet = true },
+                    openCccdOnStart: $openCccdOnProfileAppear,
+                    onBack: { showProfileSettings = false }
+                )
                 .environmentObject(engineManager)
                 .environmentObject(layoutMetrics)
-        }
-        .sheet(isPresented: $engineManager.showCreatePinKeyBackupSheet) {
-            CreateE2eePinBackupSheet()
-                .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $engineManager.showRestorePinKeyBackupSheet) {
-            RestoreE2eePinBackupSheet()
-                .environmentObject(engineManager)
-        }
-        .fullScreenCover(item: activeLiveRoomBinding) { wrapper in
-            LiveStreamView(
-                room: wrapper.room,
-                isHost: engineManager.activeLiveIsHost
-            ) {
-                engineManager.activeLiveRoom = nil
-                engineManager.activeLiveIsHost = false
+                .toolbar(.hidden, for: .navigationBar)
+                .toolbar(.hidden, for: .tabBar)
             }
-            .environmentObject(engineManager)
-        }
-        .sheet(isPresented: deepLinkProfilePresentedBinding) {
-            deepLinkProfileSheetContent
-        }
-        .onAppear {
-            processPendingDeepLink()
-        }
-        .onReceive(engineManager.$pendingDeepLink) { next in
-            if next != nil {
+    }
+
+    @MainActor
+    private func attachModalSheets<Content: View>(to content: Content) -> some View {
+        content
+            .sheet(isPresented: $showPinSettingsSheet) {
+                PinSecuritySettingsSheet()
+                    .environmentObject(engineManager)
+                    .environmentObject(layoutMetrics)
+            }
+            .sheet(isPresented: $engineManager.showCreatePinKeyBackupSheet) {
+                CreateE2eePinBackupSheet()
+                    .environmentObject(engineManager)
+            }
+            .sheet(isPresented: $engineManager.showRestorePinKeyBackupSheet) {
+                RestoreE2eePinBackupSheet()
+                    .environmentObject(engineManager)
+            }
+            .fullScreenCover(item: activeLiveRoomBinding) { wrapper in
+                LiveStreamView(
+                    room: wrapper.room,
+                    isHost: engineManager.activeLiveIsHost
+                ) {
+                    engineManager.activeLiveRoom = nil
+                    engineManager.activeLiveIsHost = false
+                }
+                .environmentObject(engineManager)
+            }
+            .sheet(isPresented: deepLinkProfilePresentedBinding) {
+                deepLinkProfileSheetContent
+            }
+    }
+
+    @MainActor
+    private func attachLifecycleObservers<Content: View>(to content: Content) -> some View {
+        content
+            .onAppear {
                 processPendingDeepLink()
             }
-        }
-        .onReceive(engineManager.$activeChatSwitchTarget) { target in
-            if target != nil {
-                openMessagesSpace()
+            .onReceive(engineManager.$pendingDeepLink) { next in
+                if next != nil {
+                    processPendingDeepLink()
+                }
             }
-        }
+            .onReceive(engineManager.$activeChatSwitchTarget) { target in
+                if target != nil {
+                    openMessagesSpace()
+                }
+            }
     }
 
     // MARK: - Tab Content Stack

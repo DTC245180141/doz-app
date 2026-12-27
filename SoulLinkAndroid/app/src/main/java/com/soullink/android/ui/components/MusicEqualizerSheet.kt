@@ -287,7 +287,11 @@ fun MusicEqualizerBottomSheet(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    itemsIndexed(MusicEqualizerManager.BAND_LABELS) { index, freqLabel ->
+                    itemsIndexed(
+                        items = MusicEqualizerManager.BAND_LABELS,
+                        key = { index, label -> "eq_band_${index}_$label" },
+                        contentType = { _, _ -> "eq_band_slider" },
+                    ) { index, freqLabel ->
                         val gain = eqState.bandGainsDb.getOrElse(index) { 0f }
                         val rounded = gain.roundToInt()
                         val gainText = when {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UserNotifications
 
 /// Màn hình con "Cài đặt & Bảo mật" đồng bộ 100% với Android `ProfileSettingsSubScreen.kt`.
@@ -63,12 +64,23 @@ struct ProfileSettingsView: View {
         return "\(hours) giờ \(mins) phút"
     }
 
-    private var sensitiveUnlockTimeText: String {
-        guard let d = sensitiveLockDate else { return "" }
+    private static let unlockDateFormatterLock = NSLock()
+    private static let unlockDateFormatter: DateFormatter = {
         let df = DateFormatter()
         df.locale = Locale(identifier: "vi_VN")
         df.dateFormat = "HH:mm • dd/MM/yyyy"
-        return df.string(from: d)
+        return df
+    }()
+
+    private static let emailValidationRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}$"#
+    )
+
+    private var sensitiveUnlockTimeText: String {
+        guard let d = sensitiveLockDate else { return "" }
+        Self.unlockDateFormatterLock.lock()
+        defer { Self.unlockDateFormatterLock.unlock() }
+        return Self.unlockDateFormatter.string(from: d)
     }
 
     private var bioKind: DeviceBiometricKind {
@@ -869,7 +881,6 @@ struct ProfileSettingsView: View {
         Button("Lưu tài khoản & Đăng xuất") {
             HapticFeedback.medium()
             ImageMemoryCache.shared.clearAll()
-            MediaDiskCache.shared.clearAll()
             engineManager.logout(notice: nil)
         }
         Button("Đăng xuất hẳn (Không lưu)", role: .destructive) {
@@ -887,7 +898,6 @@ struct ProfileSettingsView: View {
                 engineManager.removeSavedQuickAccount(slot)
             }
             ImageMemoryCache.shared.clearAll()
-            MediaDiskCache.shared.clearAll()
             engineManager.logout(notice: nil)
         }
         Button("Hủy", role: .cancel) {}
@@ -897,10 +907,13 @@ struct ProfileSettingsView: View {
 
     private func loadInitialValues() {
         let uid = profile?.id ?? ""
-        if !uid.isEmpty, let meta = engineManager.getUserContactMetadata(userId: uid) {
-            phoneInput = meta.phoneNumber
-            emailInput = meta.email
-        }
+        let localMeta = uid.isEmpty ? nil : engineManager.getUserContactMetadata(userId: uid)
+        let localPhone = localMeta?.phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let localEmail = localMeta?.email.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let profilePhone = profile?.phoneNumber?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let profileEmail = profile?.email?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        phoneInput = localPhone.isEmpty ? profilePhone : localPhone
+        emailInput = localEmail.isEmpty ? profileEmail : localEmail
     }
 
     private func checkNotificationStatus() async {
@@ -922,30 +935,49 @@ struct ProfileSettingsView: View {
         guard !cleanPhone.isEmpty || !cleanEmail.isEmpty else {
             contactFeedbackIsError = true
             contactFeedback = "Vui lòng nhập Số điện thoại hoặc Email liên hệ."
+            HapticFeedback.error()
             return
         }
+        let phoneCheck = Self.validatePhone(cleanPhone)
+        if !phoneCheck.isValid {
+            contactFeedbackIsError = true
+            contactFeedback = phoneCheck.error ?? "Số điện thoại không hợp lệ."
+            HapticFeedback.error()
+            return
+        }
+        let emailCheck = Self.validateEmail(cleanEmail)
+        if !emailCheck.isValid {
+            contactFeedbackIsError = true
+            contactFeedback = emailCheck.error ?? "Email không hợp lệ."
+            HapticFeedback.error()
+            return
+        }
+
+        let normalizedPhone = cleanPhone.isEmpty ? "" : phoneCheck.normalized
         isSavingContact = true
         contactFeedback = nil
         defer { isSavingContact = false }
 
         do {
             var payload: [String: Any] = [:]
-            if !cleanPhone.isEmpty { payload["phone_number"] = cleanPhone }
+            if !normalizedPhone.isEmpty { payload["phone_number"] = normalizedPhone }
             if !cleanEmail.isEmpty { payload["email"] = cleanEmail }
             _ = try await engineManager.sendSignedJsonRequest(
                 method: "PATCH",
                 path: "/api/v1/users/profile",
                 jsonObject: payload
             )
+            if !normalizedPhone.isEmpty { phoneInput = normalizedPhone }
             if let uid = profile?.id, !uid.isEmpty {
-                _ = try? engineManager.setUserContactMetadata(userId: uid, phone: cleanPhone, email: cleanEmail)
+                _ = try? engineManager.setUserContactMetadata(userId: uid, phone: normalizedPhone, email: cleanEmail)
             }
+            await refreshMyProfile()
             HapticFeedback.success()
             contactFeedbackIsError = false
             contactFeedback = "Đã lưu thông tin liên hệ lên máy chủ!"
         } catch {
             if let uid = profile?.id, !uid.isEmpty,
-               (try? engineManager.setUserContactMetadata(userId: uid, phone: cleanPhone, email: cleanEmail)) != nil {
+               (try? engineManager.setUserContactMetadata(userId: uid, phone: normalizedPhone, email: cleanEmail)) != nil {
                 contactFeedbackIsError = false
                 contactFeedback = "Đã lưu tạm trên thiết bị."
             } else {
@@ -954,6 +986,40 @@ struct ProfileSettingsView: View {
                 HapticFeedback.error()
             }
         }
+    }
+
+    private static func validateEmail(_ raw: String) -> (isValid: Bool, error: String?) {
+        if raw.isEmpty { return (true, nil) }
+        if raw.contains(where: { $0.isWhitespace }) {
+            return (false, "Email không được chứa khoảng trắng.")
+        }
+        let range = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+        let matched = emailValidationRegex?.firstMatch(in: raw, options: [], range: range) != nil
+        if !matched || raw.contains("..") {
+            return (false, "Email không hợp lệ (ví dụ: ten@domain.com).")
+        }
+        return (true, nil)
+    }
+
+    private static func validatePhone(_ raw: String) -> (isValid: Bool, normalized: String, error: String?) {
+        if raw.isEmpty { return (true, "", nil) }
+        let allowedChars = CharacterSet(charactersIn: "+0123456789 -().")
+        if raw.unicodeScalars.contains(where: { !allowedChars.contains($0) }) {
+            return (false, "", "Số điện thoại chỉ được chứa chữ số và ký tự +, -, (), khoảng trắng.")
+        }
+        var cleaned = raw.filter { $0.isNumber || $0 == "+" }
+        if cleaned.hasPrefix("00") {
+            cleaned = "+" + cleaned.dropFirst(2)
+        } else if cleaned.hasPrefix("0") {
+            cleaned = "+84" + cleaned.dropFirst()
+        } else if !cleaned.hasPrefix("+") {
+            return (false, "", "Vui lòng nhập tiền tố quốc tế (+84...) hoặc bắt đầu bằng 0.")
+        }
+        let digitsOnly = cleaned.dropFirst()
+        if digitsOnly.isEmpty || digitsOnly.contains("+") || digitsOnly.count < 7 || digitsOnly.count > 15 {
+            return (false, cleaned, "Số điện thoại phải có từ 7 đến 15 chữ số hợp lệ.")
+        }
+        return (true, cleaned, nil)
     }
 
     private func updatePrivacy(_ isPrivate: Bool) async {

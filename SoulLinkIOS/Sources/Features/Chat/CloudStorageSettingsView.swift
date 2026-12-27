@@ -240,8 +240,7 @@ struct CloudStorageSettingsView: View {
             } label: {
                 HStack(spacing: 8) {
                     if isSyncing {
-                        MeyinLoadingView()
-                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                        MeyinLoadingView(tint: .white)
                     } else {
                         Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
                     }
@@ -501,39 +500,49 @@ struct CloudStorageSettingsView: View {
         feedbackMessage = nil
         defer { isSyncing = false }
 
+        let keychain = engineManager.keychain
+        let userId = currentUserId
+        let batchLimit = maxBatchBytes
+
         do {
-            let sources = try engine.getLocalMessagesForCloudBackup()
-            var currentBatch: [CloudBackupSyncItemInput] = []
-            var currentBytes = 0
-            var totalSynced: UInt64 = 0
+            let batches: [[CloudBackupSyncItemInput]] = try await Task.detached(priority: .userInitiated) {
+                let sources = try engine.getLocalMessagesForCloudBackup()
+                var allBatches: [[CloudBackupSyncItemInput]] = []
+                var currentBatch: [CloudBackupSyncItemInput] = []
+                var currentBytes = 0
 
-            for msg in sources {
-                guard let encrypted = engineManager.keychain.encryptCloudBackupMessage(
-                    plaintext: msg.plaintext,
-                    userId: currentUserId
-                ) else { continue }
+                for msg in sources {
+                    guard let encrypted = keychain.encryptCloudBackupMessage(
+                        plaintext: msg.plaintext,
+                        userId: userId
+                    ) else { continue }
 
-                let item = CloudBackupSyncItemInput(
-                    messageId: msg.id,
-                    peerId: msg.peerId,
-                    msgType: msg.msgType,
-                    encryptedPayload: encrypted.ciphertextB64,
-                    nonce: encrypted.nonceB64,
-                    createdAt: msg.createdAt
-                )
-                let size = item.encryptedPayload.utf8.count
-                if currentBytes + size > maxBatchBytes && !currentBatch.isEmpty {
-                    let res = try await engine.syncCloudBackupBatch(items: currentBatch)
-                    totalSynced += res.syncedCount
-                    currentBatch.removeAll(keepingCapacity: true)
-                    currentBytes = 0
+                    let item = CloudBackupSyncItemInput(
+                        messageId: msg.id,
+                        peerId: msg.peerId,
+                        msgType: msg.msgType,
+                        encryptedPayload: encrypted.ciphertextB64,
+                        nonce: encrypted.nonceB64,
+                        createdAt: msg.createdAt
+                    )
+                    let size = item.encryptedPayload.utf8.count
+                    if currentBytes + size > batchLimit && !currentBatch.isEmpty {
+                        allBatches.append(currentBatch)
+                        currentBatch = []
+                        currentBytes = 0
+                    }
+                    currentBatch.append(item)
+                    currentBytes += size
                 }
-                currentBatch.append(item)
-                currentBytes += size
-            }
+                if !currentBatch.isEmpty {
+                    allBatches.append(currentBatch)
+                }
+                return allBatches
+            }.value
 
-            if !currentBatch.isEmpty {
-                let res = try await engine.syncCloudBackupBatch(items: currentBatch)
+            var totalSynced: UInt64 = 0
+            for batch in batches {
+                let res = try await engine.syncCloudBackupBatch(items: batch)
                 totalSynced += res.syncedCount
             }
 

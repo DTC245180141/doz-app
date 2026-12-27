@@ -24,6 +24,7 @@ impl ChatDomainService {
                     .collect();
                 if let Ok(mut guard) = self.threads.write() {
                     guard.insert(key.clone(), mapped.clone());
+                    self.touch_thread_lru_and_evict(&mut guard, &key);
                 }
                 mapped
             }
@@ -94,7 +95,8 @@ impl ChatDomainService {
         let norm_target = target_id.trim().to_string();
         let key = LocalCacheDb::make_conv_id(&norm_type, &norm_target);
         if let Ok(mut guard) = self.threads.write() {
-            guard.insert(key, items.clone());
+            guard.insert(key.clone(), items.clone());
+            self.touch_thread_lru_and_evict(&mut guard, &key);
         }
         let thread = self.compose_thread_state(&norm_type, &norm_target, items);
         self.event_bus.emit(CoreEvent::ChatThreadUpdated { thread });

@@ -90,6 +90,15 @@ pub async fn upload_evidence(
     Query(query): Query<UploadEvidenceQuery>,
     body: Bytes,
 ) -> AppResult<(StatusCode, Json<ApiResponse<UploadedReportEvidenceResponse>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:report_evidence:{}", auth.user_id),
+        15,
+        3600,
+        "Bạn đã tải lên quá nhiều tệp bằng chứng trong thời gian ngắn. Vui lòng thử lại sau.",
+    )
+    .await?;
+
     if body.is_empty() {
         return Err(AppError::BadRequest("Tệp bằng chứng bị trống.".to_string()));
     }
@@ -127,16 +136,18 @@ pub async fn upload_evidence(
 pub async fn serve_admin_evidence(
     State(state): State<AppState>,
     Path(filename): Path<String>,
+    headers: HeaderMap,
 ) -> AppResult<Response> {
-    if filename.contains("..") || filename.contains('/') || filename.contains('\\') {
+    if filename.is_empty()
+        || filename.starts_with('.')
+        || filename.contains("..")
+        || filename.contains('/')
+        || filename.contains('\\')
+    {
         return Err(AppError::BadRequest("Tên tệp không hợp lệ.".to_string()));
     }
 
     let file_path = state.config.upload_dir.join("reports").join(&filename);
-    let bytes = tokio::fs::read(&file_path)
-        .await
-        .map_err(|_| AppError::NotFound("Không tìm thấy tệp bằng chứng.".to_string()))?;
-
     let lower = filename.to_ascii_lowercase();
     let content_type = if lower.ends_with(".webp") {
         "image/webp"
@@ -156,12 +167,15 @@ pub async fn serve_admin_evidence(
         "application/octet-stream"
     };
 
-    let mut resp = Response::new(axum::body::Body::from(bytes));
-    resp.headers_mut().insert(
-        header::CONTENT_TYPE,
-        header::HeaderValue::from_static(content_type),
-    );
-    Ok(resp)
+    let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    crate::handlers::media::stream_file_with_range(
+        &file_path,
+        content_type,
+        range_header,
+        "private, no-store",
+        "Không tìm thấy tệp bằng chứng.",
+    )
+    .await
 }
 
 /// POST /api/v1/reports
@@ -334,13 +348,12 @@ pub async fn sync_banned_devices_to_redis(state: &AppState) {
     if fingerprints.is_empty() {
         return;
     }
-    if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
-        let _: Result<i64, _> = redis::cmd("SADD")
-            .arg("banned_devices")
-            .arg(&fingerprints)
-            .query_async(&mut conn)
-            .await;
-    }
+    let mut conn = state.db.redis_conn.clone();
+    let _: Result<i64, _> = redis::cmd("SADD")
+        .arg("banned_devices")
+        .arg(&fingerprints)
+        .query_async(&mut conn)
+        .await;
 }
 
 /// POST /api/v1/device/check -> Kiểm tra thiết bị có nằm trong `banned_devices` không (gọi lúc app khởi động).
@@ -399,15 +412,18 @@ pub async fn check_device(
     }
 
     let mut is_banned = false;
-    if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await
-        && let Ok(member) = redis::cmd("SISMEMBER")
+    {
+        let mut conn = state.db.redis_conn.clone();
+        if let Ok(member) = redis::cmd("SISMEMBER")
             .arg("banned_devices")
             .arg(&fp)
             .query_async::<i64>(&mut conn)
             .await
-            && member > 0 {
-                is_banned = true;
-            }
+            && member > 0
+        {
+            is_banned = true;
+        }
+    }
 
     let ban_reason: Option<String> = sqlx::query_scalar(
         "SELECT reason FROM banned_devices WHERE device_fingerprint = $1 LIMIT 1",
@@ -584,7 +600,8 @@ async fn revoke_user_sessions_on_enforce(state: &AppState, user_id: Uuid) {
         .bind(user_id)
         .execute(&state.db.pg_pool)
         .await;
-    if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
+    let mut conn = state.db.redis_conn.clone();
+    {
         let pattern = format!("refresh:{user_id}:*");
         let mut cursor: u64 = 0;
         let mut keys_to_delete: Vec<String> = Vec::new();
@@ -707,7 +724,8 @@ pub async fn admin_enforce_report(
     .execute(&state.db.pg_pool)
     .await?;
 
-    if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
+    {
+        let mut conn = state.db.redis_conn.clone();
         let _: Result<i64, _> = redis::cmd("DEL")
             .arg(format!("ban_check:user:{reported_user_id}"))
             .arg(format!("user_account_status:{reported_user_id}"))
@@ -812,7 +830,8 @@ pub async fn admin_enforce_report(
             .execute(&state.db.pg_pool)
             .await;
 
-        if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
+        {
+            let mut conn = state.db.redis_conn.clone();
             let _: Result<i64, _> = redis::cmd("SADD")
                 .arg("banned_devices")
                 .arg(fp)
@@ -880,7 +899,8 @@ pub async fn admin_unban_device(
         .bind(&fp)
         .execute(&state.db.pg_pool)
         .await;
-    if let Ok(mut conn) = state.db.redis_client.get_multiplexed_async_connection().await {
+    {
+        let mut conn = state.db.redis_conn.clone();
         let _: Result<i64, _> = redis::cmd("SREM")
             .arg("banned_devices")
             .arg(&fp)

@@ -311,18 +311,20 @@ pub async fn complete_video_upload(
         let key = *disk_cache_key;
         let media_id_clone = thumb_media_id.clone();
         let raw_thumb = thumbnail_bytes;
-        let _ = tokio::task::spawn_blocking(move || {
-            media_cache::cache_video_thumbnail_from_bytes(&cache_dir, &key, &media_id_clone, &raw_thumb)
+        let thumb_webp = tokio::task::spawn_blocking(move || {
+            media_cache::cache_video_thumbnail_and_return_webp(
+                &cache_dir,
+                &key,
+                &media_id_clone,
+                &raw_thumb,
+            )
+            .map(|(_, webp)| webp)
         })
-        .await;
+        .await
+        .ok()
+        .and_then(Result::ok);
 
-        if let Ok(compressed_thumb) = media_cache::decrypt_and_downsample_from_disk(
-            media_cache_dir,
-            disk_cache_key,
-            &thumb_media_id,
-            480,
-            480,
-        ) {
+        if let Some(compressed_thumb) = thumb_webp {
             let img_upload_path = obfstr!("/api/v1/posts/upload-image").to_string();
             if let Ok(resp) = ctx
                 .authenticated_binary_post::<UploadedMediaResponse>(

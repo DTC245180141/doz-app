@@ -86,7 +86,7 @@ async fn run() -> AppResult<()> {
     tracing::info!(upload_dir = %config.upload_dir.display(), "Normalized upload storage directory");
     tracing::info!(media_music_dir = %config.media_music_dir.display(), "Normalized media music storage directory");
 
-    let db = DatabasePools::connect(&config)?;
+    let db = DatabasePools::connect(&config).await?;
 
     // Automatically apply all embedded SQL migrations (0001..latest) on startup
     sqlx::migrate!("./migrations")
@@ -96,7 +96,7 @@ async fn run() -> AppResult<()> {
     tracing::info!("Embedded PostgreSQL migrations applied successfully");
 
     // Idempotent migration guarantee for comment replies & reactions
-    let _ = sqlx::query(
+    if let Err(err) = sqlx::raw_sql(
         "ALTER TABLE post_comments ADD COLUMN IF NOT EXISTS parent_id UUID REFERENCES post_comments(id) ON DELETE CASCADE; \
          CREATE INDEX IF NOT EXISTS idx_post_comments_parent_id ON post_comments(parent_id) WHERE parent_id IS NOT NULL; \
          CREATE TABLE IF NOT EXISTS comment_reactions ( \
@@ -186,7 +186,10 @@ async fn run() -> AppResult<()> {
          CREATE INDEX IF NOT EXISTS idx_conv_bg_images_conv_created ON conversation_background_images(conversation_id, created_at ASC);"
     )
     .execute(&db.pg_pool)
-    .await;
+    .await
+    {
+        tracing::error!(error = %err, "Startup idempotent DDL statements failed");
+    }
 
     let initial_health = db.check_health().await;
     tracing::info!(
@@ -197,7 +200,8 @@ async fn run() -> AppResult<()> {
 
     let mut initial_maintenance = false;
     let mut initial_maintenance_info = backend_rust::state::MaintenanceInfo::default();
-    if let Ok(mut conn) = db.redis_client.get_multiplexed_async_connection().await {
+    {
+        let mut conn = db.redis_conn.clone();
         if let Ok(Some(raw_info)) = redis::cmd("GET")
             .arg("system:maintenance_info")
             .query_async::<Option<String>>(&mut conn)

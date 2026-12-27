@@ -238,11 +238,7 @@ pub(crate) async fn store_refresh_token_hash(
 ) -> AppResult<()> {
     let token_hash = hex::encode(Sha256::digest(refresh_token.as_bytes()));
     let redis_key = format!("refresh:{user_id}:{jti}");
-    let mut conn = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await?;
+    let mut conn = state.db.redis_conn.clone();
 
     let _: String = redis::cmd("SET")
         .arg(&redis_key)
@@ -338,12 +334,8 @@ pub(crate) async fn revoke_all_user_sessions_and_tokens(state: &AppState, user_i
         .execute(&state.db.pg_pool)
         .await;
 
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
     {
+        let mut conn = state.db.redis_conn.clone();
         let pattern = format!("refresh:{user_id}:*");
         let mut cursor: u64 = 0;
         let mut keys_to_delete: Vec<String> = Vec::new();
@@ -394,10 +386,7 @@ fn format_kicked_reason(device_model: Option<&str>, login_at_iso: Option<&str>) 
     let time_hint = login_at_iso
         .and_then(|iso| chrono::DateTime::parse_from_rfc3339(iso).ok())
         .map(|dt| {
-            let vn = dt.with_timezone(
-                &chrono::FixedOffset::east_opt(7 * 3600)
-                    .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap()),
-            );
+            let vn = dt.with_timezone(&chrono::Utc) + chrono::Duration::hours(7);
             vn.format("%H:%M %d/%m/%Y").to_string()
         });
     match (model, time_hint) {
@@ -451,12 +440,8 @@ pub(crate) async fn activate_single_device_session(
         login_at: now_iso.clone(),
     };
 
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
     {
+        let mut conn = state.db.redis_conn.clone();
         if let Ok(json_str) = serde_json::to_string(&active_cache) {
             let active_key = format!("active_device:{user_id}");
             let _: Result<String, _> = redis::cmd("SET")
@@ -552,12 +537,8 @@ pub(crate) async fn check_active_device_or_kicked(
     user_id: Uuid,
     device_id: &str,
 ) -> AppResult<()> {
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
     {
+        let mut conn = state.db.redis_conn.clone();
         let active_key = format!("active_device:{user_id}");
         if let Ok(Some(raw)) = redis::cmd("GET")
             .arg(&active_key)
@@ -692,7 +673,8 @@ pub async fn register(
     let existing_login: bool = sqlx::query_scalar(
         "SELECT EXISTS( \
              SELECT 1 FROM users \
-             WHERE LOWER(COALESCE(login_username, username)) = $1 \
+             WHERE LOWER(login_username) = $1 \
+                OR (login_username IS NULL AND LOWER(username) = $1) \
          )",
     )
     .bind(&login_username)
@@ -905,7 +887,8 @@ pub async fn login(
         "SELECT id, password_hash, public_key_x25519, account_status, is_banned, locked_at, lock_reason, accepted_terms_version, \
                 last_login_country, temp_locked_until, sensitive_change_locked_until \
          FROM users \
-         WHERE LOWER(COALESCE(login_username, username)) = $1 \
+         WHERE LOWER(login_username) = $1 \
+            OR (login_username IS NULL AND LOWER(username) = $1) \
          LIMIT 1",
     )
     .bind(&login_username)
@@ -948,12 +931,8 @@ pub async fn login(
 
     let valid_password = verify_password_argon2(payload.password, stored_hash).await?;
     if !valid_password {
-        if let Ok(mut conn) = state
-            .db
-            .redis_client
-            .get_multiplexed_async_connection()
-            .await
         {
+            let mut conn = state.db.redis_conn.clone();
             let fail_key = format!("login_fail_cnt:{user_id}");
             let count: i64 = redis::cmd("INCR")
                 .arg(&fail_key)
@@ -1369,11 +1348,7 @@ pub async fn refresh(
 
     let provided_hash = hex::encode(Sha256::digest(raw_refresh.as_bytes()));
     let redis_key = format!("refresh:{}:{}", claims.sub, claims.jti);
-    let mut conn = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await?;
+    let mut conn = state.db.redis_conn.clone();
 
     // Atomic compare-and-delete (single Lua script, executed atomically by Redis):
     // the old JTI is consumed only when the stored hash matches, and exactly one concurrent
@@ -1545,12 +1520,8 @@ pub async fn logout(
 ) -> AppResult<(StatusCode, Json<ApiResponse<LogoutResponse>>)> {
     let mut revoked = false;
 
-    if let Ok(mut conn) = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await
     {
+        let mut conn = state.db.redis_conn.clone();
         let jti_key = format!("revoked_jti:{}", auth.jti);
         let _: Result<String, _> = redis::cmd("SET")
             .arg(&jti_key)
@@ -1569,11 +1540,7 @@ pub async fn logout(
         && let Ok(claims) = verify_refresh_token(&state.config.jwt_secret, raw_refresh)
             && claims.sub == auth.user_id && claims.device_id == auth.device_id {
                 let redis_key = format!("refresh:{}:{}", claims.sub, claims.jti);
-                let mut conn = state
-                    .db
-                    .redis_client
-                    .get_multiplexed_async_connection()
-                    .await?;
+                let mut conn = state.db.redis_conn.clone();
                 let deleted: i64 = redis::cmd("DEL")
                     .arg(&redis_key)
                     .query_async(&mut conn)
@@ -1725,7 +1692,7 @@ fn generate_reset_token_secret() -> String {
 }
 
 async fn consume_forgot_otp(
-    conn: &mut redis::aio::MultiplexedConnection,
+    conn: &mut redis::aio::ConnectionManager,
     email: &str,
     provided_otp: &str,
 ) -> AppResult<()> {
@@ -1904,11 +1871,7 @@ pub async fn forgot_password_request(
     let otp_code = generate_six_digit_otp();
     let redis_key = format!("forgot_otp:{email}");
     let attempts_key = format!("forgot_otp_attempts:{email}");
-    let mut conn = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await?;
+    let mut conn = state.db.redis_conn.clone();
 
     let _: String = redis::cmd("SET")
         .arg(&redis_key)
@@ -1978,11 +1941,7 @@ pub async fn forgot_password_verify_otp(
     )
     .await?;
 
-    let mut conn = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await?;
+    let mut conn = state.db.redis_conn.clone();
 
     consume_forgot_otp(&mut conn, &email, &payload.otp_code).await?;
 
@@ -2046,11 +2005,7 @@ pub async fn forgot_password_reset(
     .await?;
     validate_password(&payload.new_password)?;
 
-    let mut conn = state
-        .db
-        .redis_client
-        .get_multiplexed_async_connection()
-        .await?;
+    let mut conn = state.db.redis_conn.clone();
 
     if let Some(raw_reset_token) = payload
         .reset_token
@@ -2222,21 +2177,16 @@ async fn delete_device_account_binding(
     .await
     .unwrap_or_default();
 
-    if !session_jtis.is_empty()
-        && let Ok(mut conn) = state
-            .db
-            .redis_client
-            .get_multiplexed_async_connection()
-            .await
-        {
-            for jti in session_jtis {
-                let redis_key = format!("refresh:{target_user_id}:{jti}");
-                let _: Result<i64, _> = redis::cmd("DEL")
-                    .arg(&redis_key)
-                    .query_async(&mut conn)
-                    .await;
-            }
+    if !session_jtis.is_empty() {
+        let mut conn = state.db.redis_conn.clone();
+        for jti in session_jtis {
+            let redis_key = format!("refresh:{target_user_id}:{jti}");
+            let _: Result<i64, _> = redis::cmd("DEL")
+                .arg(&redis_key)
+                .query_async(&mut conn)
+                .await;
         }
+    }
 
     Ok(removed)
 }
@@ -2370,8 +2320,10 @@ pub async fn unlink_device_account(
         let clean = raw_username.trim_start_matches('@').to_lowercase();
         sqlx::query(
             "SELECT id, password_hash FROM users \
-             WHERE LOWER(COALESCE(login_username, username)) = $1 \
-                OR LOWER(COALESCE(handle, username)) = $1 \
+             WHERE LOWER(login_username) = $1 \
+                OR (login_username IS NULL AND LOWER(username) = $1) \
+                OR LOWER(handle) = $1 \
+                OR (handle IS NULL AND LOWER(username) = $1) \
              LIMIT 1",
         )
         .bind(&clean)
@@ -2490,7 +2442,8 @@ pub async fn submit_appeal(
     let user_row = sqlx::query(
         "SELECT id, password_hash, account_status, locked_at \
          FROM users \
-         WHERE LOWER(COALESCE(login_username, username)) = $1 \
+         WHERE LOWER(login_username) = $1 \
+            OR (login_username IS NULL AND LOWER(username) = $1) \
          LIMIT 1",
     )
     .bind(&login_username)
