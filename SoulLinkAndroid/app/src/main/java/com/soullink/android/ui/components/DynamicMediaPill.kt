@@ -50,6 +50,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -260,16 +264,16 @@ private fun MiniAudioPlayerBar(
     animateWaveform: Boolean,
     onOpenMusicPlayer: (() -> Unit)? = null,
 ) {
+    val colorScheme = MaterialTheme.colorScheme
     val pillShape = RoundedCornerShape(18.dp)
-    Box(
+    Surface(
+        color = colorScheme.surface.copy(alpha = if (isLowEndDevice) 0.98f else 0.95f),
+        contentColor = colorScheme.onSurface,
+        shape = pillShape,
+        border = BorderStroke(0.7.dp, colorScheme.outlineVariant),
+        shadowElevation = if (isLowEndDevice) 2.dp else 8.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .iosGlassSurface(
-                shape = pillShape,
-                isDark = true,
-                fillAlpha = if (isLowEndDevice) 0.92f else 0.78f,
-                elevation = if (isLowEndDevice) 0.dp else 10.dp,
-            )
             .iosPressEffect(
                 scaleDown = 0.97f,
                 enabled = onOpenMusicPlayer != null,
@@ -280,7 +284,7 @@ private fun MiniAudioPlayerBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -288,20 +292,22 @@ private fun MiniAudioPlayerBar(
                 artworkUrl = state.artworkUrl,
                 imageLoader = imageLoader,
                 size = 38.dp,
+                placeholderBg = colorScheme.surfaceVariant,
+                placeholderTint = colorScheme.onSurfaceVariant,
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = state.title.ifBlank { "Đang phát nền" },
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = state.artist.ifBlank { "Meyin" },
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF8E8E93),
+                    color = colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -309,16 +315,23 @@ private fun MiniAudioPlayerBar(
             AudioWaveformIndicator(
                 isPlaying = state.isPlaying,
                 animate = animateWaveform,
+                activeColor = MeyinHeartAccent,
+                inactiveColor = colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
             )
-            IconButton(
+            Surface(
                 onClick = { DozMediaPlaybackController.togglePlayPause() },
-                modifier = Modifier.size(34.dp),
+                shape = CircleShape,
+                color = MeyinHeartAccent,
+                modifier = Modifier.size(32.dp),
             ) {
-                Icon(
-                    imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (state.isPlaying) "Tạm dừng" else "Phát",
-                    tint = Color.White,
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (state.isPlaying) "Tạm dừng" else "Phát",
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
             }
             IconButton(
                 onClick = { DozMediaPlaybackController.stopAndClear() },
@@ -327,7 +340,7 @@ private fun MiniAudioPlayerBar(
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Tắt phát nền",
-                    tint = Color(0xFF8E8E93),
+                    tint = colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -340,6 +353,8 @@ private fun MediaArtworkThumb(
     artworkUrl: String?,
     imageLoader: ImageLoader,
     size: Dp,
+    placeholderBg: Color = Color(0xFF1A1A1A),
+    placeholderTint: Color = Color.White,
 ) {
     val cleanUrl = artworkUrl?.takeIf { it.isNotBlank() }
     if (cleanUrl != null) {
@@ -360,7 +375,7 @@ private fun MediaArtworkThumb(
             modifier = Modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(Color(0xFF1A1A1A)),
+                .background(placeholderBg),
         )
     } else {
         Box(
@@ -368,12 +383,12 @@ private fun MediaArtworkThumb(
             modifier = Modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(Color(0xFF1A1A1A)),
+                .background(placeholderBg),
         ) {
             Icon(
                 imageVector = Icons.Rounded.MusicNote,
                 contentDescription = null,
-                tint = Color.White,
+                tint = placeholderTint,
                 modifier = Modifier.size(size * 0.55f),
             )
         }
@@ -384,6 +399,8 @@ private fun MediaArtworkThumb(
 private fun AudioWaveformIndicator(
     isPlaying: Boolean,
     animate: Boolean,
+    activeColor: Color = Color.White,
+    inactiveColor: Color = Color(0xFF6E6E73),
 ) {
     if (!animate) {
         Row(
@@ -397,7 +414,7 @@ private fun AudioWaveformIndicator(
                         .width(2.5.dp)
                         .height(h)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(if (isPlaying) Color.White else Color(0xFF6E6E73)),
+                        .background(if (isPlaying) activeColor else inactiveColor),
                 )
             }
         }
@@ -405,7 +422,8 @@ private fun AudioWaveformIndicator(
     }
 
     val transition = rememberInfiniteTransition(label = "dozWaveform")
-    val bar1 by transition.animateFloat(
+    // Vẽ 3 cột sóng âm trực tiếp trong pha Draw (không recompose / relayout mỗi frame)
+    val bar1 = transition.animateFloat(
         initialValue = 0.35f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
@@ -414,7 +432,7 @@ private fun AudioWaveformIndicator(
         ),
         label = "bar1",
     )
-    val bar2 by transition.animateFloat(
+    val bar2 = transition.animateFloat(
         initialValue = 0.9f,
         targetValue = 0.3f,
         animationSpec = infiniteRepeatable(
@@ -423,7 +441,7 @@ private fun AudioWaveformIndicator(
         ),
         label = "bar2",
     )
-    val bar3 by transition.animateFloat(
+    val bar3 = transition.animateFloat(
         initialValue = 0.4f,
         targetValue = 0.95f,
         animationSpec = infiniteRepeatable(
@@ -433,18 +451,36 @@ private fun AudioWaveformIndicator(
         label = "bar3",
     )
 
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        listOf(bar1, bar2, bar3).forEach { fraction ->
-            Box(
-                modifier = Modifier
-                    .width(2.5.dp)
-                    .height((14f * fraction).dp.coerceAtLeast(4.dp))
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color.White),
-            )
-        }
-    }
+    Box(
+        modifier = Modifier
+            .size(width = 11.5.dp, height = 14.dp)
+            .drawBehind {
+                val barWidth = 2.5.dp.toPx()
+                val gap = 2.dp.toPx()
+                val minHeight = 4.dp.toPx()
+                val maxHeight = size.height
+                val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
+                val f1 = (maxHeight * bar1.value).coerceAtLeast(minHeight)
+                val f2 = (maxHeight * bar2.value).coerceAtLeast(minHeight)
+                val f3 = (maxHeight * bar3.value).coerceAtLeast(minHeight)
+                drawRoundRect(
+                    color = activeColor,
+                    topLeft = Offset(0f, (maxHeight - f1) / 2f),
+                    size = Size(barWidth, f1),
+                    cornerRadius = corner,
+                )
+                drawRoundRect(
+                    color = activeColor,
+                    topLeft = Offset(barWidth + gap, (maxHeight - f2) / 2f),
+                    size = Size(barWidth, f2),
+                    cornerRadius = corner,
+                )
+                drawRoundRect(
+                    color = activeColor,
+                    topLeft = Offset((barWidth + gap) * 2f, (maxHeight - f3) / 2f),
+                    size = Size(barWidth, f3),
+                    cornerRadius = corner,
+                )
+            },
+    )
 }

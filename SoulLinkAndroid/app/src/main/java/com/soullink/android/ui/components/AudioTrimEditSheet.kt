@@ -12,7 +12,6 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -63,10 +62,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -152,7 +155,7 @@ fun AudioTrimEditOverlay(
     var artistInput by remember { mutableStateOf(initialArtist?.takeIf { it.isNotBlank() } ?: "Meyin Studio") }
 
     var isPreviewPlaying by remember { mutableStateOf(false) }
-    var previewPositionMs by remember { mutableLongStateOf(0L) }
+    val previewPositionMsState = remember { mutableLongStateOf(0L) }
     var isExporting by remember { mutableStateOf(false) }
     var exportProgress by remember { mutableFloatStateOf(0f) }
 
@@ -216,32 +219,39 @@ fun AudioTrimEditOverlay(
         totalDurationMs = dur
         startMs = 0L
         endMs = dur
-        previewPositionMs = 0L
+        previewPositionMsState.longValue = 0L
 
         previewPlayer.setMediaItem(MediaItem.fromUri(sourceUri))
         previewPlayer.prepare()
         isInspecting = false
     }
 
-    // Cập nhật vị trí nghe thử, dừng/lặp tại endMs và mô phỏng âm lượng + Fade In/Out
-    LaunchedEffect(isPreviewPlaying, startMs, endMs, volumePercent, fadeInOutEnabled) {
+    val latestStartMs by rememberUpdatedState(startMs)
+    val latestEndMs by rememberUpdatedState(endMs)
+    val latestVolumePercent by rememberUpdatedState(volumePercent)
+    val latestFadeInOutEnabled by rememberUpdatedState(fadeInOutEnabled)
+
+    // Cập nhật vị trí nghe thử, dừng/lặp tại endMs và mô phỏng âm lượng + Fade In/Out (không hủy coroutine khi kéo slider)
+    LaunchedEffect(isPreviewPlaying) {
         while (isActive && isPreviewPlaying) {
             val pos = previewPlayer.currentPosition.coerceAtLeast(0L)
-            previewPositionMs = pos
-            if (endMs > startMs && pos >= endMs) {
+            previewPositionMsState.longValue = pos
+            val curStart = latestStartMs
+            val curEnd = latestEndMs
+            if (curEnd > curStart && pos >= curEnd) {
                 previewPlayer.pause()
-                previewPlayer.seekTo(startMs)
-                previewPositionMs = startMs
+                previewPlayer.seekTo(curStart)
+                previewPositionMsState.longValue = curStart
                 isPreviewPlaying = false
                 break
             }
-            val baseVol = (volumePercent / 100f).coerceIn(0f, 1f)
-            val clipDur = (endMs - startMs).coerceAtLeast(1L)
+            val baseVol = (latestVolumePercent / 100f).coerceIn(0f, 1f)
+            val clipDur = (curEnd - curStart).coerceAtLeast(1L)
             val fadeDur = minOf(1_500L, clipDur / 3L)
             var env = baseVol
-            if (fadeInOutEnabled && fadeDur > 0L) {
-                val elapsed = (pos - startMs).coerceAtLeast(0L)
-                val remaining = (endMs - pos).coerceAtLeast(0L)
+            if (latestFadeInOutEnabled && fadeDur > 0L) {
+                val elapsed = (pos - curStart).coerceAtLeast(0L)
+                val remaining = (curEnd - pos).coerceAtLeast(0L)
                 if (elapsed < fadeDur) {
                     env *= (elapsed.toFloat() / fadeDur.toFloat()).coerceIn(0f, 1f)
                 } else if (remaining < fadeDur) {
@@ -359,12 +369,19 @@ fun AudioTrimEditOverlay(
                             )
                         }
 
-                        // Static / Lightweight Waveform Strip (an toàn cho máy yếu)
+                        // Static / Lightweight Waveform Strip vẽ thẳng trong pha Draw (không tạo 42 Box / không recompose khi nghe thử)
+                        val barCount = if (perfProfile.isLowEndDevice) 28 else 42
                         StaticAudioWaveformStrip(
                             startFraction = if (totalDurationMs > 0L) startMs.toFloat() / totalDurationMs else 0f,
                             endFraction = if (totalDurationMs > 0L) endMs.toFloat() / totalDurationMs else 1f,
-                            playheadFraction = if (totalDurationMs > 0L) previewPositionMs.toFloat() / totalDurationMs else 0f,
-                            barCount = if (perfProfile.isLowEndDevice) 28 else 42,
+                            playheadFractionProvider = {
+                                if (totalDurationMs > 0L) {
+                                    previewPositionMsState.longValue.toFloat() / totalDurationMs
+                                } else {
+                                    0f
+                                }
+                            },
+                            barCount = barCount,
                         )
 
                         val activeTrackColor = colorScheme.onSurface
@@ -387,7 +404,7 @@ fun AudioTrimEditOverlay(
                             },
                             onChangeFinished = {
                                 previewPlayer.seekTo(startMs)
-                                previewPositionMs = startMs
+                                previewPositionMsState.longValue = startMs
                             },
                         )
 
@@ -726,91 +743,86 @@ private fun SlimTrimRangeSlider(
     val currentOnRangeChange by rememberUpdatedState(onRangeChange)
     val currentOnFinished by rememberUpdatedState(onChangeFinished)
     val density = LocalDensity.current
+    val thumbWidthPx = remember(density) { with(density) { 4.dp.toPx() } }
+    val thumbHeightPx = remember(density) { with(density) { 18.dp.toPx() } }
+    val widthPxState = remember { mutableFloatStateOf(0f) }
 
-    BoxWithConstraints(
+    val gestureModifier = if (enabled) {
+        Modifier.pointerInput(maxValue, minGap, thumbWidthPx) {
+            var draggingStart = true
+            detectHorizontalDragGestures(
+                onDragStart = { offset ->
+                    val w = widthPxState.floatValue.coerceAtLeast(1f)
+                    val usable = (w - thumbWidthPx).coerceAtLeast(1f)
+                    val sX = (thumbWidthPx / 2f) + usable * (currentStart / maxValue.coerceAtLeast(1f))
+                    val eX = (thumbWidthPx / 2f) + usable * (currentEnd / maxValue.coerceAtLeast(1f))
+                    draggingStart = abs(offset.x - sX) <= abs(offset.x - eX)
+                },
+                onDragEnd = { currentOnFinished() },
+                onDragCancel = { currentOnFinished() },
+                onHorizontalDrag = { change, _ ->
+                    change.consume()
+                    val w = widthPxState.floatValue.coerceAtLeast(1f)
+                    val usable = (w - thumbWidthPx).coerceAtLeast(1f)
+                    val frac = ((change.position.x - thumbWidthPx / 2f) / usable).coerceIn(0f, 1f)
+                    val mapped = frac * maxValue
+                    if (draggingStart) {
+                        val clamped = mapped.coerceIn(0f, (currentEnd - minGap).coerceAtLeast(0f))
+                        currentOnRangeChange(clamped, currentEnd)
+                    } else {
+                        val clamped = mapped.coerceIn((currentStart + minGap).coerceAtMost(maxValue), maxValue)
+                        currentOnRangeChange(currentStart, clamped)
+                    }
+                },
+            )
+        }
+    } else {
+        Modifier
+    }
+
+    Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(28.dp),
-        contentAlignment = Alignment.CenterStart,
+            .height(28.dp)
+            .onSizeChanged { widthPxState.floatValue = it.width.toFloat() }
+            .then(gestureModifier),
     ) {
-        val totalWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-        val thumbWidthDp = 4.dp
-        val thumbHeightDp = 18.dp
-        val thumbWidthPx = with(density) { thumbWidthDp.toPx() }
-        val usableWidthPx = (totalWidthPx - thumbWidthPx).coerceAtLeast(1f)
+        val usableWidthPx = (size.width - thumbWidthPx).coerceAtLeast(1f)
         val startFrac = (startValue / maxValue.coerceAtLeast(1f)).coerceIn(0f, 1f)
         val endFrac = (endValue / maxValue.coerceAtLeast(1f)).coerceIn(0f, 1f)
         val startCenterX = (thumbWidthPx / 2f) + usableWidthPx * startFrac
         val endCenterX = (thumbWidthPx / 2f) + usableWidthPx * endFrac
-
-        val gestureModifier = if (enabled) {
-            Modifier.pointerInput(maxValue, minGap, totalWidthPx) {
-                var draggingStart = true
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        val sX = (thumbWidthPx / 2f) + usableWidthPx * (currentStart / maxValue.coerceAtLeast(1f))
-                        val eX = (thumbWidthPx / 2f) + usableWidthPx * (currentEnd / maxValue.coerceAtLeast(1f))
-                        draggingStart = abs(offset.x - sX) <= abs(offset.x - eX)
-                    },
-                    onDragEnd = { currentOnFinished() },
-                    onDragCancel = { currentOnFinished() },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        val frac = ((change.position.x - thumbWidthPx / 2f) / usableWidthPx).coerceIn(0f, 1f)
-                        val mapped = frac * maxValue
-                        if (draggingStart) {
-                            val clamped = mapped.coerceIn(0f, (currentEnd - minGap).coerceAtLeast(0f))
-                            currentOnRangeChange(clamped, currentEnd)
-                        } else {
-                            val clamped = mapped.coerceIn((currentStart + minGap).coerceAtMost(maxValue), maxValue)
-                            currentOnRangeChange(currentStart, clamped)
-                        }
-                    },
-                )
-            }
-        } else {
-            Modifier
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(gestureModifier),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val y = size.height / 2f
-                val trackStroke = 3.dp.toPx()
-                drawLine(
-                    color = inactiveTrackColor,
-                    start = Offset(thumbWidthPx / 2f, y),
-                    end = Offset(size.width - thumbWidthPx / 2f, y),
-                    strokeWidth = trackStroke,
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = activeTrackColor,
-                    start = Offset(startCenterX, y),
-                    end = Offset(endCenterX, y),
-                    strokeWidth = trackStroke,
-                    cap = StrokeCap.Round,
-                )
-                val halfThumbW = thumbWidthPx / 2f
-                val halfThumbH = thumbHeightDp.toPx() / 2f
-                drawRoundRect(
-                    color = thumbColor,
-                    topLeft = Offset(startCenterX - halfThumbW, y - halfThumbH),
-                    size = androidx.compose.ui.geometry.Size(thumbWidthPx, thumbHeightDp.toPx()),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(halfThumbW, halfThumbW),
-                )
-                drawRoundRect(
-                    color = thumbColor,
-                    topLeft = Offset(endCenterX - halfThumbW, y - halfThumbH),
-                    size = androidx.compose.ui.geometry.Size(thumbWidthPx, thumbHeightDp.toPx()),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(halfThumbW, halfThumbW),
-                )
-            }
-        }
+        val y = size.height / 2f
+        val trackStroke = 3.dp.toPx()
+        drawLine(
+            color = inactiveTrackColor,
+            start = Offset(thumbWidthPx / 2f, y),
+            end = Offset(size.width - thumbWidthPx / 2f, y),
+            strokeWidth = trackStroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = activeTrackColor,
+            start = Offset(startCenterX, y),
+            end = Offset(endCenterX, y),
+            strokeWidth = trackStroke,
+            cap = StrokeCap.Round,
+        )
+        val halfThumbW = thumbWidthPx / 2f
+        val halfThumbH = thumbHeightPx / 2f
+        val corner = CornerRadius(halfThumbW, halfThumbW)
+        drawRoundRect(
+            color = thumbColor,
+            topLeft = Offset(startCenterX - halfThumbW, y - halfThumbH),
+            size = Size(thumbWidthPx, thumbHeightPx),
+            cornerRadius = corner,
+        )
+        drawRoundRect(
+            color = thumbColor,
+            topLeft = Offset(endCenterX - halfThumbW, y - halfThumbH),
+            size = Size(thumbWidthPx, thumbHeightPx),
+            cornerRadius = corner,
+        )
     }
 }
 
@@ -825,65 +837,63 @@ private fun SlimVolumeSlider(
 ) {
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val density = LocalDensity.current
+    val thumbRadiusPx = remember(density) { with(density) { 6.5.dp.toPx() } }
+    val widthPxState = remember { mutableFloatStateOf(0f) }
 
-    BoxWithConstraints(
+    val gestureModifier = if (enabled) {
+        Modifier
+            .pointerInput(maxValue, thumbRadiusPx) {
+                detectTapGestures { offset ->
+                    val w = widthPxState.floatValue.coerceAtLeast(1f)
+                    val usable = (w - thumbRadiusPx * 2f).coerceAtLeast(1f)
+                    val nextFrac = ((offset.x - thumbRadiusPx) / usable).coerceIn(0f, 1f)
+                    currentOnValueChange(nextFrac * maxValue)
+                }
+            }
+            .pointerInput(maxValue, thumbRadiusPx) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val w = widthPxState.floatValue.coerceAtLeast(1f)
+                    val usable = (w - thumbRadiusPx * 2f).coerceAtLeast(1f)
+                    val nextFrac = ((change.position.x - thumbRadiusPx) / usable).coerceIn(0f, 1f)
+                    currentOnValueChange(nextFrac * maxValue)
+                }
+            }
+    } else {
+        Modifier
+    }
+
+    Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(26.dp),
-        contentAlignment = Alignment.Center,
+            .height(26.dp)
+            .onSizeChanged { widthPxState.floatValue = it.width.toFloat() }
+            .then(gestureModifier),
     ) {
-        val totalWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-        val thumbRadiusPx = with(density) { 6.5.dp.toPx() }
-        val usableWidthPx = (totalWidthPx - thumbRadiusPx * 2f).coerceAtLeast(1f)
+        val usableWidthPx = (size.width - thumbRadiusPx * 2f).coerceAtLeast(1f)
         val frac = (value / maxValue.coerceAtLeast(1f)).coerceIn(0f, 1f)
         val thumbCenterX = thumbRadiusPx + usableWidthPx * frac
-
-        val gestureModifier = if (enabled) {
-            Modifier
-                .pointerInput(maxValue, totalWidthPx) {
-                    detectTapGestures { offset ->
-                        val nextFrac = ((offset.x - thumbRadiusPx) / usableWidthPx).coerceIn(0f, 1f)
-                        currentOnValueChange(nextFrac * maxValue)
-                    }
-                }
-                .pointerInput(maxValue, totalWidthPx) {
-                    detectHorizontalDragGestures { change, _ ->
-                        change.consume()
-                        val nextFrac = ((change.position.x - thumbRadiusPx) / usableWidthPx).coerceIn(0f, 1f)
-                        currentOnValueChange(nextFrac * maxValue)
-                    }
-                }
-        } else {
-            Modifier
-        }
-
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(gestureModifier),
-        ) {
-            val y = size.height / 2f
-            val trackStroke = 3.dp.toPx()
-            drawLine(
-                color = inactiveColor,
-                start = Offset(thumbRadiusPx, y),
-                end = Offset(size.width - thumbRadiusPx, y),
-                strokeWidth = trackStroke,
-                cap = StrokeCap.Round,
-            )
-            drawLine(
-                color = activeColor,
-                start = Offset(thumbRadiusPx, y),
-                end = Offset(thumbCenterX, y),
-                strokeWidth = trackStroke,
-                cap = StrokeCap.Round,
-            )
-            drawCircle(
-                color = activeColor,
-                radius = thumbRadiusPx,
-                center = Offset(thumbCenterX, y),
-            )
-        }
+        val y = size.height / 2f
+        val trackStroke = 3.dp.toPx()
+        drawLine(
+            color = inactiveColor,
+            start = Offset(thumbRadiusPx, y),
+            end = Offset(size.width - thumbRadiusPx, y),
+            strokeWidth = trackStroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = activeColor,
+            start = Offset(thumbRadiusPx, y),
+            end = Offset(thumbCenterX, y),
+            strokeWidth = trackStroke,
+            cap = StrokeCap.Round,
+        )
+        drawCircle(
+            color = activeColor,
+            radius = thumbRadiusPx,
+            center = Offset(thumbCenterX, y),
+        )
     }
 }
 
@@ -891,39 +901,52 @@ private fun SlimVolumeSlider(
 private fun StaticAudioWaveformStrip(
     startFraction: Float,
     endFraction: Float,
-    playheadFraction: Float,
+    playheadFractionProvider: () -> Float,
     barCount: Int,
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    Row(
+    val safeCount = barCount.coerceAtLeast(1)
+    val amplitudes = remember(safeCount) {
+        FloatArray(safeCount) { i -> 0.28f + 0.72f * abs(sin(i * 0.65f)) }
+    }
+    val playheadColor = colorScheme.onBackground
+    val activeBarColor = colorScheme.onSurface.copy(alpha = 0.78f)
+    val inactiveBarColor = colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
+    val denom = (safeCount - 1).coerceAtLeast(1).toFloat()
+    val playheadThreshold = 1.2f / safeCount.toFloat()
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(44.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(colorScheme.surfaceVariant.copy(alpha = 0.65f))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        for (i in 0 until barCount) {
-            val frac = i.toFloat() / (barCount - 1).coerceAtLeast(1)
-            val inSelection = frac in startFraction..endFraction
-            val nearPlayhead = abs(frac - playheadFraction) < (1.2f / barCount.coerceAtLeast(1))
-            val amplitude = 0.28f + 0.72f * abs(sin(i * 0.65f))
-            val barColor = when {
-                nearPlayhead -> colorScheme.onBackground
-                inSelection -> colorScheme.onSurface.copy(alpha = 0.78f)
-                else -> colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height((32f * amplitude).dp.coerceAtLeast(6.dp))
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(barColor),
-            )
-        }
-    }
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .drawBehind {
+                val playheadFraction = playheadFractionProvider()
+                val gap = 3.dp.toPx()
+                val totalGap = gap * (safeCount - 1)
+                val barW = ((size.width - totalGap) / safeCount).coerceAtLeast(1f)
+                val minBarH = 6.dp.toPx()
+                val corner = CornerRadius(barW / 2f, barW / 2f)
+                val step = barW + gap
+                for (i in 0 until safeCount) {
+                    val frac = i / denom
+                    val barH = (size.height * amplitudes[i]).coerceAtLeast(minBarH)
+                    val color = when {
+                        abs(frac - playheadFraction) < playheadThreshold -> playheadColor
+                        frac in startFraction..endFraction -> activeBarColor
+                        else -> inactiveBarColor
+                    }
+                    drawRoundRect(
+                        color = color,
+                        topLeft = Offset(i * step, (size.height - barH) / 2f),
+                        size = Size(barW, barH),
+                        cornerRadius = corner,
+                    )
+                }
+            },
+    )
 }
 
 private fun resolveDisplayNameWithoutExt(context: Context, uri: Uri): String {

@@ -546,6 +546,7 @@ struct FeedTabView: View {
     var onOpenSavedPosts: () -> Void = {}
     var onOpenStore: () -> Void = {}
     var onOpenFriends: () -> Void = {}
+    var onDrawerVisibilityChanged: (Bool) -> Void = { _ in }
     var refreshTrigger: Int = 0
 
     @State private var activeTabMode: FeedTabMode = .recommended
@@ -555,6 +556,8 @@ struct FeedTabView: View {
     @State private var showStoryArchiveSheet: Bool = false
     @State private var showSearchSheet: Bool = false
     @State private var showMenuSheet: Bool = false
+    @State private var showCacheSheet: Bool = false
+    @State private var measuredCacheBytes: Int64?
     @State private var showStartLiveSheet: Bool = false
     @State private var isStartingLive: Bool = false
     @State private var activeStoryBucketIndex: Int?
@@ -582,20 +585,41 @@ struct FeedTabView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            feedTopHeader
-            feedModeSwitcherBar
+        ZStack(alignment: .leading) {
+            VStack(spacing: 0) {
+                feedTopHeader
+                feedModeSwitcherBar
 
-            if activeTabMode == .live {
-                FeedTabLiveSectionView(
-                    onStartLive: { showStartLiveSheet = true }
-                )
-            } else {
-                feedScrollContent
+                if activeTabMode == .live {
+                    FeedTabLiveSectionView(
+                        onStartLive: { showStartLiveSheet = true }
+                    )
+                } else {
+                    feedScrollContent
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(AppPalette.canvas.ignoresSafeArea())
+
+            if showMenuSheet {
+                homeSideDrawerOverlay
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AppPalette.canvas.ignoresSafeArea())
+        .animation(.spring(response: 0.28, dampingFraction: 0.88), value: showMenuSheet)
+        .onChange(of: showMenuSheet) { isOpen in
+            onDrawerVisibilityChanged(isOpen)
+            if isOpen {
+                Task {
+                    let snap = await MeyinCacheInspector.scanAsync()
+                    measuredCacheBytes = snap.totalBytes
+                }
+            }
+        }
+        .sheet(isPresented: $showCacheSheet) {
+            MeyinCacheManagerSheet { updatedBytes in
+                measuredCacheBytes = updatedBytes
+            }
+        }
         .onChange(of: activeTabMode) { nextMode in
             let prev = lastNonLiveMode
             if nextMode != .live {
@@ -651,6 +675,54 @@ struct FeedTabView: View {
                 activeStoryBucketIndex: $activeStoryBucketIndex
             )
         )
+    }
+
+    @ViewBuilder
+    private var homeSideDrawerOverlay: some View {
+        ZStack(alignment: .leading) {
+            Color.black.opacity(0.36)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    showMenuSheet = false
+                }
+                .transition(.opacity)
+
+            FeedHomeDrawerContent(
+                activeMode: activeTabMode,
+                cacheSizeLabel: measuredCacheBytes.map { MeyinCacheInspector.formatBytes($0) },
+                onClose: { showMenuSheet = false },
+                onOpenMusicPlayer: {
+                    showMenuSheet = false
+                    onOpenMusicPlayer()
+                },
+                onSelectMode: { mode in
+                    activeTabMode = mode
+                    showMenuSheet = false
+                },
+                onOpenStore: {
+                    showMenuSheet = false
+                    onOpenStore()
+                },
+                onOpenSavedPosts: {
+                    showMenuSheet = false
+                    onOpenSavedPosts()
+                },
+                onOpenNearbyFriends: {
+                    showMenuSheet = false
+                    onOpenFriends()
+                },
+                onOpenCouple: {
+                    showMenuSheet = false
+                    onOpenCouple()
+                },
+                onOpenCacheManager: {
+                    showMenuSheet = false
+                    showCacheSheet = true
+                }
+            )
+            .transition(.move(edge: .leading))
+        }
+        .zIndex(20)
     }
 
     private var feedScrollContent: some View {
@@ -1110,11 +1182,204 @@ struct FeedTabView: View {
     }
 }
 
-// MARK: - Feed Home Menu Sheet
+// MARK: - Feed Home Side Drawer Content (Đồng bộ Android `FeedHomeNavigationDrawerSheet`)
+
+struct FeedHomeDrawerContent: View {
+    @ObservedObject private var mediaPlayer = DozMediaPlayerManager.shared
+
+    let activeMode: FeedTabMode
+    let cacheSizeLabel: String?
+    let onClose: () -> Void
+    let onOpenMusicPlayer: () -> Void
+    let onSelectMode: (FeedTabMode) -> Void
+    let onOpenStore: () -> Void
+    let onOpenSavedPosts: () -> Void
+    let onOpenNearbyFriends: () -> Void
+    let onOpenCouple: () -> Void
+    let onOpenCacheManager: () -> Void
+
+    private let filterModes: [FeedTabMode] = [.recommended, .nearby, .friendsOnly]
+
+    private var selectedFilterIndex: Int {
+        filterModes.firstIndex(of: activeMode) ?? 0
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                drawerHeader
+                Divider().background(AppPalette.border)
+                musicCardRow
+                feedFilterCard
+                drawerRow(icon: "storefront.fill", title: "Cửa hàng", action: onOpenStore)
+                drawerRow(icon: "bookmark.fill", title: "Bài viết đã lưu", action: onOpenSavedPosts)
+                drawerRow(icon: "safari.fill", title: "Tìm bạn quanh đây", action: onOpenNearbyFriends)
+                drawerRow(
+                    icon: "heart.fill",
+                    title: "Couple & Hẹn hò",
+                    iconTint: MeyinAccent.pink,
+                    action: onOpenCouple
+                )
+                Divider().background(AppPalette.border)
+                drawerRow(
+                    icon: "trash.fill",
+                    title: "Dọn bộ nhớ đệm",
+                    trailingText: cacheSizeLabel,
+                    action: onOpenCacheManager
+                )
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, 28)
+        }
+        .frame(width: 304)
+        .frame(maxHeight: .infinity)
+        .background(AppPalette.background)
+        .clipShape(FeedDrawerTrailingCornerShape(radius: 24))
+        .overlay(
+            FeedDrawerTrailingCornerShape(radius: 24)
+                .stroke(AppPalette.border.opacity(0.6), lineWidth: 0.6)
+        )
+        .shadow(color: Color.black.opacity(0.18), radius: 18, x: 4, y: 0)
+        .gesture(
+            DragGesture(minimumDistance: 20)
+                .onEnded { value in
+                    if value.translation.width < -60 {
+                        onClose()
+                    }
+                }
+        )
+    }
+
+    private var drawerHeader: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Meyin")
+                .font(.title2.bold())
+                .foregroundColor(AppPalette.textPrimary)
+            Text("Menu Trang chủ")
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
+    }
+
+    private var musicCardRow: some View {
+        let subtitle = mediaPlayer.currentTrack.map { "Đang phát: \($0.title)" } ?? "Tối đa 320kbps • Phát nền"
+        return drawerRow(
+            icon: "music.note",
+            title: "Nghe nhạc",
+            subtitle: subtitle,
+            action: onOpenMusicPlayer
+        )
+    }
+
+    private var feedFilterCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .frame(width: 22)
+                Text("Lọc bảng tin")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+            }
+
+            MeyinSegmentedControl(
+                options: filterModes.map { $0.rawValue },
+                selectedIndex: selectedFilterIndex,
+                onSelect: { idx in
+                    guard filterModes.indices.contains(idx) else { return }
+                    onSelectMode(filterModes[idx])
+                },
+                height: 36,
+                cornerRadius: 10
+            )
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppPalette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(AppPalette.border.opacity(0.65), lineWidth: 0.6)
+        )
+    }
+
+    private func drawerRow(
+        icon: String,
+        title: String,
+        subtitle: String? = nil,
+        trailingText: String? = nil,
+        iconTint: Color? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            HapticFeedback.light()
+            action()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(iconTint ?? AppPalette.textPrimary)
+                    .frame(width: 22)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(AppPalette.textPrimary)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundColor(AppPalette.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let trailingText, !trailingText.isEmpty {
+                    Text(verbatim: trailingText)
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Color(uiColor: .tertiaryLabel))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .background(AppPalette.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(AppPalette.border.opacity(0.65), lineWidth: 0.6)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct FeedDrawerTrailingCornerShape: Shape {
+    var radius: CGFloat = 24
+
+    func path(in rect: CGRect) -> Path {
+        let path = UIBezierPath(
+            roundedRect: rect,
+            byRoundingCorners: [.topRight, .bottomRight],
+            cornerRadii: CGSize(width: radius, height: radius)
+        )
+        return Path(path.cgPath)
+    }
+}
+
+// MARK: - Feed Home Menu Sheet (Legacy Compatibility Wrapper)
 
 struct FeedHomeMenuSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var mediaPlayer = DozMediaPlayerManager.shared
 
     let activeMode: FeedTabMode
     let onOpenMusicPlayer: () -> Void
@@ -1124,77 +1389,18 @@ struct FeedHomeMenuSheet: View {
     let onClearCache: () -> Void
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section("Giải trí & Âm nhạc") {
-                    Button {
-                        dismiss()
-                        onOpenMusicPlayer()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "music.note.list")
-                                .foregroundColor(AppPalette.primary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Nghe nhạc")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundColor(AppPalette.textPrimary)
-                                Text(mediaPlayer.currentTrack.map { "Đang phát: \($0.title)" } ?? "Tối đa 320kbps · Phát nền")
-                                    .font(.caption)
-                                    .foregroundColor(AppPalette.textSecondary)
-                            }
-                        }
-                    }
-                }
-
-                Section("Lọc bảng tin") {
-                    ForEach([FeedTabMode.recommended, .nearby, .friendsOnly], id: \.self) { mode in
-                        Button {
-                            onSelectMode(mode)
-                            dismiss()
-                        } label: {
-                            HStack {
-                                Text(mode.rawValue)
-                                    .foregroundColor(AppPalette.textPrimary)
-                                Spacer()
-                                if activeMode == mode {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundColor(AppPalette.primary)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Section("Tiện ích") {
-                    Button {
-                        dismiss()
-                        onOpenSavedPosts()
-                    } label: {
-                        Label("Bài viết đã lưu & đã thích", systemImage: "bookmark.fill")
-                    }
-                    Button {
-                        dismiss()
-                        onOpenNearbyFriends()
-                    } label: {
-                        Label("Tìm bạn quanh đây", systemImage: "location.magnifyingglass")
-                    }
-                    Button(role: .destructive) {
-                        onClearCache()
-                        HapticFeedback.success()
-                        dismiss()
-                    } label: {
-                        Label("Dọn bộ nhớ đệm ảnh", systemImage: "trash")
-                    }
-                }
-            }
-            .navigationTitle("Menu Meyin")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Đóng") { dismiss() }
-                }
-            }
-        }
+        FeedHomeDrawerContent(
+            activeMode: activeMode,
+            cacheSizeLabel: nil,
+            onClose: { dismiss() },
+            onOpenMusicPlayer: { dismiss(); onOpenMusicPlayer() },
+            onSelectMode: { mode in onSelectMode(mode); dismiss() },
+            onOpenStore: { dismiss() },
+            onOpenSavedPosts: { dismiss(); onOpenSavedPosts() },
+            onOpenNearbyFriends: { dismiss(); onOpenNearbyFriends() },
+            onOpenCouple: { dismiss() },
+            onOpenCacheManager: { onClearCache(); dismiss() }
+        )
         .presentationDetents([.medium, .large])
     }
 }

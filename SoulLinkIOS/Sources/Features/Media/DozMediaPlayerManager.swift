@@ -14,15 +14,144 @@ struct DozMusicTrack: Identifiable, Codable, Equatable {
     let artworkUrl: String?
     let localFilePath: String?
     let isLocalTrim: Bool
+    let formatLabel: String
+    let sizeBytes: Int64
+
+    init(
+        id: String,
+        title: String,
+        artist: String,
+        genre: String,
+        durationMs: Int64,
+        streamPath: String,
+        artworkUrl: String?,
+        localFilePath: String?,
+        isLocalTrim: Bool,
+        formatLabel: String = "",
+        sizeBytes: Int64 = 0
+    ) {
+        self.id = id
+        self.title = title
+        self.artist = artist
+        self.genre = genre
+        self.durationMs = durationMs
+        self.streamPath = streamPath
+        self.artworkUrl = artworkUrl
+        self.localFilePath = localFilePath
+        self.isLocalTrim = isLocalTrim
+        self.formatLabel = formatLabel
+        self.sizeBytes = sizeBytes
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        artist = try c.decode(String.self, forKey: .artist)
+        genre = try c.decode(String.self, forKey: .genre)
+        durationMs = try c.decode(Int64.self, forKey: .durationMs)
+        streamPath = try c.decode(String.self, forKey: .streamPath)
+        artworkUrl = try c.decodeIfPresent(String.self, forKey: .artworkUrl)
+        localFilePath = try c.decodeIfPresent(String.self, forKey: .localFilePath)
+        isLocalTrim = try c.decode(Bool.self, forKey: .isLocalTrim)
+        formatLabel = try c.decodeIfPresent(String.self, forKey: .formatLabel) ?? ""
+        sizeBytes = try c.decodeIfPresent(Int64.self, forKey: .sizeBytes) ?? 0
+    }
 
     var durationFormatted: String {
         Self.formatDuration(ms: durationMs)
+    }
+
+    var inferredFormatLabel: String {
+        let clean = formatLabel.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if !clean.isEmpty { return clean }
+        if let localPath = localFilePath, !localPath.isEmpty {
+            let ext = URL(fileURLWithPath: localPath).pathExtension.uppercased()
+            if !ext.isEmpty { return ext }
+        }
+        let lowerPath = streamPath.lowercased()
+        if lowerPath.contains(".m4a") || lowerPath.contains(".aac") { return "M4A" }
+        if lowerPath.contains(".flac") { return "FLAC" }
+        if lowerPath.contains(".wav") { return "WAV" }
+        if lowerPath.contains(".ogg") { return "OGG" }
+        return isLocalTrim ? "M4A" : "MP3"
+    }
+
+    var formattedSizeLabel: String {
+        let effectiveBytes: Int64
+        if sizeBytes > 0 {
+            effectiveBytes = sizeBytes
+        } else if let localPath = localFilePath,
+                  let attrs = try? FileManager.default.attributesOfItem(atPath: localPath),
+                  let fileSize = attrs[.size] as? NSNumber {
+            effectiveBytes = fileSize.int64Value
+        } else {
+            effectiveBytes = 0
+        }
+        guard effectiveBytes > 0 else { return "" }
+        if effectiveBytes < 1024 * 1024 {
+            return String(format: "%d KB", max(1, effectiveBytes / 1024))
+        }
+        return String(format: "%.1f MB", Double(effectiveBytes) / (1024.0 * 1024.0))
+    }
+
+    var metadataLine: String {
+        let parts = [
+            artist.isEmpty ? "Meyin" : artist,
+            inferredFormatLabel,
+            durationFormatted,
+            formattedSizeLabel,
+        ].filter { !$0.isEmpty }
+        return parts.joined(separator: " • ")
     }
 
     static func formatDuration(ms: Int64) -> String {
         let totalSecs = max(0, Int(ms / 1000))
         return String(format: "%d:%02d", totalSecs / 60, totalSecs % 60)
     }
+}
+
+enum MeyinAudioQualityOption: String, CaseIterable, Identifiable {
+    case high320 = "high_320"
+    case balanced192 = "balanced_192"
+    case saver128 = "saver_128"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .high320: return "Chất lượng cao (320kbps)"
+        case .balanced192: return "Cân bằng (192kbps)"
+        case .saver128: return "Tiết kiệm dữ liệu (128kbps)"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .high320: return "Âm thanh sắc nét nhất, tối đa 320kbps"
+        case .balanced192: return "Âm thanh ổn định trên 4G/5G"
+        case .saver128: return "Giảm dung lượng khi mạng yếu"
+        }
+    }
+
+    static let defaultsKey = "meyin_audio_quality_pref_v1"
+
+    static func current() -> MeyinAudioQualityOption {
+        let raw = UserDefaults.standard.string(forKey: defaultsKey) ?? ""
+        return MeyinAudioQualityOption(rawValue: raw) ?? .high320
+    }
+
+    static func save(_ option: MeyinAudioQualityOption) {
+        UserDefaults.standard.set(option.rawValue, forKey: defaultsKey)
+    }
+}
+
+struct PersonalMusicAlbum: Identifiable, Codable, Equatable {
+    let id: String
+    var name: String
+    var coverUrl: String?
+    var trackIds: [String]
+    let createdAtMs: Int64
 }
 
 enum DozRepeatMode: Int, CaseIterable {
@@ -51,6 +180,72 @@ enum DozRepeatMode: Int, CaseIterable {
 enum LocalMusicLibraryStore {
     private static let indexFileName = "local_tracks_index.json"
     private static let coverOverridesFileName = "track_cover_overrides.json"
+    private static let favoritesFileName = "favorite_track_ids.json"
+    private static let albumsFileName = "personal_albums.json"
+
+    static func downloadsDirectory() -> URL {
+        let dir = studioDirectory().appendingPathComponent("Downloads", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static func downloadedFileUrl(for track: DozMusicTrack) -> URL {
+        let safeId = track.id
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+        let ext = track.inferredFormatLabel.lowercased()
+        let finalExt = ext.isEmpty ? "mp3" : ext
+        return downloadsDirectory().appendingPathComponent("\(safeId).\(finalExt)")
+    }
+
+    static func findDownloadedTrackIds(among tracks: [DozMusicTrack]) -> Set<String> {
+        let fm = FileManager.default
+        var ids = Set<String>()
+        for track in tracks {
+            if track.isLocalTrim, let path = track.localFilePath, fm.fileExists(atPath: path) {
+                ids.insert(track.id)
+                continue
+            }
+            let dest = downloadedFileUrl(for: track)
+            if fm.fileExists(atPath: dest.path) {
+                ids.insert(track.id)
+            }
+        }
+        return ids
+    }
+
+    static func loadFavoriteTrackIds() -> Set<String> {
+        let url = studioDirectory().appendingPathComponent(favoritesFileName)
+        guard let data = try? Data(contentsOf: url),
+              let arr = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        return Set(arr)
+    }
+
+    static func saveFavoriteTrackIds(_ ids: Set<String>) {
+        let url = studioDirectory().appendingPathComponent(favoritesFileName)
+        if let data = try? JSONEncoder().encode(Array(ids).sorted()) {
+            try? data.write(to: url, options: [.atomic])
+        }
+    }
+
+    static func loadPersonalAlbums() -> [PersonalMusicAlbum] {
+        let url = studioDirectory().appendingPathComponent(albumsFileName)
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([PersonalMusicAlbum].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    static func savePersonalAlbums(_ albums: [PersonalMusicAlbum]) {
+        let url = studioDirectory().appendingPathComponent(albumsFileName)
+        if let data = try? JSONEncoder().encode(albums) {
+            try? data.write(to: url, options: [.atomic])
+        }
+    }
 
     static func studioDirectory() -> URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -177,6 +372,21 @@ final class DozMediaPlayerManager: ObservableObject {
     @Published private(set) var currentArtworkImage: UIImage?
     @Published var isShuffleEnabled: Bool = false
     @Published var repeatMode: DozRepeatMode = .off
+    @Published private(set) var sleepTimerEndOfTrack: Bool = false
+    @Published private(set) var sleepTimerRemainingSeconds: Int = 0
+    @Published var selectedQuality: MeyinAudioQualityOption = MeyinAudioQualityOption.current()
+
+    var isSleepTimerActive: Bool {
+        sleepTimerEndOfTrack || sleepTimerRemainingSeconds > 0
+    }
+
+    var sleepTimerFormattedLabel: String? {
+        if sleepTimerEndOfTrack { return "Hết bài" }
+        guard sleepTimerRemainingSeconds > 0 else { return nil }
+        let mins = sleepTimerRemainingSeconds / 60
+        let secs = sleepTimerRemainingSeconds % 60
+        return String(format: "%d:%02d", mins, secs)
+    }
 
     var currentTrack: DozMusicTrack? {
         guard currentIndex >= 0 && currentIndex < queue.count else { return nil }
@@ -193,8 +403,43 @@ final class DozMediaPlayerManager: ObservableObject {
     private var statusObserver: NSKeyValueObservation?
     private var timeControlObserver: NSKeyValueObservation?
     private var artworkLoadTask: Task<Void, Never>?
+    private var sleepTimerTask: Task<Void, Never>?
     private var artworkCache: [String: UIImage] = [:]
     private var remoteConfigured = false
+
+    func setAudioQuality(_ option: MeyinAudioQualityOption) {
+        selectedQuality = option
+        MeyinAudioQualityOption.save(option)
+    }
+
+    func setSleepTimerMinutes(_ minutes: Int) {
+        cancelSleepTimer()
+        let secs = max(1, minutes) * 60
+        sleepTimerRemainingSeconds = secs
+        sleepTimerTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            while self.sleepTimerRemainingSeconds > 0 && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { break }
+                self.sleepTimerRemainingSeconds = max(0, self.sleepTimerRemainingSeconds - 1)
+            }
+            if !Task.isCancelled && self.sleepTimerRemainingSeconds == 0 {
+                self.pauseIfPlaying()
+            }
+        }
+    }
+
+    func setSleepTimerEndOfTrack() {
+        cancelSleepTimer()
+        sleepTimerEndOfTrack = true
+    }
+
+    func cancelSleepTimer() {
+        sleepTimerTask?.cancel()
+        sleepTimerTask = nil
+        sleepTimerEndOfTrack = false
+        sleepTimerRemainingSeconds = 0
+    }
 
     private init() {
         configureRemoteCommandsIfNeeded()
@@ -238,7 +483,9 @@ final class DozMediaPlayerManager: ObservableObject {
                 streamPath: old.streamPath,
                 artworkUrl: artworkUrl,
                 localFilePath: old.localFilePath,
-                isLocalTrim: old.isLocalTrim
+                isLocalTrim: old.isLocalTrim,
+                formatLabel: old.formatLabel,
+                sizeBytes: old.sizeBytes
             )
         }
         if let image {
@@ -397,6 +644,11 @@ final class DozMediaPlayerManager: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                if self.sleepTimerEndOfTrack {
+                    self.sleepTimerEndOfTrack = false
+                    self.pauseIfPlaying()
+                    return
+                }
                 if self.repeatMode == .one {
                     self.seek(toMs: 0)
                     self.player?.play()

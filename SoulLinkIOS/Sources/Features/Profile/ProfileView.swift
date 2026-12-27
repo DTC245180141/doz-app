@@ -134,8 +134,10 @@ struct ProfileView: View {
     let onOpenCloudStorage: () -> Void
     let onOpenPinSettings: () -> Void
     let onOpenCouple: () -> Void
+    var onOpenSettings: () -> Void = {}
     @Binding var openCccdOnAppear: Bool
 
+    @State private var showProfileMenuSheet: Bool = false
     @State private var showCccdSheet: Bool = false
     @State private var showRevokeCccdSheet: Bool = false
     @State private var showEditProfileSheet: Bool = false
@@ -215,26 +217,18 @@ struct ProfileView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 16) {
-                profileHeaderCard
-
-                profileBannerSection
-
-                sensitiveChangeLockBannerSection
-
-                profileStatsAndTabsCard
-                contactMetadataCard
-                cccdVerificationCard
-                securitySettingsCard
-                cryptoAndDeviceInfoCard
-                logoutButton
+            VStack(alignment: .leading, spacing: 0) {
+                profileCoverAndAvatarHeader
+                profileStatsAndEditSection
+                profileFiveIconTabBar
+                profileSelectedTabContent
             }
-            .padding(.horizontal, layoutMetrics.horizontalPadding)
-            .padding(.top, 12)
-            .padding(.bottom, layoutMetrics.bottomTabBarClearance)
+            .padding(.bottom, layoutMetrics.bottomTabBarClearance + 20)
             .frame(maxWidth: .infinity)
         }
-        .background(AppPalette.background.ignoresSafeArea())
+        .ignoresSafeArea(edges: .top)
+        .background(AppPalette.canvas.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
         .refreshable {
             await vm.refreshMyProfile(using: engineManager)
             await loadExtendedProfileData()
@@ -248,14 +242,17 @@ struct ProfileView: View {
             await loadExtendedProfileData()
             if openCccdOnAppear {
                 openCccdOnAppear = false
-                showCccdSheet = true
+                onOpenSettings()
             }
         }
         .onChange(of: openCccdOnAppear) { shouldOpen in
             if shouldOpen {
                 openCccdOnAppear = false
-                showCccdSheet = true
+                onOpenSettings()
             }
+        }
+        .sheet(isPresented: $showProfileMenuSheet) {
+            profileMenuBottomSheet
         }
         .onChange(of: pickedAvatarItem) { newItem in
             guard let newItem else { return }
@@ -587,7 +584,534 @@ struct ProfileView: View {
         likedPosts = likedPosts.map { $0.id == postId ? $0.updating(commentsCount: clampedCount) : $0 }
     }
 
-    // MARK: - Profile Header Card
+    // MARK: - Profile Cover, Avatar, Stats, 5-Tab Bar & Carousels (Screenshots 5 & 6)
+
+    private var profileCoverAndAvatarHeader: some View {
+        let coverHeight: CGFloat = 212
+        let avatarSize: CGFloat = 84
+        let subtitleParts = [
+            resolvedPublicHandle.isEmpty ? "" : "@\(resolvedPublicHandle)",
+            profile?.moodStatus.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+        ].filter { !$0.isEmpty }
+        let subtitleText = subtitleParts.joined(separator: " • ")
+
+        return VStack(alignment: .leading, spacing: 0) {
+            ZStack(alignment: .topTrailing) {
+                GeometryReader { geo in
+                    let cover = profile?.coverUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !cover.isEmpty {
+                        ProtectedAsyncImage(urlOrPath: cover, contentMode: .fill)
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                    } else {
+                        LinearGradient(
+                            colors: [
+                                MeyinAccent.violet.opacity(0.32),
+                                MeyinAccent.pink.opacity(0.24),
+                                AppPalette.surfaceElevated,
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    }
+                }
+                .frame(height: coverHeight)
+                .clipped()
+
+                LinearGradient(
+                    colors: [Color.black.opacity(0.34), .clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 92)
+                .allowsHitTesting(false)
+
+                HStack(spacing: 8) {
+                    Button {
+                        HapticFeedback.light()
+                        showStoryArchiveSheet = true
+                    } label: {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                            .frame(width: 40, height: 40)
+                            .background(AppPalette.surface.opacity(0.92))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Lịch sử hoạt động & Story")
+
+                    Button {
+                        HapticFeedback.light()
+                        showProfileMenuSheet = true
+                    } label: {
+                        Image(systemName: "line.3.horizontal")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                            .frame(width: 40, height: 40)
+                            .background(AppPalette.surface.opacity(0.92))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Mở Menu & Tiện ích")
+                }
+                .padding(.top, 52)
+                .padding(.trailing, 14)
+
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        PhotosPicker(selection: $pickedCoverItem, matching: .images) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "camera.fill")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(vm.isUploadingMedia ? "Đang tải..." : "Đổi ảnh bìa")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Color.black.opacity(0.68))
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 0.8))
+                        }
+                        .disabled(vm.isUploadingMedia)
+                    }
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 12)
+                }
+                .frame(height: coverHeight)
+            }
+            .frame(height: coverHeight)
+            .clipShape(ProfileBottomRoundedShape(radius: 18))
+
+            HStack(alignment: .top, spacing: 14) {
+                ZStack(alignment: .bottomTrailing) {
+                    AvatarCircleView(
+                        avatarUrl: profile?.avatarUrl,
+                        displayName: resolvedDisplayName,
+                        size: avatarSize
+                    )
+                    .overlay(Circle().stroke(AppPalette.canvas, lineWidth: 3))
+
+                    PhotosPicker(selection: $pickedAvatarItem, matching: .images) {
+                        Image(systemName: "camera.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(width: 26, height: 26)
+                            .background(MeyinAccent.pink)
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(AppPalette.canvas, lineWidth: 2))
+                    }
+                    .disabled(vm.isUploadingMedia)
+                }
+                .offset(y: -(avatarSize / 2))
+                .padding(.bottom, -(avatarSize / 2))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(resolvedDisplayName)
+                            .font(.title3.bold())
+                            .foregroundColor(AppPalette.textPrimary)
+                            .lineLimit(1)
+                        if profile?.isVerifiedRealUser == true {
+                            VerifiedRealUserStarBadge(compact: true)
+                        }
+                    }
+                    if !subtitleText.isEmpty {
+                        Text(verbatim: subtitleText)
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(AppPalette.primary)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.top, 10)
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private var profileStatsAndEditSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let banner = vm.bannerText, !banner.isEmpty {
+                profileBannerSection
+            }
+
+            if let bio = profile?.bio.trimmingCharacters(in: .whitespacesAndNewlines), !bio.isEmpty {
+                Text(verbatim: bio)
+                    .font(.subheadline)
+                    .foregroundColor(AppPalette.textPrimary)
+            }
+
+            HStack(spacing: 18) {
+                inlineStatLabel(value: myPosts.count, label: "Bài đăng")
+                inlineStatLabel(value: friendsCount, label: "Bạn bè")
+                inlineStatLabel(value: likedPosts.count, label: "Đã thích")
+            }
+
+            Button {
+                HapticFeedback.light()
+                showEditProfileSheet = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "pencil")
+                        .font(.caption.weight(.bold))
+                    Text("Chỉnh sửa hồ sơ")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundColor(AppPalette.textPrimary)
+                .frame(maxWidth: .infinity)
+                .frame(height: 40)
+                .background(AppPalette.surface)
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(AppPalette.border, lineWidth: 0.9))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+    }
+
+    private func inlineStatLabel(value: Int, label: String) -> some View {
+        HStack(spacing: 4) {
+            Text("\(value)")
+                .font(.subheadline.bold())
+                .foregroundColor(AppPalette.textPrimary)
+            Text(label)
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+        }
+    }
+
+    private var profileFiveIconTabBar: some View {
+        let icons: [(Int, String, String)] = [
+            (0, "square.grid.2x2", "Bài đăng / Video"),
+            (1, "bag", "Cửa hàng / Bán chuyên"),
+            (2, "lock", "Bài riêng tư"),
+            (3, "bookmark", "Đã lưu"),
+            (4, "heart", "Đã thích"),
+        ]
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(icons, id: \.0) { idx, icon, label in
+                    let isSelected = selectedContentTab == idx
+                    Button {
+                        HapticFeedback.light()
+                        selectedContentTab = idx
+                    } label: {
+                        VStack(spacing: 8) {
+                            Image(systemName: isSelected && idx != 0 ? "\(icon).fill" : icon)
+                                .font(.system(size: 19, weight: isSelected ? .bold : .regular))
+                                .foregroundColor(isSelected ? AppPalette.textPrimary : AppPalette.textSecondary.opacity(0.65))
+                                .padding(.top, 8)
+                            Rectangle()
+                                .fill(isSelected ? AppPalette.textPrimary : Color.clear)
+                                .frame(height: 2)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(label)
+                }
+            }
+            Divider().background(AppPalette.border.opacity(0.7))
+        }
+    }
+
+    @ViewBuilder
+    private var profileSelectedTabContent: some View {
+        let publicPosts = myPosts.filter {
+            let v = $0.visibility.uppercased()
+            return v != "PRIVATE" && v != "ONLY_ME"
+        }
+        let privatePosts = myPosts.filter {
+            let v = $0.visibility.uppercased()
+            return v == "PRIVATE" || v == "ONLY_ME"
+        }
+
+        switch selectedContentTab {
+        case 0:
+            profileCarouselsSection(posts: publicPosts, emptyText: "Chưa có bài đăng hoặc video công khai nào.")
+        case 1:
+            profileMarketTabContent
+        case 2:
+            profileCarouselsSection(posts: privatePosts, emptyText: "Chưa có nội dung riêng tư nào.")
+        case 3:
+            profileCarouselsSection(posts: savedPosts, emptyText: "Chưa có nội dung đã lưu.")
+        default:
+            profileCarouselsSection(posts: likedPosts, emptyText: "Chưa có nội dung đã thích.")
+        }
+    }
+
+    private func profileCarouselsSection(posts: [FeedPostRecord], emptyText: String) -> some View {
+        let regularPosts = posts.filter { ($0.videoUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty }
+        let videoPosts = posts.filter { !($0.videoUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty }
+
+        return VStack(alignment: .leading, spacing: 18) {
+            if posts.isEmpty {
+                Text(emptyText)
+                    .font(.caption)
+                    .foregroundColor(AppPalette.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 36)
+            } else {
+                // Bài đăng (x) — horizontal swipe cards
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Bài đăng (\(regularPosts.count))")
+                        .font(.subheadline.bold())
+                        .foregroundColor(AppPalette.textPrimary)
+                        .padding(.horizontal, 16)
+
+                    if regularPosts.isEmpty {
+                        Text("Chưa có bài đăng nào.")
+                            .font(.caption)
+                            .foregroundColor(AppPalette.textSecondary)
+                            .padding(.horizontal, 16)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(regularPosts, id: \.id) { post in
+                                    profileTextPostCard(post)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                    }
+                }
+
+                // Video (x) — horizontal vertical thumbnails
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Video (\(videoPosts.count))")
+                        .font(.subheadline.bold())
+                        .foregroundColor(AppPalette.textPrimary)
+                        .padding(.horizontal, 16)
+
+                    if videoPosts.isEmpty {
+                        Text("Chưa có video nào.")
+                            .font(.caption)
+                            .foregroundColor(AppPalette.textSecondary)
+                            .padding(.horizontal, 16)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(videoPosts, id: \.id) { video in
+                                    profileVideoThumbnailCard(video)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 14)
+    }
+
+    private func profileTextPostCard(_ post: FeedPostRecord) -> some View {
+        let timeLabel = VietnameseTimeFormatter.relative(from: post.createdAt)
+        let firstLine = post.content
+            .components(separatedBy: .newlines)
+            .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }?
+            .trimmingCharacters(in: .whitespaces) ?? "Bài viết"
+
+        return Button {
+            HapticFeedback.light()
+            selectedProfilePost = post
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(timeLabel.isEmpty ? "Gần đây" : timeLabel)
+                    .font(.system(size: 11))
+                    .foregroundColor(AppPalette.textSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(firstLine)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+            .padding(10)
+            .frame(width: 168, height: 82, alignment: .leading)
+            .background(AppPalette.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(AppPalette.border, lineWidth: 0.7)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func profileVideoThumbnailCard(_ video: FeedPostRecord) -> some View {
+        let caption = video.content
+            .components(separatedBy: .newlines)
+            .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+
+        return Button {
+            HapticFeedback.light()
+            selectedProfilePost = video
+        } label: {
+            GeometryReader { geo in
+                ZStack(alignment: .bottomLeading) {
+                    Color.black
+                    if let thumb = video.videoThumbnailUrl ?? video.thumbnailUrl ?? video.imageUrls.first,
+                       !thumb.isEmpty {
+                        ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                    }
+                    LinearGradient(
+                        colors: [.clear, Color.black.opacity(0.76)],
+                        startPoint: .center,
+                        endPoint: .bottom
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        if !caption.isEmpty {
+                            Text(caption)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                        }
+                        HStack(spacing: 3) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 9))
+                            Text("\(video.likesCount)")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundColor(.white)
+                    }
+                    .padding(8)
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
+            }
+            .frame(width: 125, height: 175)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(AppPalette.border.opacity(0.5), lineWidth: 0.6)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var profileMarketTabContent: some View {
+        if myMarketItems.isEmpty {
+            Text("Chưa có sản phẩm nào trong cửa hàng.")
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 36)
+        } else {
+            VStack(spacing: 8) {
+                ForEach(myMarketItems) { item in
+                    HStack(spacing: 12) {
+                        if let thumb = item.mediaUrls.first {
+                            ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
+                                .frame(width: 54, height: 54)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        } else {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(AppPalette.surfaceElevated)
+                                .frame(width: 54, height: 54)
+                                .overlay(Image(systemName: "bag.fill").foregroundColor(AppPalette.textSecondary))
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            Text(MarketCategoryOption.formatVndPrice(item.price))
+                                .font(.caption.bold())
+                                .foregroundColor(AppPalette.primary)
+                        }
+                        Spacer()
+                    }
+                    .padding(12)
+                    .background(AppPalette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppPalette.border, lineWidth: 0.6))
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private var profileMenuBottomSheet: some View {
+        let sellerTitle: String = {
+            if proSellerTier == "pro" { return "Tài khoản Bán chuyên (Pro)" }
+            if proSellerTier == "pending_pro" { return "Đang duyệt Bán chuyên" }
+            return "Đăng ký Bán chuyên"
+        }()
+
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Menu & Tiện ích")
+                .font(.title3.bold())
+                .foregroundColor(AppPalette.textPrimary)
+                .padding(.bottom, 2)
+
+            profileMenuRow(icon: "qrcode", title: "Chia sẻ trang cá nhân") {
+                showProfileMenuSheet = false
+                showMyQrSheet = true
+            }
+            profileMenuRow(icon: "storefront.fill", title: sellerTitle) {
+                showProfileMenuSheet = false
+                if profile?.isVerifiedRealUser == true {
+                    showProSellerSheet = true
+                } else {
+                    onOpenSettings()
+                }
+            }
+            profileMenuRow(icon: "ladybug.fill", title: "Liên hệ & Báo cáo sự cố") {
+                showProfileMenuSheet = false
+                showBugReportSheet = true
+            }
+            profileMenuRow(icon: "shield.fill", title: "Cài đặt & Bảo mật") {
+                showProfileMenuSheet = false
+                onOpenSettings()
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 20)
+        .padding(.bottom, 28)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppPalette.background.ignoresSafeArea())
+        .presentationDetents([.height(340), .medium])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func profileMenuRow(icon: String, title: String, action: @escaping () -> Void) -> some View {
+        Button {
+            HapticFeedback.light()
+            action()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(MeyinAccent.pink)
+                    .frame(width: 24)
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(AppPalette.textSecondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .background(AppPalette.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Legacy Helpers (kept for compatibility)
 
     private var profileHeaderCard: some View {
         VStack(spacing: 0) {
@@ -1324,7 +1848,7 @@ struct ProfileView: View {
 
 // MARK: - CCCD Verification Sheet (`parseCccdQr`, `validateManualCccd`, `verifyCccd`)
 
-private struct CccdVerificationSheet: View {
+struct CccdVerificationSheet: View {
     @EnvironmentObject private var engineManager: EngineManager
     @Environment(\.dismiss) private var dismiss
 
@@ -1562,7 +2086,7 @@ private struct CccdVerificationSheet: View {
 
 // MARK: - AppInfoSheetView
 
-private struct AppInfoSheetView: View {
+struct AppInfoSheetView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @Environment(\.dismiss) private var dismiss
 
@@ -1681,7 +2205,7 @@ private struct AppInfoSheetView: View {
 
 // MARK: - Revoke CCCD Sheet
 
-private struct RevokeCccdSheet: View {
+struct RevokeCccdSheet: View {
     @EnvironmentObject private var engineManager: EngineManager
     @Environment(\.dismiss) private var dismiss
 
@@ -1773,7 +2297,7 @@ private struct RevokeCccdSheet: View {
 }
 
 
-private struct ChangeHandleSheet: View {
+struct ChangeHandleSheet: View {
     @EnvironmentObject private var engineManager: EngineManager
     @Environment(\.dismiss) private var dismiss
 
@@ -2207,7 +2731,7 @@ private struct EditProfileSheet: View {
 }
 
 
-private struct ChangePasswordSheet: View {
+struct ChangePasswordSheet: View {
     @EnvironmentObject private var engineManager: EngineManager
     @Environment(\.dismiss) private var dismiss
 
@@ -2303,7 +2827,7 @@ private struct ChangePasswordSheet: View {
 
 // MARK: - Active Sessions / Devices Sheet
 
-private struct ActiveSessionsSheetView: View {
+struct ActiveSessionsSheetView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
     @Environment(\.dismiss) private var dismiss
@@ -2479,7 +3003,7 @@ private struct ActiveSessionsSheetView: View {
 
 // MARK: - Pro Seller Apply Sheet
 
-private struct ProSellerApplySheetView: View {
+struct ProSellerApplySheetView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @Environment(\.dismiss) private var dismiss
 
@@ -2625,7 +3149,7 @@ private struct ProSellerApplySheetView: View {
 
 // MARK: - Bug Report / Support Sheet
 
-private struct BugReportSheetView: View {
+struct BugReportSheetView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @Environment(\.dismiss) private var dismiss
 
@@ -2719,7 +3243,7 @@ private struct BugReportSheetView: View {
 
 // MARK: - Data & Display Quality Settings Sheet
 
-private struct DataQualitySettingsSheetView: View {
+struct DataQualitySettingsSheetView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @Environment(\.dismiss) private var dismiss
 
@@ -2769,6 +3293,19 @@ private struct DataQualitySettingsSheetView: View {
                 }
             }
         }
+    }
+}
+
+private struct ProfileBottomRoundedShape: Shape {
+    var radius: CGFloat = 18
+
+    func path(in rect: CGRect) -> Path {
+        let path = UIBezierPath(
+            roundedRect: rect,
+            byRoundingCorners: [.bottomLeft, .bottomRight],
+            cornerRadii: CGSize(width: radius, height: radius)
+        )
+        return Path(path.cgPath)
     }
 }
 

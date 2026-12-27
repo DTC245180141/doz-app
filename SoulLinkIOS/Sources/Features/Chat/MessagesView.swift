@@ -32,6 +32,8 @@ final class MessagesViewModel: ObservableObject {
     @Published var friends: [FriendLocationInfo] = []
     @Published var chatGroups: [GroupSummaryRecord] = []
     @Published var archivedConversations: [ArchivedConversationRecord] = []
+    @Published var friendsMoods: [FriendMoodStatusRecord] = []
+    @Published var myCurrentMood: MoodRecord?
     @Published var previewByKey: [String: (preview: String, atIso: String, unread: Int)] = [:]
     @Published var isLoading: Bool = false
     @Published var errorMessage: String?
@@ -133,6 +135,12 @@ final class MessagesViewModel: ObservableObject {
             if archivedConversations.isEmpty {
                 archivedConversations = (try? engine.getCachedArchivedConversations()) ?? []
             }
+            if myCurrentMood == nil {
+                myCurrentMood = engine.getCurrentMood()
+            }
+            if friendsMoods.isEmpty {
+                friendsMoods = engine.getCachedFriendsMoods()
+            }
             seedPreviewsFromCache(using: engine)
         }
 
@@ -182,8 +190,20 @@ final class MessagesViewModel: ObservableObject {
         if let syncedArchive = try? await engine.syncArchivedConversations() {
             self.archivedConversations = syncedArchive
         }
+        if let moods = try? await engine.fetchFriendsMoods() {
+            self.friendsMoods = moods
+        }
+        self.myCurrentMood = engine.getCurrentMood()
 
         seedPreviewsFromCache(using: engine)
+    }
+
+    func updateMyMood(emoji: String, statusText: String, using engineManager: EngineManager) async {
+        guard let engine = engineManager.engine else { return }
+        if let saved = try? await engine.updateMyMood(emoji: emoji, statusText: statusText.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            self.myCurrentMood = saved
+            HapticFeedback.success()
+        }
     }
 
     func archiveConversation(
@@ -447,6 +467,9 @@ struct MessagesView: View {
     @ObservedObject private var draftStore = ChatDraftAndScrollStore.shared
     @StateObject private var vm = MessagesViewModel()
 
+    @Binding var isInChatDetail: Bool
+    var bottomClearance: CGFloat = 84
+
     @State private var selectedFilter: MessagesFilter = .all
     @State private var searchQuery: String = ""
     @State private var activeTarget: ChatConversationTarget?
@@ -456,14 +479,40 @@ struct MessagesView: View {
 
     @State private var showArchiveSheet: Bool = false
     @State private var showCreateGroupSheet: Bool = false
+    @State private var showSearchSheet: Bool = false
+    @State private var showEditMoodSheet: Bool = false
     @State private var showCloudBackupScreen: Bool = false
     @State private var showPinSettingsSheet: Bool = false
     @State private var activeNotificationFolder: InboxNotificationFolderKind?
 
-    private static let onlineGreen = Color(red: 0.13, green: 0.77, blue: 0.37)
+    init(isInChatDetail: Binding<Bool> = .constant(false), bottomClearance: CGFloat = 84) {
+        self._isInChatDetail = isInChatDetail
+        self.bottomClearance = bottomClearance
+    }
+
+    private static let onlineGreen = MeyinAccent.onlineGreen
 
     private var onlineFriendsList: [FriendLocationInfo] {
         vm.onlineFriends(myUserId: engineManager.currentProfile?.id ?? "")
+    }
+
+    private var allDirectCount: Int {
+        vm.buildConversations(filter: .direct, query: "", myUserId: engineManager.currentProfile?.id ?? "").count
+    }
+
+    private var allGroupCount: Int {
+        vm.buildConversations(filter: .groups, query: "", myUserId: engineManager.currentProfile?.id ?? "").count
+    }
+
+    private var totalUnreadNotifications: Int {
+        max(0, engineManager.unreadNotificationsCount) + max(0, engineManager.unreadSystemNotificationsCount)
+    }
+
+    private var latestNotificationSummary: String {
+        if let sys = engineManager.systemNotifications.first {
+            return "\(sys.title) — \(sys.body)"
+        }
+        return "Tương tác, bảo mật & thông báo hệ thống"
     }
 
     private var visibleConversations: [ConversationListItem] {
@@ -475,122 +524,33 @@ struct MessagesView: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 0) {
+            pillInboxHeader
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+
             if engineManager.isNetworkOffline || !engineManager.connectionBadgeStatus.isConnected {
                 wsStatusHeader
             }
-            searchAndFilterBar
 
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    if !onlineFriendsList.isEmpty {
-                        onlineFriendsStrip
-                        Divider()
-                            .background(AppPalette.border.opacity(0.45))
-                    }
+                    moodAndOnlineStrip
+                    Divider().background(AppPalette.border.opacity(0.6))
+
+                    inboxNotificationBannerRow
+                    Divider().background(AppPalette.border.opacity(0.6))
+
+                    filterPillTabsRow
 
                     if let errorMsg = vm.errorMessage, !errorMsg.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundColor(AppPalette.danger)
-                            Text(errorMsg)
-                                .font(.caption)
-                                .foregroundColor(AppPalette.danger)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Button("Thử lại") {
-                                HapticFeedback.light()
-                                Task { await vm.refreshAll(using: engineManager) }
-                            }
-                            .font(.caption.weight(.bold))
-                            .foregroundColor(AppPalette.primary)
-                            Button {
-                                vm.errorMessage = nil
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.caption2.bold())
-                                    .foregroundColor(AppPalette.danger)
-                            }
-                        }
-                        .padding(12)
-                        .background(AppPalette.dangerSoft)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
+                        errorNoticeBanner(errorMsg)
                     }
 
-                    if !vm.archivedConversations.isEmpty {
-                        Button {
-                            HapticFeedback.light()
-                            showArchiveSheet = true
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "archivebox.fill")
-                                    .foregroundColor(AppPalette.secondary)
-                                Text("Kho lưu trữ (\(vm.archivedConversations.count))")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundColor(AppPalette.textPrimary)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption)
-                                    .foregroundColor(AppPalette.textSecondary)
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 11)
-                            .background(AppPalette.canvas)
-                        }
-                        .buttonStyle(.plain)
-                        Divider()
-                            .background(AppPalette.border.opacity(0.45))
-                    }
-
-                    inboxNotificationFolderRow(
-                        icon: "bell.badge.fill",
-                        tint: AppPalette.primary,
-                        title: "Thông báo",
-                        subtitle: "Thích, bình luận, lời mời kết bạn & Couple",
-                        unreadCount: engineManager.unreadNotificationsCount
-                    ) {
-                        activeNotificationFolder = .interaction
-                    }
-                    Divider().background(AppPalette.border.opacity(0.42)).padding(.leading, 76)
-
-                    inboxNotificationFolderRow(
-                        icon: "shield.lefthalf.filled",
-                        tint: AppPalette.secondary,
-                        title: "Thông báo hệ thống",
-                        subtitle: "Cảnh báo bảo mật, cập nhật & thông tin từ Meyin",
-                        unreadCount: engineManager.unreadSystemNotificationsCount
-                    ) {
-                        activeNotificationFolder = .system
-                    }
-                    Divider().background(AppPalette.border.opacity(0.45))
-
-                    if vm.isLoading && visibleConversations.isEmpty {
-                        ProgressView("Đang đồng bộ hội thoại...")
-                            .padding(.vertical, 40)
-                    } else if visibleConversations.isEmpty {
-                        VStack(spacing: 10) {
-                            Image(systemName: "bubble.left.and.bubble.right.fill")
-                                .font(.system(size: 36))
-                                .foregroundColor(AppPalette.secondary)
-                            Text("Chưa có cuộc trò chuyện nào")
-                                .font(.headline)
-                                .foregroundColor(AppPalette.textPrimary)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 32)
-                    } else {
-                        ForEach(Array(visibleConversations.enumerated()), id: \.element.id) { index, item in
-                            conversationRow(item)
-                            if index < visibleConversations.count - 1 {
-                                Divider()
-                                    .background(AppPalette.border.opacity(0.42))
-                                    .padding(.leading, 76)
-                            }
-                        }
-                    }
+                    conversationListContent
                 }
-                .padding(.bottom, 16)
+                .padding(.bottom, bottomClearance + 16)
             }
             .background(AppPalette.canvas)
             .refreshable {
@@ -598,46 +558,12 @@ struct MessagesView: View {
             }
         }
         .background(AppPalette.canvas.ignoresSafeArea())
-        .navigationTitle("Tin nhắn")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button {
-                    HapticFeedback.light()
-                    showArchiveSheet = true
-                } label: {
-                    Image(systemName: "archivebox")
-                }
-                .accessibilityLabel("Kho lưu trữ")
-
-                Button {
-                    HapticFeedback.light()
-                    showCloudBackupScreen = true
-                } label: {
-                    Image(systemName: "icloud.and.arrow.up")
-                }
-                .accessibilityLabel("Sao lưu E2EE & Cloud")
-
-                Button {
-                    HapticFeedback.light()
-                    if engineManager.pinSecurityState?.pinEnabled == true {
-                        engineManager.lockAppNow()
-                    } else {
-                        showPinSettingsSheet = true
-                    }
-                } label: {
-                    Image(systemName: "lock.fill")
-                }
-                .accessibilityLabel("Khóa ứng dụng bằng PIN")
-
-                Button {
-                    HapticFeedback.light()
-                    showCreateGroupSheet = true
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                }
-                .accessibilityLabel("Tạo nhóm chat")
-            }
+        .toolbar(.hidden, for: .navigationBar)
+        .onChange(of: activeTarget != nil) { inDetail in
+            isInChatDetail = inDetail || showArchiveSheet
+        }
+        .onChange(of: showArchiveSheet) { showing in
+            isInChatDetail = showing || (activeTarget != nil)
         }
         .navigationDestination(isPresented: Binding(
             get: { activeTarget != nil },
@@ -712,6 +638,21 @@ struct MessagesView: View {
             InboxNotificationsFolderSheetView(folder: folder)
                 .environmentObject(engineManager)
         }
+        .sheet(isPresented: $showSearchSheet) {
+            MessagesSearchSheetView(
+                friends: vm.friends,
+                searchQuery: $searchQuery
+            ) { target in
+                showSearchSheet = false
+                pendingScrollMessageId = nil
+                activeTarget = target
+            }
+        }
+        .sheet(isPresented: $showEditMoodSheet) {
+            EditMyMoodSheetView(currentMood: vm.myCurrentMood) { emoji, text in
+                Task { await vm.updateMyMood(emoji: emoji, statusText: text, using: engineManager) }
+            }
+        }
         .onReceive(engineManager.$activeChatSwitchTarget) { nextTarget in
             if let nextTarget {
                 engineManager.activeChatSwitchTarget = nil
@@ -735,6 +676,329 @@ struct MessagesView: View {
         pendingSheetScrollMessageId = nil
         pendingSheetChatTarget = nil
         activeTarget = target
+    }
+
+    // MARK: - Pill Header, Mood Strip, Notification Banner & Filter Tabs
+
+    private var pillInboxHeader: some View {
+        HStack(spacing: 8) {
+            Text("Tin nhắn")
+                .font(.title3.bold())
+                .foregroundColor(AppPalette.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                HapticFeedback.light()
+                showArchiveSheet = true
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: "archivebox.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(AppPalette.primary)
+                        .frame(width: 36, height: 36)
+
+                    if !vm.archivedConversations.isEmpty {
+                        Text("\(vm.archivedConversations.count)")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(MeyinAccent.redBadge)
+                            .clipShape(Capsule())
+                            .offset(x: 2, y: 1)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Tin nhắn chờ và lưu trữ")
+
+            Button {
+                HapticFeedback.light()
+                showCreateGroupSheet = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .frame(width: 34, height: 34)
+                    .background(AppPalette.surfaceElevated)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Tạo nhóm hoặc chat mới")
+
+            Button {
+                HapticFeedback.light()
+                showSearchSheet = true
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .frame(width: 34, height: 34)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Tìm kiếm người dùng để nhắn tin")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(AppPalette.surface)
+        .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .stroke(AppPalette.border.opacity(0.85), lineWidth: 0.75)
+        )
+    }
+
+    private var moodAndOnlineStrip: some View {
+        let myName = engineManager.currentProfile?.displayName ?? engineManager.currentProfile?.username ?? "Tôi"
+        let myAvatar = engineManager.currentProfile?.avatarUrl
+
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 14) {
+                Button {
+                    HapticFeedback.light()
+                    showEditMoodSheet = true
+                } label: {
+                    VStack(spacing: 5) {
+                        ZStack(alignment: .bottomTrailing) {
+                            AvatarCircleView(avatarUrl: myAvatar, displayName: myName, size: 52)
+                            Text(vm.myCurrentMood?.emoji.isEmpty == false ? (vm.myCurrentMood?.emoji ?? "+") : "+")
+                                .font(.system(size: 11, weight: .bold))
+                                .padding(4)
+                                .background(AppPalette.primarySoft)
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(AppPalette.canvas, lineWidth: 1.5))
+                        }
+                        Text(vm.myCurrentMood?.statusText.isEmpty == false ? (vm.myCurrentMood?.statusText ?? "Ghim tâm trạng") : "Ghim tâm trạng")
+                            .font(.caption2)
+                            .foregroundColor(AppPalette.textSecondary)
+                            .lineLimit(1)
+                    }
+                    .frame(width: 68)
+                }
+                .buttonStyle(.plain)
+
+                if !vm.friendsMoods.isEmpty {
+                    ForEach(vm.friendsMoods, id: \.userId) { mood in
+                        Button {
+                            HapticFeedback.light()
+                            pendingScrollMessageId = nil
+                            activeTarget = ChatConversationTarget(
+                                kind: .direct,
+                                targetId: mood.userId,
+                                title: mood.displayName.isEmpty ? mood.username : mood.displayName,
+                                subtitle: "@\(mood.username)",
+                                avatarUrl: mood.avatarUrl,
+                                isOnline: mood.isOnline,
+                                isVerified: false
+                            )
+                        } label: {
+                            VStack(spacing: 5) {
+                                ZStack(alignment: .bottomTrailing) {
+                                    AvatarCircleView(avatarUrl: mood.avatarUrl, displayName: mood.displayName, size: 52)
+                                        .overlay {
+                                            if mood.isOnline {
+                                                Circle()
+                                                    .stroke(mood.isCouple ? MeyinAccent.pink : Self.onlineGreen, lineWidth: 2.2)
+                                                    .padding(-2)
+                                            }
+                                        }
+                                    if !mood.emoji.isEmpty {
+                                        Text(mood.emoji)
+                                            .font(.system(size: 11))
+                                            .padding(3.5)
+                                            .background(AppPalette.surfaceElevated)
+                                            .clipShape(Circle())
+                                            .overlay(Circle().stroke(AppPalette.canvas, lineWidth: 1.5))
+                                    }
+                                }
+                                Text(mood.statusText.isEmpty ? mood.displayName : mood.statusText)
+                                    .font(.caption2.weight(mood.isCouple ? .semibold : .regular))
+                                    .foregroundColor(mood.isCouple ? MeyinAccent.pink : AppPalette.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 68)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    ForEach(onlineFriendsList, id: \.userId) { friend in
+                        let displayName = friend.displayName.isEmpty ? friend.username : friend.displayName
+                        Button {
+                            HapticFeedback.light()
+                            pendingScrollMessageId = nil
+                            activeTarget = ChatConversationTarget(
+                                kind: .direct,
+                                targetId: friend.userId,
+                                title: displayName,
+                                subtitle: "@\(friend.username)",
+                                avatarUrl: friend.avatarUrl,
+                                isOnline: friend.isOnline,
+                                isVerified: friend.isVerifiedRealUser
+                            )
+                        } label: {
+                            VStack(spacing: 5) {
+                                ZStack(alignment: .bottomTrailing) {
+                                    AvatarCircleView(avatarUrl: friend.avatarUrl, displayName: displayName, size: 52)
+                                        .overlay(
+                                            Circle()
+                                                .stroke(Self.onlineGreen, lineWidth: 2.2)
+                                                .padding(-2)
+                                        )
+                                    Circle()
+                                        .fill(Self.onlineGreen)
+                                        .frame(width: 13, height: 13)
+                                        .overlay(Circle().stroke(AppPalette.canvas, lineWidth: 2))
+                                }
+                                Text(displayName)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundColor(AppPalette.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 68)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+        .background(AppPalette.canvas)
+    }
+
+    private var inboxNotificationBannerRow: some View {
+        Button {
+            HapticFeedback.light()
+            activeNotificationFolder = engineManager.unreadSystemNotificationsCount > engineManager.unreadNotificationsCount ? .system : .interaction
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color(red: 1.0, green: 45.0 / 255.0, blue: 85.0 / 255.0).opacity(0.16))
+                        .frame(width: 48, height: 48)
+                    Image(systemName: "bell.fill")
+                        .font(.system(size: 20))
+                        .foregroundColor(Color(red: 1.0, green: 45.0 / 255.0, blue: 85.0 / 255.0))
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Thông báo")
+                        .font(.subheadline.bold())
+                        .foregroundColor(AppPalette.textPrimary)
+                    Text(verbatim: latestNotificationSummary)
+                        .font(.caption)
+                        .fontWeight(totalUnreadNotifications > 0 ? .semibold : .regular)
+                        .foregroundColor(totalUnreadNotifications > 0 ? AppPalette.textPrimary : AppPalette.textSecondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if totalUnreadNotifications > 0 {
+                    Text(totalUnreadNotifications > 99 ? "99+" : "\(totalUnreadNotifications)")
+                        .font(.caption2.bold())
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(MeyinAccent.redBadge)
+                        .clipShape(Capsule())
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(AppPalette.textSecondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(AppPalette.canvas)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var filterPillTabsRow: some View {
+        HStack(spacing: 8) {
+            ForEach(MessagesFilter.allCases) { f in
+                let isSelected = selectedFilter == f
+                let count: Int = {
+                    switch f {
+                    case .all: return allDirectCount + allGroupCount
+                    case .direct: return allDirectCount
+                    case .groups: return allGroupCount
+                    }
+                }()
+                Button {
+                    HapticFeedback.light()
+                    selectedFilter = f
+                } label: {
+                    Text("\(f.title) (\(count))")
+                        .font(.caption.weight(isSelected ? .bold : .medium))
+                        .foregroundColor(isSelected ? .white : AppPalette.textPrimary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(isSelected ? MeyinAccent.pink : AppPalette.surfaceElevated)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    @ViewBuilder
+    private var conversationListContent: some View {
+        if vm.isLoading && visibleConversations.isEmpty {
+            ProgressView("Đang đồng bộ hội thoại...")
+                .padding(.vertical, 40)
+        } else if visibleConversations.isEmpty {
+            VStack(spacing: 10) {
+                Image(systemName: "bubble.left.and.bubble.right.fill")
+                    .font(.system(size: 36))
+                    .foregroundColor(AppPalette.secondary)
+                Text("Chưa có cuộc trò chuyện nào")
+                    .font(.headline)
+                    .foregroundColor(AppPalette.textPrimary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 32)
+        } else {
+            ForEach(Array(visibleConversations.enumerated()), id: \.element.id) { index, item in
+                conversationRow(item)
+                if index < visibleConversations.count - 1 {
+                    Divider()
+                        .background(AppPalette.border.opacity(0.45))
+                        .padding(.leading, 76)
+                }
+            }
+        }
+    }
+
+    private func errorNoticeBanner(_ errorMsg: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(AppPalette.danger)
+            Text(verbatim: errorMsg)
+                .font(.caption)
+                .foregroundColor(AppPalette.danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Thử lại") {
+                HapticFeedback.light()
+                Task { await vm.refreshAll(using: engineManager) }
+            }
+            .font(.caption.weight(.bold))
+            .foregroundColor(AppPalette.primary)
+            Button {
+                vm.errorMessage = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.bold())
+                    .foregroundColor(AppPalette.danger)
+            }
+        }
+        .padding(12)
+        .background(AppPalette.dangerSoft)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
     }
 
     private func inboxNotificationFolderRow(
@@ -935,39 +1199,41 @@ struct MessagesView: View {
 
     private func conversationRow(_ item: ConversationListItem) -> some View {
         let draft = draftStore.draft(for: item.target.conversationKey)
+        let hasHistory = !item.lastAtIso.isEmpty || item.unreadCount > 0 || !draft.isEmpty
         return Button {
             HapticFeedback.light()
             pendingScrollMessageId = nil
             activeTarget = item.target
         } label: {
             HStack(spacing: 12) {
-                ZStack(alignment: .bottomTrailing) {
-                    AvatarCircleView(
-                        avatarUrl: item.target.avatarUrl,
-                        displayName: item.target.title,
-                        size: 50
-                    )
-                    .overlay {
-                        if item.target.kind == .direct && item.target.isOnline {
-                            Circle()
-                                .stroke(Self.onlineGreen, lineWidth: 2.2)
-                                .padding(-2)
-                        }
+                if item.target.kind == .group {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .fill(AppPalette.secondary.opacity(0.16))
+                            .frame(width: 50, height: 50)
+                        Image(systemName: "person.3.fill")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(AppPalette.secondary)
                     }
-
-                    if item.target.kind == .direct && item.target.isOnline {
-                        Circle()
-                            .fill(Self.onlineGreen)
-                            .frame(width: 13, height: 13)
-                            .overlay(Circle().stroke(AppPalette.canvas, lineWidth: 2))
-                    } else if item.target.kind == .group {
-                        ZStack {
+                } else {
+                    ZStack(alignment: .bottomTrailing) {
+                        AvatarCircleView(
+                            avatarUrl: item.target.avatarUrl,
+                            displayName: item.target.title,
+                            size: 50
+                        )
+                        .overlay {
+                            if item.target.isOnline {
+                                Circle()
+                                    .stroke(Self.onlineGreen, lineWidth: 2.2)
+                                    .padding(-2)
+                            }
+                        }
+                        if item.target.isOnline {
                             Circle()
-                                .fill(AppPalette.secondary)
-                                .frame(width: 18, height: 18)
-                            Image(systemName: "person.2.fill")
-                                .font(.system(size: 8, weight: .bold))
-                                .foregroundColor(.white)
+                                .fill(Self.onlineGreen)
+                                .frame(width: 13, height: 13)
+                                .overlay(Circle().stroke(AppPalette.canvas, lineWidth: 2))
                         }
                     }
                 }
@@ -981,7 +1247,15 @@ struct MessagesView: View {
                         if item.target.isVerified {
                             VerifiedRealUserStarBadge(compact: true)
                         }
-                        if item.isCouple {
+                        if item.target.kind == .group {
+                            Text(item.target.subtitle.replacingOccurrences(of: "·", with: "•"))
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(AppPalette.secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(AppPalette.secondary.opacity(0.14))
+                                .clipShape(Capsule())
+                        } else if item.isCouple {
                             Text("Người thương")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(AppPalette.primary)
@@ -991,28 +1265,43 @@ struct MessagesView: View {
                                 .clipShape(Capsule())
                         }
                         Spacer(minLength: 4)
+                    }
+
+                    if item.target.kind == .direct && !hasHistory {
+                        Text(item.target.subtitle)
+                            .font(.caption)
+                            .foregroundColor(AppPalette.textSecondary)
+                            .lineLimit(1)
+                    } else if !draft.isEmpty {
+                        Text("[Nháp] \(draft)")
+                            .font(.caption)
+                            .foregroundColor(AppPalette.primary)
+                            .lineLimit(1)
+                    } else {
+                        Text(item.lastPreview)
+                            .font(.caption)
+                            .foregroundColor(item.unreadCount > 0 ? AppPalette.textPrimary : AppPalette.textSecondary)
+                            .fontWeight(item.unreadCount > 0 ? .semibold : .regular)
+                            .lineLimit(1)
+                    }
+                }
+
+                if item.target.kind == .direct && !hasHistory {
+                    Text("Nhắn tin")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(MeyinAccent.pink)
+                        .clipShape(Capsule())
+                } else {
+                    VStack(alignment: .trailing, spacing: 4) {
                         let timeText = VietnameseTimeFormatter.relative(from: item.lastAtIso)
                         if !timeText.isEmpty {
                             Text(timeText)
                                 .font(.caption2)
                                 .foregroundColor(item.unreadCount > 0 ? AppPalette.primary : AppPalette.textSecondary)
                         }
-                    }
-
-                    HStack(spacing: 6) {
-                        if !draft.isEmpty {
-                            Text("[Nháp] \(draft)")
-                                .font(.caption)
-                                .foregroundColor(AppPalette.primary)
-                                .lineLimit(1)
-                        } else {
-                            Text(item.lastPreview)
-                                .font(.caption)
-                                .foregroundColor(item.unreadCount > 0 ? AppPalette.textPrimary : AppPalette.textSecondary)
-                                .fontWeight(item.unreadCount > 0 ? .semibold : .regular)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 4)
                         if item.unreadCount > 0 {
                             Text(item.unreadCount > 99 ? "99+" : "\(item.unreadCount)")
                                 .font(.caption2.bold())
@@ -1026,8 +1315,9 @@ struct MessagesView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 11)
+            .padding(.vertical, 12)
             .background(AppPalette.canvas)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -1456,5 +1746,184 @@ private struct InboxNotificationsFolderSheetView: View {
                 engineManager.unreadNotificationsCount = max(0, engineManager.unreadNotificationsCount - unreadIds.count)
             }
         }
+    }
+}
+
+// MARK: - Search Users & Conversations Sheet
+
+private struct MessagesSearchSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let friends: [FriendLocationInfo]
+    @Binding var searchQuery: String
+    let onSelectTarget: (ChatConversationTarget) -> Void
+
+    @State private var localQuery: String = ""
+
+    private var filteredFriends: [FriendLocationInfo] {
+        let q = localQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return friends }
+        return friends.filter {
+            $0.displayName.lowercased().contains(q) ||
+                $0.username.lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundColor(AppPalette.textSecondary)
+                    TextField("Tìm bạn bè theo tên hoặc @username...", text: $localQuery)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    if !localQuery.isEmpty {
+                        Button { localQuery = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(AppPalette.textSecondary)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(AppPalette.surface)
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(AppPalette.border, lineWidth: 0.6))
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+
+                List(filteredFriends, id: \.userId) { friend in
+                    let name = friend.displayName.isEmpty ? friend.username : friend.displayName
+                    Button {
+                        onSelectTarget(
+                            ChatConversationTarget(
+                                kind: .direct,
+                                targetId: friend.userId,
+                                title: name,
+                                subtitle: "@\(friend.username)",
+                                avatarUrl: friend.avatarUrl,
+                                isOnline: friend.isOnline,
+                                isVerified: friend.isVerifiedRealUser
+                            )
+                        )
+                    } label: {
+                        HStack(spacing: 12) {
+                            AvatarCircleView(avatarUrl: friend.avatarUrl, displayName: name, size: 42)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 4) {
+                                    Text(name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(AppPalette.textPrimary)
+                                    if friend.isVerifiedRealUser {
+                                        VerifiedRealUserStarBadge(compact: true)
+                                    }
+                                }
+                                Text("@\(friend.username)")
+                                    .font(.caption)
+                                    .foregroundColor(AppPalette.textSecondary)
+                            }
+                            Spacer()
+                            Text("Nhắn tin")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(MeyinAccent.pink)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    .listRowBackground(AppPalette.surface)
+                }
+                .scrollContentBackground(.hidden)
+            }
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle("Tìm người nhắn tin")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+            .onAppear { localQuery = searchQuery }
+            .onChange(of: localQuery) { next in searchQuery = next }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+// MARK: - Edit My Mood Sheet
+
+private struct EditMyMoodSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let currentMood: MoodRecord?
+    let onSave: (String, String) -> Void
+
+    @State private var selectedEmoji: String = "✨"
+    @State private var statusText: String = ""
+
+    private let presets = ["🥰", "✨", "☕", "😴", "💻", "🥺", "🔥", "🎧"]
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(presets, id: \.self) { emoji in
+                            let isSelected = selectedEmoji == emoji
+                            Button {
+                                HapticFeedback.light()
+                                selectedEmoji = emoji
+                            } label: {
+                                Text(emoji)
+                                    .font(.title2)
+                                    .frame(width: 46, height: 46)
+                                    .background(isSelected ? AppPalette.primarySoft : AppPalette.surface)
+                                    .clipShape(Circle())
+                                    .overlay(
+                                        Circle()
+                                            .stroke(isSelected ? MeyinAccent.pink : AppPalette.border, lineWidth: isSelected ? 1.5 : 0.6)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                }
+
+                TextField("Ghi chú ngắn (tối đa 60 ký tự)", text: $statusText)
+                    .padding(12)
+                    .background(AppPalette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(AppPalette.border, lineWidth: 0.6)
+                    )
+                    .onChange(of: statusText) { val in
+                        if val.count > 60 { statusText = String(val.prefix(60)) }
+                    }
+
+                Spacer()
+            }
+            .padding(18)
+            .background(AppPalette.background.ignoresSafeArea())
+            .navigationTitle("Trạng thái ghim của bạn")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Lưu") {
+                        onSave(selectedEmoji, statusText)
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear {
+                selectedEmoji = currentMood?.emoji.isEmpty == false ? (currentMood?.emoji ?? "✨") : "✨"
+                statusText = currentMood?.statusText ?? ""
+            }
+        }
+        .presentationDetents([.fraction(0.38), .medium])
     }
 }

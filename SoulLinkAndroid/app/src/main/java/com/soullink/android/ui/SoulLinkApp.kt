@@ -4382,7 +4382,7 @@ private fun MainHomeScreen(
         DynamicMediaPillHost(
             imageLoader = imageLoader,
             isInPictureInPictureMode = isInPictureInPictureMode,
-            miniPlayerBottomPadding = navBottomPadding + if (shouldShowBottomNav) 90.dp else 14.dp,
+            miniPlayerBottomPadding = navBottomPadding + if (shouldShowBottomNav) 70.dp else 14.dp,
             hideOverlay = showMusicScreen,
             onOpenMusicPlayer = { stateViewModel.updateShowMusicScreen(true) },
         )

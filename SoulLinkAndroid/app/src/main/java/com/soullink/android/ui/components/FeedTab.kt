@@ -417,12 +417,14 @@ fun FeedTabContent(
         initialFirstVisibleItemIndex = stateViewModel.feedScrollIndex,
         initialFirstVisibleItemScrollOffset = stateViewModel.feedScrollOffset,
     )
+    val feedInactivityTracker = rememberMeyinInactivityTracker()
     LaunchedEffect(feedListState) {
         snapshotFlow {
             feedListState.firstVisibleItemIndex to feedListState.firstVisibleItemScrollOffset
         }
             .distinctUntilChanged()
             .collect { (idx, offset) ->
+                feedInactivityTracker.notifyInteraction()
                 stateViewModel.updateFeedScroll(idx, offset)
             }
     }
@@ -441,7 +443,6 @@ fun FeedTabContent(
     var isFeedVideoPlaying by remember { mutableStateOf(false) }
     var feedVideoPlaybackState by remember { mutableIntStateOf(Player.STATE_IDLE) }
     var isFeedVideoIdleReleased by remember { mutableStateOf(false) }
-    var feedInteractionNonce by remember { mutableIntStateOf(0) }
     var feedVideoErrorMessage by remember { mutableStateOf<String?>(null) }
     var feedVideoRetryNonce by remember { mutableIntStateOf(0) }
     var handledFeedRetryNonce by remember { mutableIntStateOf(0) }
@@ -686,7 +687,7 @@ fun FeedTabContent(
         if (isFeedVideoIdleReleased) {
             isFeedVideoIdleReleased = false
         }
-        feedInteractionNonce += 1
+        feedInactivityTracker.notifyInteraction()
     }
 
     MeyinVideoInactivityCheck(
@@ -697,11 +698,7 @@ fun FeedTabContent(
             feedVideoPlaybackState == Player.STATE_ENDED ||
             feedVideoPlaybackState == Player.STATE_IDLE ||
             (!isFeedVideoPlaying && !isFeedVideoBuffering),
-        interactionResetKey = Triple(
-            activeVideoPostId,
-            feedListState.firstVisibleItemIndex,
-            feedInteractionNonce,
-        ),
+        tracker = feedInactivityTracker,
         onIdleRelease = {
             isFeedVideoIdleReleased = true
             isFeedVideoPlaying = false
@@ -710,7 +707,7 @@ fun FeedTabContent(
             clearWindowKeepScreenOn(context)
         },
         onContinueWatching = {
-            feedInteractionNonce += 1
+            feedInactivityTracker.notifyInteraction()
         },
     )
 
@@ -1580,7 +1577,7 @@ fun FeedTabContent(
         modifier = Modifier
             .fillMaxSize()
             .background(feedBgColor)
-            .meyinInactivityTouchObserver { feedInteractionNonce += 1 },
+            .meyinInactivityTouchObserver(feedInactivityTracker),
     ) {
         // Compact iOS OLED header that smoothly transitions to frosted glass when scrolled
         Column(
@@ -2154,7 +2151,7 @@ fun FeedTabContent(
                     videoErrorMessage = if (isActiveVideo) feedVideoErrorMessage else null,
                     onToggleVideoMute = { isFeedVideoMuted = !isFeedVideoMuted },
                     onToggleVideoPlayPause = {
-                        feedInteractionNonce += 1
+                        feedInactivityTracker.notifyInteraction()
                         if (isActiveVideo) {
                             val player = activeFeedExoPlayer
                             if (player != null) {
@@ -2192,7 +2189,7 @@ fun FeedTabContent(
                         )
                     },
                     onRetryVideo = {
-                        feedInteractionNonce += 1
+                        feedInactivityTracker.notifyInteraction()
                         if (isActiveVideo) {
                             isFeedVideoIdleReleased = false
                             feedVideoErrorMessage = null

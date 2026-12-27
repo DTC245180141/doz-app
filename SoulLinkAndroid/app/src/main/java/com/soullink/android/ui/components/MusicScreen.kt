@@ -26,19 +26,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Movie
@@ -52,6 +57,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
@@ -107,6 +113,8 @@ import com.soullink.android.service.DozMusicQueueItem
 import com.soullink.android.ui.media.ImageFilterProcessor
 import com.soullink.android.ui.media.LocalMusicLibraryStore
 import com.soullink.android.ui.media.MusicCacheManager
+import com.soullink.android.ui.media.NormalizedCropRect
+import com.soullink.android.ui.media.PersonalMusicAlbum
 import com.soullink.android.ui.media.ProtectedRemoteImageModel
 import com.soullink.android.ui.media.rememberPerformanceProfile
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
@@ -116,6 +124,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.soullink_core.SoulLinkEngine
+import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -144,9 +153,27 @@ fun MusicScreen(
     var isSavingTrackCover by remember { mutableStateOf(false) }
     var showEqSheet by remember { mutableStateOf(false) }
     var showFullPlayerSheet by remember { mutableStateOf(false) }
+    var showSleepTimerDialog by remember { mutableStateOf(false) }
     var isSearchFocused by remember { mutableStateOf(false) }
     var downloadingTrackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var downloadedTrackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedTab by remember { mutableStateOf(MusicLibraryTab.ALL) }
+    var favoriteTrackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var personalAlbums by remember { mutableStateOf<List<PersonalMusicAlbum>>(emptyList()) }
+    var selectedAlbumId by remember { mutableStateOf<String?>(null) }
+    var showCreateAlbumDialog by remember { mutableStateOf(false) }
+    var renamingAlbum by remember { mutableStateOf<PersonalMusicAlbum?>(null) }
+    var deletingAlbum by remember { mutableStateOf<PersonalMusicAlbum?>(null) }
+    var albumTargetTrack by remember { mutableStateOf<RoyaltyFreeTrack?>(null) }
+    var pendingAlbumCoverUri by remember { mutableStateOf<Uri?>(null) }
+
+    val pickAlbumCoverLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            pendingAlbumCoverUri = uri
+        }
+    }
 
     val pickVideoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -240,7 +267,11 @@ fun MusicScreen(
     }
 
     BackHandler(enabled = pendingEditorSource == null && pendingCoverCropPair == null) {
-        onBack()
+        if (selectedTab == MusicLibraryTab.ALBUMS && selectedAlbumId != null) {
+            selectedAlbumId = null
+        } else {
+            onBack()
+        }
     }
 
     suspend fun loadLibrary() {
@@ -296,6 +327,12 @@ fun MusicScreen(
     }
 
     LaunchedEffect(Unit) {
+        favoriteTrackIds = runCatching {
+            LocalMusicLibraryStore.loadFavoriteTrackIds(context)
+        }.getOrDefault(emptySet())
+        personalAlbums = runCatching {
+            LocalMusicLibraryStore.loadPersonalAlbums(context)
+        }.getOrDefault(emptyList())
         loadLibrary()
     }
 
@@ -322,6 +359,19 @@ fun MusicScreen(
                     track.genre.lowercase().contains(q) ||
                     fmt.lowercase().contains(q)
             }.toImmutableList()
+        }
+    }
+
+    fun toggleFavoriteTrack(trackId: String) {
+        if (trackId.isBlank()) return
+        haptics.onSegmentTick()
+        val isCurrentlyLiked = trackId in favoriteTrackIds
+        val next = if (isCurrentlyLiked) favoriteTrackIds - trackId else favoriteTrackIds + trackId
+        favoriteTrackIds = next
+        scope.launch {
+            runCatching {
+                LocalMusicLibraryStore.saveFavoriteTrackIds(context, next)
+            }
         }
     }
 
@@ -427,6 +477,17 @@ fun MusicScreen(
                             importAudioLauncher.launch(arrayOf("audio/*"))
                         },
                     )
+                    DropdownMenuItem(
+                        text = { Text("Tạo album mới", color = colorScheme.onSurface) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Album, contentDescription = null, tint = MeyinHeartAccent)
+                        },
+                        onClick = {
+                            showStudioMenu = false
+                            pendingAlbumCoverUri = null
+                            showCreateAlbumDialog = true
+                        },
+                    )
                 }
             }
             Box {
@@ -456,6 +517,27 @@ fun MusicScreen(
                             showMoreMenu = false
                             haptics.onSegmentTick()
                             showEqSheet = true
+                        },
+                    )
+                    val sleepTimerActive = mediaState.isSleepTimerActive
+                    DropdownMenuItem(
+                        text = {
+                            SleepTimerMenuText(
+                                endOfTrack = mediaState.sleepTimerEndOfTrack,
+                                isActive = sleepTimerActive,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Timer,
+                                contentDescription = null,
+                                tint = if (sleepTimerActive) MeyinHeartAccent else colorScheme.onSurface,
+                            )
+                        },
+                        onClick = {
+                            showMoreMenu = false
+                            haptics.onSegmentTick()
+                            showSleepTimerDialog = true
                         },
                     )
                     DropdownMenuItem(
@@ -627,6 +709,20 @@ fun MusicScreen(
             }
         }
 
+        // Library Filter Tabs: Tất cả | Yêu thích | Album
+        MusicLibraryTabRow(
+            selectedTab = selectedTab,
+            favoritesCount = favoriteTrackIds.size,
+            albumsCount = personalAlbums.size,
+            onSelectTab = { tab ->
+                haptics.onSegmentTick()
+                selectedTab = tab
+                if (tab != MusicLibraryTab.ALBUMS) {
+                    selectedAlbumId = null
+                }
+            },
+        )
+
         // Track List States
         when (val state = catalogState) {
             MusicCatalogUiState.Loading -> {
@@ -700,100 +796,497 @@ fun MusicScreen(
             }
 
             is MusicCatalogUiState.Success -> {
-                if (filteredTracks.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "Không tìm thấy bài hát phù hợp.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colorScheme.onSurfaceVariant,
+                fun playTrackList(source: List<RoyaltyFreeTrack>, startIndex: Int = 0, shuffle: Boolean = false) {
+                    val ordered = if (shuffle) source.shuffled() else source
+                    val queue = buildQueueItems(ordered)
+                    if (queue.isNotEmpty()) {
+                        val safeIndex = if (shuffle) 0 else startIndex.coerceIn(0, queue.lastIndex)
+                        DozMediaPlaybackController.playMusicQueue(
+                            context = context,
+                            engine = engine,
+                            tracks = queue,
+                            startIndex = safeIndex,
                         )
                     }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 4.dp,
-                            bottom = 24.dp,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        itemsIndexed(
-                            items = filteredTracks,
-                            key = { _, track -> track.id },
-                        ) { index, track ->
-                            val isCurrent = mediaState.isActive && mediaState.mediaId == track.id
-                            val formatLabel = inferTrackFormatLabel(track)
-                            val isDownloading = track.id in downloadingTrackIds
-                            val isDownloaded = track.id in downloadedTrackIds
-                            MusicTrackRow(
-                                index = index + 1,
-                                track = track,
-                                formatLabel = formatLabel,
-                                imageLoader = imageLoader,
-                                isCurrent = isCurrent,
-                                isPlaying = isCurrent && mediaState.isPlaying,
-                                canEditCover = canEditTrackCover(track),
-                                isDownloading = isDownloading,
-                                isDownloaded = isDownloaded,
-                                onDownloadClick = {
-                                    if (isDownloading) return@MusicTrackRow
-                                    if (isDownloaded) {
-                                        Toast.makeText(context, "Đã có trong Music/Meyin", Toast.LENGTH_SHORT).show()
-                                        return@MusicTrackRow
-                                    }
-                                    val resolvedUrl = resolvePlayableTrackUrl(context = context, track = track, engine = engine)
-                                    if (resolvedUrl.isBlank()) {
-                                        Toast.makeText(context, "Không tìm thấy đường dẫn nhạc", Toast.LENGTH_SHORT).show()
-                                        return@MusicTrackRow
-                                    }
-                                    haptics.onSegmentTick()
-                                    downloadingTrackIds = downloadingTrackIds + track.id
-                                    scope.launch {
-                                        MusicDownloadHelper.downloadTrackToMediaStore(context, track, resolvedUrl)
-                                            .onSuccess {
-                                                downloadedTrackIds = downloadedTrackIds + track.id
-                                                Toast.makeText(context, "Đã tải vào Music/Meyin", Toast.LENGTH_SHORT).show()
-                                            }
-                                            .onFailure { err ->
-                                                Toast.makeText(
-                                                    context,
-                                                    err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Tải xuống thất bại",
-                                                    Toast.LENGTH_SHORT,
-                                                ).show()
-                                            }
-                                        downloadingTrackIds = downloadingTrackIds - track.id
-                                    }
-                                },
-                                onChangeCover = { launchCoverPickerForTrack(track) },
-                                onClick = {
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastTrackTapMs < 350L) return@MusicTrackRow
-                                    lastTrackTapMs = now
-                                    haptics.onSegmentTick()
+                }
 
-                                    if (isCurrent) {
-                                        DozMediaPlaybackController.togglePlayPause()
-                                    } else {
-                                        val queue = buildQueueItems(filteredTracks)
-                                        val targetIdx = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-                                        DozMediaPlaybackController.playMusicQueue(
-                                            context = context,
-                                            engine = engine,
-                                            tracks = queue,
-                                            startIndex = targetIdx,
-                                        )
-                                    }
+                when (selectedTab) {
+                    MusicLibraryTab.ALL -> {
+                        if (filteredTracks.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Không tìm thấy bài hát phù hợp.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 4.dp,
+                                    bottom = 24.dp,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                itemsIndexed(
+                                    items = filteredTracks,
+                                    key = { _, track -> track.id },
+                                    contentType = { _, _ -> "track_row" },
+                                ) { index, track ->
+                                    val isCurrent = mediaState.isActive && mediaState.mediaId == track.id
+                                    val formatLabel = inferTrackFormatLabel(track)
+                                    val isDownloading = track.id in downloadingTrackIds
+                                    val isDownloaded = track.id in downloadedTrackIds
+                                    val isFavorite = track.id in favoriteTrackIds
+                                    MusicTrackRow(
+                                        index = index + 1,
+                                        track = track,
+                                        formatLabel = formatLabel,
+                                        imageLoader = imageLoader,
+                                        isCurrent = isCurrent,
+                                        isPlaying = isCurrent && mediaState.isPlaying,
+                                        isFavorite = isFavorite,
+                                        canEditCover = canEditTrackCover(track),
+                                        isDownloading = isDownloading,
+                                        isDownloaded = isDownloaded,
+                                        onToggleFavorite = { toggleFavoriteTrack(track.id) },
+                                        onAddToAlbum = {
+                                            haptics.onSegmentTick()
+                                            albumTargetTrack = track
+                                        },
+                                        onRemoveFromAlbum = null,
+                                        onDownloadClick = {
+                                            if (isDownloading) return@MusicTrackRow
+                                            if (isDownloaded) {
+                                                Toast.makeText(context, "Đã có trong Music/Meyin", Toast.LENGTH_SHORT).show()
+                                                return@MusicTrackRow
+                                            }
+                                            val resolvedUrl = resolvePlayableTrackUrl(context = context, track = track, engine = engine)
+                                            if (resolvedUrl.isBlank()) {
+                                                Toast.makeText(context, "Không tìm thấy đường dẫn nhạc", Toast.LENGTH_SHORT).show()
+                                                return@MusicTrackRow
+                                            }
+                                            haptics.onSegmentTick()
+                                            downloadingTrackIds = downloadingTrackIds + track.id
+                                            scope.launch {
+                                                MusicDownloadHelper.downloadTrackToMediaStore(context, track, resolvedUrl)
+                                                    .onSuccess {
+                                                        downloadedTrackIds = downloadedTrackIds + track.id
+                                                        Toast.makeText(context, "Đã tải vào Music/Meyin", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                    .onFailure { err ->
+                                                        Toast.makeText(
+                                                            context,
+                                                            err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Tải xuống thất bại",
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    }
+                                                downloadingTrackIds = downloadingTrackIds - track.id
+                                            }
+                                        },
+                                        onChangeCover = { launchCoverPickerForTrack(track) },
+                                        onClick = {
+                                            val now = System.currentTimeMillis()
+                                            if (now - lastTrackTapMs < 350L) return@MusicTrackRow
+                                            lastTrackTapMs = now
+                                            haptics.onSegmentTick()
+
+                                            if (isCurrent) {
+                                                DozMediaPlaybackController.togglePlayPause()
+                                            } else {
+                                                val queue = buildQueueItems(filteredTracks)
+                                                val targetIdx = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                                                DozMediaPlaybackController.playMusicQueue(
+                                                    context = context,
+                                                    engine = engine,
+                                                    tracks = queue,
+                                                    startIndex = targetIdx,
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    MusicLibraryTab.FAVORITES -> {
+                        val favoriteTracks = remember(filteredTracks, favoriteTrackIds) {
+                            filteredTracks.filter { it.id in favoriteTrackIds }
+                        }
+                        Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                            MusicCollectionActionHeader(
+                                title = "Bộ nhạc yêu thích",
+                                subtitle = "${favoriteTracks.size} bài hát đã thích",
+                                enabled = favoriteTracks.isNotEmpty(),
+                                onPlayAll = {
+                                    haptics.onSegmentTick()
+                                    playTrackList(favoriteTracks, startIndex = 0, shuffle = false)
+                                },
+                                onShufflePlay = {
+                                    haptics.onSegmentTick()
+                                    playTrackList(favoriteTracks, shuffle = true)
                                 },
                             )
+                            if (favoriteTracks.isEmpty()) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().weight(1f).padding(24.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.FavoriteBorder,
+                                            contentDescription = null,
+                                            tint = MeyinHeartAccent,
+                                            modifier = Modifier.size(36.dp),
+                                        )
+                                        Text(
+                                            text = "Chưa có bài hát yêu thích nào.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            text = "Bấm biểu tượng trái tim trên bài hát để lưu vào đây.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                }
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxWidth().weight(1f),
+                                    contentPadding = PaddingValues(
+                                        start = 16.dp,
+                                        end = 16.dp,
+                                        top = 4.dp,
+                                        bottom = 24.dp,
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    itemsIndexed(
+                                        items = favoriteTracks,
+                                        key = { _, track -> "fav_${track.id}" },
+                                        contentType = { _, _ -> "track_row" },
+                                    ) { index, track ->
+                                        val isCurrent = mediaState.isActive && mediaState.mediaId == track.id
+                                        MusicTrackRow(
+                                            index = index + 1,
+                                            track = track,
+                                            formatLabel = inferTrackFormatLabel(track),
+                                            imageLoader = imageLoader,
+                                            isCurrent = isCurrent,
+                                            isPlaying = isCurrent && mediaState.isPlaying,
+                                            isFavorite = true,
+                                            canEditCover = canEditTrackCover(track),
+                                            isDownloading = track.id in downloadingTrackIds,
+                                            isDownloaded = track.id in downloadedTrackIds,
+                                            onToggleFavorite = { toggleFavoriteTrack(track.id) },
+                                            onAddToAlbum = {
+                                                haptics.onSegmentTick()
+                                                albumTargetTrack = track
+                                            },
+                                            onRemoveFromAlbum = null,
+                                            onDownloadClick = {
+                                                val isDownloading = track.id in downloadingTrackIds
+                                                val isDownloaded = track.id in downloadedTrackIds
+                                                if (isDownloading) return@MusicTrackRow
+                                                if (isDownloaded) {
+                                                    Toast.makeText(context, "Đã có trong Music/Meyin", Toast.LENGTH_SHORT).show()
+                                                    return@MusicTrackRow
+                                                }
+                                                val resolvedUrl = resolvePlayableTrackUrl(context = context, track = track, engine = engine)
+                                                if (resolvedUrl.isBlank()) {
+                                                    Toast.makeText(context, "Không tìm thấy đường dẫn nhạc", Toast.LENGTH_SHORT).show()
+                                                    return@MusicTrackRow
+                                                }
+                                                haptics.onSegmentTick()
+                                                downloadingTrackIds = downloadingTrackIds + track.id
+                                                scope.launch {
+                                                    MusicDownloadHelper.downloadTrackToMediaStore(context, track, resolvedUrl)
+                                                        .onSuccess {
+                                                            downloadedTrackIds = downloadedTrackIds + track.id
+                                                            Toast.makeText(context, "Đã tải vào Music/Meyin", Toast.LENGTH_SHORT).show()
+                                                        }
+                                                        .onFailure { err ->
+                                                            Toast.makeText(
+                                                                context,
+                                                                err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Tải xuống thất bại",
+                                                                Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                        }
+                                                    downloadingTrackIds = downloadingTrackIds - track.id
+                                                }
+                                            },
+                                            onChangeCover = { launchCoverPickerForTrack(track) },
+                                            onClick = {
+                                                val now = System.currentTimeMillis()
+                                                if (now - lastTrackTapMs < 350L) return@MusicTrackRow
+                                                lastTrackTapMs = now
+                                                haptics.onSegmentTick()
+                                                if (isCurrent) {
+                                                    DozMediaPlaybackController.togglePlayPause()
+                                                } else {
+                                                    playTrackList(favoriteTracks, startIndex = index)
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    MusicLibraryTab.ALBUMS -> {
+                        val activeAlbum = personalAlbums.firstOrNull { it.id == selectedAlbumId }
+                        if (activeAlbum != null) {
+                            val albumTracks = remember(activeAlbum, allTracks, searchQuery) {
+                                val trackMap = allTracks.associateBy { it.id }
+                                val q = searchQuery.trim().lowercase()
+                                activeAlbum.trackIds.mapNotNull { trackMap[it] }.filter { track ->
+                                    q.isEmpty() ||
+                                        track.title.lowercase().contains(q) ||
+                                        (track.artist?.lowercase()?.contains(q) == true)
+                                }
+                            }
+                            Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                                PersonalAlbumDetailHeader(
+                                    album = activeAlbum,
+                                    imageLoader = imageLoader,
+                                    trackCount = albumTracks.size,
+                                    onBack = { selectedAlbumId = null },
+                                    onPlayAll = {
+                                        haptics.onSegmentTick()
+                                        playTrackList(albumTracks, startIndex = 0, shuffle = false)
+                                    },
+                                    onShufflePlay = {
+                                        haptics.onSegmentTick()
+                                        playTrackList(albumTracks, shuffle = true)
+                                    },
+                                    onRename = {
+                                        pendingAlbumCoverUri = null
+                                        renamingAlbum = activeAlbum
+                                    },
+                                    onDelete = { deletingAlbum = activeAlbum },
+                                )
+                                if (albumTracks.isEmpty()) {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().weight(1f).padding(24.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "Album này chưa có bài hát nào. Dùng menu ⋮ trên bài hát để thêm vào album.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                } else {
+                                    LazyColumn(
+                                        modifier = Modifier.fillMaxWidth().weight(1f),
+                                        contentPadding = PaddingValues(
+                                            start = 16.dp,
+                                            end = 16.dp,
+                                            top = 4.dp,
+                                            bottom = 24.dp,
+                                        ),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        itemsIndexed(
+                                            items = albumTracks,
+                                            key = { _, track -> "alb_${activeAlbum.id}_${track.id}" },
+                                            contentType = { _, _ -> "track_row" },
+                                        ) { index, track ->
+                                            val isCurrent = mediaState.isActive && mediaState.mediaId == track.id
+                                            MusicTrackRow(
+                                                index = index + 1,
+                                                track = track,
+                                                formatLabel = inferTrackFormatLabel(track),
+                                                imageLoader = imageLoader,
+                                                isCurrent = isCurrent,
+                                                isPlaying = isCurrent && mediaState.isPlaying,
+                                                isFavorite = track.id in favoriteTrackIds,
+                                                canEditCover = canEditTrackCover(track),
+                                                isDownloading = track.id in downloadingTrackIds,
+                                                isDownloaded = track.id in downloadedTrackIds,
+                                                onToggleFavorite = { toggleFavoriteTrack(track.id) },
+                                                onAddToAlbum = {
+                                                    haptics.onSegmentTick()
+                                                    albumTargetTrack = track
+                                                },
+                                                onRemoveFromAlbum = {
+                                                    haptics.onSegmentTick()
+                                                    val nextAlbums = personalAlbums.map { alb ->
+                                                        if (alb.id == activeAlbum.id) {
+                                                            alb.copy(trackIds = alb.trackIds.filterNot { it == track.id })
+                                                        } else {
+                                                            alb
+                                                        }
+                                                    }
+                                                    personalAlbums = nextAlbums
+                                                    scope.launch {
+                                                        runCatching { LocalMusicLibraryStore.savePersonalAlbums(context, nextAlbums) }
+                                                    }
+                                                    Toast.makeText(context, "Đã xóa khỏi album \"${activeAlbum.name}\"", Toast.LENGTH_SHORT).show()
+                                                },
+                                                onDownloadClick = {
+                                                    val isDownloading = track.id in downloadingTrackIds
+                                                    val isDownloaded = track.id in downloadedTrackIds
+                                                    if (isDownloading) return@MusicTrackRow
+                                                    if (isDownloaded) {
+                                                        Toast.makeText(context, "Đã có trong Music/Meyin", Toast.LENGTH_SHORT).show()
+                                                        return@MusicTrackRow
+                                                    }
+                                                    val resolvedUrl = resolvePlayableTrackUrl(context = context, track = track, engine = engine)
+                                                    if (resolvedUrl.isBlank()) return@MusicTrackRow
+                                                    haptics.onSegmentTick()
+                                                    downloadingTrackIds = downloadingTrackIds + track.id
+                                                    scope.launch {
+                                                        MusicDownloadHelper.downloadTrackToMediaStore(context, track, resolvedUrl)
+                                                            .onSuccess {
+                                                                downloadedTrackIds = downloadedTrackIds + track.id
+                                                                Toast.makeText(context, "Đã tải vào Music/Meyin", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                            .onFailure { err ->
+                                                                Toast.makeText(
+                                                                    context,
+                                                                    err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Tải xuống thất bại",
+                                                                    Toast.LENGTH_SHORT,
+                                                                ).show()
+                                                            }
+                                                        downloadingTrackIds = downloadingTrackIds - track.id
+                                                    }
+                                                },
+                                                onChangeCover = { launchCoverPickerForTrack(track) },
+                                                onClick = {
+                                                    val now = System.currentTimeMillis()
+                                                    if (now - lastTrackTapMs < 350L) return@MusicTrackRow
+                                                    lastTrackTapMs = now
+                                                    haptics.onSegmentTick()
+                                                    if (isCurrent) {
+                                                        DozMediaPlaybackController.togglePlayPause()
+                                                    } else {
+                                                        playTrackList(albumTracks, startIndex = index)
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 4.dp,
+                                    bottom = 24.dp,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                item(key = "create_album_cta") {
+                                    Surface(
+                                        onClick = {
+                                            haptics.onSegmentTick()
+                                            pendingAlbumCoverUri = null
+                                            showCreateAlbumDialog = true
+                                        },
+                                        color = colorScheme.surfaceContainerHigh,
+                                        shape = RoundedCornerShape(16.dp),
+                                        border = BorderStroke(0.8.dp, colorScheme.outlineVariant),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MeyinHeartAccent.copy(alpha = 0.16f)),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Add,
+                                                    contentDescription = null,
+                                                    tint = MeyinHeartAccent,
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Tạo album mới",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colorScheme.onSurface,
+                                                )
+                                                Text(
+                                                    text = "Gom các bài hát yêu thích của riêng bạn",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (personalAlbums.isEmpty()) {
+                                    item(key = "empty_albums") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 36.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "Bạn chưa tạo album cá nhân nào.",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    items(
+                                        items = personalAlbums,
+                                        key = { it.id },
+                                        contentType = { "personal_album_card" },
+                                    ) { album ->
+                                        PersonalAlbumCard(
+                                            album = album,
+                                            imageLoader = imageLoader,
+                                            onClick = {
+                                                haptics.onSegmentTick()
+                                                selectedAlbumId = album.id
+                                            },
+                                            onPlayAlbum = {
+                                                haptics.onSegmentTick()
+                                                val trackMap = allTracks.associateBy { it.id }
+                                                val tracks = album.trackIds.mapNotNull { trackMap[it] }
+                                                playTrackList(tracks, startIndex = 0)
+                                            },
+                                            onRename = {
+                                                pendingAlbumCoverUri = null
+                                                renamingAlbum = album
+                                            },
+                                            onDelete = { deletingAlbum = album },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -841,11 +1334,27 @@ fun MusicScreen(
                 imageLoader = imageLoader,
                 isLowEndDevice = perfProfile.isLowEndDevice,
                 animateWaveform = perfProfile.allowFullWaveformAnimation && mediaState.isPlaying,
+                isFavorite = mediaState.mediaId.isNotBlank() && mediaState.mediaId in favoriteTrackIds,
                 canEditCover = canEditTrackCover(activeTrackInCatalog),
+                onToggleFavorite = {
+                    if (mediaState.mediaId.isNotBlank()) {
+                        toggleFavoriteTrack(mediaState.mediaId)
+                    }
+                },
+                onAddToAlbum = {
+                    activeTrackInCatalog?.let {
+                        haptics.onSegmentTick()
+                        albumTargetTrack = it
+                    }
+                },
                 onChangeCover = {
                     activeTrackInCatalog?.let {
                         if (canEditTrackCover(it)) launchCoverPickerForTrack(it)
                     }
+                },
+                onOpenSleepTimer = {
+                    haptics.onSegmentTick()
+                    showSleepTimerDialog = true
                 },
                 onOpenEq = {
                     haptics.onSegmentTick()
@@ -869,6 +1378,286 @@ fun MusicScreen(
 
     if (showEqSheet) {
         MusicEqualizerBottomSheet(onDismiss = { showEqSheet = false })
+    }
+
+    if (showSleepTimerDialog) {
+        val timerRemainingSec by DozMediaPlaybackController.sleepTimerRemainingSeconds.collectAsState()
+        val currentTimerLabel = DozMediaPlaybackController.formatSleepTimerLabel(
+            sleepTimerEndOfTrack = mediaState.sleepTimerEndOfTrack,
+            remainingSeconds = timerRemainingSec,
+        )
+        val presets = listOf(15, 30, 45, 60)
+        AlertDialog(
+            onDismissRequest = { showSleepTimerDialog = false },
+            containerColor = colorScheme.surface,
+            titleContentColor = colorScheme.onSurface,
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Timer,
+                        contentDescription = null,
+                        tint = MeyinHeartAccent,
+                    )
+                    Column {
+                        Text(
+                            text = "Hẹn giờ tắt nhạc",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (currentTimerLabel != null) {
+                            Text(
+                                text = "Đang hẹn: $currentTimerLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MeyinHeartAccent,
+                            )
+                        }
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    presets.forEach { minutes ->
+                        Surface(
+                            onClick = {
+                                haptics.onSegmentTick()
+                                DozMediaPlaybackController.setSleepTimerMinutes(minutes)
+                                showSleepTimerDialog = false
+                                Toast.makeText(context, "Sẽ tắt nhạc sau $minutes phút", Toast.LENGTH_SHORT).show()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(0.5.dp, colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "$minutes phút",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            DozMediaPlaybackController.setSleepTimerEndOfTrack()
+                            showSleepTimerDialog = false
+                            Toast.makeText(context, "Sẽ tắt nhạc khi hết bài hiện tại", Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (mediaState.sleepTimerEndOfTrack) MeyinHeartAccent.copy(alpha = 0.14f) else colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(
+                            0.6.dp,
+                            if (mediaState.sleepTimerEndOfTrack) MeyinHeartAccent else colorScheme.outlineVariant,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Hết bài hiện tại",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = if (mediaState.sleepTimerEndOfTrack) MeyinHeartAccent else colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        )
+                    }
+                    if (mediaState.isSleepTimerActive) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Surface(
+                            onClick = {
+                                haptics.onSegmentTick()
+                                DozMediaPlaybackController.cancelSleepTimer()
+                                showSleepTimerDialog = false
+                                Toast.makeText(context, "Đã tắt hẹn giờ tắt nhạc", Toast.LENGTH_SHORT).show()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = colorScheme.errorContainer.copy(alpha = 0.5f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Tắt hẹn giờ",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colorScheme.error,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSleepTimerDialog = false }) {
+                    Text("Đóng", color = colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                }
+            },
+        )
+    }
+
+    if (showCreateAlbumDialog) {
+        CreateOrRenameAlbumDialog(
+            title = "Tạo album mới",
+            confirmLabel = "Tạo album",
+            selectedCoverUri = pendingAlbumCoverUri,
+            imageLoader = imageLoader,
+            onPickCover = {
+                pickAlbumCoverLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            },
+            onDismiss = {
+                showCreateAlbumDialog = false
+                pendingAlbumCoverUri = null
+            },
+            onConfirm = { name ->
+                val newId = "album_${UUID.randomUUID()}"
+                val coverUri = pendingAlbumCoverUri
+                showCreateAlbumDialog = false
+                pendingAlbumCoverUri = null
+                scope.launch {
+                    val savedCoverUrl = if (coverUri != null) {
+                        runCatching {
+                            val bytes = ImageFilterProcessor.renderAvatarWebpBytes(
+                                context = context,
+                                uri = coverUri,
+                                cropRect = NormalizedCropRect(0f, 0f, 1f, 1f),
+                                maxDimension = 640,
+                            )
+                            LocalMusicLibraryStore.saveAlbumCover(context, newId, bytes)
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                    val targetTrack = albumTargetTrack
+                    val newAlbum = PersonalMusicAlbum(
+                        id = newId,
+                        name = name,
+                        trackIds = if (targetTrack != null) listOf(targetTrack.id) else emptyList(),
+                        coverUrl = savedCoverUrl,
+                        createdAtMs = System.currentTimeMillis(),
+                    )
+                    val nextAlbums = listOf(newAlbum) + personalAlbums
+                    personalAlbums = nextAlbums
+                    runCatching { LocalMusicLibraryStore.savePersonalAlbums(context, nextAlbums) }
+                    Toast.makeText(context, "Đã tạo album \"$name\"", Toast.LENGTH_SHORT).show()
+                }
+            },
+        )
+    }
+
+    renamingAlbum?.let { album ->
+        CreateOrRenameAlbumDialog(
+            title = "Đổi tên album",
+            initialName = album.name,
+            confirmLabel = "Lưu",
+            selectedCoverUri = pendingAlbumCoverUri,
+            existingCoverUrl = album.coverUrl,
+            imageLoader = imageLoader,
+            onPickCover = {
+                pickAlbumCoverLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            },
+            onDismiss = {
+                renamingAlbum = null
+                pendingAlbumCoverUri = null
+            },
+            onConfirm = { newName ->
+                val coverUri = pendingAlbumCoverUri
+                renamingAlbum = null
+                pendingAlbumCoverUri = null
+                scope.launch {
+                    val savedCoverUrl = if (coverUri != null) {
+                        runCatching {
+                            val bytes = ImageFilterProcessor.renderAvatarWebpBytes(
+                                context = context,
+                                uri = coverUri,
+                                cropRect = NormalizedCropRect(0f, 0f, 1f, 1f),
+                                maxDimension = 640,
+                            )
+                            LocalMusicLibraryStore.saveAlbumCover(context, album.id, bytes)
+                        }.getOrNull()
+                    } else {
+                        album.coverUrl
+                    }
+                    val nextAlbums = personalAlbums.map { item ->
+                        if (item.id == album.id) item.copy(name = newName, coverUrl = savedCoverUrl) else item
+                    }
+                    personalAlbums = nextAlbums
+                    runCatching { LocalMusicLibraryStore.savePersonalAlbums(context, nextAlbums) }
+                    Toast.makeText(context, "Đã cập nhật album \"$newName\"", Toast.LENGTH_SHORT).show()
+                }
+            },
+        )
+    }
+
+    deletingAlbum?.let { album ->
+        AlertDialog(
+            onDismissRequest = { deletingAlbum = null },
+            containerColor = colorScheme.surface,
+            titleContentColor = colorScheme.onSurface,
+            title = { Text("Xóa album?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = "Bạn có chắc muốn xóa album \"${album.name}\"? Các bài hát gốc sẽ không bị xóa.",
+                    color = colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        deletingAlbum = null
+                        val nextAlbums = personalAlbums.filterNot { it.id == album.id }
+                        personalAlbums = nextAlbums
+                        if (selectedAlbumId == album.id) selectedAlbumId = null
+                        scope.launch {
+                            runCatching { LocalMusicLibraryStore.savePersonalAlbums(context, nextAlbums) }
+                        }
+                        Toast.makeText(context, "Đã xóa album \"${album.name}\"", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colorScheme.error),
+                ) {
+                    Text("Xóa")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingAlbum = null }) {
+                    Text("Hủy", color = colorScheme.onSurfaceVariant)
+                }
+            },
+        )
+    }
+
+    albumTargetTrack?.let { target ->
+        AddTrackToAlbumDialog(
+            track = target,
+            albums = personalAlbums,
+            onDismiss = { albumTargetTrack = null },
+            onCreateNewAlbum = {
+                pendingAlbumCoverUri = null
+                showCreateAlbumDialog = true
+            },
+            onSaveMembership = { selectedIds ->
+                val nextAlbums = personalAlbums.map { album ->
+                    val shouldContain = album.id in selectedIds
+                    val nextTracks = if (shouldContain) {
+                        if (target.id in album.trackIds) album.trackIds else album.trackIds + target.id
+                    } else {
+                        album.trackIds.filterNot { it == target.id }
+                    }
+                    album.copy(trackIds = nextTracks)
+                }
+                personalAlbums = nextAlbums
+                albumTargetTrack = null
+                scope.launch {
+                    runCatching { LocalMusicLibraryStore.savePersonalAlbums(context, nextAlbums) }
+                }
+                Toast.makeText(context, "Đã cập nhật album cho \"${target.title}\"", Toast.LENGTH_SHORT).show()
+            },
+        )
     }
 
     if (showQualityDialog) {
@@ -1044,7 +1833,8 @@ private fun CompactNowPlayingCard(
     val colorScheme = MaterialTheme.colorScheme
     val haptics = LocalSoulLinkHaptics.current
     val durationMs = state.durationMs.coerceAtLeast(0L)
-    val livePositionMs = state.positionMs.coerceIn(0L, durationMs.coerceAtLeast(1L))
+    val rawPositionMs by DozMediaPlaybackController.positionMs.collectAsState()
+    val livePositionMs = rawPositionMs.coerceIn(0L, durationMs.coerceAtLeast(1L))
     val progress = if (durationMs > 0L) {
         (livePositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
@@ -1145,14 +1935,14 @@ private fun CompactNowPlayingCard(
                         }
                     },
                     shape = CircleShape,
-                    color = colorScheme.onBackground,
+                    color = MeyinHeartAccent,
                     modifier = Modifier.size(38.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (state.isPlaying) "Tạm dừng" else "Phát",
-                            tint = colorScheme.background,
+                            tint = Color.White,
                             modifier = Modifier.size(22.dp),
                         )
                     }
@@ -1177,7 +1967,7 @@ private fun CompactNowPlayingCard(
 
             LinearProgressIndicator(
                 progress = { progress },
-                color = colorScheme.onBackground,
+                color = MeyinHeartAccent,
                 trackColor = colorScheme.surfaceVariant,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1193,14 +1983,19 @@ private fun NowPlayingOledCard(
     imageLoader: ImageLoader,
     isLowEndDevice: Boolean,
     animateWaveform: Boolean,
+    isFavorite: Boolean,
     canEditCover: Boolean,
+    onToggleFavorite: () -> Unit,
+    onAddToAlbum: () -> Unit,
     onChangeCover: () -> Unit,
     onOpenEq: () -> Unit,
+    onOpenSleepTimer: () -> Unit = {},
     onPlayDefaultFirst: () -> Unit,
 ) {
     val haptics = LocalSoulLinkHaptics.current
     val durationMs = state.durationMs.coerceAtLeast(0L)
-    val livePositionMs = state.positionMs.coerceIn(0L, durationMs.coerceAtLeast(1L))
+    val rawPositionMs by DozMediaPlaybackController.positionMs.collectAsState()
+    val livePositionMs = rawPositionMs.coerceIn(0L, durationMs.coerceAtLeast(1L))
     var isDraggingSeek by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
 
@@ -1339,28 +2134,67 @@ private fun NowPlayingOledCard(
             }
 
             // Title, Artist & Audio Quality Pill
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                IconButton(
+                    onClick = onAddToAlbum,
+                    enabled = state.isActive,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        contentDescription = "Thêm vào album",
+                        tint = if (state.isActive) colorScheme.onSurfaceVariant else colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = if (state.isActive && state.title.isNotBlank()) state.title else "Chưa phát bài hát",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (state.isActive && state.artist.isNotBlank()) state.artist else "Chọn một bài bên dưới để thưởng thức",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(
+                    onClick = onToggleFavorite,
+                    enabled = state.isActive,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = if (isFavorite) "Bỏ thích bài hát" else "Thích bài hát",
+                        tint = when {
+                            !state.isActive -> colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            isFavorite -> MeyinHeartAccent
+                            else -> colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    text = if (state.isActive && state.title.isNotBlank()) state.title else "Chưa phát bài hát",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = if (state.isActive && state.artist.isNotBlank()) state.artist else "Chọn một bài bên dưới để thưởng thức",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1409,6 +2243,10 @@ private fun NowPlayingOledCard(
                             )
                         }
                     }
+                    SleepTimerChip(
+                        endOfTrack = state.sleepTimerEndOfTrack,
+                        onClick = onOpenSleepTimer,
+                    )
                 }
             }
 
@@ -1501,14 +2339,14 @@ private fun NowPlayingOledCard(
                         }
                     },
                     shape = CircleShape,
-                    color = colorScheme.onBackground,
+                    color = MeyinHeartAccent,
                     modifier = Modifier.size(60.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (state.isPlaying) "Tạm dừng" else "Phát",
-                            tint = colorScheme.background,
+                            tint = Color.White,
                             modifier = Modifier.size(34.dp),
                         )
                     }
@@ -1558,6 +2396,71 @@ private fun NowPlayingOledCard(
 }
 
 @Composable
+private fun SleepTimerMenuText(
+    endOfTrack: Boolean,
+    isActive: Boolean,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val remainingSec by DozMediaPlaybackController.sleepTimerRemainingSeconds.collectAsState()
+    val timerLabel = if (isActive) {
+        DozMediaPlaybackController.formatSleepTimerLabel(endOfTrack, remainingSec)
+    } else {
+        null
+    }
+    Column {
+        Text("Hẹn giờ tắt nhạc", color = colorScheme.onSurface)
+        if (timerLabel != null) {
+            Text(
+                text = "Còn lại: $timerLabel",
+                style = MaterialTheme.typography.labelSmall,
+                color = MeyinHeartAccent,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SleepTimerChip(
+    endOfTrack: Boolean,
+    onClick: () -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val remainingSec by DozMediaPlaybackController.sleepTimerRemainingSeconds.collectAsState()
+    val sleepTimerBadge = DozMediaPlaybackController.formatSleepTimerLabel(endOfTrack, remainingSec)
+    Surface(
+        onClick = onClick,
+        color = if (sleepTimerBadge != null) MeyinHeartAccent.copy(alpha = 0.16f) else colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(
+            0.6.dp,
+            if (sleepTimerBadge != null) MeyinHeartAccent else colorScheme.outlineVariant,
+        ),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Timer,
+                contentDescription = "Hẹn giờ tắt nhạc",
+                tint = if (sleepTimerBadge != null) MeyinHeartAccent else colorScheme.onSurface,
+                modifier = Modifier.size(13.dp),
+            )
+            if (sleepTimerBadge != null) {
+                Text(
+                    text = sleepTimerBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MeyinHeartAccent,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun MusicTrackRow(
     index: Int,
     track: RoyaltyFreeTrack,
@@ -1565,14 +2468,19 @@ private fun MusicTrackRow(
     imageLoader: ImageLoader,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    isFavorite: Boolean,
     canEditCover: Boolean,
     isDownloading: Boolean,
     isDownloaded: Boolean,
+    onToggleFavorite: () -> Unit,
+    onAddToAlbum: () -> Unit,
+    onRemoveFromAlbum: (() -> Unit)?,
     onDownloadClick: () -> Unit,
     onChangeCover: () -> Unit,
     onClick: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    var showTrackMenu by remember { mutableStateOf(false) }
     val artistName = track.artist?.takeIf { it.isNotBlank() } ?: track.genre.ifBlank { "Meyin" }
     val sizeText = formatMusicSizeLabel(track.sizeBytes)
     val metaLine = listOfNotNull(
@@ -1587,8 +2495,8 @@ private fun MusicTrackRow(
         color = if (isCurrent) colorScheme.surfaceContainerHigh else colorScheme.surface,
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(
-            width = if (isCurrent) 0.9.dp else 0.5.dp,
-            color = if (isCurrent) colorScheme.onSurface.copy(alpha = 0.45f) else colorScheme.outlineVariant,
+            width = if (isCurrent) 1.dp else 0.5.dp,
+            color = if (isCurrent) MeyinHeartAccent.copy(alpha = 0.7f) else colorScheme.outlineVariant,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -1606,7 +2514,7 @@ private fun MusicTrackRow(
                     .clip(RoundedCornerShape(12.dp))
                     .background(
                         if (isCurrent) {
-                            colorScheme.onBackground
+                            MeyinHeartAccent
                         } else {
                             colorScheme.surfaceVariant
                         },
@@ -1640,7 +2548,7 @@ private fun MusicTrackRow(
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = null,
-                        tint = colorScheme.background,
+                        tint = Color.White,
                         modifier = Modifier.size(22.dp),
                     )
                 } else {
@@ -1671,6 +2579,18 @@ private fun MusicTrackRow(
                     color = colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = if (isFavorite) "Bỏ thích" else "Thích bài hát",
+                    tint = if (isFavorite) MeyinHeartAccent else colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp),
                 )
             }
 
@@ -1706,17 +2626,69 @@ private fun MusicTrackRow(
                 }
             }
 
-            if (canEditCover) {
+            Box {
                 IconButton(
-                    onClick = onChangeCover,
-                    modifier = Modifier.size(34.dp),
+                    onClick = { showTrackMenu = true },
+                    modifier = Modifier.size(32.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Default.AddPhotoAlternate,
-                        contentDescription = "Đổi ảnh bìa bài nhạc",
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Tùy chọn bài hát",
                         tint = colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
                     )
+                }
+                DropdownMenu(
+                    expanded = showTrackMenu,
+                    onDismissRequest = { showTrackMenu = false },
+                    containerColor = colorScheme.surface,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Thêm vào album", color = colorScheme.onSurface) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                contentDescription = null,
+                                tint = MeyinHeartAccent,
+                            )
+                        },
+                        onClick = {
+                            showTrackMenu = false
+                            onAddToAlbum()
+                        },
+                    )
+                    if (onRemoveFromAlbum != null) {
+                        DropdownMenuItem(
+                            text = { Text("Xóa khỏi album", color = colorScheme.error) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Delete,
+                                    contentDescription = null,
+                                    tint = colorScheme.error,
+                                )
+                            },
+                            onClick = {
+                                showTrackMenu = false
+                                onRemoveFromAlbum()
+                            },
+                        )
+                    }
+                    if (canEditCover) {
+                        DropdownMenuItem(
+                            text = { Text("Đổi ảnh bìa bài nhạc", color = colorScheme.onSurface) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.AddPhotoAlternate,
+                                    contentDescription = null,
+                                    tint = colorScheme.onSurface,
+                                )
+                            },
+                            onClick = {
+                                showTrackMenu = false
+                                onChangeCover()
+                            },
+                        )
+                    }
                 }
             }
         }

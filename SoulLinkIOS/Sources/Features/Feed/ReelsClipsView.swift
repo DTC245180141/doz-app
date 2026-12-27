@@ -21,6 +21,7 @@ private struct FloatingHeartBurst: Identifiable {
 @MainActor
 private final class ReelsClipsViewModel: ObservableObject {
     @Published var clips: [FeedPostRecord] = []
+    @Published var locationByClipId: [String: String] = [:]
     @Published var isLoading: Bool = false
     @Published var isLoadingMore: Bool = false
     @Published var errorMessage: String?
@@ -62,6 +63,10 @@ private final class ReelsClipsViewModel: ObservableObject {
                    let vUrl = record.videoUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !vUrl.isEmpty {
                     loaded.append(record)
+                    if let loc = ((item["location_name"] as? String) ?? (item["location"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !loc.isEmpty {
+                        locationByClipId[record.id] = loc
+                    }
                 }
             }
             clips = loaded
@@ -264,7 +269,14 @@ struct ReelsClipsView: View {
     @State private var sharingClipTarget: FeedPostRecord?
     @State private var reportingClipTarget: FeedPostRecord?
     @State private var showSearchSheet: Bool = false
+    @State private var showCreateClipSheet: Bool = false
+    @State private var isGridMode: Bool = false
     @State private var inspectingProfileUserId: String?
+
+    private var activeClipRecord: FeedPostRecord? {
+        guard let activePostId else { return vm.clips.first }
+        return vm.clips.first { $0.id == activePostId } ?? vm.clips.first
+    }
 
     var body: some View {
         ZStack {
@@ -316,6 +328,14 @@ struct ReelsClipsView: View {
                     .buttonStyle(SolidPrimaryButtonStyle())
                     .padding(.horizontal, 48)
                 }
+            } else if isGridMode {
+                ReelsClipsGridOverlayView(
+                    clips: vm.clips,
+                    onSelectClip: { chosen in
+                        activePostId = chosen.id
+                        isGridMode = false
+                    }
+                )
             } else {
                 GeometryReader { proxy in
                     let width = proxy.size.width
@@ -328,9 +348,12 @@ struct ReelsClipsView: View {
                                     && sharingClipTarget == nil
                                     && reportingClipTarget == nil
                                     && !showSearchSheet
+                                    && !showCreateClipSheet
+                                    && !isGridMode
                                     && inspectingProfileUserId == nil
                                 ReelClipPageView(
                                     clip: clip,
+                                    locationLabel: vm.locationByClipId[clip.id],
                                     isActive: isPageActive,
                                     isMuted: $isMuted,
                                     bottomOverlayPadding: bottomOverlayPadding,
@@ -377,31 +400,7 @@ struct ReelsClipsView: View {
             }
 
             VStack {
-                HStack(alignment: .center) {
-                    Text("Video")
-                        .font(.title3.bold())
-                        .foregroundColor(.white)
-                        .shadow(color: .black.opacity(0.6), radius: 4)
-                    Spacer()
-                    Button {
-                        HapticFeedback.light()
-                        showSearchSheet = true
-                    } label: {
-                        Image(systemName: "magnifyingglass")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundColor(.white)
-                            .frame(width: 38, height: 38)
-                            .background(Color.black.opacity(0.64))
-                            .clipShape(Circle())
-                            .overlay(
-                                Circle()
-                                    .stroke(Color.white.opacity(0.22), lineWidth: 0.75)
-                            )
-                    }
-                    .accessibilityLabel("Tìm kiếm Video")
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
+                clipsTopOverlayBar
                 Spacer()
             }
 
@@ -498,6 +497,18 @@ struct ReelsClipsView: View {
             PostSearchSheetView(initialTab: .video, localPosts: vm.clips)
                 .environmentObject(engineManager)
         }
+        .sheet(isPresented: $showCreateClipSheet) {
+            CreatePostSheetView { created in
+                if let vUrl = created.videoUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !vUrl.isEmpty {
+                    vm.clips.removeAll { $0.id == created.id }
+                    vm.clips.insert(created, at: 0)
+                    activePostId = created.id
+                    isGridMode = false
+                }
+            }
+            .environmentObject(engineManager)
+            .environmentObject(layoutMetrics)
+        }
         .sheet(isPresented: Binding(
             get: { inspectingProfileUserId != nil },
             set: { if !$0 { inspectingProfileUserId = nil } }
@@ -518,6 +529,113 @@ struct ReelsClipsView: View {
                 }
             }
         }
+    }
+
+    private var clipsTopOverlayBar: some View {
+        HStack(spacing: 8) {
+            Text("Clips")
+                .font(.subheadline.weight(.bold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.black.opacity(0.42))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(Color.white.opacity(0.18), lineWidth: 0.6)
+                )
+
+            Spacer(minLength: 4)
+
+            Button {
+                HapticFeedback.light()
+                showCreateClipSheet = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "plus")
+                        .font(.caption.weight(.bold))
+                    Text("Đăng Clip")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.white.opacity(0.18))
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Đăng Clip")
+
+            Button {
+                HapticFeedback.light()
+                isGridMode.toggle()
+            } label: {
+                Image(systemName: isGridMode ? "rectangle.fill" : "square.grid.2x2")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 36, height: 36)
+                    .background(Color.white.opacity(0.16))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isGridMode ? "Chế độ toàn màn hình" : "Chế độ lưới")
+
+            Button {
+                HapticFeedback.light()
+                showSearchSheet = true
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 36, height: 36)
+                    .background(Color.white.opacity(0.16))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Tìm kiếm Video")
+
+            Menu {
+                Button {
+                    Task { await vm.fetchClips() }
+                } label: {
+                    Label("Làm mới Clips", systemImage: "arrow.clockwise")
+                }
+                Button {
+                    isMuted.toggle()
+                } label: {
+                    Label(isMuted ? "Bật âm thanh" : "Tắt tiếng", systemImage: isMuted ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                }
+                Button {
+                    isGridMode.toggle()
+                } label: {
+                    Label(isGridMode ? "Xem toàn màn hình" : "Xem dạng lưới", systemImage: isGridMode ? "rectangle.fill" : "square.grid.2x2")
+                }
+                if let current = activeClipRecord {
+                    Divider()
+                    Button {
+                        sharingClipTarget = current
+                    } label: {
+                        Label("Chia sẻ Clip", systemImage: "square.and.arrow.up")
+                    }
+                    Button(role: .destructive) {
+                        reportingClipTarget = current
+                    } label: {
+                        Label("Báo cáo Clip", systemImage: "flag")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.white)
+                    .rotationEffect(.degrees(90))
+                    .frame(width: 36, height: 36)
+                    .background(Color.white.opacity(0.16))
+                    .clipShape(Circle())
+            }
+            .accessibilityLabel("Tùy chọn khác")
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
     }
 
     private func inquireProductFromClip(clip: FeedPostRecord, product: AttachedProductSummaryRecord) async {
@@ -557,6 +675,7 @@ private struct ReelClipPageView: View {
     @EnvironmentObject private var engineManager: EngineManager
 
     let clip: FeedPostRecord
+    var locationLabel: String? = nil
     let isActive: Bool
     @Binding var isMuted: Bool
     let bottomOverlayPadding: CGFloat
@@ -798,10 +917,12 @@ private struct ReelClipPageView: View {
                             }
                         }
                         if !clip.authorUsername.isEmpty {
-                            Text("@\(clip.authorUsername)")
+                            let metaText = buildClipMetaLine()
+                            Text(verbatim: metaText)
                                 .font(.caption2)
                                 .foregroundColor(.white.opacity(0.84))
                                 .shadow(color: .black.opacity(0.7), radius: 3, x: 0, y: 1)
+                                .lineLimit(2)
                         }
                     }
                 }
@@ -864,6 +985,25 @@ private struct ReelClipPageView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func buildClipMetaLine() -> String {
+        let timeLabel = VietnameseTimeFormatter.relative(from: clip.createdAt)
+        let privacyLabel: String = {
+            switch clip.visibility.uppercased() {
+            case "FRIENDS": return "Bạn bè"
+            case "PRIVATE", "ONLY_ME": return "Chỉ mình tôi"
+            case "COUPLE": return "Couple"
+            default: return "Công khai"
+            }
+        }()
+        let parts = [
+            "@\(clip.authorUsername)",
+            timeLabel,
+            locationLabel ?? "",
+            privacyLabel,
+        ].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return parts.joined(separator: " • ")
+    }
+
     private var rightActionRail: some View {
         VStack(spacing: 16) {
             railButton(
@@ -879,6 +1019,12 @@ private struct ReelClipPageView: View {
                 action: onOpenComments
             )
             railButton(
+                icon: "square.and.arrow.up.fill",
+                tint: .white,
+                label: "Chia sẻ",
+                action: onShare
+            )
+            railButton(
                 icon: clip.isBookmarked ? "bookmark.fill" : "bookmark",
                 tint: clip.isBookmarked ? AppPalette.warning : .white,
                 label: clip.isBookmarked ? "Đã lưu" : "Lưu",
@@ -892,12 +1038,6 @@ private struct ReelClipPageView: View {
                     action: onDownload
                 )
             }
-            railButton(
-                icon: "square.and.arrow.up.fill",
-                tint: .white,
-                label: "Chia sẻ",
-                action: onShare
-            )
             railButton(
                 icon: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                 tint: .white,
@@ -1223,4 +1363,76 @@ private struct ReelActivityShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+private struct ReelsClipsGridOverlayView: View {
+    let clips: [FeedPostRecord]
+    let onSelectClip: (FeedPostRecord) -> Void
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 4),
+        GridItem(.flexible(), spacing: 4),
+        GridItem(.flexible(), spacing: 4),
+    ]
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, spacing: 4) {
+                ForEach(clips, id: \.id) { clip in
+                    Button {
+                        HapticFeedback.light()
+                        onSelectClip(clip)
+                    } label: {
+                        GeometryReader { geo in
+                            ZStack(alignment: .bottomLeading) {
+                                Color(white: 0.12)
+                                if let thumb = clip.videoThumbnailUrl ?? clip.thumbnailUrl ?? clip.imageUrls.first,
+                                   !thumb.isEmpty {
+                                    ProtectedAsyncImage(urlOrPath: thumb, contentMode: .fill)
+                                        .frame(width: geo.size.width, height: geo.size.height)
+                                        .clipped()
+                                } else {
+                                    Image(systemName: "play.rectangle.fill")
+                                        .foregroundColor(.white.opacity(0.6))
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                }
+
+                                LinearGradient(
+                                    colors: [.clear, Color.black.opacity(0.72)],
+                                    startPoint: .center,
+                                    endPoint: .bottom
+                                )
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    if !clip.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        Text(clip.content)
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundColor(.white)
+                                            .lineLimit(1)
+                                    }
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "play.fill")
+                                            .font(.system(size: 8))
+                                        Text("\(clip.likesCount)")
+                                            .font(.system(size: 10, weight: .semibold))
+                                    }
+                                    .foregroundColor(.white.opacity(0.9))
+                                }
+                                .padding(6)
+                            }
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                        }
+                        .aspectRatio(0.72, contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.top, 56)
+            .padding(.bottom, 100)
+        }
+        .background(Color.black.ignoresSafeArea())
+    }
 }

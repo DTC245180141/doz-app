@@ -794,7 +794,7 @@ final class EngineManager: ObservableObject {
                                 body: body,
                                 category: .message,
                                 directPeerId: effectivePeerId,
-                                targetTab: .chat
+                                targetTab: .meyc
                             )
                         )
                     }

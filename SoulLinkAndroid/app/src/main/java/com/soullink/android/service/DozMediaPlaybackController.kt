@@ -63,7 +63,13 @@ data class DozMediaPlaybackState(
     val bitrateKbps: Int = 0,
     val queueIndex: Int = -1,
     val queueSize: Int = 0,
-)
+    val sleepTimerEndMs: Long = 0L,
+    val sleepTimerEndOfTrack: Boolean = false,
+    val sleepTimerRemainingSeconds: Int = 0,
+) {
+    val isSleepTimerActive: Boolean
+        get() = sleepTimerEndOfTrack || sleepTimerRemainingSeconds > 0
+}
 
 object DozMediaPlaybackController {
     const val MAX_AUDIO_BITRATE_KBPS = 320
@@ -77,6 +83,16 @@ object DozMediaPlaybackController {
     private val _state = MutableStateFlow(DozMediaPlaybackState())
     val state: StateFlow<DozMediaPlaybackState> = _state.asStateFlow()
 
+    /**
+     * Tách riêng vị trí phát (cập nhật 500ms) và đồng hồ hẹn giờ (1000ms) khỏi [state]
+     * để tránh làm recompose toàn bộ MusicScreen, DynamicMediaPill, Feed, Reels mỗi nửa giây.
+     */
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
+    private val _sleepTimerRemainingSeconds = MutableStateFlow(0)
+    val sleepTimerRemainingSeconds: StateFlow<Int> = _sleepTimerRemainingSeconds.asStateFlow()
+
     private val _pipTogglePlayPauseEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val pipTogglePlayPauseEvents: SharedFlow<Unit> = _pipTogglePlayPauseEvents.asSharedFlow()
 
@@ -88,6 +104,7 @@ object DozMediaPlaybackController {
     private var isConnecting = false
     private var positionTickerJob: Job? = null
     private var artworkFetchJob: Job? = null
+    private var sleepTimerJob: Job? = null
     private var appContextRef: Context? = null
 
     private val playerListener = object : Player.Listener {
@@ -102,8 +119,13 @@ object DozMediaPlaybackController {
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             val controller = mediaController ?: return
+            if (playbackState == Player.STATE_ENDED && _state.value.sleepTimerEndOfTrack) {
+                triggerSleepTimerPause()
+                return
+            }
             val dur = controller.duration.coerceAtLeast(0L)
             val pos = controller.currentPosition.coerceAtLeast(0L)
+            _positionMs.value = pos
             _state.update {
                 it.copy(
                     durationMs = if (dur > 0L) dur else it.durationMs,
@@ -115,6 +137,12 @@ object DozMediaPlaybackController {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val controller = mediaController ?: return
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && _state.value.sleepTimerEndOfTrack) {
+                controller.pause()
+                cancelSleepTimer()
+                _state.update { it.copy(isPlaying = false) }
+                return
+            }
             val index = controller.currentMediaItemIndex
             val queueItem = activeQueue.getOrNull(index)
             val metadata = mediaItem?.mediaMetadata
@@ -130,6 +158,8 @@ object DozMediaPlaybackController {
             val dur = controller.duration.coerceAtLeast(0L).let {
                 if (it > 0L) it else (queueItem?.durationMs ?: 0L)
             }
+            val pos = controller.currentPosition.coerceAtLeast(0L)
+            _positionMs.value = pos
             _state.update {
                 it.copy(
                     mediaId = nextId,
@@ -138,7 +168,7 @@ object DozMediaPlaybackController {
                     artworkUrl = nextArtwork,
                     queueIndex = index,
                     queueSize = controller.mediaItemCount,
-                    positionMs = controller.currentPosition.coerceAtLeast(0L),
+                    positionMs = pos,
                     durationMs = dur,
                     formatLabel = queueItem?.formatLabel?.takeIf { f -> f.isNotBlank() } ?: it.formatLabel,
                     bitrateKbps = queueItem?.estimatedBitrateKbps
@@ -496,6 +526,8 @@ object DozMediaPlaybackController {
         )
 
         _musicPlaybackStartedEvents.tryEmit(Unit)
+        val safeStartPos = startPositionMs.coerceAtLeast(0L)
+        _positionMs.value = safeStartPos
         _state.update {
             it.copy(
                 isActive = true,
@@ -505,7 +537,7 @@ object DozMediaPlaybackController {
                 title = cleanTitle,
                 artist = cleanArtist,
                 artworkUrl = artworkUrl,
-                positionMs = startPositionMs.coerceAtLeast(0L),
+                positionMs = safeStartPos,
                 formatLabel = formatLabel,
                 bitrateKbps = MAX_AUDIO_BITRATE_KBPS,
                 queueIndex = 0,
@@ -562,6 +594,7 @@ object DozMediaPlaybackController {
         val targetRepeatMode = _state.value.repeatMode
 
         _musicPlaybackStartedEvents.tryEmit(Unit)
+        _positionMs.value = 0L
         _state.update {
             it.copy(
                 isActive = true,
@@ -670,12 +703,16 @@ object DozMediaPlaybackController {
     }
 
     fun seekTo(positionMs: Long) {
-        mediaController?.seekTo(positionMs.coerceAtLeast(0L))
-        _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+        val safePos = positionMs.coerceAtLeast(0L)
+        mediaController?.seekTo(safePos)
+        _positionMs.value = safePos
+        _state.update { it.copy(positionMs = safePos) }
     }
 
     fun stopAndClear() {
         stopPositionTicker()
+        cancelSleepTimer()
+        _positionMs.value = 0L
         activeQueue = emptyList()
         mediaController?.let { controller ->
             runCatching {
@@ -747,13 +784,11 @@ object DozMediaPlaybackController {
                 if (!controller.isPlaying) break
                 val dur = controller.duration.coerceAtLeast(0L)
                 val nextPos = controller.currentPosition.coerceAtLeast(0L)
-                _state.update { current ->
-                    val nextDur = if (dur > 0L) dur else current.durationMs
-                    if (current.positionMs == nextPos && current.durationMs == nextDur) {
-                        current
-                    } else {
-                        current.copy(positionMs = nextPos, durationMs = nextDur)
-                    }
+                if (_positionMs.value != nextPos) {
+                    _positionMs.value = nextPos
+                }
+                if (dur > 0L && _state.value.durationMs != dur) {
+                    _state.update { it.copy(durationMs = dur) }
                 }
                 delay(500L)
             }
@@ -764,4 +799,100 @@ object DozMediaPlaybackController {
         positionTickerJob?.cancel()
         positionTickerJob = null
     }
+
+    fun setSleepTimerMinutes(minutes: Int) {
+        if (minutes <= 0) {
+            cancelSleepTimer()
+            return
+        }
+        sleepTimerJob?.cancel()
+        val durationMs = minutes * 60_000L
+        val endMs = System.currentTimeMillis() + durationMs
+        val initialSec = minutes * 60
+        _sleepTimerRemainingSeconds.value = initialSec
+        _state.update {
+            it.copy(
+                sleepTimerEndMs = endMs,
+                sleepTimerEndOfTrack = false,
+                sleepTimerRemainingSeconds = initialSec,
+            )
+        }
+        sleepTimerJob = scope.launch {
+            while (true) {
+                val remainingMs = endMs - System.currentTimeMillis()
+                if (remainingMs <= 0L) {
+                    triggerSleepTimerPause()
+                    break
+                }
+                val remainingSec = ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(0)
+                if (_sleepTimerRemainingSeconds.value != remainingSec) {
+                    _sleepTimerRemainingSeconds.value = remainingSec
+                }
+                delay(1_000L)
+            }
+        }
+    }
+
+    fun setSleepTimerEndOfTrack() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _sleepTimerRemainingSeconds.value = 0
+        _state.update {
+            it.copy(
+                sleepTimerEndMs = 0L,
+                sleepTimerEndOfTrack = true,
+                sleepTimerRemainingSeconds = 0,
+            )
+        }
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _sleepTimerRemainingSeconds.value = 0
+        _state.update {
+            it.copy(
+                sleepTimerEndMs = 0L,
+                sleepTimerEndOfTrack = false,
+                sleepTimerRemainingSeconds = 0,
+            )
+        }
+    }
+
+    private fun triggerSleepTimerPause() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _sleepTimerRemainingSeconds.value = 0
+        mediaController?.let { controller ->
+            if (controller.isPlaying || controller.playWhenReady) {
+                controller.pause()
+            }
+        }
+        _state.update {
+            it.copy(
+                isPlaying = false,
+                sleepTimerEndMs = 0L,
+                sleepTimerEndOfTrack = false,
+                sleepTimerRemainingSeconds = 0,
+            )
+        }
+    }
+
+    fun formatSleepTimerLabel(sleepTimerEndOfTrack: Boolean, remainingSeconds: Int): String? {
+        if (sleepTimerEndOfTrack) return "Hết bài"
+        if (remainingSeconds <= 0) return null
+        val m = remainingSeconds / 60
+        val s = remainingSeconds % 60
+        return "%d:%02d".format(m, s)
+    }
+
+    fun formatSleepTimerLabel(state: DozMediaPlaybackState): String? =
+        formatSleepTimerLabel(
+            sleepTimerEndOfTrack = state.sleepTimerEndOfTrack,
+            remainingSeconds = if (_sleepTimerRemainingSeconds.value > 0) {
+                _sleepTimerRemainingSeconds.value
+            } else {
+                state.sleepTimerRemainingSeconds
+            },
+        )
 }

@@ -58,20 +58,20 @@ struct DynamicMediaPillHost: View {
                 } label: {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                         .font(.subheadline.weight(.bold))
-                        .foregroundColor(AppPalette.primary)
-                        .frame(width: 32, height: 32)
-                        .background(AppPalette.primarySoft)
+                        .foregroundColor(.white)
+                        .frame(width: 34, height: 34)
+                        .background(MeyinAccent.heart)
                         .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
 
                 Button {
                     HapticFeedback.light()
-                    player.stopAndDismiss()
+                    player.nextTrack()
                 } label: {
-                    Image(systemName: "xmark")
+                    Image(systemName: "forward.end.fill")
                         .font(.caption.weight(.bold))
-                        .foregroundColor(AppPalette.textSecondary)
+                        .foregroundColor(AppPalette.textPrimary)
                         .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)

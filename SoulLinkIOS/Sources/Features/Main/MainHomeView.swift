@@ -3,54 +3,53 @@ import SwiftUI
 enum MainTab: Int, CaseIterable, Identifiable {
     case feed = 0
     case reels = 1
-    case moment = 2
-    case chat = 3
+    case hub = 2
+    case meyc = 3
     case profile = 4
 
     var id: Int { rawValue }
 
     var title: String {
         switch self {
-        case .feed:
-            return "Trang chủ"
-        case .reels:
-            return "Video"
-        case .moment:
-            return "Moment"
-        case .chat:
-            return "Tin nhắn"
-        case .profile:
-            return "Hồ sơ"
+        case .feed: return "Trang chủ"
+        case .reels: return "Video"
+        case .hub: return "A"
+        case .meyc: return "Meyc"
+        case .profile: return "Hồ sơ"
         }
     }
 
-    var systemImage: String {
+    func systemImage(selected: Bool) -> String {
         switch self {
-        case .feed:
-            return "house.fill"
-        case .reels:
-            return "play.rectangle.fill"
-        case .moment:
-            return "camera.fill"
-        case .chat:
-            return "bubble.left.and.bubble.right.fill"
-        case .profile:
-            return "person.fill"
+        case .feed: return selected ? "house.fill" : "house"
+        case .reels: return selected ? "play.rectangle.fill" : "play.rectangle"
+        case .hub: return selected ? "square.grid.2x2.fill" : "square.grid.2x2"
+        case .meyc: return selected ? "camera.fill" : "camera"
+        case .profile: return selected ? "person.fill" : "person"
         }
     }
 }
 
-/// 5-Tab SwiftUI root shell (`Trang chủ`, `Video`, `Moment`, `Tin nhắn`, `Hồ sơ`)
-/// matching Android `MainNavTabs` with floating bottom bar, Dynamic Media Pill, LiveStream cover, and E2EE PIN backup prompts.
+enum MeycSubTab: Int, Equatable {
+    case moment = 0
+    case messages = 1
+}
+
+/// 5-Tab SwiftUI root shell (`Trang chủ`, `Video`, `A`, `Meyc`, `Hồ sơ`) đồng bộ 100% với Android Meyin.
 struct MainHomeView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var selectedTab: MainTab = .feed
+    @State private var meycSubTab: MeycSubTab = .moment
     @State private var visitedTabs: Set<MainTab> = [.feed]
     @State private var homeRefreshTrigger: Int = 0
     @State private var videoRefreshTrigger: Int = 0
     @State private var lastTabRetapAt: Date = .distantPast
+    @State private var isInChatDetail: Bool = false
+    @State private var isHomeDrawerOpen: Bool = false
+
     @State private var showCoupleSubScreen: Bool = false
     @State private var showStoreSubScreen: Bool = false
     @State private var showFriendsSubScreen: Bool = false
@@ -60,207 +59,89 @@ struct MainHomeView: View {
     @State private var showMusicPlayer: Bool = false
     @State private var showSavedAndLiked: Bool = false
     @State private var showNotificationsSubScreen: Bool = false
+    @State private var showProfileSettings: Bool = false
     @State private var openCccdOnProfileAppear: Bool = false
+
     @State private var deepLinkProfileUserId: String?
     @State private var deepLinkGroupTarget: String?
     @State private var deepLinkCoupleCode: String?
 
+    private var shouldShowBottomNav: Bool {
+        selectedTab != .meyc && !isHomeDrawerOpen
+    }
+
+    private var shouldShowMeycSwitcher: Bool {
+        selectedTab == .meyc && !isInChatDetail
+    }
+
+    private var meycUnreadBadge: Int {
+        max(0, engineManager.unreadMessagesCount) + max(0, engineManager.unreadNotificationsCount)
+    }
+
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                if selectedTab != .feed && selectedTab != .reels {
-                    subTabTopHeader
-                    Divider().opacity(0.45)
-                }
-
-                ZStack {
-                    if visitedTabs.contains(.feed) {
-                        FeedTabView(
-                            onOpenMessages: { selectTab(.chat) },
-                            onOpenCouple: { showCoupleSubScreen = true },
-                            onOpenCommunityGroups: { showCommunityGroupsSubScreen = true },
-                            onOpenMusicPlayer: { showMusicPlayer = true },
-                            onOpenSavedPosts: { showSavedAndLiked = true },
-                            onOpenFriends: { showFriendsSubScreen = true },
-                            onOpenStore: { showStoreSubScreen = true },
-                            refreshTrigger: homeRefreshTrigger
-                        )
-                        .opacity(selectedTab == .feed ? 1 : 0)
-                        .allowsHitTesting(selectedTab == .feed)
-                        .accessibilityHidden(selectedTab != .feed)
-                    }
-
-                    if visitedTabs.contains(.reels) {
-                        ReelsClipsView(
-                            bottomOverlayPadding: layoutMetrics.bottomTabBarClearance,
-                            refreshTrigger: videoRefreshTrigger
-                        )
-                            .environmentObject(engineManager)
-                            .opacity(selectedTab == .reels ? 1 : 0)
-                            .allowsHitTesting(selectedTab == .reels)
-                            .accessibilityHidden(selectedTab != .reels)
-                    }
-
-                    if visitedTabs.contains(.moment) {
-                        MomentView()
-                            .environmentObject(engineManager)
-                            .environmentObject(layoutMetrics)
-                            .opacity(selectedTab == .moment ? 1 : 0)
-                            .allowsHitTesting(selectedTab == .moment)
-                            .accessibilityHidden(selectedTab != .moment)
-                    }
-
-                    if visitedTabs.contains(.chat) {
-                        MessagesView()
-                            .opacity(selectedTab == .chat ? 1 : 0)
-                            .allowsHitTesting(selectedTab == .chat)
-                            .accessibilityHidden(selectedTab != .chat)
-                    }
-
-                    if visitedTabs.contains(.profile) {
-                        ProfileView(
-                            onOpenCloudStorage: { showCloudStorageSettings = true },
-                            onOpenPinSettings: { showPinSettingsSheet = true },
-                            onOpenCouple: { showCoupleSubScreen = true },
-                            openCccdOnAppear: $openCccdOnProfileAppear
-                        )
-                        .opacity(selectedTab == .profile ? 1 : 0)
-                        .allowsHitTesting(selectedTab == .profile)
-                        .accessibilityHidden(selectedTab != .profile)
-                    }
-                }
+            tabContentContainer
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(AppPalette.background.ignoresSafeArea())
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 6) {
-                    FloatingVideoDownloadBarHost()
-                        .padding(.horizontal, layoutMetrics.horizontalPadding)
-                    if !showMusicPlayer {
-                        MiniPlayerPillWrapper(
-                            horizontalPadding: layoutMetrics.horizontalPadding,
-                            onOpenMusicPlayer: { showMusicPlayer = true }
-                        )
-                    }
-                    floatingBottomTabBar
+                .background(AppPalette.background.ignoresSafeArea())
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    bottomChromeArea
                 }
-                .padding(.top, 4)
-                .background(
-                    (selectedTab == .reels ? Color(white: 0.06).opacity(0.65) : Color.clear)
-                        .background(.ultraThinMaterial)
-                        .ignoresSafeArea(edges: .bottom)
-                )
-            }
-            .toolbar(.hidden, for: .navigationBar)
-            .overlay(alignment: .top) {
-                InAppNotificationBannerHost(
-                    banner: engineManager.activeInAppBanner,
-                    onDismiss: { engineManager.dismissInAppBanner() },
-                    onTap: { banner in
-                        if banner.openCouple {
-                            showCoupleSubScreen = true
-                        } else if banner.openNotifications {
-                            showNotificationsSubScreen = true
-                        } else if let tab = banner.targetTab {
-                            selectTab(tab)
-                        }
-                    }
-                )
-                .environmentObject(layoutMetrics)
-            }
-            .navigationDestination(isPresented: $showFriendsSubScreen) {
-                FriendsAreaView()
-                    .environmentObject(engineManager)
-                    .environmentObject(layoutMetrics)
-                    .navigationTitle("Bạn bè")
-                    .toolbar(.visible, for: .navigationBar)
-                    .toolbar(.hidden, for: .tabBar)
-            }
-            .navigationDestination(isPresented: $showStoreSubScreen) {
-                MarketView(
-                    onNavigateToCccdVerification: {
-                        showStoreSubScreen = false
-                        openCccdOnProfileAppear = true
-                        selectTab(.profile)
-                    }
-                )
-                .environmentObject(engineManager)
-                .environmentObject(layoutMetrics)
-                .navigationTitle("Store")
-                .toolbar(.visible, for: .navigationBar)
-                .toolbar(.hidden, for: .tabBar)
-            }
-            .navigationDestination(isPresented: $showCoupleSubScreen) {
-                CoupleView(
-                    onOpenMessages: {
-                        showCoupleSubScreen = false
-                        selectTab(.chat)
-                    },
-                    onOpenFriendsTab: {
-                        showCoupleSubScreen = false
-                        showFriendsSubScreen = true
-                    },
-                    initialPairingCode: deepLinkCoupleCode
-                )
-                .environmentObject(engineManager)
-                .environmentObject(layoutMetrics)
-                .toolbar(.visible, for: .navigationBar)
-                .toolbar(.hidden, for: .tabBar)
-                .onDisappear {
-                    deepLinkCoupleCode = nil
+                .toolbar(.hidden, for: .navigationBar)
+                .overlay(alignment: .top) {
+                    notificationBannerOverlay
                 }
-            }
-            .navigationDestination(isPresented: $showCommunityGroupsSubScreen) {
-                CommunityGroupsBrowserView(initialGroupOrInvite: deepLinkGroupTarget)
+                .navigationDestination(isPresented: $showFriendsSubScreen) {
+                    FriendsAreaView()
+                        .environmentObject(engineManager)
+                        .environmentObject(layoutMetrics)
+                        .navigationTitle("Bạn bè & Tìm kiếm")
+                        .toolbar(.visible, for: .navigationBar)
+                        .toolbar(.hidden, for: .tabBar)
+                }
+                .navigationDestination(isPresented: $showStoreSubScreen) {
+                    storeDestinationView
+                }
+                .navigationDestination(isPresented: $showCoupleSubScreen) {
+                    coupleDestinationView
+                }
+                .navigationDestination(isPresented: $showCommunityGroupsSubScreen) {
+                    groupsDestinationView
+                }
+                .navigationDestination(isPresented: $showCloudStorageSettings) {
+                    CloudStorageSettingsView()
+                        .environmentObject(engineManager)
+                        .environmentObject(layoutMetrics)
+                        .toolbar(.visible, for: .navigationBar)
+                        .toolbar(.hidden, for: .tabBar)
+                }
+                .navigationDestination(isPresented: $showMusicPlayer) {
+                    MusicPlayerView()
+                        .environmentObject(engineManager)
+                        .environmentObject(layoutMetrics)
+                        .toolbar(.hidden, for: .navigationBar)
+                        .toolbar(.hidden, for: .tabBar)
+                }
+                .navigationDestination(isPresented: $showSavedAndLiked) {
+                    SavedAndLikedView()
+                        .environmentObject(engineManager)
+                        .toolbar(.visible, for: .navigationBar)
+                        .toolbar(.hidden, for: .tabBar)
+                }
+                .navigationDestination(isPresented: $showNotificationsSubScreen) {
+                    notificationsDestinationView
+                }
+                .navigationDestination(isPresented: $showProfileSettings) {
+                    ProfileSettingsView(
+                        onOpenCloudStorage: { showCloudStorageSettings = true },
+                        onOpenPinSettings: { showPinSettingsSheet = true },
+                        openCccdOnStart: $openCccdOnProfileAppear,
+                        onBack: { showProfileSettings = false }
+                    )
                     .environmentObject(engineManager)
                     .environmentObject(layoutMetrics)
-                    .toolbar(.visible, for: .navigationBar)
+                    .toolbar(.hidden, for: .navigationBar)
                     .toolbar(.hidden, for: .tabBar)
-                    .onDisappear {
-                        deepLinkGroupTarget = nil
-                    }
-            }
-            .navigationDestination(isPresented: $showCloudStorageSettings) {
-                CloudStorageSettingsView()
-                    .environmentObject(engineManager)
-                    .environmentObject(layoutMetrics)
-                    .toolbar(.visible, for: .navigationBar)
-                    .toolbar(.hidden, for: .tabBar)
-            }
-            .navigationDestination(isPresented: $showMusicPlayer) {
-                MusicPlayerView()
-                    .environmentObject(engineManager)
-                    .toolbar(.visible, for: .navigationBar)
-                    .toolbar(.hidden, for: .tabBar)
-            }
-            .navigationDestination(isPresented: $showSavedAndLiked) {
-                SavedAndLikedView()
-                    .environmentObject(engineManager)
-                    .toolbar(.visible, for: .navigationBar)
-                    .toolbar(.hidden, for: .tabBar)
-            }
-            .navigationDestination(isPresented: $showNotificationsSubScreen) {
-                NotificationsTabView(
-                    onOpenFriendsTab: {
-                        showNotificationsSubScreen = false
-                        showFriendsSubScreen = true
-                    },
-                    onOpenCouple: {
-                        showNotificationsSubScreen = false
-                        showCoupleSubScreen = true
-                    },
-                    onOpenCommunityGroups: {
-                        showNotificationsSubScreen = false
-                        showCommunityGroupsSubScreen = true
-                    }
-                )
-                .environmentObject(engineManager)
-                .environmentObject(layoutMetrics)
-                .navigationTitle("Thông báo")
-                .toolbar(.visible, for: .navigationBar)
-                .toolbar(.hidden, for: .tabBar)
-            }
+                }
         }
         .sheet(isPresented: $showPinSettingsSheet) {
             PinSecuritySettingsSheet()
@@ -275,10 +156,7 @@ struct MainHomeView: View {
             RestoreE2eePinBackupSheet()
                 .environmentObject(engineManager)
         }
-        .fullScreenCover(item: Binding(
-            get: { engineManager.activeLiveRoom.map { IdentifiableLiveRoom(room: $0) } },
-            set: { if $0 == nil { engineManager.activeLiveRoom = nil; engineManager.activeLiveIsHost = false } }
-        )) { wrapper in
+        .fullScreenCover(item: activeLiveRoomBinding) { wrapper in
             LiveStreamView(
                 room: wrapper.room,
                 isHost: engineManager.activeLiveIsHost
@@ -288,26 +166,8 @@ struct MainHomeView: View {
             }
             .environmentObject(engineManager)
         }
-        .sheet(isPresented: Binding(
-            get: { deepLinkProfileUserId != nil },
-            set: { if !$0 { deepLinkProfileUserId = nil } }
-        )) {
-            if let uid = deepLinkProfileUserId {
-                NavigationStack {
-                    PublicUserProfileView(userId: uid) { target in
-                        deepLinkProfileUserId = nil
-                        engineManager.activeChatSwitchTarget = target
-                        selectTab(.chat)
-                    }
-                    .environmentObject(engineManager)
-                    .environmentObject(layoutMetrics)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Đóng") { deepLinkProfileUserId = nil }
-                        }
-                    }
-                }
-            }
+        .sheet(isPresented: deepLinkProfilePresentedBinding) {
+            deepLinkProfileSheetContent
         }
         .onAppear {
             processPendingDeepLink()
@@ -319,10 +179,319 @@ struct MainHomeView: View {
         }
         .onReceive(engineManager.$activeChatSwitchTarget) { target in
             if target != nil {
-                selectTab(.chat)
+                openMessagesSpace()
             }
         }
     }
+
+    // MARK: - Tab Content Stack
+
+    @ViewBuilder
+    private var tabContentContainer: some View {
+        ZStack {
+            if visitedTabs.contains(.feed) {
+                FeedTabView(
+                    onOpenMessages: { openMessagesSpace() },
+                    onOpenCouple: { showCoupleSubScreen = true },
+                    onOpenCommunityGroups: { showCommunityGroupsSubScreen = true },
+                    onOpenMusicPlayer: { showMusicPlayer = true },
+                    onOpenSavedPosts: { showSavedAndLiked = true },
+                    onOpenFriends: { showFriendsSubScreen = true },
+                    onOpenStore: { showStoreSubScreen = true },
+                    onDrawerVisibilityChanged: { visible in
+                        isHomeDrawerOpen = visible
+                    },
+                    refreshTrigger: homeRefreshTrigger
+                )
+                .opacity(selectedTab == .feed ? 1 : 0)
+                .allowsHitTesting(selectedTab == .feed)
+                .accessibilityHidden(selectedTab != .feed)
+            }
+
+            if visitedTabs.contains(.reels) {
+                ReelsClipsView(
+                    bottomOverlayPadding: 20,
+                    refreshTrigger: videoRefreshTrigger
+                )
+                .environmentObject(engineManager)
+                .opacity(selectedTab == .reels ? 1 : 0)
+                .allowsHitTesting(selectedTab == .reels)
+                .accessibilityHidden(selectedTab != .reels)
+            }
+
+            if visitedTabs.contains(.hub) {
+                MeyinHubPlaceholderView()
+                    .opacity(selectedTab == .hub ? 1 : 0)
+                    .allowsHitTesting(selectedTab == .hub)
+                    .accessibilityHidden(selectedTab != .hub)
+            }
+
+            if visitedTabs.contains(.meyc) {
+                meycSpaceContent
+                    .opacity(selectedTab == .meyc ? 1 : 0)
+                    .allowsHitTesting(selectedTab == .meyc)
+                    .accessibilityHidden(selectedTab != .meyc)
+            }
+
+            if visitedTabs.contains(.profile) {
+                ProfileView(
+                    onOpenCloudStorage: { showCloudStorageSettings = true },
+                    onOpenPinSettings: { showPinSettingsSheet = true },
+                    onOpenCouple: { showCoupleSubScreen = true },
+                    onOpenSettings: { showProfileSettings = true },
+                    openCccdOnAppear: $openCccdOnProfileAppear
+                )
+                .opacity(selectedTab == .profile ? 1 : 0)
+                .allowsHitTesting(selectedTab == .profile)
+                .accessibilityHidden(selectedTab != .profile)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var meycSpaceContent: some View {
+        ZStack {
+            MomentView(
+                isActive: selectedTab == .meyc && meycSubTab == .moment && !isInChatDetail,
+                bottomClearance: shouldShowMeycSwitcher ? 84 : 16
+            )
+            .environmentObject(engineManager)
+            .environmentObject(layoutMetrics)
+            .opacity(meycSubTab == .moment ? 1 : 0)
+            .allowsHitTesting(meycSubTab == .moment)
+            .accessibilityHidden(meycSubTab != .moment)
+
+            MessagesView(
+                isInChatDetail: $isInChatDetail,
+                bottomClearance: shouldShowMeycSwitcher ? 84 : 16
+            )
+            .opacity(meycSubTab == .messages ? 1 : 0)
+            .allowsHitTesting(meycSubTab == .messages)
+            .accessibilityHidden(meycSubTab != .messages)
+        }
+    }
+
+    // MARK: - Bottom Navigation & Floating Chrome
+
+    @ViewBuilder
+    private var bottomChromeArea: some View {
+        VStack(spacing: 6) {
+            FloatingVideoDownloadBarHost()
+                .padding(.horizontal, layoutMetrics.horizontalPadding)
+
+            if !showMusicPlayer && !isHomeDrawerOpen {
+                MiniPlayerPillWrapper(
+                    horizontalPadding: layoutMetrics.horizontalPadding,
+                    onOpenMusicPlayer: { showMusicPlayer = true }
+                )
+            }
+
+            if shouldShowMeycSwitcher {
+                MeycSwitcherBar(
+                    selectedSubTab: meycSubTab,
+                    unreadBadgeCount: meycUnreadBadge,
+                    onBackToHome: { selectTab(.feed) },
+                    onSelectMoment: {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            meycSubTab = .moment
+                        }
+                    },
+                    onSelectMessages: {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            meycSubTab = .messages
+                        }
+                    }
+                )
+                .padding(.bottom, 6)
+            } else if shouldShowBottomNav {
+                flushBottomTabBar
+            }
+        }
+    }
+
+    private var flushBottomTabBar: some View {
+        let isDarkReels = (selectedTab == .reels)
+        let isDarkBar = isDarkReels || colorScheme == .dark
+        let selectedColor = isDarkBar ? MeyinAccent.lavender : MeyinAccent.purple
+        let unselectedColor = isDarkBar ? Color(white: 0.62) : Color(red: 107.0 / 255.0, green: 114.0 / 255.0, blue: 128.0 / 255.0)
+
+        let bgGradient = LinearGradient(
+            colors: isDarkBar
+                ? [Color.black, Color(red: 10.0 / 255.0, green: 6.0 / 255.0, blue: 16.0 / 255.0), Color(red: 14.0 / 255.0, green: 6.0 / 255.0, blue: 12.0 / 255.0)]
+                : [Color.white, Color(red: 252.0 / 255.0, green: 247.0 / 255.0, blue: 1.0), Color(red: 1.0, green: 247.0 / 255.0, blue: 251.0 / 255.0)],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+        let topDividerGradient = LinearGradient(
+            colors: isDarkBar
+                ? [Color.white.opacity(0.10), MeyinAccent.purple.opacity(0.28), MeyinAccent.magenta.opacity(0.22)]
+                : [Color(red: 229.0 / 255.0, green: 231.0 / 255.0, blue: 235.0 / 255.0),
+                   Color(red: 233.0 / 255.0, green: 213.0 / 255.0, blue: 1.0),
+                   Color(red: 251.0 / 255.0, green: 207.0 / 255.0, blue: 232.0 / 255.0)],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+
+        return VStack(spacing: 0) {
+            Rectangle()
+                .fill(topDividerGradient)
+                .frame(height: 0.8)
+
+            HStack(spacing: 2) {
+                ForEach(MainTab.allCases) { tab in
+                    MainNavTabButton(
+                        tab: tab,
+                        isSelected: selectedTab == tab,
+                        selectedColor: selectedColor,
+                        unselectedColor: unselectedColor,
+                        isDarkBar: isDarkBar,
+                        badgeCount: tab == .meyc ? meycUnreadBadge : 0
+                    ) {
+                        HapticFeedback.light()
+                        selectTab(tab)
+                    }
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+        }
+        .background(bgGradient.ignoresSafeArea(edges: .bottom))
+    }
+
+    // MARK: - Destinations & Overlays
+
+    @ViewBuilder
+    private var notificationBannerOverlay: some View {
+        InAppNotificationBannerHost(
+            banner: engineManager.activeInAppBanner,
+            onDismiss: { engineManager.dismissInAppBanner() },
+            onTap: { banner in
+                if banner.openCouple {
+                    showCoupleSubScreen = true
+                } else if banner.openNotifications {
+                    showNotificationsSubScreen = true
+                } else if let tab = banner.targetTab {
+                    if tab == .meyc {
+                        openMessagesSpace()
+                    } else {
+                        selectTab(tab)
+                    }
+                }
+            }
+        )
+        .environmentObject(layoutMetrics)
+    }
+
+    @ViewBuilder
+    private var storeDestinationView: some View {
+        MarketView(
+            onNavigateToCccdVerification: {
+                showStoreSubScreen = false
+                openCccdOnProfileAppear = true
+                showProfileSettings = true
+            }
+        )
+        .environmentObject(engineManager)
+        .environmentObject(layoutMetrics)
+        .navigationTitle("Cửa hàng")
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+    }
+
+    @ViewBuilder
+    private var coupleDestinationView: some View {
+        CoupleView(
+            onOpenMessages: {
+                showCoupleSubScreen = false
+                openMessagesSpace()
+            },
+            onOpenFriendsTab: {
+                showCoupleSubScreen = false
+                showFriendsSubScreen = true
+            },
+            initialPairingCode: deepLinkCoupleCode
+        )
+        .environmentObject(engineManager)
+        .environmentObject(layoutMetrics)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .onDisappear { deepLinkCoupleCode = nil }
+    }
+
+    @ViewBuilder
+    private var groupsDestinationView: some View {
+        CommunityGroupsBrowserView(initialGroupOrInvite: deepLinkGroupTarget)
+            .environmentObject(engineManager)
+            .environmentObject(layoutMetrics)
+            .toolbar(.visible, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
+            .onDisappear { deepLinkGroupTarget = nil }
+    }
+
+    @ViewBuilder
+    private var notificationsDestinationView: some View {
+        NotificationsTabView(
+            onOpenFriendsTab: {
+                showNotificationsSubScreen = false
+                showFriendsSubScreen = true
+            },
+            onOpenCouple: {
+                showNotificationsSubScreen = false
+                showCoupleSubScreen = true
+            },
+            onOpenCommunityGroups: {
+                showNotificationsSubScreen = false
+                showCommunityGroupsSubScreen = true
+            }
+        )
+        .environmentObject(engineManager)
+        .environmentObject(layoutMetrics)
+        .navigationTitle("Thông báo")
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+    }
+
+    @ViewBuilder
+    private var deepLinkProfileSheetContent: some View {
+        if let uid = deepLinkProfileUserId {
+            NavigationStack {
+                PublicUserProfileView(userId: uid) { target in
+                    deepLinkProfileUserId = nil
+                    engineManager.activeChatSwitchTarget = target
+                    openMessagesSpace()
+                }
+                .environmentObject(engineManager)
+                .environmentObject(layoutMetrics)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Đóng") { deepLinkProfileUserId = nil }
+                    }
+                }
+            }
+        }
+    }
+
+    private var activeLiveRoomBinding: Binding<IdentifiableLiveRoom?> {
+        Binding(
+            get: { engineManager.activeLiveRoom.map { IdentifiableLiveRoom(room: $0) } },
+            set: {
+                if $0 == nil {
+                    engineManager.activeLiveRoom = nil
+                    engineManager.activeLiveIsHost = false
+                }
+            }
+        )
+    }
+
+    private var deepLinkProfilePresentedBinding: Binding<Bool> {
+        Binding(
+            get: { deepLinkProfileUserId != nil },
+            set: { if !$0 { deepLinkProfileUserId = nil } }
+        )
+    }
+
+    // MARK: - Navigation Helpers
 
     private func processPendingDeepLink() {
         guard let dest = engineManager.consumePendingDeepLink() else { return }
@@ -336,6 +505,12 @@ struct MainHomeView: View {
             deepLinkCoupleCode = codeOrId
             showCoupleSubScreen = true
         }
+    }
+
+    private func openMessagesSpace() {
+        visitedTabs.insert(.meyc)
+        meycSubTab = .messages
+        selectedTab = .meyc
     }
 
     private func selectTab(_ tab: MainTab) {
@@ -354,257 +529,186 @@ struct MainHomeView: View {
             return
         }
         visitedTabs.insert(tab)
+        if tab == .meyc {
+            meycSubTab = .moment
+        }
         selectedTab = tab
     }
+}
 
-    // MARK: - Sub-Tab Adaptive Top Header
+// MARK: - Bottom Bar Item & Meyc Floating Switcher
 
-    private var subTabTopHeader: some View {
-        let iconSize = layoutMetrics.headerIconSize
-        let iconFont = layoutMetrics.headerIconFontSize
-        let totalUnreadNotif = engineManager.unreadNotificationsCount + engineManager.unreadSystemNotificationsCount
+private struct MainNavTabButton: View {
+    let tab: MainTab
+    let isSelected: Bool
+    let selectedColor: Color
+    let unselectedColor: Color
+    let isDarkBar: Bool
+    let badgeCount: Int
+    let action: () -> Void
 
-        return HStack(spacing: layoutMetrics.isCompact ? 8 : 10) {
-            if selectedTab == .profile {
-                Button {
-                    HapticFeedback.light()
-                    showNotificationsSubScreen = true
-                } label: {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.system(size: iconFont, weight: .semibold))
-                        .foregroundColor(AppPalette.textPrimary)
-                        .frame(width: iconSize, height: iconSize)
-                        .aspectRatio(1, contentMode: .fit)
-                        .background(AppPalette.surface)
-                        .clipShape(Circle())
-                        .overlay(
-                            Circle()
-                                .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
-                        )
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .accessibilityLabel("Menu Hồ sơ")
-            }
-
-            Text(selectedTab.title)
-                .font(layoutMetrics.isCompact ? .headline.weight(.bold) : .title3.weight(.bold))
-                .foregroundColor(AppPalette.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .fixedSize(horizontal: true, vertical: false)
-                .layoutPriority(2)
-
-            wsConnectionPill
-                .layoutPriority(0)
-
-            Spacer(minLength: 6)
-
-            Button {
-                HapticFeedback.light()
-                showNotificationsSubScreen = true
-            } label: {
-                Image(systemName: "bell.fill")
-                    .font(.system(size: iconFont, weight: .semibold))
-                    .foregroundColor(AppPalette.textPrimary)
-                    .frame(width: iconSize, height: iconSize)
-                    .aspectRatio(1, contentMode: .fit)
-                    .background(AppPalette.surface)
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
-                    )
-                    .overlay(alignment: .topTrailing) {
-                        if totalUnreadNotif > 0 {
-                            Text(totalUnreadNotif > 99 ? "99+" : "\(totalUnreadNotif)")
-                                .font(.system(size: 8, weight: .bold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(AppPalette.danger)
-                                .clipShape(Capsule())
-                                .offset(x: 4, y: -3)
-                        }
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                ZStack(alignment: .topTrailing) {
+                    if tab == .meyc {
+                        Image("MeycLogo")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 24, height: 22)
+                            .opacity(isSelected ? 1.0 : 0.88)
+                    } else {
+                        Image(systemName: tab.systemImage(selected: isSelected))
+                            .font(.system(size: 18, weight: isSelected ? .bold : .medium))
+                            .foregroundColor(isSelected ? selectedColor : unselectedColor)
+                            .frame(width: 24, height: 22)
                     }
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .accessibilityLabel("Mở Thông báo")
 
-            Button {
-                HapticFeedback.light()
-                engineManager.cycleAppearanceMode()
-            } label: {
-                Image(systemName: engineManager.preferredAppearance.systemImage)
-                    .font(.system(size: iconFont, weight: .semibold))
-                    .foregroundColor(AppPalette.textPrimary)
-                    .frame(width: iconSize, height: iconSize)
-                    .aspectRatio(1, contentMode: .fit)
-                    .background(AppPalette.surface)
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
-                    )
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .accessibilityLabel("Đổi giao diện: \(engineManager.preferredAppearance.label)")
-
-            Button {
-                HapticFeedback.light()
-                showFriendsSubScreen = true
-            } label: {
-                Image(systemName: "person.2.fill")
-                    .font(.system(size: iconFont, weight: .semibold))
-                    .foregroundColor(AppPalette.textPrimary)
-                    .frame(width: iconSize, height: iconSize)
-                    .aspectRatio(1, contentMode: .fit)
-                    .background(AppPalette.surface)
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
-                    )
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .accessibilityLabel("Mở Bạn bè")
-
-            Button {
-                HapticFeedback.light()
-                showCoupleSubScreen = true
-            } label: {
-                Image(systemName: "heart.fill")
-                    .font(.system(size: iconFont, weight: .semibold))
-                    .foregroundColor(AppPalette.primary)
-                    .frame(width: iconSize, height: iconSize)
-                    .aspectRatio(1, contentMode: .fit)
-                    .background(AppPalette.primarySoft)
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .accessibilityLabel("Mở Couple")
-        }
-        .padding(.horizontal, layoutMetrics.horizontalPadding)
-        .padding(.vertical, layoutMetrics.isCompact ? 8 : 10)
-        .frame(maxWidth: .infinity)
-        .background(AppPalette.canvas)
-    }
-
-    // MARK: - Bottom Floating Tab Bar
-
-    private var floatingBottomTabBar: some View {
-        let isDarkReelsBar = (selectedTab == .reels)
-        let inactiveTint: Color = isDarkReelsBar ? Color.white.opacity(0.72) : AppPalette.textSecondary
-        let activePillBg: Color = isDarkReelsBar ? AppPalette.primary.opacity(0.22) : AppPalette.primarySoft
-        let chatTabBadge = engineManager.unreadMessagesCount
-
-        return HStack(spacing: layoutMetrics.isCompact ? 2 : 4) {
-            ForEach(MainTab.allCases) { tab in
-                let isSelected = selectedTab == tab
-                Button {
-                    HapticFeedback.light()
-                    selectTab(tab)
-                } label: {
-                    VStack(alignment: .center, spacing: layoutMetrics.isCompact ? 2 : 3) {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: tab.systemImage)
-                                .font(.system(size: layoutMetrics.isCompact ? 17 : 19, weight: .semibold))
-                                .frame(width: 24, height: 22, alignment: .center)
-
-                            let badgeCount: Int = (tab == .chat) ? chatTabBadge : 0
-                            if badgeCount > 0 {
-                                Text(badgeCount > 99 ? "99+" : "\(badgeCount)")
-                                    .font(.system(size: 8, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 1)
-                                    .background(AppPalette.danger)
-                                    .clipShape(Capsule())
-                                    .offset(x: 8, y: -4)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .center)
-
-                        Text(tab.title)
-                            .font(.caption2.weight(isSelected ? .bold : .medium))
-                            .multilineTextAlignment(.center)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                            .frame(maxWidth: .infinity, alignment: .center)
+                    if badgeCount > 0 {
+                        Text(badgeCount > 99 ? "99+" : "\(badgeCount)")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(MeyinAccent.redBadge)
+                            .clipShape(Capsule())
+                            .offset(x: 9, y: -4)
                     }
-                    .foregroundColor(isSelected ? AppPalette.primary : inactiveTint)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, layoutMetrics.isCompact ? 7 : 9)
-                    .background(
-                        isSelected
-                            ? activePillBg
-                            : Color.clear
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(tab.title)
-            }
-        }
-        .padding(.horizontal, layoutMetrics.horizontalPadding)
-        .padding(.vertical, 6)
-        .liquidGlass(
-            cornerRadius: 22,
-            variant: .ultraThin,
-            isDarkSurface: isDarkReelsBar,
-            shadowRadius: 12,
-            shadowY: 4
-        )
-        .padding(.horizontal, layoutMetrics.horizontalPadding)
-        .padding(.top, 2)
-        .padding(.bottom, 2)
-        .frame(maxWidth: .infinity)
-    }
+                .frame(maxWidth: .infinity)
 
-    // MARK: - Top Bar Status Pill
-
-    private var wsConnectionPill: some View {
-        let badge = engineManager.connectionBadgeStatus
-        let dotColor: Color = {
-            switch badge {
-            case .connected:
-                return AppPalette.success
-            case .connecting, .reconnecting:
-                return AppPalette.warning
-            case .disconnected:
-                return AppPalette.danger
-            }
-        }()
-
-        return Button {
-            if !badge.isConnected {
-                HapticFeedback.light()
-                engineManager.reconnectRealtimeNow(triggerFullSync: true)
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 7, height: 7)
-                    .aspectRatio(1, contentMode: .fit)
-                Text(badge.label)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(badge.isConnected ? AppPalette.textSecondary : dotColor)
+                Text(tab.title)
+                    .font(.system(size: 10.5, weight: isSelected ? .bold : .medium))
+                    .foregroundColor(isSelected ? selectedColor : unselectedColor)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.78)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(badge.isConnected ? AppPalette.surface : dotColor.opacity(0.12))
-            .clipShape(Capsule())
-            .fixedSize(horizontal: true, vertical: false)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+            .background {
+                if isSelected {
+                    Capsule()
+                        .fill(MeyinAccent.activeNavPillGradient(isDark: isDarkBar))
+                }
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Trạng thái kết nối: \(badge.label)")
+        .accessibilityLabel(tab.title)
+    }
+}
+
+/// Thanh chuyển nổi 3 icon cho không gian Meyc (Moment Camera ↔ Tin nhắn) đồng bộ Android `MeycSwitcherBar`.
+struct MeycSwitcherBar: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let selectedSubTab: MeycSubTab
+    let unreadBadgeCount: Int
+    let onBackToHome: () -> Void
+    let onSelectMoment: () -> Void
+    let onSelectMessages: () -> Void
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        let activeIconColor = isDark ? MeyinAccent.lavender : MeyinAccent.purple
+        let inactiveIconColor = isDark ? Color(white: 0.62) : Color(red: 107.0 / 255.0, green: 114.0 / 255.0, blue: 128.0 / 255.0)
+        let inactiveBorder = isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
+
+        HStack(spacing: 10) {
+            Button {
+                HapticFeedback.light()
+                onBackToHome()
+            } label: {
+                Image(systemName: "arrow.left")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Quay lại Trang chủ")
+
+            Button {
+                HapticFeedback.light()
+                onSelectMoment()
+            } label: {
+                Image(systemName: selectedSubTab == .moment ? "camera.fill" : "camera")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundColor(selectedSubTab == .moment ? activeIconColor : inactiveIconColor)
+                    .frame(width: 46, height: 46)
+                    .background {
+                        if selectedSubTab == .moment {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(MeyinAccent.activeNavPillGradient(isDark: isDark))
+                        }
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(selectedSubTab == .moment ? Color.clear : inactiveBorder, lineWidth: 0.75)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Moment")
+
+            Button {
+                HapticFeedback.light()
+                onSelectMessages()
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: selectedSubTab == .messages ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundColor(selectedSubTab == .messages ? activeIconColor : inactiveIconColor)
+                        .frame(width: 46, height: 46)
+                        .background {
+                            if selectedSubTab == .messages {
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .fill(MeyinAccent.activeNavPillGradient(isDark: isDark))
+                            }
+                        }
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(selectedSubTab == .messages ? Color.clear : inactiveBorder, lineWidth: 0.75)
+                        )
+
+                    if unreadBadgeCount > 0 {
+                        Text(unreadBadgeCount > 99 ? "99+" : "\(unreadBadgeCount)")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1.5)
+                            .background(Color(red: 239.0 / 255.0, green: 68.0 / 255.0, blue: 68.0 / 255.0))
+                            .clipShape(Capsule())
+                            .offset(x: -2, y: 2)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Tin nhắn")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(AppPalette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(AppPalette.border, lineWidth: 0.6)
+        )
+        .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.08), radius: 12, y: 4)
+    }
+}
+
+private struct MeyinHubPlaceholderView: View {
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "square.grid.2x2")
+                .font(.system(size: 36, weight: .medium))
+                .foregroundColor(AppPalette.textSecondary)
+            Text("Đang phát triển")
+                .font(.subheadline.weight(.medium))
+                .foregroundColor(AppPalette.textSecondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppPalette.background.ignoresSafeArea())
     }
 }
 

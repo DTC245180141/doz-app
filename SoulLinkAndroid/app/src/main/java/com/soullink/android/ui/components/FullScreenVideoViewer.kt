@@ -207,7 +207,7 @@ fun FullScreenVideoViewer(
     var isBuffering by remember { mutableStateOf(true) }
     var playbackStateCode by remember { mutableIntStateOf(Player.STATE_IDLE) }
     var isIdleReleased by remember { mutableStateOf(false) }
-    var inactivityInteractionNonce by remember { mutableIntStateOf(0) }
+    val inactivityTracker = rememberMeyinInactivityTracker()
     var isMuted by remember { mutableStateOf(false) }
     var currentPositionMs by remember { mutableLongStateOf(initialPositionMs.coerceAtLeast(0L)) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -407,17 +407,17 @@ fun FullScreenVideoViewer(
         }
     }
 
-    // Đồng bộ currentPosition & duration mỗi 250ms khi player đang phát (tạm dừng khi người dùng kéo tua)
-    LaunchedEffect(player, isPlaying, isScrubbing) {
+    // Chỉ đồng bộ currentPosition & duration khi hiện controls hoặc đang kéo tua (tránh recompose toàn màn hình khi đang phát)
+    LaunchedEffect(player, isPlaying, isScrubbing, showControls) {
         val activePlayer = player ?: return@LaunchedEffect
         val initialDur = activePlayer.duration
         if (initialDur > 0L) {
             durationMs = initialDur
         }
-        if (!isScrubbing) {
+        if (!isScrubbing && (showControls || !isPlaying)) {
             currentPositionMs = activePlayer.currentPosition.coerceAtLeast(0L)
         }
-        while (isPlaying && !isScrubbing) {
+        while (isPlaying && !isScrubbing && showControls) {
             delay(VIDEO_PROGRESS_POLL_INTERVAL_MS)
             val dur = activePlayer.duration
             if (dur > 0L) {
@@ -434,7 +434,7 @@ fun FullScreenVideoViewer(
         isVideoPausedOrStopped = playbackStateCode == Player.STATE_ENDED ||
             playbackStateCode == Player.STATE_IDLE ||
             (!isPlaying && !isBuffering),
-        interactionResetKey = inactivityInteractionNonce,
+        tracker = inactivityTracker,
         onIdleRelease = {
             currentPositionMs = player?.let { p ->
                 runCatching { p.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentPositionMs)
@@ -445,7 +445,7 @@ fun FullScreenVideoViewer(
             clearWindowKeepScreenOn(context)
         },
         onContinueWatching = {
-            inactivityInteractionNonce += 1
+            inactivityTracker.notifyInteraction()
         },
     )
 
@@ -476,7 +476,7 @@ fun FullScreenVideoViewer(
                     .fillMaxSize()
                     .background(Color.Black)
                     .onSizeChanged { containerSize = it }
-                    .meyinInactivityTouchObserver { inactivityInteractionNonce += 1 },
+                    .meyinInactivityTouchObserver(inactivityTracker),
             ) {
             Box(
                 modifier = Modifier
@@ -561,7 +561,7 @@ fun FullScreenVideoViewer(
                         durationMs = durationMs.coerceAtLeast(0L),
                         onSingleTap = {
                             haptics.onSegmentTick()
-                            inactivityInteractionNonce += 1
+                            inactivityTracker.notifyInteraction()
                             showControls = true
                             if (player.isPlaying) {
                                 player.pause()
@@ -571,7 +571,7 @@ fun FullScreenVideoViewer(
                             }
                         },
                         onMultiTapLike = {
-                            inactivityInteractionNonce += 1
+                            inactivityTracker.notifyInteraction()
                             if (onToggleLike != null && !localLiked) {
                                 localLiked = true
                                 localLikesCount += 1
@@ -615,7 +615,7 @@ fun FullScreenVideoViewer(
                         )
                         TextButton(
                             onClick = {
-                                inactivityInteractionNonce += 1
+                                inactivityTracker.notifyInteraction()
                                 playbackError = null
                                 isBuffering = true
                                 if (isIdleReleased) {
@@ -662,7 +662,7 @@ fun FullScreenVideoViewer(
                     IconButton(
                         onClick = {
                             haptics.onSegmentTick()
-                            inactivityInteractionNonce += 1
+                            inactivityTracker.notifyInteraction()
                             val activePlayer = player
                             if (activePlayer == null) {
                                 isIdleReleased = false
@@ -853,7 +853,7 @@ fun FullScreenVideoViewer(
                             scrubPositionMs = nextPos
                         },
                         onScrubFinished = {
-                            inactivityInteractionNonce += 1
+                            inactivityTracker.notifyInteraction()
                             if (safeDurationMs > 0L) {
                                 player?.seekTo(scrubPositionMs)
                                 currentPositionMs = scrubPositionMs
@@ -1165,7 +1165,7 @@ fun VerticalVideoFeedScreen(
     var isManuallyPaused by remember { mutableStateOf(false) }
     var playbackStateCode by remember { mutableIntStateOf(Player.STATE_IDLE) }
     var isIdleReleased by remember { mutableStateOf(false) }
-    var inactivityInteractionNonce by remember { mutableIntStateOf(0) }
+    val reelsInactivityTracker = rememberMeyinInactivityTracker()
     var currentPositionMs by remember { mutableLongStateOf(initialPositionMs.coerceAtLeast(0L)) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
@@ -1262,7 +1262,7 @@ fun VerticalVideoFeedScreen(
         if (isIdleReleased) {
             isIdleReleased = false
         }
-        inactivityInteractionNonce += 1
+        reelsInactivityTracker.notifyInteraction()
     }
 
     LaunchedEffect(isThisPostBackgroundAudio) {
@@ -1279,7 +1279,7 @@ fun VerticalVideoFeedScreen(
     LaunchedEffect(player) {
         val activePlayer = player ?: return@LaunchedEffect
         DozMediaPlaybackController.pipTogglePlayPauseEvents.collect {
-            inactivityInteractionNonce += 1
+            reelsInactivityTracker.notifyInteraction()
             if (activePlayer.isPlaying) {
                 isManuallyPaused = true
                 activePlayer.pause()
@@ -1529,16 +1529,17 @@ fun VerticalVideoFeedScreen(
         }
     }
 
-    LaunchedEffect(player, isPlaying, isScrubbing, activePost.id) {
+    // Chỉ đồng bộ vị trí tua khi hiện seekbar hoặc đang kéo tua (tránh recompose ReelsFeedBody 8 lần/giây)
+    LaunchedEffect(player, isPlaying, isScrubbing, activePost.id, showSeekbarOverlay) {
         val activePlayer = player ?: return@LaunchedEffect
         val initialDur = activePlayer.duration
         if (initialDur > 0L) {
             durationMs = initialDur
         }
-        if (!isScrubbing) {
+        if (!isScrubbing && (showSeekbarOverlay || !isPlaying)) {
             currentPositionMs = activePlayer.currentPosition.coerceAtLeast(0L)
         }
-        while (isPlaying && !isScrubbing) {
+        while (isPlaying && !isScrubbing && showSeekbarOverlay) {
             delay(120L)
             val dur = activePlayer.duration
             if (dur > 0L) {
@@ -1556,7 +1557,7 @@ fun VerticalVideoFeedScreen(
             playbackStateCode == Player.STATE_ENDED ||
             playbackStateCode == Player.STATE_IDLE ||
             (!isPlaying && !isBuffering),
-        interactionResetKey = Triple(activePost.id, activePageIndex, inactivityInteractionNonce),
+        tracker = reelsInactivityTracker,
         onIdleRelease = {
             currentPositionMs = player?.let { p ->
                 runCatching { p.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentPositionMs)
@@ -1569,7 +1570,7 @@ fun VerticalVideoFeedScreen(
             clearWindowKeepScreenOn(context)
         },
         onContinueWatching = {
-            inactivityInteractionNonce += 1
+            reelsInactivityTracker.notifyInteraction()
         },
     )
 
@@ -1595,7 +1596,7 @@ fun VerticalVideoFeedScreen(
                     .fillMaxSize()
                     .background(Color.Black)
                     .onSizeChanged { containerSize = it }
-                    .meyinInactivityTouchObserver { inactivityInteractionNonce += 1 },
+                    .meyinInactivityTouchObserver(reelsInactivityTracker),
             ) {
                 if (singlePostMode) {
                     val singlePost = activePost
@@ -1641,7 +1642,7 @@ fun VerticalVideoFeedScreen(
                             },
                             onTogglePlayPause = {
                                 haptics.onSegmentTick()
-                                inactivityInteractionNonce += 1
+                                reelsInactivityTracker.notifyInteraction()
                                 showControlsOverlayOnly = false
                                 showSeekbarOverlay = true
                                 seekInteractionSeq += 1
@@ -1673,7 +1674,7 @@ fun VerticalVideoFeedScreen(
                                 }
                             },
                             onRetry = {
-                                inactivityInteractionNonce += 1
+                                reelsInactivityTracker.notifyInteraction()
                                 if (pageVideoUrl.isNotBlank()) {
                                     playbackError = null
                                     isBuffering = true
@@ -1722,7 +1723,7 @@ fun VerticalVideoFeedScreen(
                             onTogglePlayPause = {
                                 if (isCurrentSettledPage) {
                                     haptics.onSegmentTick()
-                                    inactivityInteractionNonce += 1
+                                    reelsInactivityTracker.notifyInteraction()
                                     showControlsOverlayOnly = false
                                     showSeekbarOverlay = true
                                     seekInteractionSeq += 1
@@ -1758,7 +1759,7 @@ fun VerticalVideoFeedScreen(
                             },
                             onRetry = {
                                 if (isCurrentSettledPage && pageVideoUrl.isNotBlank()) {
-                                    inactivityInteractionNonce += 1
+                                    reelsInactivityTracker.notifyInteraction()
                                     playbackError = null
                                     isBuffering = true
                                     if (isIdleReleased) {
@@ -2122,9 +2123,15 @@ fun VerticalVideoFeedScreen(
                         .zIndex(5f),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val displayPosMs = if (isScrubbing) scrubPositionMs else currentPositionMs
                     val safeDurationMs = durationMs.coerceAtLeast(0L)
                     val isSeekbarVisible = (showSeekbarOverlay || isScrubbing) && safeDurationMs > 0L
+                    val displayPosMs = if (isScrubbing) {
+                        scrubPositionMs
+                    } else if (isSeekbarVisible) {
+                        currentPositionMs
+                    } else {
+                        0L
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),

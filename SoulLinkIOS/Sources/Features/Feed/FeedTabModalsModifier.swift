@@ -43,19 +43,6 @@ struct FeedTabModalsModifier: ViewModifier {
                 )
                 .environmentObject(engineManager)
             }
-            .sheet(isPresented: $showMenuSheet) {
-                FeedHomeMenuSheet(
-                    activeMode: activeTabMode,
-                    onOpenMusicPlayer: onOpenMusicPlayer,
-                    onSelectMode: onSelectMode,
-                    onOpenSavedPosts: onOpenSavedPosts,
-                    onOpenNearbyFriends: onOpenFriends,
-                    onClearCache: {
-                        ImageMemoryCache.shared.clearAll()
-                        URLCache.shared.removeAllCachedResponses()
-                    }
-                )
-            }
             .sheet(isPresented: $showStartLiveSheet) {
                 StartLiveTitleSheet(isStarting: isStartingLive, onStart: onStartLiveStream)
             }
