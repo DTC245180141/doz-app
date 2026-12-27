@@ -1088,6 +1088,7 @@ final class ChatThreadViewModel: ObservableObject {
 // MARK: - ChatThreadView
 
 struct ChatThreadView: View {
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var engineManager: EngineManager
     @ObservedObject private var draftStore = ChatDraftAndScrollStore.shared
     @StateObject private var vm: ChatThreadViewModel
@@ -1458,7 +1459,7 @@ struct ChatThreadView: View {
                 jsonObject: nil
             )
             HapticFeedback.success()
-            onClose()
+            dismiss()
         } catch {
             vm.errorMessage = EngineManager.formatCoreError(error)
             HapticFeedback.error()
@@ -1476,7 +1477,7 @@ struct ChatThreadView: View {
                 jsonObject: nil
             )
             HapticFeedback.success()
-            onClose()
+            dismiss()
         } catch {
             vm.errorMessage = EngineManager.formatCoreError(error)
             HapticFeedback.error()

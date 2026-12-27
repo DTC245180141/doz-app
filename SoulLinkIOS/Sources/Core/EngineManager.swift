@@ -2315,13 +2315,13 @@ final class EngineManager: ObservableObject {
             .lowercased()
     }
 
-    private static let formatterLock = NSLock()
-    private static let isoFractionalFormatter: ISO8601DateFormatter = {
+    nonisolated private static let formatterLock = NSLock()
+    nonisolated(unsafe) private static let isoFractionalFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
     }()
-    private static let isoPlainFormatter: ISO8601DateFormatter = {
+    nonisolated(unsafe) private static let isoPlainFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
         return f
@@ -2346,7 +2346,7 @@ final class EngineManager: ObservableObject {
         return isoPlainFormatter.string(from: Date())
     }
 
-    static func parseIso8601Date(_ raw: String?) -> Date? {
+    nonisolated static func parseIso8601Date(_ raw: String?) -> Date? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty else {
             return nil
@@ -2470,7 +2470,7 @@ final class EngineManager: ObservableObject {
         )
     }
 
-    static func currentEpochMs() -> Int64 {
+    nonisolated static func currentEpochMs() -> Int64 {
         Int64(Date().timeIntervalSince1970 * 1000.0)
     }
 

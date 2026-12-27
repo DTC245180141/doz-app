@@ -202,6 +202,35 @@ struct ProfileView: View {
     }
 
     @ViewBuilder
+    private func avatarCropSheet(payload: PendingAvatarCrop) -> some View {
+        SquareImageCropSheet(
+            title: "Cắt ảnh đại diện",
+            sourceImage: payload.image,
+            isCircularMask: true,
+            previewSubtitle: avatarPreviewSubtitle,
+            outputSize: 720,
+            isSaving: vm.isUploadingMedia,
+            onCancel: {
+                if !vm.isUploadingMedia {
+                    pendingAvatarCrop = nil
+                }
+            },
+            onConfirm: { jpegData, _ in
+                confirmAvatarCrop(jpegData: jpegData)
+            }
+        )
+    }
+
+    private func confirmAvatarCrop(jpegData: Data) {
+        Task {
+            let ok = await vm.uploadAvatar(data: jpegData, using: engineManager)
+            if ok {
+                pendingAvatarCrop = nil
+            }
+        }
+    }
+
+    @ViewBuilder
     private var myQrInviteSheetContent: some View {
         let handle: String = resolvedPublicHandle
         let userId: String = profile?.id ?? ""
@@ -265,27 +294,7 @@ struct ProfileView: View {
             }
         }
         .sheet(item: $pendingAvatarCrop) { payload in
-            SquareImageCropSheet(
-                title: "Cắt ảnh đại diện",
-                sourceImage: payload.image,
-                isCircularMask: true,
-                previewSubtitle: avatarPreviewSubtitle,
-                outputSize: 720,
-                isSaving: vm.isUploadingMedia,
-                onCancel: {
-                    if !vm.isUploadingMedia {
-                        pendingAvatarCrop = nil
-                    }
-                },
-                onConfirm: { jpegData, _ in
-                    Task {
-                        let ok = await vm.uploadAvatar(data: jpegData, using: engineManager)
-                        if ok {
-                            pendingAvatarCrop = nil
-                        }
-                    }
-                }
-            )
+            avatarCropSheet(payload: payload)
         }
         .onChange(of: pickedCoverItem) { newItem in
             guard let newItem else { return }

@@ -196,8 +196,8 @@ struct MainHomeView: View {
                     onOpenCommunityGroups: { showCommunityGroupsSubScreen = true },
                     onOpenMusicPlayer: { showMusicPlayer = true },
                     onOpenSavedPosts: { showSavedAndLiked = true },
-                    onOpenFriends: { showFriendsSubScreen = true },
                     onOpenStore: { showStoreSubScreen = true },
+                    onOpenFriends: { showFriendsSubScreen = true },
                     onDrawerVisibilityChanged: { visible in
                         isHomeDrawerOpen = visible
                     },

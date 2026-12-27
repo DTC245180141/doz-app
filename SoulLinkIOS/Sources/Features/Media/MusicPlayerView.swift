@@ -967,14 +967,16 @@ struct MusicPlayerView: View {
                 showToast("Đã có trên thiết bị")
                 return
             }
-            let req = engineManager.buildMediaRequestHeaders(for: track.streamPath)
+            guard let req = engineManager.buildMediaRequestHeaders(for: track.streamPath) else {
+                throw NSError(domain: "MeyinMusic", code: -1, userInfo: [NSLocalizedDescriptionKey: "URL không hợp lệ"])
+            }
             var urlRequest = URLRequest(url: req.url)
             req.headers.forEach { urlRequest.setValue($1, forHTTPHeaderField: $0) }
             let (data, resp) = try await URLSession.shared.data(for: urlRequest)
             guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty else {
                 throw NSError(domain: "MeyinMusic", code: -1, userInfo: [NSLocalizedDescriptionKey: "Tải xuống thất bại"])
             }
-            try data.write(to: dest, options: [.atomic])
+            try data.write(to: dest, options: Data.WritingOptions.atomic)
             downloadedTrackIds.insert(track.id)
             HapticFeedback.success()
             showToast("Đã tải xuống \"\(track.title)\"")
