@@ -221,6 +221,33 @@ struct ProfileView: View {
         )
     }
 
+    @MainActor
+    private func handlePickedAvatar(_ uiImage: UIImage) {
+        let crop: PendingAvatarCrop = PendingAvatarCrop(image: uiImage)
+        self.pendingAvatarCrop = crop
+    }
+
+    private func loadSelectedAvatar(_ item: PhotosPickerItem?) {
+        guard let item else { return }
+        Task { @MainActor in
+            if let data = try? await item.loadTransferable(type: Data.self),
+               let uiImage = UIImage(data: data) {
+                handlePickedAvatar(uiImage)
+            }
+            pickedAvatarItem = nil
+        }
+    }
+
+    private func loadSelectedCover(_ item: PhotosPickerItem?) {
+        guard let item else { return }
+        Task { @MainActor in
+            if let data = try? await item.loadTransferable(type: Data.self) {
+                await vm.uploadCover(data: data, using: engineManager)
+            }
+            pickedCoverItem = nil
+        }
+    }
+
     private func confirmAvatarCrop(jpegData: Data) {
         Task {
             let ok = await vm.uploadAvatar(data: jpegData, using: engineManager)
@@ -284,26 +311,13 @@ struct ProfileView: View {
             profileMenuBottomSheet
         }
         .onChange(of: pickedAvatarItem) { newItem in
-            guard let newItem else { return }
-            Task {
-                if let data = try? await newItem.loadTransferable(type: Data.self),
-                   let uiImage = UIImage(data: data) {
-                    pendingAvatarCrop = PendingAvatarCrop(image: uiImage)
-                }
-                pickedAvatarItem = nil
-            }
+            loadSelectedAvatar(newItem)
         }
         .sheet(item: $pendingAvatarCrop) { payload in
             avatarCropSheet(payload: payload)
         }
         .onChange(of: pickedCoverItem) { newItem in
-            guard let newItem else { return }
-            Task {
-                if let data = try? await newItem.loadTransferable(type: Data.self) {
-                    await vm.uploadCover(data: data, using: engineManager)
-                }
-                pickedCoverItem = nil
-            }
+            loadSelectedCover(newItem)
         }
         .sheet(isPresented: $showCccdSheet) {
             CccdVerificationSheet(
@@ -595,9 +609,12 @@ struct ProfileView: View {
 
     // MARK: - Profile Cover, Avatar, Stats, 5-Tab Bar & Carousels (Screenshots 5 & 6)
 
+    @MainActor
     private var profileCoverAndAvatarHeader: some View {
         let coverHeight: CGFloat = 212
         let avatarSize: CGFloat = 84
+        let isUploading: Bool = vm.isUploadingMedia
+        let coverButtonTitle: String = isUploading ? "Đang tải..." : "Đổi ảnh bìa"
         let subtitleParts = [
             resolvedPublicHandle.isEmpty ? "" : "@\(resolvedPublicHandle)",
             profile?.moodStatus.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
@@ -675,7 +692,7 @@ struct ProfileView: View {
                             HStack(spacing: 5) {
                                 Image(systemName: "camera.fill")
                                     .font(.system(size: 11, weight: .semibold))
-                                Text(vm.isUploadingMedia ? "Đang tải..." : "Đổi ảnh bìa")
+                                Text(verbatim: coverButtonTitle)
                                     .font(.caption2.weight(.semibold))
                             }
                             .foregroundColor(.white)
@@ -685,7 +702,7 @@ struct ProfileView: View {
                             .clipShape(Capsule())
                             .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 0.8))
                         }
-                        .disabled(vm.isUploadingMedia)
+                        .disabled(isUploading)
                     }
                     .padding(.trailing, 14)
                     .padding(.bottom, 12)
@@ -713,7 +730,7 @@ struct ProfileView: View {
                             .clipShape(Circle())
                             .overlay(Circle().stroke(AppPalette.canvas, lineWidth: 2))
                     }
-                    .disabled(vm.isUploadingMedia)
+                    .disabled(isUploading)
                 }
                 .offset(y: -(avatarSize / 2))
                 .padding(.bottom, -(avatarSize / 2))
