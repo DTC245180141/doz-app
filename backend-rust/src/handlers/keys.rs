@@ -1,6 +1,7 @@
 use axum::{
     extract::{Extension, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     Json,
 };
 use chrono::{DateTime, Duration, Utc};
@@ -69,7 +70,13 @@ pub async fn upsert_key_backup(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedUser>,
     Json(payload): Json<KeyBackupPayloadDto>,
-) -> AppResult<(StatusCode, Json<ApiResponse<KeyBackupPayloadDto>>)> {
+) -> AppResult<Response> {
+    if let Some(blocked) =
+        crate::handlers::users::check_sensitive_action_cooldown(&state, auth.user_id).await?
+    {
+        return Ok(blocked);
+    }
+
     let ciphertext = payload.ciphertext.trim().to_string();
     let nonce = payload.nonce.trim().to_string();
     let salt = payload.salt.trim().to_string();
@@ -131,7 +138,8 @@ pub async fn upsert_key_backup(
             salt,
             version: u32::try_from(version_i32).unwrap_or(1),
         })),
-    ))
+    )
+        .into_response())
 }
 
 /// GET /api/v1/keys/backup

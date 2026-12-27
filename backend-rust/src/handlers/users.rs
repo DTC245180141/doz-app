@@ -689,7 +689,7 @@ fn normalize_and_validate_handle(raw: &str) -> AppResult<String> {
     Ok(normalized)
 }
 
-async fn check_sensitive_action_cooldown(
+pub(crate) async fn check_sensitive_action_cooldown(
     state: &AppState,
     user_id: Uuid,
 ) -> AppResult<Option<Response>> {
@@ -888,11 +888,11 @@ pub async fn update_my_profile(
     Extension(auth): Extension<AuthenticatedUser>,
     Json(payload): Json<UpdateProfileRequest>,
 ) -> AppResult<Response> {
-    if payload.public_key_x25519.is_some()
-        && let Some(blocked) = check_sensitive_action_cooldown(&state, auth.user_id).await?
-    {
-        return Ok(blocked);
-    }
+    // Khôi phục khóa E2EE từ mã PIN trên thiết bị mới cần đồng bộ lại `public_key_x25519`
+    // ngay sau khi đăng nhập (auth.rs đã ghi đè khóa tạm của thiết bị mới).
+    // Miễn trừ `SENSITIVE_ACTION_COOLDOWN` 7 ngày cho trường `public_key_x25519` tại đây;
+    // đổi/ghi đè bản sao lưu PIN (`POST /api/v1/keys/backup`), đổi mật khẩu, @handle, CCCD
+    // vẫn giữ nguyên cooldown 7 ngày và brute-force rate limit.
     let current_row = sqlx::query(
         "SELECT id, username, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, \
                 nickname_for_partner, birthday, gender, profile_theme, last_seen_at, created_at \

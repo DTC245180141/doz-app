@@ -1721,15 +1721,21 @@ private fun MainHomeScreen(
     var hasCheckedInitialColdLock by rememberSaveable { mutableStateOf(false) }
     var wasBackgrounded by rememberSaveable { mutableStateOf(false) }
     var couplePairingDialogOpen by rememberSaveable { mutableStateOf(false) }
-    var showCreateE2eePinBackupSheet by rememberSaveable { mutableStateOf(false) }
-    var showRestoreE2eePinBackupDialog by rememberSaveable { mutableStateOf(false) }
+    var meycSubTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Moment (Camera), 1 = Tin nhắn
+    val isInMessagesArea = showMessagesScreen || (selectedTab == 3 && meycSubTab == 1)
+    var showCreateE2eePinBackupSheet by rememberSaveable(stateViewModel.profile.id) { mutableStateOf(false) }
+    var showRestoreE2eePinBackupDialog by rememberSaveable(stateViewModel.profile.id) { mutableStateOf(false) }
+    var hasPendingE2eeRestore by rememberSaveable(stateViewModel.profile.id) { mutableStateOf(false) }
+    var hasSkippedE2eeRestoreThisSession by rememberSaveable(stateViewModel.profile.id) { mutableStateOf(false) }
     var pendingGroupInviteCode by rememberSaveable { mutableStateOf<String?>(null) }
     var isJoiningPendingGroup by remember { mutableStateOf(false) }
     var pendingGroupJoinError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(stateViewModel.profile.id) {
+    // Chỉ kiểm tra và bật dialog khôi phục/tạo PIN E2EE khi người dùng thực sự mở mục Tin nhắn,
+    // tránh bật popup chặn màn hình chính (Home/Đề xuất) và tránh nhầm lẫn với khóa mở app thường.
+    LaunchedEffect(stateViewModel.profile.id, isInMessagesArea) {
         val uid = stateViewModel.profile.id.trim()
-        if (uid.isEmpty()) return@LaunchedEffect
+        if (uid.isEmpty() || !isInMessagesArea) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             val needsRestore = runCatching { engine.needsE2eeKeyBackup() }.getOrDefault(false)
             val alreadyPrompted = runCatching { engine.hasPinKeyBackupPrompted() }.getOrDefault(false)
@@ -1741,17 +1747,29 @@ private fun MainHomeScreen(
             }
             val cloudBackup = cloudResult.getOrNull()
             if (cloudBackup != null) {
-                // Server has an encrypted key backup: show PIN restore whenever local key
-                // needs restore or has not completed backup/restore on this installation.
+                // Server has an encrypted key backup: show PIN restore only inside Messages
+                // whenever local key needs restore or has not completed backup/restore on this device.
                 if (needsRestore || !hasLocalDone) {
                     withContext(Dispatchers.Main) {
-                        showRestoreE2eePinBackupDialog = true
+                        hasPendingE2eeRestore = true
+                        if (!hasSkippedE2eeRestoreThisSession) {
+                            showRestoreE2eePinBackupDialog = true
+                        }
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        hasPendingE2eeRestore = false
                     }
                 }
             } else if (!alreadyPrompted) {
-                // Confirmed no cloud backup on server (404): offer creating a new PIN backup.
+                // Confirmed no cloud backup on server (404): offer creating a new PIN backup inside Messages.
                 withContext(Dispatchers.Main) {
+                    hasPendingE2eeRestore = false
                     showCreateE2eePinBackupSheet = true
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    hasPendingE2eeRestore = false
                 }
             }
         }
@@ -1844,7 +1862,6 @@ private fun MainHomeScreen(
         }
     }
 
-    var meycSubTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Moment (Camera), 1 = Tin nhắn
     var lastMeycFriendsRefreshAtMs by remember { mutableLongStateOf(0L) }
     var lastMeycInboxRefreshAtMs by remember { mutableLongStateOf(0L) }
     val meycRefreshCooldownMs = 20_000L
@@ -2925,6 +2942,7 @@ private fun MainHomeScreen(
                     }
                 }
 
+                Box(modifier = Modifier.fillMaxSize()) {
                 MessagesScreen(
                     stateViewModel = stateViewModel,
                     engine = engine,
@@ -3356,6 +3374,53 @@ private fun MainHomeScreen(
                         }
                     },
                 )
+                if (hasPendingE2eeRestore && hasSkippedE2eeRestoreThisSession && activeConversation == null && !showMessageArchive) {
+                    Surface(
+                        onClick = { showRestoreE2eePinBackupDialog = true },
+                        color = Color(0xFF18181B),
+                        contentColor = Color.White,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, Color(0xFF6366F1).copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(
+                                start = 16.dp,
+                                end = 16.dp,
+                                bottom = if (!showMessagesScreen && selectedTab == 3) {
+                                    navBottomPadding + 68.dp
+                                } else {
+                                    navBottomPadding + 16.dp
+                                },
+                            )
+                            .fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = Color(0xFF818CF8),
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Chưa khôi phục khóa E2EE. Chạm để nhập mã PIN.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFE5E7EB),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "Khôi phục",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF818CF8),
+                            )
+                        }
+                    }
+                }
+                }
             } else {
                 // SaveableStateProvider bảo toàn toàn bộ trạng thái rememberSaveable (vị trí cuộn, filter, draft)
                 // của từng tab khi người dùng chuyển qua lại giữa 5 tab đáy mà không bị reset.
@@ -4342,7 +4407,7 @@ private fun MainHomeScreen(
         )
     }
 
-    if (allowForegroundModals && showCreateE2eePinBackupSheet) {
+    if (allowForegroundModals && isInMessagesArea && showCreateE2eePinBackupSheet) {
         CreateE2eePinBackupSheet(
             engine = engine,
             onDismiss = { showCreateE2eePinBackupSheet = false },
@@ -4350,12 +4415,17 @@ private fun MainHomeScreen(
         )
     }
 
-    if (allowForegroundModals && showRestoreE2eePinBackupDialog) {
+    if (allowForegroundModals && isInMessagesArea && showRestoreE2eePinBackupDialog) {
         RestoreE2eePinBackupDialog(
             engine = engine,
-            onDismissSkip = { showRestoreE2eePinBackupDialog = false },
+            onDismissSkip = {
+                showRestoreE2eePinBackupDialog = false
+                hasSkippedE2eeRestoreThisSession = true
+            },
             onRestored = {
                 showRestoreE2eePinBackupDialog = false
+                hasPendingE2eeRestore = false
+                hasSkippedE2eeRestoreThisSession = false
                 onRefreshStatus()
                 scope.launch {
                     refreshDashboardAndFriends()
