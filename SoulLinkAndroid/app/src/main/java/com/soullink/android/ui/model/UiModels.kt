@@ -949,6 +949,22 @@ fun isInteractionNotificationType(rawType: String): Boolean =
 fun isSystemNotificationType(rawType: String): Boolean =
     rawType.trim().uppercase() in SystemNotificationTypes
 
+const val NOTIFICATION_RETENTION_DAYS: Long = 30L
+private const val NOTIFICATION_MAX_AGE_MS: Long = NOTIFICATION_RETENTION_DAYS * 24L * 60L * 60L * 1000L
+
+/**
+ * Returns true if the notification timestamp is within the 30-day display retention window.
+ * If the timestamp cannot be parsed, keep the item to avoid accidentally hiding valid entries.
+ */
+fun isWithinNotificationRetention(
+    createdAtIso: String?,
+    nowMs: Long = System.currentTimeMillis(),
+): Boolean {
+    val tsMs = parseIsoTimestampMillisShared(createdAtIso)
+    if (tsMs <= 0L) return true
+    return (nowMs - tsMs) <= NOTIFICATION_MAX_AGE_MS
+}
+
 @Immutable
 data class NotificationUiModel(
     val id: String,

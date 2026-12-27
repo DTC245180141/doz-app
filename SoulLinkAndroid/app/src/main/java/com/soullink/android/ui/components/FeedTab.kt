@@ -438,6 +438,10 @@ fun FeedTabContent(
     var isFeedVideoBuffering by remember { mutableStateOf(false) }
     var isFeedVideoFirstFrameRendered by remember { mutableStateOf(false) }
     var isFeedVideoManuallyPaused by remember { mutableStateOf(false) }
+    var isFeedVideoPlaying by remember { mutableStateOf(false) }
+    var feedVideoPlaybackState by remember { mutableIntStateOf(Player.STATE_IDLE) }
+    var isFeedVideoIdleReleased by remember { mutableStateOf(false) }
+    var feedInteractionNonce by remember { mutableIntStateOf(0) }
     var feedVideoErrorMessage by remember { mutableStateOf<String?>(null) }
     var feedVideoRetryNonce by remember { mutableIntStateOf(0) }
     var handledFeedRetryNonce by remember { mutableIntStateOf(0) }
@@ -469,6 +473,8 @@ fun FeedTabContent(
         currentPreparedVideoUrl = null
         isFeedVideoBuffering = false
         isFeedVideoFirstFrameRendered = false
+        isFeedVideoPlaying = false
+        feedVideoPlaybackState = Player.STATE_IDLE
     }
 
     var videoUrlsByPostId by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -676,7 +682,39 @@ fun FeedTabContent(
             }
     }
 
-    LaunchedEffect(activeVideoPostId, videoUrlsByPostId, isPlaybackSuppressed, feedVideoRetryNonce) {
+    LaunchedEffect(activeVideoPostId) {
+        if (isFeedVideoIdleReleased) {
+            isFeedVideoIdleReleased = false
+        }
+        feedInteractionNonce += 1
+    }
+
+    MeyinVideoInactivityCheck(
+        isScreenActive = isLifecycleActive && !isModalOverlayOpen && !showLiveTab,
+        isVideoVisible = activeVideoPostId != null && !isFeedVideoIdleReleased,
+        isVideoPlaying = isFeedVideoPlaying,
+        isVideoPausedOrStopped = isFeedVideoManuallyPaused ||
+            feedVideoPlaybackState == Player.STATE_ENDED ||
+            feedVideoPlaybackState == Player.STATE_IDLE ||
+            (!isFeedVideoPlaying && !isFeedVideoBuffering),
+        interactionResetKey = Triple(
+            activeVideoPostId,
+            feedListState.firstVisibleItemIndex,
+            feedInteractionNonce,
+        ),
+        onIdleRelease = {
+            isFeedVideoIdleReleased = true
+            isFeedVideoPlaying = false
+            isFeedVideoManuallyPaused = true
+            releaseActiveFeedExoPlayer(savePosition = true)
+            clearWindowKeepScreenOn(context)
+        },
+        onContinueWatching = {
+            feedInteractionNonce += 1
+        },
+    )
+
+    LaunchedEffect(activeVideoPostId, videoUrlsByPostId, isPlaybackSuppressed, feedVideoRetryNonce, isFeedVideoIdleReleased) {
         val targetId = activeVideoPostId
         val targetUrl = targetId?.let { videoUrlsByPostId[it] }
 
@@ -687,7 +725,7 @@ fun FeedTabContent(
             return@LaunchedEffect
         }
 
-        if (isPlaybackSuppressed) {
+        if (isPlaybackSuppressed || isFeedVideoIdleReleased) {
             releaseActiveFeedExoPlayer(savePosition = fullScreenVideoTarget == null)
             return@LaunchedEffect
         }
@@ -733,7 +771,13 @@ fun FeedTabContent(
             val listener = object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (activeFeedExoPlayer !== player) return
+                    feedVideoPlaybackState = playbackState
                     isFeedVideoBuffering = playbackState == Player.STATE_BUFFERING
+                }
+
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    if (activeFeedExoPlayer !== player) return
+                    isFeedVideoPlaying = playing
                 }
 
                 override fun onRenderedFirstFrame() {
@@ -1535,7 +1579,8 @@ fun FeedTabContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(feedBgColor),
+            .background(feedBgColor)
+            .meyinInactivityTouchObserver { feedInteractionNonce += 1 },
     ) {
         // Compact iOS OLED header that smoothly transitions to frosted glass when scrolled
         Column(
@@ -2109,6 +2154,7 @@ fun FeedTabContent(
                     videoErrorMessage = if (isActiveVideo) feedVideoErrorMessage else null,
                     onToggleVideoMute = { isFeedVideoMuted = !isFeedVideoMuted },
                     onToggleVideoPlayPause = {
+                        feedInteractionNonce += 1
                         if (isActiveVideo) {
                             val player = activeFeedExoPlayer
                             if (player != null) {
@@ -2124,6 +2170,10 @@ fun FeedTabContent(
                                     player.playWhenReady = true
                                     player.play()
                                 }
+                            } else if (isFeedVideoIdleReleased) {
+                                isFeedVideoIdleReleased = false
+                                isFeedVideoManuallyPaused = false
+                                feedVideoRetryNonce += 1
                             }
                         }
                     },
@@ -2142,7 +2192,9 @@ fun FeedTabContent(
                         )
                     },
                     onRetryVideo = {
+                        feedInteractionNonce += 1
                         if (isActiveVideo) {
+                            isFeedVideoIdleReleased = false
                             feedVideoErrorMessage = null
                             feedVideoRetryNonce += 1
                         }

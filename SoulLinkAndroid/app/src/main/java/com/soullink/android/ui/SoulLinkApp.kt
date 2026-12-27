@@ -309,14 +309,16 @@ fun SoulLinkApp(
 
     LaunchedEffect(engine) {
         status = withContext(Dispatchers.IO) {
-            val preferredUrl = SoulLinkPreferences.getCustomServerUrl(context)
-            val current = engine.getCoreStatus()
-            if (current.apiBaseUrl != preferredUrl) {
-                runCatching { engine.setApiBaseUrl(preferredUrl) }
-                engine.getCoreStatus()
-            } else {
-                current
-            }
+            runCatching {
+                val preferredUrl = SoulLinkPreferences.getCustomServerUrl(context)
+                val current = engine.getCoreStatus()
+                if (current.apiBaseUrl != preferredUrl) {
+                    runCatching { engine.setApiBaseUrl(preferredUrl) }
+                    engine.getCoreStatus()
+                } else {
+                    current
+                }
+            }.getOrNull()
         }
     }
 
@@ -326,7 +328,9 @@ fun SoulLinkApp(
                 is AuthState.Authenticated -> {
                     sessionExpiredNotice = null
                     SoulLinkRealtimeHub.clearSessionKickedNotice()
-                    status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
+                    status = withContext(Dispatchers.IO) {
+                        runCatching { engine.getCoreStatus() }.getOrNull()
+                    }
                 }
                 is AuthState.Unauthenticated -> {
                     stateViewModel.resetOnLogout()
@@ -335,7 +339,9 @@ fun SoulLinkApp(
                     } else {
                         "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
                     }
-                    status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
+                    status = withContext(Dispatchers.IO) {
+                        runCatching { engine.getCoreStatus() }.getOrNull()
+                    }
                 }
             }
         }
@@ -343,7 +349,9 @@ fun SoulLinkApp(
 
     fun refreshCoreStatusAsync() {
         appScope.launch {
-            status = withContext(Dispatchers.IO) { engine.getCoreStatus() }
+            status = withContext(Dispatchers.IO) {
+                runCatching { engine.getCoreStatus() }.getOrNull()
+            }
         }
     }
 
@@ -358,7 +366,10 @@ fun SoulLinkApp(
                 Lifecycle.Event.ON_START -> {
                     isAppInForeground = true
                     LiquidGlassGyroTracker.setAppInForeground(true, context)
-                    SoulLinkRealtimeHub.checkAppVersionPolicy(context)
+                    val stageNow = status?.stage
+                    if (stageNow != null && stageNow != "AUTH" && stageNow != "GATE") {
+                        SoulLinkRealtimeHub.checkAppVersionPolicy(context)
+                    }
                 }
                 Lifecycle.Event.ON_STOP -> {
                     isAppInForeground = false
@@ -373,10 +384,12 @@ fun SoulLinkApp(
         }
     }
 
-    // Thu thập thông số phần cứng & đồng bộ độ lệch thời gian server chạy ngầm mỗi khi mở app / đổi Server URL
+    // Chỉ thu thập thông số phần cứng & đồng bộ server khi đã đăng nhập (tránh gọi API thừa ở màn hình AUTH/GATE)
     val currentStatus = status
-    LaunchedEffect(engine, currentStatus?.apiBaseUrl) {
-        if (currentStatus == null) return@LaunchedEffect
+    LaunchedEffect(engine, currentStatus?.apiBaseUrl, currentStatus?.stage) {
+        if (currentStatus == null || currentStatus.stage == "AUTH" || currentStatus.stage == "GATE") {
+            return@LaunchedEffect
+        }
         withContext(Dispatchers.IO) {
             runCatching { engine.syncServerClock() }
             runCatching { engine.checkDeviceBanStatus() }
@@ -670,6 +683,7 @@ private fun AuthScreen(
                 haptics.onPinUnlockSuccess()
                 onAuthenticated(sessionDto.isLockedGracePeriod, sessionDto.graceExpiresAt)
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 haptics.onPinUnlockError()
                 val rawErr = e.message.orEmpty()
                 val isTokenExpiredOrRevoked = e.isSessionExpiredError() ||

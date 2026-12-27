@@ -69,6 +69,7 @@ import com.soullink.android.ui.model.LiveRoomUiModel
 import com.soullink.android.ui.model.SellerReviewsSummaryUiModel
 import com.soullink.android.ui.model.SystemNotificationUiModel
 import com.soullink.android.ui.model.UserProfileUiModel
+import com.soullink.android.ui.model.isWithinNotificationRetention
 import com.soullink.android.ui.model.parseIsoTimestampMillisShared
 import com.soullink.android.ui.model.toUiModel
 import com.soullink.android.ui.model.toUiState
@@ -2122,8 +2123,15 @@ class SoulLinkStateViewModel(
                                 if (isAllowedNotificationKind(event.notification.notificationType)) {
                                     val incoming = event.notification.toUiModel()
                                     viewModelScope.launch(Dispatchers.Main.immediate) {
-                                        val deduped = notifications.filterNot { it.id == incoming.id }
-                                        notifications = (listOf(incoming) + deduped).toImmutableList()
+                                        val nowMs = System.currentTimeMillis()
+                                        val deduped = notifications.filter {
+                                            it.id != incoming.id && isWithinNotificationRetention(it.createdAt, nowMs)
+                                        }
+                                        notifications = if (isWithinNotificationRetention(incoming.createdAt, nowMs)) {
+                                            (listOf(incoming) + deduped).toImmutableList()
+                                        } else {
+                                            deduped.toImmutableList()
+                                        }
                                         unreadNotificationsCount = event.unreadNotificationsCount.toInt().coerceAtLeast(0)
                                         if (!incoming.isRead && SoulLinkRealtimeHub.isAppInForegroundNow()) {
                                             val upperType = incoming.notificationType.trim().uppercase()
@@ -2158,8 +2166,15 @@ class SoulLinkStateViewModel(
                             is CoreEvent.SystemNotificationReceived -> {
                                 val incoming = event.notification.toUiModel()
                                 viewModelScope.launch(Dispatchers.Main.immediate) {
-                                    val deduped = systemNotifications.filterNot { it.id == incoming.id }
-                                    systemNotifications = (listOf(incoming) + deduped).toImmutableList()
+                                    val nowMs = System.currentTimeMillis()
+                                    val deduped = systemNotifications.filter {
+                                        it.id != incoming.id && isWithinNotificationRetention(it.createdAt, nowMs)
+                                    }
+                                    systemNotifications = if (isWithinNotificationRetention(incoming.createdAt, nowMs)) {
+                                        (listOf(incoming) + deduped).toImmutableList()
+                                    } else {
+                                        deduped.toImmutableList()
+                                    }
                                     if (!incoming.isRead) {
                                         unreadSystemNotificationsCount += 1
                                         if (SoulLinkRealtimeHub.isAppInForegroundNow()) {

@@ -278,8 +278,6 @@ fun FeedAutoPlayVideoCard(
             }
         }
 
-        VideoQualityDurationBadge(durationMs = durationMs)
-
         VideoMuteToggleButton(
             isMuted = isMuted,
             onToggle = {
@@ -853,8 +851,6 @@ fun SoulLinkVideoPlayerCard(
             )
         }
 
-        VideoQualityDurationBadge(durationMs = durationMs)
-
         if (activePlayer != null && playbackErrorMessage == null) {
             VideoMuteToggleButton(
                 isMuted = isMuted,
@@ -1005,35 +1001,6 @@ private fun VideoErrorOverlay(message: String) {
                 style = MaterialTheme.typography.labelMedium,
                 color = Color.White,
                 textAlign = TextAlign.Center,
-            )
-        }
-    }
-}
-
-@Composable
-private fun BoxScope.VideoQualityDurationBadge(durationMs: Long) {
-    val activeQualityBadge by NetworkStateMonitor.lastExportedVideoQualityBadge.collectAsState()
-    Row(
-        modifier = Modifier
-            .align(Alignment.TopStart)
-            .padding(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Surface(
-            color = Color.Black.copy(alpha = 0.58f),
-            shape = RoundedCornerShape(999.dp),
-        ) {
-            val label = if (durationMs > 0L) {
-                "$activeQualityBadge · ${VideoProcessor.formatDurationLabel(durationMs)}"
-            } else {
-                activeQualityBadge
-            }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
             )
         }
     }

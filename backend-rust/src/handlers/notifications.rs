@@ -270,6 +270,7 @@ pub async fn list_notifications(
          FROM notifications n \
          INNER JOIN users u ON u.id = n.actor_id \
          WHERE n.recipient_id = $1 \
+           AND n.created_at >= NOW() - INTERVAL '30 days' \
            AND n.notification_type IN ('POST_LIKE', 'POST_COMMENT', 'FRIEND_REQUEST', 'COUPLE_REQUEST', 'MENTION') \
          ORDER BY n.created_at DESC, n.id DESC \
          LIMIT $2",
@@ -309,6 +310,7 @@ pub async fn list_notifications(
     let unread_notifications_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM notifications \
          WHERE recipient_id = $1 AND is_read = FALSE \
+           AND created_at >= NOW() - INTERVAL '30 days' \
            AND notification_type IN ('POST_LIKE', 'POST_COMMENT', 'FRIEND_REQUEST', 'COUPLE_REQUEST', 'MENTION')",
     )
     .bind(auth.user_id)
@@ -364,6 +366,7 @@ pub async fn mark_notifications_read(
     let unread_notifications_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM notifications \
          WHERE recipient_id = $1 AND is_read = FALSE \
+           AND created_at >= NOW() - INTERVAL '30 days' \
            AND notification_type IN ('POST_LIKE', 'POST_COMMENT', 'FRIEND_REQUEST', 'COUPLE_REQUEST', 'MENTION')",
     )
     .bind(auth.user_id)

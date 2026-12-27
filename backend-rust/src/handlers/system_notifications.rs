@@ -119,6 +119,7 @@ pub async fn list_system_notifications(
         "SELECT id, user_id, category, title, body, metadata, is_read, created_at \
          FROM system_notifications \
          WHERE user_id = $1 \
+           AND created_at >= NOW() - INTERVAL '30 days' \
          ORDER BY created_at DESC \
          LIMIT $2",
     )
@@ -145,7 +146,9 @@ pub async fn list_system_notifications(
     }
 
     let unread_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM system_notifications WHERE user_id = $1 AND is_read = FALSE",
+        "SELECT COUNT(*) FROM system_notifications \
+         WHERE user_id = $1 AND is_read = FALSE \
+           AND created_at >= NOW() - INTERVAL '30 days'",
     )
     .bind(auth.user_id)
     .fetch_one(&state.db.pg_pool)
@@ -188,7 +191,9 @@ pub async fn mark_system_notifications_read(
     };
 
     let unread_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM system_notifications WHERE user_id = $1 AND is_read = FALSE",
+        "SELECT COUNT(*) FROM system_notifications \
+         WHERE user_id = $1 AND is_read = FALSE \
+           AND created_at >= NOW() - INTERVAL '30 days'",
     )
     .bind(auth.user_id)
     .fetch_one(&state.db.pg_pool)

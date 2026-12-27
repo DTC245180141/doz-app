@@ -197,6 +197,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -2568,23 +2569,23 @@ internal fun SystemSecurityAlertCard(
 
     Surface(
         color = cardBg,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, cardBorder),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(0.5.dp, cardBorder),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .padding(horizontal = 14.dp, vertical = 3.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top,
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(32.dp)
                     .clip(CircleShape)
                     .background(accentColor.copy(alpha = 0.16f)),
             ) {
@@ -2592,13 +2593,13 @@ internal fun SystemSecurityAlertCard(
                     imageVector = icon,
                     contentDescription = null,
                     tint = accentColor,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(16.dp),
                 )
             }
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2607,15 +2608,32 @@ internal fun SystemSecurityAlertCard(
                 ) {
                     Text(
                         text = alert.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                        ),
+                        fontWeight = FontWeight.SemiBold,
                         color = titleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (timeText.isNotBlank()) {
+                        Text(
+                            text = timeText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
+                            ),
+                            color = Color(0xFF8E8E93),
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
                     if (!alert.isRead) {
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
+                                .padding(start = 6.dp)
+                                .size(7.dp)
                                 .clip(CircleShape)
                                 .background(accentColor),
                         )
@@ -2623,16 +2641,14 @@ internal fun SystemSecurityAlertCard(
                 }
                 Text(
                     text = alert.body,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
+                    ),
                     color = bodyColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                if (timeText.isNotBlank()) {
-                    Text(
-                        text = timeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF8E8E93),
-                    )
-                }
             }
         }
     }

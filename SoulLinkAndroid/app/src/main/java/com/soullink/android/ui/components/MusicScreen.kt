@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -51,7 +52,9 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -64,10 +67,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -130,6 +135,9 @@ fun MusicScreen(
     var searchQuery by remember { mutableStateOf("") }
     var lastTrackTapMs by remember { mutableLongStateOf(0L) }
     var showStudioMenu by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var showQualityDialog by remember { mutableStateOf(false) }
+    var selectedQuality by remember { mutableStateOf(MeyinAudioQualityPrefs.getSelectedQuality(context)) }
     var pendingEditorSource by remember { mutableStateOf<Pair<Uri, Boolean>?>(null) }
     var coverPickTargetTrack by remember { mutableStateOf<RoyaltyFreeTrack?>(null) }
     var pendingCoverCropPair by remember { mutableStateOf<Pair<RoyaltyFreeTrack, Uri>?>(null) }
@@ -364,32 +372,13 @@ fun MusicScreen(
                     tint = colorScheme.onBackground,
                 )
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Nghe nhạc",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = colorScheme.onBackground,
-                )
-                Text(
-                    text = "Media3 • Chuẩn tối đa 320kbps",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colorScheme.onSurfaceVariant,
-                )
-            }
-            Surface(
-                color = colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(0.5.dp, colorScheme.outlineVariant),
-            ) {
-                Text(
-                    text = "≤ 320kbps",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                )
-            }
+            Text(
+                text = "Nghe nhạc",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = colorScheme.onBackground,
+                modifier = Modifier.weight(1f),
+            )
             Box {
                 IconButton(
                     onClick = {
@@ -440,17 +429,68 @@ fun MusicScreen(
                     )
                 }
             }
-            IconButton(
-                onClick = {
-                    haptics.onSegmentTick()
-                    scope.launch { loadLibrary() }
-                },
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Làm mới",
-                    tint = colorScheme.onBackground,
-                )
+            Box {
+                IconButton(
+                    onClick = {
+                        haptics.onSegmentTick()
+                        showMoreMenu = true
+                    },
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Tùy chọn khác",
+                        tint = colorScheme.onBackground,
+                    )
+                }
+                DropdownMenu(
+                    expanded = showMoreMenu,
+                    onDismissRequest = { showMoreMenu = false },
+                    containerColor = colorScheme.surface,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Bộ chỉnh âm (EQ)", color = colorScheme.onSurface) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = colorScheme.onSurface)
+                        },
+                        onClick = {
+                            showMoreMenu = false
+                            haptics.onSegmentTick()
+                            showEqSheet = true
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text("Chất lượng âm thanh", color = colorScheme.onSurface)
+                                Text(
+                                    text = selectedQuality.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Tune, contentDescription = null, tint = colorScheme.onSurface)
+                        },
+                        onClick = {
+                            showMoreMenu = false
+                            haptics.onSegmentTick()
+                            showQualityDialog = true
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = colorScheme.outlineVariant)
+                    DropdownMenuItem(
+                        text = { Text("Làm mới danh sách", color = colorScheme.onSurface) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = colorScheme.onSurface)
+                        },
+                        onClick = {
+                            showMoreMenu = false
+                            haptics.onSegmentTick()
+                            scope.launch { loadLibrary() }
+                        },
+                    )
+                }
             }
         }
 
@@ -831,6 +871,70 @@ fun MusicScreen(
         MusicEqualizerBottomSheet(onDismiss = { showEqSheet = false })
     }
 
+    if (showQualityDialog) {
+        AlertDialog(
+            onDismissRequest = { showQualityDialog = false },
+            containerColor = colorScheme.surface,
+            titleContentColor = colorScheme.onSurface,
+            title = {
+                Text(
+                    text = "Chất lượng âm thanh",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    MeyinAudioQualityOption.entries.forEach { option ->
+                        val isSelected = option == selectedQuality
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    haptics.onSegmentTick()
+                                    selectedQuality = option
+                                    MeyinAudioQualityPrefs.setSelectedQuality(context, option)
+                                    showQualityDialog = false
+                                    Toast.makeText(
+                                        context,
+                                        "Đã chọn chất lượng: ${option.label}",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = null,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = option.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showQualityDialog = false }) {
+                    Text("Đóng", color = colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                }
+            },
+        )
+    }
+
     pendingCoverCropPair?.let { (targetTrack, pickedUri) ->
         SquareImageCropAndPreviewDialog(
             uri = pickedUri,
@@ -949,10 +1053,9 @@ private fun CompactNowPlayingCard(
     val subLine = if (state.isActive) {
         val pos = formatMusicPositionLabel(livePositionMs)
         val dur = if (durationMs > 0L) formatMusicPositionLabel(durationMs) else "0:00"
-        val fmt = state.formatLabel.ifBlank { "≤ 320kbps" }
-        "$fmt • $pos / $dur"
+        "$pos / $dur"
     } else {
-        "≤ 320kbps • Chạm để mở trình phát"
+        "Chạm để mở trình phát"
     }
 
     Surface(

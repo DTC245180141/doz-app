@@ -6,9 +6,13 @@ import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,6 +23,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +37,7 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,9 +45,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.RangeSlider
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -55,12 +58,17 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,11 +92,40 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private val EditorOledBlack = Color(0xFF000000)
-private val EditorOledCard = Color(0xFF0E0E0E)
-private val EditorOledBorder = Color(0xFF1F1F1F)
-private val EditorMutedText = Color(0xFF8E8E93)
+internal enum class MeyinAudioQualityOption(
+    val id: String,
+    val label: String,
+    val description: String,
+    val bitrateBps: Int,
+) {
+    LOW("128k", "Tiết kiệm (128 kbps)", "Dung lượng nhỏ, phù hợp nghe di động", 128_000),
+    MEDIUM("192k", "Cân bằng (192 kbps)", "Chất lượng tốt, dung lượng vừa phải", 192_000),
+    HIGH("256k", "Cao (256 kbps)", "Âm thanh sắc nét, khuyến nghị", 256_000),
+    MAX("320k", "Tối đa (320 kbps)", "Chi tiết cao nhất khi tách & xuất nhạc", 320_000),
+    ;
 
+    companion object {
+        fun fromId(id: String?): MeyinAudioQualityOption =
+            entries.firstOrNull { it.id == id } ?: HIGH
+    }
+}
+
+internal object MeyinAudioQualityPrefs {
+    private const val PREFS_NAME = "meyin_music_prefs"
+    private const val KEY_QUALITY_ID = "audio_quality_id"
+
+    fun getSelectedQuality(context: Context): MeyinAudioQualityOption {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return MeyinAudioQualityOption.fromId(prefs.getString(KEY_QUALITY_ID, MeyinAudioQualityOption.HIGH.id))
+    }
+
+    fun setSelectedQuality(context: Context, option: MeyinAudioQualityOption) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_QUALITY_ID, option.id).apply()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AudioTrimEditOverlay(
     sourceUri: Uri,
@@ -102,6 +139,8 @@ fun AudioTrimEditOverlay(
     val haptics = LocalSoulLinkHaptics.current
     val perfProfile = rememberPerformanceProfile()
     val scope = rememberCoroutineScope()
+    val colorScheme = MaterialTheme.colorScheme
+    val selectedQuality = remember { MeyinAudioQualityPrefs.getSelectedQuality(context) }
 
     var isInspecting by remember { mutableStateOf(true) }
     var totalDurationMs by remember { mutableLongStateOf(0L) }
@@ -217,7 +256,7 @@ fun AudioTrimEditOverlay(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(EditorOledBlack)
+            .background(colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -235,27 +274,21 @@ fun AudioTrimEditOverlay(
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Đóng",
-                    tint = Color.White,
+                    tint = colorScheme.onBackground,
                 )
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (isFromVideo) "Tách nhạc từ video" else "Cắt & chỉnh sửa âm thanh",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "Xuất M4A/AAC • Tối đa 320kbps",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = EditorMutedText,
-                )
-            }
+            Text(
+                text = if (isFromVideo) "Tách nhạc từ video" else "Cắt & chỉnh sửa âm thanh",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
         }
 
-        HorizontalDivider(thickness = 0.5.dp, color = EditorOledBorder)
+        HorizontalDivider(thickness = 0.5.dp, color = colorScheme.outlineVariant)
 
         if (isInspecting) {
             Box(
@@ -268,11 +301,11 @@ fun AudioTrimEditOverlay(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    MeyinLoadingIndicator(color = Color.White, strokeWidth = 2.dp)
+                    MeyinLoadingIndicator(color = colorScheme.onBackground, strokeWidth = 2.dp)
                     Text(
                         text = "Đang phân tích track âm thanh...",
                         style = MaterialTheme.typography.bodySmall,
-                        color = EditorMutedText,
+                        color = colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -287,9 +320,9 @@ fun AudioTrimEditOverlay(
             ) {
                 // Trim Range Card
                 Surface(
-                    color = EditorOledCard,
+                    color = colorScheme.surface,
                     shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(0.5.dp, EditorOledBorder),
+                    border = BorderStroke(0.6.dp, colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -308,20 +341,20 @@ fun AudioTrimEditOverlay(
                                 Icon(
                                     imageVector = Icons.Rounded.ContentCut,
                                     contentDescription = null,
-                                    tint = Color.White,
+                                    tint = colorScheme.onSurface,
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Text(
                                     text = "Chọn đoạn cắt",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
+                                    color = colorScheme.onSurface,
                                 )
                             }
                             Text(
                                 text = "Thời lượng: ${formatMusicPositionLabel((endMs - startMs).coerceAtLeast(0L))}",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = Color.White,
+                                color = colorScheme.onSurface,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
@@ -334,26 +367,28 @@ fun AudioTrimEditOverlay(
                             barCount = if (perfProfile.isLowEndDevice) 28 else 42,
                         )
 
-                        RangeSlider(
-                            value = startMs.toFloat()..endMs.toFloat(),
-                            onValueChange = { range ->
-                                val minGap = 500f
-                                val nextStart = range.start.coerceIn(0f, (totalDurationMs - minGap).coerceAtLeast(0f))
-                                val nextEnd = range.endInclusive.coerceIn(nextStart + minGap, totalDurationMs.toFloat())
+                        val activeTrackColor = colorScheme.onSurface
+                        val inactiveTrackColor = colorScheme.outlineVariant
+                        val thumbColor = colorScheme.onSurface
+                        val trackRangeMax = totalDurationMs.toFloat().coerceAtLeast(1000f)
+
+                        SlimTrimRangeSlider(
+                            startValue = startMs.toFloat().coerceIn(0f, trackRangeMax),
+                            endValue = endMs.toFloat().coerceIn(0f, trackRangeMax),
+                            maxValue = trackRangeMax,
+                            minGap = 500f,
+                            enabled = !isExporting,
+                            activeTrackColor = activeTrackColor,
+                            inactiveTrackColor = inactiveTrackColor,
+                            thumbColor = thumbColor,
+                            onRangeChange = { nextStart, nextEnd ->
                                 startMs = nextStart.toLong()
                                 endMs = nextEnd.toLong()
                             },
-                            onValueChangeFinished = {
+                            onChangeFinished = {
                                 previewPlayer.seekTo(startMs)
                                 previewPositionMs = startMs
                             },
-                            valueRange = 0f..totalDurationMs.toFloat().coerceAtLeast(1000f),
-                            enabled = !isExporting,
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = Color.White,
-                                inactiveTrackColor = Color(0xFF2C2C2E),
-                            ),
                         )
 
                         Row(
@@ -364,7 +399,7 @@ fun AudioTrimEditOverlay(
                             Text(
                                 text = "Bắt đầu: ${formatMusicPositionLabel(startMs)}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = EditorMutedText,
+                                color = colorScheme.onSurfaceVariant,
                             )
                             Surface(
                                 onClick = {
@@ -380,7 +415,7 @@ fun AudioTrimEditOverlay(
                                     }
                                 },
                                 shape = CircleShape,
-                                color = Color.White,
+                                color = colorScheme.onBackground,
                                 enabled = !isExporting,
                             ) {
                                 Row(
@@ -391,21 +426,21 @@ fun AudioTrimEditOverlay(
                                     Icon(
                                         imageVector = if (isPreviewPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                         contentDescription = null,
-                                        tint = Color.Black,
+                                        tint = colorScheme.background,
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Text(
                                         text = if (isPreviewPlaying) "Dừng nghe thử" else "Nghe thử",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color.Black,
+                                        color = colorScheme.background,
                                     )
                                 }
                             }
                             Text(
                                 text = "Kết thúc: ${formatMusicPositionLabel(endMs)}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = EditorMutedText,
+                                color = colorScheme.onSurfaceVariant,
                             )
                         }
                     }
@@ -413,9 +448,9 @@ fun AudioTrimEditOverlay(
 
                 // Volume & Fade Card
                 Surface(
-                    color = EditorOledCard,
+                    color = colorScheme.surface,
                     shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(0.5.dp, EditorOledBorder),
+                    border = BorderStroke(0.6.dp, colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -434,53 +469,57 @@ fun AudioTrimEditOverlay(
                                 Icon(
                                     imageVector = Icons.Rounded.VolumeUp,
                                     contentDescription = null,
-                                    tint = Color.White,
+                                    tint = colorScheme.onSurface,
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Text(
                                     text = "Âm lượng",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
+                                    color = colorScheme.onSurface,
                                 )
                             }
                             Text(
                                 text = "${volumePercent.roundToInt()}%",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White,
+                                color = colorScheme.onSurface,
                             )
                         }
-                        Slider(
-                            value = volumePercent,
-                            onValueChange = { volumePercent = it },
-                            valueRange = 0f..200f,
+
+                        val volActiveColor = colorScheme.onSurface
+                        val volInactiveColor = colorScheme.outlineVariant
+                        SlimVolumeSlider(
+                            value = volumePercent.coerceIn(0f, 200f),
+                            maxValue = 200f,
                             enabled = !isExporting,
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = Color.White,
-                                inactiveTrackColor = Color(0xFF2C2C2E),
-                            ),
+                            activeColor = volActiveColor,
+                            inactiveColor = volInactiveColor,
+                            onValueChange = { volumePercent = it },
                         )
 
-                        HorizontalDivider(thickness = 0.5.dp, color = EditorOledBorder)
+                        HorizontalDivider(thickness = 0.5.dp, color = colorScheme.outlineVariant)
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp),
+                            ) {
                                 Text(
                                     text = "Nhỏ dần đầu & cuối (Fade In / Out)",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
+                                    color = colorScheme.onSurface,
                                 )
                                 Text(
                                     text = "Mượt ~1.5 giây ở đầu và cuối đoạn cắt",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = EditorMutedText,
+                                    color = colorScheme.onSurfaceVariant,
                                 )
                             }
                             Switch(
@@ -491,11 +530,13 @@ fun AudioTrimEditOverlay(
                                 },
                                 enabled = !isExporting,
                                 colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.Black,
-                                    checkedTrackColor = Color.White,
-                                    uncheckedThumbColor = EditorMutedText,
-                                    uncheckedTrackColor = Color(0xFF1C1C1E),
+                                    checkedThumbColor = colorScheme.background,
+                                    checkedTrackColor = colorScheme.onBackground,
+                                    uncheckedThumbColor = colorScheme.onSurfaceVariant,
+                                    uncheckedTrackColor = colorScheme.surfaceVariant,
+                                    uncheckedBorderColor = colorScheme.outlineVariant,
                                 ),
+                                modifier = Modifier.scale(0.82f),
                             )
                         }
                     }
@@ -503,9 +544,9 @@ fun AudioTrimEditOverlay(
 
                 // Metadata Card
                 Surface(
-                    color = EditorOledCard,
+                    color = colorScheme.surface,
                     shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(0.5.dp, EditorOledBorder),
+                    border = BorderStroke(0.6.dp, colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -513,13 +554,13 @@ fun AudioTrimEditOverlay(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         val fieldColors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = Color.White,
-                            unfocusedBorderColor = EditorOledBorder,
-                            focusedLabelColor = Color.White,
-                            unfocusedLabelColor = EditorMutedText,
-                            cursorColor = Color.White,
+                            focusedTextColor = colorScheme.onSurface,
+                            unfocusedTextColor = colorScheme.onSurface,
+                            focusedBorderColor = colorScheme.onSurface,
+                            unfocusedBorderColor = colorScheme.outline,
+                            focusedLabelColor = colorScheme.onSurface,
+                            unfocusedLabelColor = colorScheme.onSurfaceVariant,
+                            cursorColor = colorScheme.onSurface,
                         )
                         OutlinedTextField(
                             value = titleInput,
@@ -528,6 +569,7 @@ fun AudioTrimEditOverlay(
                             singleLine = true,
                             enabled = !isExporting,
                             colors = fieldColors,
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
@@ -537,6 +579,7 @@ fun AudioTrimEditOverlay(
                             singleLine = true,
                             enabled = !isExporting,
                             colors = fieldColors,
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -544,9 +587,9 @@ fun AudioTrimEditOverlay(
 
                 if (isExporting) {
                     Surface(
-                        color = EditorOledCard,
+                        color = colorScheme.surface,
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(0.5.dp, EditorOledBorder),
+                        border = BorderStroke(0.6.dp, colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
@@ -558,24 +601,24 @@ fun AudioTrimEditOverlay(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "Đang xử lý & xuất M4A (≤ 320kbps)...",
+                                    text = "Đang xử lý âm thanh...",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White,
+                                    color = colorScheme.onSurface,
                                 )
                                 Text(
                                     text = "${(exportProgress * 100f).roundToInt()}%",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White,
+                                    color = colorScheme.onSurface,
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
                             LinearProgressIndicator(
                                 progress = { exportProgress.coerceIn(0f, 1f) },
-                                color = Color.White,
-                                trackColor = Color(0xFF2C2C2E),
+                                color = colorScheme.onBackground,
+                                trackColor = colorScheme.surfaceVariant,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(5.dp)
+                                    .height(4.dp)
                                     .clip(RoundedCornerShape(999.dp)),
                             )
                         }
@@ -602,7 +645,7 @@ fun AudioTrimEditOverlay(
                                     endMs = endMs,
                                     volumeGain = volumePercent / 100f,
                                     fadeInOutEnabled = fadeInOutEnabled,
-                                    targetBitrateBps = AudioProcessor.DEFAULT_EXPORT_BITRATE_BPS,
+                                    targetBitrateBps = selectedQuality.bitrateBps,
                                     onProgress = { p -> exportProgress = p },
                                 )
                                 LocalMusicLibraryStore.saveLocalTrack(
@@ -629,8 +672,7 @@ fun AudioTrimEditOverlay(
                                     haptics.onPinUnlockError()
                                     Toast.makeText(
                                         context,
-                                        err.localizedMessage?.takeIf { it.isNotBlank() }
-                                            ?: "Không thể xuất tệp âm thanh.",
+                                        AudioProcessor.toFriendlyAudioErrorMessage(err),
                                         Toast.LENGTH_LONG,
                                     ).show()
                                 },
@@ -639,10 +681,10 @@ fun AudioTrimEditOverlay(
                     },
                     enabled = !isExporting && (endMs > startMs),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = Color.Black,
-                        disabledContainerColor = Color(0xFF2C2C2E),
-                        disabledContentColor = EditorMutedText,
+                        containerColor = colorScheme.onBackground,
+                        contentColor = colorScheme.background,
+                        disabledContainerColor = colorScheme.surfaceVariant,
+                        disabledContentColor = colorScheme.onSurfaceVariant,
                     ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -667,18 +709,198 @@ fun AudioTrimEditOverlay(
 }
 
 @Composable
+private fun SlimTrimRangeSlider(
+    startValue: Float,
+    endValue: Float,
+    maxValue: Float,
+    minGap: Float,
+    enabled: Boolean,
+    activeTrackColor: androidx.compose.ui.graphics.Color,
+    inactiveTrackColor: androidx.compose.ui.graphics.Color,
+    thumbColor: androidx.compose.ui.graphics.Color,
+    onRangeChange: (Float, Float) -> Unit,
+    onChangeFinished: () -> Unit,
+) {
+    val currentStart by rememberUpdatedState(startValue)
+    val currentEnd by rememberUpdatedState(endValue)
+    val currentOnRangeChange by rememberUpdatedState(onRangeChange)
+    val currentOnFinished by rememberUpdatedState(onChangeFinished)
+    val density = LocalDensity.current
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(28.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val totalWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val thumbWidthDp = 4.dp
+        val thumbHeightDp = 18.dp
+        val thumbWidthPx = with(density) { thumbWidthDp.toPx() }
+        val usableWidthPx = (totalWidthPx - thumbWidthPx).coerceAtLeast(1f)
+        val startFrac = (startValue / maxValue.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val endFrac = (endValue / maxValue.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val startCenterX = (thumbWidthPx / 2f) + usableWidthPx * startFrac
+        val endCenterX = (thumbWidthPx / 2f) + usableWidthPx * endFrac
+
+        val gestureModifier = if (enabled) {
+            Modifier.pointerInput(maxValue, minGap, totalWidthPx) {
+                var draggingStart = true
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        val sX = (thumbWidthPx / 2f) + usableWidthPx * (currentStart / maxValue.coerceAtLeast(1f))
+                        val eX = (thumbWidthPx / 2f) + usableWidthPx * (currentEnd / maxValue.coerceAtLeast(1f))
+                        draggingStart = abs(offset.x - sX) <= abs(offset.x - eX)
+                    },
+                    onDragEnd = { currentOnFinished() },
+                    onDragCancel = { currentOnFinished() },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val frac = ((change.position.x - thumbWidthPx / 2f) / usableWidthPx).coerceIn(0f, 1f)
+                        val mapped = frac * maxValue
+                        if (draggingStart) {
+                            val clamped = mapped.coerceIn(0f, (currentEnd - minGap).coerceAtLeast(0f))
+                            currentOnRangeChange(clamped, currentEnd)
+                        } else {
+                            val clamped = mapped.coerceIn((currentStart + minGap).coerceAtMost(maxValue), maxValue)
+                            currentOnRangeChange(currentStart, clamped)
+                        }
+                    },
+                )
+            }
+        } else {
+            Modifier
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(gestureModifier),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val y = size.height / 2f
+                val trackStroke = 3.dp.toPx()
+                drawLine(
+                    color = inactiveTrackColor,
+                    start = Offset(thumbWidthPx / 2f, y),
+                    end = Offset(size.width - thumbWidthPx / 2f, y),
+                    strokeWidth = trackStroke,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = activeTrackColor,
+                    start = Offset(startCenterX, y),
+                    end = Offset(endCenterX, y),
+                    strokeWidth = trackStroke,
+                    cap = StrokeCap.Round,
+                )
+                val halfThumbW = thumbWidthPx / 2f
+                val halfThumbH = thumbHeightDp.toPx() / 2f
+                drawRoundRect(
+                    color = thumbColor,
+                    topLeft = Offset(startCenterX - halfThumbW, y - halfThumbH),
+                    size = androidx.compose.ui.geometry.Size(thumbWidthPx, thumbHeightDp.toPx()),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(halfThumbW, halfThumbW),
+                )
+                drawRoundRect(
+                    color = thumbColor,
+                    topLeft = Offset(endCenterX - halfThumbW, y - halfThumbH),
+                    size = androidx.compose.ui.geometry.Size(thumbWidthPx, thumbHeightDp.toPx()),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(halfThumbW, halfThumbW),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SlimVolumeSlider(
+    value: Float,
+    maxValue: Float,
+    enabled: Boolean,
+    activeColor: androidx.compose.ui.graphics.Color,
+    inactiveColor: androidx.compose.ui.graphics.Color,
+    onValueChange: (Float) -> Unit,
+) {
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val density = LocalDensity.current
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(26.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        val totalWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val thumbRadiusPx = with(density) { 6.5.dp.toPx() }
+        val usableWidthPx = (totalWidthPx - thumbRadiusPx * 2f).coerceAtLeast(1f)
+        val frac = (value / maxValue.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val thumbCenterX = thumbRadiusPx + usableWidthPx * frac
+
+        val gestureModifier = if (enabled) {
+            Modifier
+                .pointerInput(maxValue, totalWidthPx) {
+                    detectTapGestures { offset ->
+                        val nextFrac = ((offset.x - thumbRadiusPx) / usableWidthPx).coerceIn(0f, 1f)
+                        currentOnValueChange(nextFrac * maxValue)
+                    }
+                }
+                .pointerInput(maxValue, totalWidthPx) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        val nextFrac = ((change.position.x - thumbRadiusPx) / usableWidthPx).coerceIn(0f, 1f)
+                        currentOnValueChange(nextFrac * maxValue)
+                    }
+                }
+        } else {
+            Modifier
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(gestureModifier),
+        ) {
+            val y = size.height / 2f
+            val trackStroke = 3.dp.toPx()
+            drawLine(
+                color = inactiveColor,
+                start = Offset(thumbRadiusPx, y),
+                end = Offset(size.width - thumbRadiusPx, y),
+                strokeWidth = trackStroke,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = activeColor,
+                start = Offset(thumbRadiusPx, y),
+                end = Offset(thumbCenterX, y),
+                strokeWidth = trackStroke,
+                cap = StrokeCap.Round,
+            )
+            drawCircle(
+                color = activeColor,
+                radius = thumbRadiusPx,
+                center = Offset(thumbCenterX, y),
+            )
+        }
+    }
+}
+
+@Composable
 private fun StaticAudioWaveformStrip(
     startFraction: Float,
     endFraction: Float,
     playheadFraction: Float,
     barCount: Int,
 ) {
+    val colorScheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(44.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF070707))
+            .background(colorScheme.surfaceVariant.copy(alpha = 0.65f))
             .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -689,9 +911,9 @@ private fun StaticAudioWaveformStrip(
             val nearPlayhead = abs(frac - playheadFraction) < (1.2f / barCount.coerceAtLeast(1))
             val amplitude = 0.28f + 0.72f * abs(sin(i * 0.65f))
             val barColor = when {
-                nearPlayhead -> Color.White
-                inSelection -> Color(0xFFD1D1D6)
-                else -> Color(0xFF2C2C2E)
+                nearPlayhead -> colorScheme.onBackground
+                inSelection -> colorScheme.onSurface.copy(alpha = 0.78f)
+                else -> colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
             }
             Box(
                 modifier = Modifier

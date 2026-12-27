@@ -19,6 +19,7 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
@@ -124,10 +125,17 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
@@ -181,6 +189,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -200,6 +209,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -253,6 +263,7 @@ import com.soullink.android.ui.model.StoryReplyQuoteUiModel
 import com.soullink.android.ui.model.SystemNotificationUiModel
 import com.soullink.android.ui.model.isAllowedNotificationType
 import com.soullink.android.ui.model.isSystemNotificationType
+import com.soullink.android.ui.model.isWithinNotificationRetention
 import com.soullink.android.ui.model.parseIsoTimestampMillisShared
 import com.soullink.android.ui.model.toUiModel
 import com.soullink.android.ui.theme.CouplePalette
@@ -331,28 +342,40 @@ internal fun UnifiedConversationPickerList(
     val flatDividerColor = if (isDark) Color(0xFF262629) else Color(0xFFE5E7EB)
 
     val interactionNotifications = remember(notifications) {
+        val nowMs = System.currentTimeMillis()
         notifications.filter {
-            isAllowedNotificationType(it.notificationType) && !isSystemNotificationType(it.notificationType)
+            isAllowedNotificationType(it.notificationType) &&
+                !isSystemNotificationType(it.notificationType) &&
+                isWithinNotificationRetention(it.createdAt, nowMs)
         }
     }
     val systemModerationNotifications = remember(notifications) {
-        notifications.filter { isSystemNotificationType(it.notificationType) }
+        val nowMs = System.currentTimeMillis()
+        notifications.filter {
+            isSystemNotificationType(it.notificationType) &&
+                isWithinNotificationRetention(it.createdAt, nowMs)
+        }
+    }
+    val recentSystemNotifications = remember(systemNotifications) {
+        val nowMs = System.currentTimeMillis()
+        systemNotifications.filter { isWithinNotificationRetention(it.createdAt, nowMs) }
     }
     val unreadInteractionCount = remember(interactionNotifications) {
         interactionNotifications.count { !it.isRead }
     }
-    val unreadSystemCount: Int = remember(systemModerationNotifications, unreadSystemNotificationsCount) {
-        systemModerationNotifications.count { !it.isRead } + unreadSystemNotificationsCount
+    val unreadSystemCount: Int = remember(systemModerationNotifications, recentSystemNotifications, unreadSystemNotificationsCount) {
+        systemModerationNotifications.count { !it.isRead } +
+            recentSystemNotifications.count { !it.isRead }.coerceAtMost(unreadSystemNotificationsCount)
     }
     val totalUnreadNotificationsCount = unreadInteractionCount + unreadSystemCount
     val latestNotificationSummary = remember(
         interactionNotifications,
         systemModerationNotifications,
-        systemNotifications,
+        recentSystemNotifications,
     ) {
         val latestInteraction = interactionNotifications.firstOrNull()
         val latestMod = systemModerationNotifications.firstOrNull()
-        val latestSys = systemNotifications.firstOrNull()
+        val latestSys = recentSystemNotifications.firstOrNull()
         when {
             latestSys != null && (latestInteraction == null || latestSys.createdAt >= latestInteraction.createdAt) ->
                 "${latestSys.title} — ${latestSys.body}"
@@ -1219,23 +1242,32 @@ internal fun InboxNotificationsFolderScreen(
     val dividerColor = if (isDark) Color(0xFF262629) else Color(0xFFE5E7EB)
 
     val filteredNotifications = remember(stateViewModel.notifications, folder) {
+        val nowMs = System.currentTimeMillis()
         when (folder) {
             InboxNotificationFolder.INTERACTION -> stateViewModel.notifications.filter {
-                isAllowedNotificationType(it.notificationType) && !isSystemNotificationType(it.notificationType)
+                isAllowedNotificationType(it.notificationType) &&
+                    !isSystemNotificationType(it.notificationType) &&
+                    isWithinNotificationRetention(it.createdAt, nowMs)
             }
             InboxNotificationFolder.SYSTEM -> stateViewModel.notifications.filter {
-                isSystemNotificationType(it.notificationType)
+                isSystemNotificationType(it.notificationType) &&
+                    isWithinNotificationRetention(it.createdAt, nowMs)
             }
         }
     }
 
     LaunchedEffect(folder) {
+        val nowMs = System.currentTimeMillis()
         val sysFeed = withContext(Dispatchers.IO) {
             runCatching { engine.fetchSystemNotifications() }.getOrNull()
         }
         if (sysFeed != null) {
-            stateViewModel.systemNotifications = sysFeed.notifications.map { it.toUiModel() }.toImmutableList()
-            stateViewModel.unreadSystemNotificationsCount = sysFeed.unreadCount.toInt().coerceAtLeast(0)
+            val freshSys = sysFeed.notifications
+                .map { it.toUiModel() }
+                .filter { isWithinNotificationRetention(it.createdAt, nowMs) }
+                .toImmutableList()
+            stateViewModel.systemNotifications = freshSys
+            stateViewModel.unreadSystemNotificationsCount = freshSys.count { !it.isRead }
             if (sysFeed.unreadCount > 0 || sysFeed.notifications.any { !it.isRead }) {
                 withContext(Dispatchers.IO) {
                     runCatching { engine.markSystemNotificationsRead(emptyList()) }
@@ -1248,11 +1280,13 @@ internal fun InboxNotificationsFolderScreen(
         }
         val snapshot = withContext(Dispatchers.IO) { runCatching { engine.fetchNotifications() }.getOrNull() }
         if (snapshot != null) {
-            stateViewModel.notifications = snapshot.notifications
+            val freshNotifs = snapshot.notifications
                 .filter { isAllowedNotificationType(it.notificationType) }
                 .map { it.toUiModel() }
+                .filter { isWithinNotificationRetention(it.createdAt, nowMs) }
                 .toImmutableList()
-            stateViewModel.unreadNotificationsCount = snapshot.unreadNotificationsCount.toInt().coerceAtLeast(0)
+            stateViewModel.notifications = freshNotifs
+            stateViewModel.unreadNotificationsCount = freshNotifs.count { !it.isRead }
         }
         val unreadIds = stateViewModel.notifications
             .filter {
@@ -1326,26 +1360,47 @@ internal fun InboxNotificationsFolderScreen(
         }
         HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
 
-        val systemSecurityItems: List<SystemNotificationUiModel> = stateViewModel.systemNotifications
+        val systemSecurityItems: List<SystemNotificationUiModel> = remember(stateViewModel.systemNotifications) {
+            val nowMs = System.currentTimeMillis()
+            stateViewModel.systemNotifications.filter { isWithinNotificationRetention(it.createdAt, nowMs) }
+        }
+        var isSystemExpanded by rememberSaveable { mutableStateOf(false) }
+        val maxCollapsedSystemCount = 5
+        val hasCollapsibleSystemItems = systemSecurityItems.size > maxCollapsedSystemCount
+
         val feedPostsSnapshot = stateViewModel.feedPosts
-        val videoPostIdsLower = remember(feedPostsSnapshot) {
-            val ids = HashSet<String>()
+        val clipPostsSnapshot = stateViewModel.clipPosts
+        val postMetaByIdLower = remember(feedPostsSnapshot, clipPostsSnapshot) {
+            val map = HashMap<String, NotificationPostMeta>(feedPostsSnapshot.size + clipPostsSnapshot.size)
             for (post in feedPostsSnapshot) {
-                if (post.postKind.equals("clip", ignoreCase = true) ||
+                val isVideo = post.postKind.equals("clip", ignoreCase = true) ||
                     post.mediaType.equals("video", ignoreCase = true) ||
                     !post.videoUrl.isNullOrBlank()
-                ) {
-                    ids.add(post.id.lowercase(Locale.ROOT))
-                }
+                val thumb = post.videoThumbnailUrl?.takeIf { it.isNotBlank() }
+                    ?: post.imageUrls.firstOrNull()?.takeIf { it.isNotBlank() }
+                map[post.id.lowercase(Locale.ROOT)] = NotificationPostMeta(
+                    isVideo = isVideo,
+                    thumbnailUrl = thumb,
+                )
             }
-            ids
+            for (clip in clipPostsSnapshot) {
+                val key = clip.id.lowercase(Locale.ROOT)
+                val thumb = clip.videoThumbnailUrl?.takeIf { it.isNotBlank() }
+                    ?: clip.imageUrls.firstOrNull()?.takeIf { it.isNotBlank() }
+                val existing = map[key]
+                map[key] = NotificationPostMeta(
+                    isVideo = true,
+                    thumbnailUrl = thumb ?: existing?.thumbnailUrl,
+                )
+            }
+            map
         }
         val isFolderEmpty = filteredNotifications.isEmpty() && systemSecurityItems.isEmpty()
         if (isFolderEmpty) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = contentPadding.calculateBottomPadding()),
+                    .padding(bottom = contentPadding.calculateBottomPadding() + 92.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -1363,18 +1418,108 @@ internal fun InboxNotificationsFolderScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
+                contentPadding = PaddingValues(
+                    top = 4.dp,
+                    bottom = contentPadding.calculateBottomPadding() + 92.dp,
+                ),
             ) {
                 if (systemSecurityItems.isNotEmpty()) {
-                    items(
-                        items = systemSecurityItems,
-                        key = { "sys_${it.id}" },
-                        contentType = { "system_security_alert" },
-                    ) { alert ->
-                        SystemSecurityAlertCard(
-                            alert = alert,
-                            isDark = isDark,
-                        )
+                    item(key = "system_security_section", contentType = "system_security_section") {
+                        val visibleItems = if (!isSystemExpanded && hasCollapsibleSystemItems) {
+                            systemSecurityItems.take(maxCollapsedSystemCount)
+                        } else {
+                            systemSecurityItems
+                        }
+                        val peekItem = if (!isSystemExpanded && hasCollapsibleSystemItems) {
+                            systemSecurityItems.getOrNull(maxCollapsedSystemCount)
+                        } else {
+                            null
+                        }
+                        val hiddenCount = (systemSecurityItems.size - maxCollapsedSystemCount).coerceAtLeast(0)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateContentSize()
+                                .padding(bottom = 4.dp),
+                        ) {
+                            for (alert in visibleItems) {
+                                SystemSecurityAlertCard(
+                                    alert = alert,
+                                    isDark = isDark,
+                                )
+                            }
+                            if (peekItem != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp))
+                                        .clickable {
+                                            haptics.onSegmentTick()
+                                            isSystemExpanded = true
+                                        },
+                                ) {
+                                    SystemSecurityAlertCard(
+                                        alert = peekItem,
+                                        isDark = isDark,
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    colors = listOf(
+                                                        bgColor.copy(alpha = 0.25f),
+                                                        bgColor.copy(alpha = 0.78f),
+                                                        bgColor,
+                                                    ),
+                                                ),
+                                            ),
+                                    )
+                                }
+                            }
+                            if (hasCollapsibleSystemItems) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 2.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            haptics.onSegmentTick()
+                                            isSystemExpanded = !isSystemExpanded
+                                        }
+                                        .padding(vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = if (isSystemExpanded) {
+                                            "Thu gọn"
+                                        } else {
+                                            "Xem thêm ($hiddenCount thông báo)"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = if (isSystemExpanded) {
+                                            Icons.Rounded.KeyboardArrowUp
+                                        } else {
+                                            Icons.Rounded.KeyboardArrowDown
+                                        },
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            if (filteredNotifications.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+                            }
+                        }
                     }
                 }
                 items(
@@ -1382,10 +1527,13 @@ internal fun InboxNotificationsFolderScreen(
                     key = { it.id },
                     contentType = { "chat_notification" },
                 ) { notif ->
-                    val isVideoTarget = remember(notif.postId, notif.notificationType, videoPostIdsLower) {
-                        val t = notif.notificationType.uppercase(Locale.ROOT)
+                    val postMeta = remember(notif.postId, postMetaByIdLower) {
                         val pid = notif.postId?.trim()?.lowercase(Locale.ROOT).orEmpty()
-                        t.contains("VIDEO") || t.contains("CLIP") || (pid.isNotEmpty() && pid in videoPostIdsLower)
+                        if (pid.isNotEmpty()) postMetaByIdLower[pid] else null
+                    }
+                    val isVideoTarget = remember(notif.postId, notif.notificationType, postMeta) {
+                        val t = notif.notificationType.uppercase(Locale.ROOT)
+                        t.contains("VIDEO") || t.contains("CLIP") || (postMeta?.isVideo == true)
                     }
                     val isStoryTarget = remember(notif.notificationType, notif.postId, notif.referenceId) {
                         val t = notif.notificationType.uppercase()
@@ -1397,6 +1545,15 @@ internal fun InboxNotificationsFolderScreen(
                     val isSocialProfileType = remember(notif.notificationType) {
                         val t = notif.notificationType.uppercase()
                         t.contains("FRIEND") || t.contains("COUPLE") || t.contains("FOLLOW")
+                    }
+                    val badgeStyle = remember(notif.notificationType, notif.previewText, isVideoTarget, isStoryTarget, isSocialProfileType) {
+                        resolveNotificationBadgeStyle(
+                            notificationType = notif.notificationType,
+                            previewText = notif.previewText,
+                            isVideoTarget = isVideoTarget,
+                            isStoryTarget = isStoryTarget,
+                            isSocialProfileType = isSocialProfileType,
+                        )
                     }
                     Row(
                         modifier = Modifier
@@ -1426,7 +1583,7 @@ internal fun InboxNotificationsFolderScreen(
                                     }
                                 }
                             }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -1448,7 +1605,7 @@ internal fun InboxNotificationsFolderScreen(
                         } else {
                             Box(
                                 modifier = Modifier
-                                    .clip(CircleShape)
+                                    .size(44.dp)
                                     .clickable(enabled = notif.actorId.isNotBlank()) {
                                         onOpenUserProfile(notif.actorId)
                                     },
@@ -1459,6 +1616,33 @@ internal fun InboxNotificationsFolderScreen(
                                     imageLoader = imageLoader,
                                     sizeDp = 42,
                                 )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .background(bgColor)
+                                        .padding(1.5.dp)
+                                        .clip(CircleShape)
+                                        .background(badgeStyle.backgroundColor),
+                                ) {
+                                    if (!badgeStyle.emoji.isNullOrBlank()) {
+                                        Text(
+                                            text = badgeStyle.emoji,
+                                            fontSize = 9.sp,
+                                            lineHeight = 9.sp,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = badgeStyle.icon,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(10.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                         Column(
@@ -1481,15 +1665,136 @@ internal fun InboxNotificationsFolderScreen(
                                 text = displayMessage,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = mutedColor,
-                                maxLines = 3,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        }
+                        if (folder == InboxNotificationFolder.INTERACTION) {
+                            val thumbUrl = postMeta?.thumbnailUrl
+                            if (!thumbUrl.isNullOrBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isDark) Color(0xFF1C1C1E) else Color(0xFFF3F4F6)),
+                                ) {
+                                    AsyncImage(
+                                        model = ProtectedRemoteImageModel(path = thumbUrl),
+                                        imageLoader = imageLoader,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(3.dp)
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.65f)),
+                                    ) {
+                                        Icon(
+                                            imageVector = when {
+                                                isVideoTarget -> Icons.Rounded.PlayArrow
+                                                notif.notificationType.uppercase(Locale.ROOT).contains("COMMENT") -> Icons.Rounded.ChatBubble
+                                                else -> Icons.Rounded.Image
+                                            },
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(10.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(badgeStyle.backgroundColor.copy(alpha = if (isDark) 0.18f else 0.10f)),
+                                ) {
+                                    Icon(
+                                        imageVector = when {
+                                            isVideoTarget -> Icons.Rounded.PlayCircle
+                                            isStoryTarget -> Icons.Rounded.AutoStories
+                                            notif.notificationType.uppercase(Locale.ROOT).contains("COMMENT") -> Icons.Rounded.ChatBubble
+                                            notif.notificationType.uppercase(Locale.ROOT).contains("LIKE") ||
+                                                notif.notificationType.uppercase(Locale.ROOT).contains("REACT") -> Icons.Default.Favorite
+                                            else -> Icons.Rounded.Image
+                                        },
+                                        contentDescription = null,
+                                        tint = badgeStyle.backgroundColor,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
                 }
             }
         }
+    }
+}
+
+private data class NotificationPostMeta(
+    val isVideo: Boolean,
+    val thumbnailUrl: String?,
+)
+
+private data class NotificationBadgeStyle(
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val backgroundColor: Color,
+    val emoji: String? = null,
+)
+
+private fun extractFirstStoryEmoji(preview: String): String? {
+    val candidates = listOf("❤️", "❤", "👍", "😆", "😂", "😮", "😢", "😡", "🔥", "😍", "🥰", "👏", "💯", "🎉")
+    return candidates.firstOrNull { preview.contains(it) }
+}
+
+private fun resolveNotificationBadgeStyle(
+    notificationType: String,
+    previewText: String,
+    isVideoTarget: Boolean,
+    isStoryTarget: Boolean,
+    isSocialProfileType: Boolean,
+): NotificationBadgeStyle {
+    val upper = notificationType.trim().uppercase(Locale.ROOT)
+    return when {
+        isStoryTarget -> {
+            val emoji = extractFirstStoryEmoji(previewText)
+            NotificationBadgeStyle(
+                icon = Icons.Rounded.AutoStories,
+                backgroundColor = Color(0xFFF59E0B),
+                emoji = emoji,
+            )
+        }
+        isVideoTarget -> NotificationBadgeStyle(
+            icon = Icons.Rounded.PlayArrow,
+            backgroundColor = Color(0xFF7C3AED),
+        )
+        isSocialProfileType && upper.contains("COUPLE") -> NotificationBadgeStyle(
+            icon = Icons.Default.Favorite,
+            backgroundColor = Color(0xFFEC4899),
+        )
+        isSocialProfileType -> NotificationBadgeStyle(
+            icon = Icons.Default.Group,
+            backgroundColor = Color(0xFF10B981),
+        )
+        upper.contains("COMMENT") || upper.contains("REPLY") || upper.contains("MENTION") -> NotificationBadgeStyle(
+            icon = Icons.Rounded.ChatBubble,
+            backgroundColor = Color(0xFF2563EB),
+        )
+        upper.contains("LIKE") || upper.contains("REACT") -> NotificationBadgeStyle(
+            icon = Icons.Default.Favorite,
+            backgroundColor = Color(0xFFFF2D55),
+        )
+        else -> NotificationBadgeStyle(
+            icon = Icons.Rounded.Image,
+            backgroundColor = Color(0xFF6B7280),
+        )
     }
 }
 

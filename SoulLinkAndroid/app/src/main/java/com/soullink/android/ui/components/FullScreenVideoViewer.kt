@@ -205,6 +205,9 @@ fun FullScreenVideoViewer(
     var showControls by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
+    var playbackStateCode by remember { mutableIntStateOf(Player.STATE_IDLE) }
+    var isIdleReleased by remember { mutableStateOf(false) }
+    var inactivityInteractionNonce by remember { mutableIntStateOf(0) }
     var isMuted by remember { mutableStateOf(false) }
     var currentPositionMs by remember { mutableLongStateOf(initialPositionMs.coerceAtLeast(0L)) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -227,28 +230,35 @@ fun FullScreenVideoViewer(
     val dismissThresholdPx = with(density) { 120.dp.toPx() }
     var preferSoftwareDecoder by remember(videoUrl) { mutableStateOf(false) }
 
-    val player = remember(context, engine, videoUrl, preferSoftwareDecoder) {
-        VideoProcessor.createLowRamExoPlayer(
-            context = context,
-            engine = engine,
-            useFeedDiskCache = true,
-            preferSoftwareDecoders = preferSoftwareDecoder,
-        ).apply {
-            repeatMode = Player.REPEAT_MODE_ONE
-            VideoProcessor.applyVideoAudioFocus(this, isMuted = isMuted)
+    val player = remember(context, engine, videoUrl, preferSoftwareDecoder, isIdleReleased) {
+        if (isIdleReleased) {
+            null
+        } else {
+            VideoProcessor.createLowRamExoPlayer(
+                context = context,
+                engine = engine,
+                useFeedDiskCache = true,
+                preferSoftwareDecoders = preferSoftwareDecoder,
+            ).apply {
+                repeatMode = Player.REPEAT_MODE_ONE
+                VideoProcessor.applyVideoAudioFocus(this, isMuted = isMuted)
+            }
         }
     }
 
     DisposableEffect(player) {
         onDispose {
-            runCatching { player.stop() }
-            runCatching { player.release() }
+            if (player != null) {
+                runCatching { player.stop() }
+                runCatching { player.release() }
+            }
         }
     }
 
     fun dismissWithSync() {
-        val pos = runCatching { player.currentPosition.coerceAtLeast(0L) }
-            .getOrDefault(currentPositionMs)
+        val pos = player?.let { p ->
+            runCatching { p.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentPositionMs)
+        } ?: currentPositionMs
         onDismiss(pos)
     }
 
@@ -280,14 +290,16 @@ fun FullScreenVideoViewer(
     }
 
     DisposableEffect(player, videoUrl) {
+        val activePlayer = player ?: return@DisposableEffect onDispose {}
         var audioFallbackAttempted = false
         var signedUrlRetryCount = 0
         var activeSignedUrl = videoUrl
         var isDisposed = false
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                playbackStateCode = playbackState
                 isBuffering = playbackState == Player.STATE_BUFFERING
-                val dur = player.duration
+                val dur = activePlayer.duration
                 if (dur > 0L) {
                     durationMs = dur
                 }
@@ -303,7 +315,7 @@ fun FullScreenVideoViewer(
             override fun onPlayerError(error: PlaybackException) {
                 if (!audioFallbackAttempted && VideoProcessor.isAudioDecodingError(error)) {
                     audioFallbackAttempted = true
-                    if (VideoProcessor.tryDisableAudioTrackAndReprepare(player, FULLSCREEN_VIDEO_TAG, videoUrl, error)) {
+                    if (VideoProcessor.tryDisableAudioTrackAndReprepare(activePlayer, FULLSCREEN_VIDEO_TAG, videoUrl, error)) {
                         playbackError = null
                         isBuffering = true
                         return
@@ -315,7 +327,7 @@ fun FullScreenVideoViewer(
                         "Hardware video decoder failed (${error.errorCodeName}) in full-screen [${videoUrl.substringBefore('?')}]; falling back to standard Android software decoder",
                         error,
                     )
-                    currentPositionMs = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentPositionMs)
+                    currentPositionMs = runCatching { activePlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentPositionMs)
                     playbackError = null
                     isBuffering = true
                     preferSoftwareDecoder = true
@@ -330,7 +342,7 @@ fun FullScreenVideoViewer(
                     MediaSignedUrlRefresher.retryPlaybackWithRefreshedSignedUrl(
                         context = context,
                         engine = engine,
-                        player = player,
+                        player = activePlayer,
                         currentUrl = activeSignedUrl,
                         isStillActive = { !isDisposed },
                         onRefreshed = { newUrl -> activeSignedUrl = newUrl },
@@ -356,29 +368,29 @@ fun FullScreenVideoViewer(
                 playbackError = "Không thể phát video (${error.errorCodeName}). Chạm để thử lại."
             }
         }
-        player.addListener(listener)
-        player.setMediaItem(MediaItem.fromUri(videoUrl))
+        activePlayer.addListener(listener)
+        activePlayer.setMediaItem(MediaItem.fromUri(videoUrl))
         val seekTargetMs = if (currentPositionMs > 0L) currentPositionMs else initialPositionMs
         if (seekTargetMs > 0L) {
-            player.seekTo(seekTargetMs)
+            activePlayer.seekTo(seekTargetMs)
         }
-        VideoProcessor.applyVideoAudioFocus(player, isMuted = isMuted)
+        VideoProcessor.applyVideoAudioFocus(activePlayer, isMuted = isMuted)
         if (!isMuted) {
             DozMediaPlaybackController.pauseIfPlaying()
         }
-        player.prepare()
-        player.playWhenReady = true
+        activePlayer.prepare()
+        activePlayer.playWhenReady = true
 
         onDispose {
             isDisposed = true
-            player.removeListener(listener)
+            activePlayer.removeListener(listener)
         }
     }
 
     DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                player.pause()
+                player?.pause()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -388,30 +400,54 @@ fun FullScreenVideoViewer(
     }
 
     LaunchedEffect(player, isMuted) {
-        VideoProcessor.applyVideoAudioFocus(player, isMuted = isMuted)
-        if (!isMuted && (player.isPlaying || player.playWhenReady)) {
+        val activePlayer = player ?: return@LaunchedEffect
+        VideoProcessor.applyVideoAudioFocus(activePlayer, isMuted = isMuted)
+        if (!isMuted && (activePlayer.isPlaying || activePlayer.playWhenReady)) {
             DozMediaPlaybackController.pauseIfPlaying()
         }
     }
 
     // Đồng bộ currentPosition & duration mỗi 250ms khi player đang phát (tạm dừng khi người dùng kéo tua)
     LaunchedEffect(player, isPlaying, isScrubbing) {
-        val initialDur = player.duration
+        val activePlayer = player ?: return@LaunchedEffect
+        val initialDur = activePlayer.duration
         if (initialDur > 0L) {
             durationMs = initialDur
         }
         if (!isScrubbing) {
-            currentPositionMs = player.currentPosition.coerceAtLeast(0L)
+            currentPositionMs = activePlayer.currentPosition.coerceAtLeast(0L)
         }
         while (isPlaying && !isScrubbing) {
             delay(VIDEO_PROGRESS_POLL_INTERVAL_MS)
-            val dur = player.duration
+            val dur = activePlayer.duration
             if (dur > 0L) {
                 durationMs = dur
             }
-            currentPositionMs = player.currentPosition.coerceAtLeast(0L)
+            currentPositionMs = activePlayer.currentPosition.coerceAtLeast(0L)
         }
     }
+
+    MeyinVideoInactivityCheck(
+        isScreenActive = true,
+        isVideoVisible = !isIdleReleased,
+        isVideoPlaying = isPlaying,
+        isVideoPausedOrStopped = playbackStateCode == Player.STATE_ENDED ||
+            playbackStateCode == Player.STATE_IDLE ||
+            (!isPlaying && !isBuffering),
+        interactionResetKey = inactivityInteractionNonce,
+        onIdleRelease = {
+            currentPositionMs = player?.let { p ->
+                runCatching { p.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentPositionMs)
+            } ?: currentPositionMs
+            isIdleReleased = true
+            isPlaying = false
+            playbackStateCode = Player.STATE_IDLE
+            clearWindowKeepScreenOn(context)
+        },
+        onContinueWatching = {
+            inactivityInteractionNonce += 1
+        },
+    )
 
     // Tự động ẩn thanh điều khiển sau 2.5 giây khi video đang phát
     LaunchedEffect(showControls, isPlaying, isScrubbing, showDeleteConfirm) {
@@ -439,7 +475,8 @@ fun FullScreenVideoViewer(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black)
-                    .onSizeChanged { containerSize = it },
+                    .onSizeChanged { containerSize = it }
+                    .meyinInactivityTouchObserver { inactivityInteractionNonce += 1 },
             ) {
             Box(
                 modifier = Modifier
@@ -489,65 +526,71 @@ fun FullScreenVideoViewer(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                AndroidView(
-                    factory = { viewContext ->
-                        PlayerView(viewContext).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                            )
-                            useController = false
-                            isClickable = false
-                            isFocusable = false
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            keepScreenOn = true
-                            this.player = player
-                        }
-                    },
-                    update = { pv ->
-                        if (pv.player !== player) {
-                            pv.player = player
-                        }
-                    },
-                    onRelease = { pv ->
-                        pv.player = null
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
+                if (player != null) {
+                    AndroidView(
+                        factory = { viewContext ->
+                            PlayerView(viewContext).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                                useController = false
+                                isClickable = false
+                                isFocusable = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                keepScreenOn = !isIdleReleased
+                                this.player = player
+                            }
+                        },
+                        update = { pv ->
+                            if (pv.player !== player) {
+                                pv.player = player
+                            }
+                            pv.keepScreenOn = !isIdleReleased
+                        },
+                        onRelease = { pv ->
+                            pv.keepScreenOn = false
+                            pv.player = null
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
 
-                SmartVideoGestureOverlay(
-                    player = player,
-                    enabled = playbackError == null,
-                    durationMs = durationMs.coerceAtLeast(0L),
-                    onSingleTap = {
-                        haptics.onSegmentTick()
-                        showControls = true
-                        if (player.isPlaying) {
-                            player.pause()
-                        } else {
-                            player.playWhenReady = true
-                            player.play()
-                        }
-                    },
-                    onMultiTapLike = {
-                        if (onToggleLike != null && !localLiked) {
-                            localLiked = true
-                            localLikesCount += 1
-                            onToggleLike()
-                        }
-                    },
-                    heartSize = 88.dp,
-                    pillTopPadding = 84.dp,
-                    onLongPressSeekActiveChanged = { active ->
-                        isLongPressSeeking = active
-                    },
-                    onSeekPositionUpdated = { pos ->
-                        if (!isScrubbing) {
-                            currentPositionMs = pos
-                        }
-                    },
-                    modifier = Modifier.zIndex(2f),
-                )
+                    SmartVideoGestureOverlay(
+                        player = player,
+                        enabled = playbackError == null,
+                        durationMs = durationMs.coerceAtLeast(0L),
+                        onSingleTap = {
+                            haptics.onSegmentTick()
+                            inactivityInteractionNonce += 1
+                            showControls = true
+                            if (player.isPlaying) {
+                                player.pause()
+                            } else {
+                                player.playWhenReady = true
+                                player.play()
+                            }
+                        },
+                        onMultiTapLike = {
+                            inactivityInteractionNonce += 1
+                            if (onToggleLike != null && !localLiked) {
+                                localLiked = true
+                                localLikesCount += 1
+                                onToggleLike()
+                            }
+                        },
+                        heartSize = 88.dp,
+                        pillTopPadding = 84.dp,
+                        onLongPressSeekActiveChanged = { active ->
+                            isLongPressSeeking = active
+                        },
+                        onSeekPositionUpdated = { pos ->
+                            if (!isScrubbing) {
+                                currentPositionMs = pos
+                            }
+                        },
+                        modifier = Modifier.zIndex(2f),
+                    )
+                }
             }
 
             // Trạng thái đang tải đệm hoặc lỗi nguồn phát
@@ -572,12 +615,17 @@ fun FullScreenVideoViewer(
                         )
                         TextButton(
                             onClick = {
+                                inactivityInteractionNonce += 1
                                 playbackError = null
                                 isBuffering = true
-                                player.stop()
-                                player.setMediaItem(MediaItem.fromUri(videoUrl))
-                                player.prepare()
-                                player.playWhenReady = true
+                                if (isIdleReleased) {
+                                    isIdleReleased = false
+                                } else {
+                                    player?.stop()
+                                    player?.setMediaItem(MediaItem.fromUri(videoUrl))
+                                    player?.prepare()
+                                    player?.playWhenReady = true
+                                }
                             },
                         ) {
                             Text("Thử lại", color = Color.White)
@@ -614,11 +662,16 @@ fun FullScreenVideoViewer(
                     IconButton(
                         onClick = {
                             haptics.onSegmentTick()
-                            if (player.isPlaying) {
-                                player.pause()
+                            inactivityInteractionNonce += 1
+                            val activePlayer = player
+                            if (activePlayer == null) {
+                                isIdleReleased = false
+                                isBuffering = true
+                            } else if (activePlayer.isPlaying) {
+                                activePlayer.pause()
                             } else {
-                                player.playWhenReady = true
-                                player.play()
+                                activePlayer.playWhenReady = true
+                                activePlayer.play()
                             }
                         },
                         modifier = Modifier.fillMaxSize(),
@@ -697,7 +750,7 @@ fun FullScreenVideoViewer(
                             IconButton(
                                 onClick = {
                                     haptics.onSegmentTick()
-                                    player.pause()
+                                    player?.pause()
                                     deleteErrorMessage = null
                                     showDeleteConfirm = true
                                 },
@@ -800,8 +853,9 @@ fun FullScreenVideoViewer(
                             scrubPositionMs = nextPos
                         },
                         onScrubFinished = {
+                            inactivityInteractionNonce += 1
                             if (safeDurationMs > 0L) {
-                                player.seekTo(scrubPositionMs)
+                                player?.seekTo(scrubPositionMs)
                                 currentPositionMs = scrubPositionMs
                             }
                             isScrubbing = false
@@ -1109,6 +1163,9 @@ fun VerticalVideoFeedScreen(
     var isBuffering by remember { mutableStateOf(true) }
     var isFirstFrameRendered by remember { mutableStateOf(false) }
     var isManuallyPaused by remember { mutableStateOf(false) }
+    var playbackStateCode by remember { mutableIntStateOf(Player.STATE_IDLE) }
+    var isIdleReleased by remember { mutableStateOf(false) }
+    var inactivityInteractionNonce by remember { mutableIntStateOf(0) }
     var currentPositionMs by remember { mutableLongStateOf(initialPositionMs.coerceAtLeast(0L)) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
@@ -1138,21 +1195,26 @@ fun VerticalVideoFeedScreen(
     var isSavingVideo by remember(activePost.id) { mutableStateOf(false) }
 
     val preferSoftware = activePost.id in softwareFallbackPostIds
-    val player = remember(context, engine, preferSoftware) {
-        VideoProcessor.createLowRamExoPlayer(
-            context = context,
-            engine = engine,
-            useFeedDiskCache = true,
-            preferSoftwareDecoders = preferSoftware,
-        ).apply {
-            repeatMode = Player.REPEAT_MODE_ONE
-            VideoProcessor.applyVideoAudioFocus(this, isMuted = isMuted)
+    val player = remember(context, engine, preferSoftware, isIdleReleased) {
+        if (isIdleReleased) {
+            null
+        } else {
+            VideoProcessor.createLowRamExoPlayer(
+                context = context,
+                engine = engine,
+                useFeedDiskCache = true,
+                preferSoftwareDecoders = preferSoftware,
+            ).apply {
+                repeatMode = Player.REPEAT_MODE_ONE
+                VideoProcessor.applyVideoAudioFocus(this, isMuted = isMuted)
+            }
         }
     }
 
     fun dismissAndSyncPosition() {
-        val pos = runCatching { player.currentPosition.coerceAtLeast(0L) }
-            .getOrDefault(currentPositionMs)
+        val pos = player?.let { p ->
+            runCatching { p.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentPositionMs)
+        } ?: currentPositionMs
         onDismiss(activePost.id, pos)
     }
 
@@ -1183,9 +1245,11 @@ fun VerticalVideoFeedScreen(
     DisposableEffect(player) {
         onDispose {
             DozMediaPlaybackController.updateVideoPipState(isPlayingVideo = false)
-            runCatching { player.clearVideoSurface() }
-            runCatching { player.stop() }
-            runCatching { player.release() }
+            if (player != null) {
+                runCatching { player.clearVideoSurface() }
+                runCatching { player.stop() }
+                runCatching { player.release() }
+            }
         }
     }
 
@@ -1194,24 +1258,35 @@ fun VerticalVideoFeedScreen(
         dozMediaState.isBackgroundAudioOnly && dozMediaState.isActive && dozMediaState.mediaId == activePost.id
     val latestIsThisPostBackgroundAudio by androidx.compose.runtime.rememberUpdatedState(isThisPostBackgroundAudio)
 
+    LaunchedEffect(activePost.id) {
+        if (isIdleReleased) {
+            isIdleReleased = false
+        }
+        inactivityInteractionNonce += 1
+    }
+
     LaunchedEffect(isThisPostBackgroundAudio) {
         if (isThisPostBackgroundAudio) {
-            runCatching {
-                player.playWhenReady = false
-                player.pause()
+            player?.let { p ->
+                runCatching {
+                    p.playWhenReady = false
+                    p.pause()
+                }
             }
         }
     }
 
     LaunchedEffect(player) {
+        val activePlayer = player ?: return@LaunchedEffect
         DozMediaPlaybackController.pipTogglePlayPauseEvents.collect {
-            if (player.isPlaying) {
+            inactivityInteractionNonce += 1
+            if (activePlayer.isPlaying) {
                 isManuallyPaused = true
-                player.pause()
+                activePlayer.pause()
             } else {
                 isManuallyPaused = false
-                player.playWhenReady = true
-                player.play()
+                activePlayer.playWhenReady = true
+                activePlayer.play()
             }
         }
     }
@@ -1240,6 +1315,7 @@ fun VerticalVideoFeedScreen(
 
     // Chuẩn bị & phát video của trang hiện tại mỗi khi người dùng vuốt sang trang mới
     DisposableEffect(player, activePost.id, activeVideoUrl) {
+        val activePlayer = player ?: return@DisposableEffect onDispose {}
         if (activeVideoUrl.isBlank()) {
             playbackError = "Không tìm thấy nguồn phát video"
             isBuffering = false
@@ -1272,8 +1348,9 @@ fun VerticalVideoFeedScreen(
         var isDisposed = false
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                playbackStateCode = playbackState
                 isBuffering = playbackState == Player.STATE_BUFFERING
-                val dur = player.duration
+                val dur = activePlayer.duration
                 if (dur > 0L) {
                     durationMs = dur
                 }
@@ -1293,7 +1370,7 @@ fun VerticalVideoFeedScreen(
                 reason: Int,
             ) {
                 if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
-                    val dur = player.duration.coerceAtLeast(0L)
+                    val dur = activePlayer.duration.coerceAtLeast(0L)
                     feedTracker?.trackAction(
                         postId = activePost.id,
                         tags = activePost.tags,
@@ -1325,7 +1402,7 @@ fun VerticalVideoFeedScreen(
             override fun onPlayerError(error: PlaybackException) {
                 if (!audioFallbackAttempted && VideoProcessor.isAudioDecodingError(error)) {
                     audioFallbackAttempted = true
-                    if (VideoProcessor.tryDisableAudioTrackAndReprepare(player, FULLSCREEN_VIDEO_TAG, activeVideoUrl, error)) {
+                    if (VideoProcessor.tryDisableAudioTrackAndReprepare(activePlayer, FULLSCREEN_VIDEO_TAG, activeVideoUrl, error)) {
                         playbackError = null
                         isBuffering = true
                         return
@@ -1351,7 +1428,7 @@ fun VerticalVideoFeedScreen(
                     MediaSignedUrlRefresher.retryPlaybackWithRefreshedSignedUrl(
                         context = context,
                         engine = engine,
-                        player = player,
+                        player = activePlayer,
                         currentUrl = activeSignedUrl,
                         isStillActive = { !isDisposed },
                         onRefreshed = { newUrl -> activeSignedUrl = newUrl },
@@ -1372,24 +1449,24 @@ fun VerticalVideoFeedScreen(
             }
         }
 
-        player.addListener(listener)
-        player.stop()
-        player.setMediaItem(MediaItem.fromUri(activeVideoUrl))
+        activePlayer.addListener(listener)
+        activePlayer.stop()
+        activePlayer.setMediaItem(MediaItem.fromUri(activeVideoUrl))
         if (startPosMs > 0L) {
-            player.seekTo(startPosMs)
+            activePlayer.seekTo(startPosMs)
         }
         val shouldStartPlaying = !isPlaybackPausedByHost && !latestIsThisPostBackgroundAudio
-        VideoProcessor.applyVideoAudioFocus(player, isMuted = isMuted || !shouldStartPlaying)
+        VideoProcessor.applyVideoAudioFocus(activePlayer, isMuted = isMuted || !shouldStartPlaying)
         if (shouldStartPlaying && !isMuted) {
             DozMediaPlaybackController.pauseIfPlaying()
         }
-        player.prepare()
-        player.playWhenReady = shouldStartPlaying
+        activePlayer.prepare()
+        activePlayer.playWhenReady = shouldStartPlaying
 
         onDispose {
             isDisposed = true
-            player.removeListener(listener)
-            runCatching { player.stop() }
+            activePlayer.removeListener(listener)
+            runCatching { activePlayer.stop() }
         }
     }
 
@@ -1416,7 +1493,7 @@ fun VerticalVideoFeedScreen(
     DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                player.pause()
+                player?.pause()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1426,47 +1503,75 @@ fun VerticalVideoFeedScreen(
     }
 
     LaunchedEffect(player, isMuted, isThisPostBackgroundAudio) {
+        val activePlayer = player ?: return@LaunchedEffect
         if (isThisPostBackgroundAudio) {
-            VideoProcessor.applyVideoAudioFocus(player, isMuted = true)
+            VideoProcessor.applyVideoAudioFocus(activePlayer, isMuted = true)
         } else {
-            VideoProcessor.applyVideoAudioFocus(player, isMuted = isMuted)
-            if (!isMuted && (player.isPlaying || player.playWhenReady)) {
+            VideoProcessor.applyVideoAudioFocus(activePlayer, isMuted = isMuted)
+            if (!isMuted && (activePlayer.isPlaying || activePlayer.playWhenReady)) {
                 DozMediaPlaybackController.pauseIfPlaying()
             }
         }
     }
 
     LaunchedEffect(player, isPlaybackPausedByHost) {
+        val activePlayer = player ?: return@LaunchedEffect
         if (isPlaybackPausedByHost) {
-            runCatching { player.pause() }
+            runCatching { activePlayer.pause() }
         } else if (!isManuallyPaused && !isThisPostBackgroundAudio && playbackError == null) {
             runCatching {
                 if (!isMuted) {
                     DozMediaPlaybackController.pauseIfPlaying()
                 }
-                player.playWhenReady = true
-                player.play()
+                activePlayer.playWhenReady = true
+                activePlayer.play()
             }
         }
     }
 
     LaunchedEffect(player, isPlaying, isScrubbing, activePost.id) {
-        val initialDur = player.duration
+        val activePlayer = player ?: return@LaunchedEffect
+        val initialDur = activePlayer.duration
         if (initialDur > 0L) {
             durationMs = initialDur
         }
         if (!isScrubbing) {
-            currentPositionMs = player.currentPosition.coerceAtLeast(0L)
+            currentPositionMs = activePlayer.currentPosition.coerceAtLeast(0L)
         }
         while (isPlaying && !isScrubbing) {
             delay(120L)
-            val dur = player.duration
+            val dur = activePlayer.duration
             if (dur > 0L) {
                 durationMs = dur
             }
-            currentPositionMs = player.currentPosition.coerceAtLeast(0L)
+            currentPositionMs = activePlayer.currentPosition.coerceAtLeast(0L)
         }
     }
+
+    MeyinVideoInactivityCheck(
+        isScreenActive = !isPlaybackPausedByHost && !isInPip && !isThisPostBackgroundAudio,
+        isVideoVisible = !isIdleReleased && activeVideoUrl.isNotBlank(),
+        isVideoPlaying = isPlaying,
+        isVideoPausedOrStopped = isManuallyPaused ||
+            playbackStateCode == Player.STATE_ENDED ||
+            playbackStateCode == Player.STATE_IDLE ||
+            (!isPlaying && !isBuffering),
+        interactionResetKey = Triple(activePost.id, activePageIndex, inactivityInteractionNonce),
+        onIdleRelease = {
+            currentPositionMs = player?.let { p ->
+                runCatching { p.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentPositionMs)
+            } ?: currentPositionMs
+            isIdleReleased = true
+            isPlaying = false
+            isManuallyPaused = true
+            playbackStateCode = Player.STATE_IDLE
+            DozMediaPlaybackController.updateVideoPipState(isPlayingVideo = false)
+            clearWindowKeepScreenOn(context)
+        },
+        onContinueWatching = {
+            inactivityInteractionNonce += 1
+        },
+    )
 
     // Tự động ẩn thanh tua và bộ đếm thời gian sau 2.5 giây khi không tác động
     LaunchedEffect(showSeekbarOverlay, isScrubbing, seekInteractionSeq) {
@@ -1489,7 +1594,8 @@ fun VerticalVideoFeedScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black)
-                    .onSizeChanged { containerSize = it },
+                    .onSizeChanged { containerSize = it }
+                    .meyinInactivityTouchObserver { inactivityInteractionNonce += 1 },
             ) {
                 if (singlePostMode) {
                     val singlePost = activePost
@@ -1535,16 +1641,22 @@ fun VerticalVideoFeedScreen(
                             },
                             onTogglePlayPause = {
                                 haptics.onSegmentTick()
+                                inactivityInteractionNonce += 1
                                 showControlsOverlayOnly = false
                                 showSeekbarOverlay = true
                                 seekInteractionSeq += 1
-                                if (player.isPlaying) {
+                                val activePlayer = player
+                                if (activePlayer == null) {
+                                    isIdleReleased = false
+                                    isManuallyPaused = false
+                                    isBuffering = true
+                                } else if (activePlayer.isPlaying) {
                                     isManuallyPaused = true
-                                    player.pause()
+                                    activePlayer.pause()
                                 } else {
                                     isManuallyPaused = false
-                                    player.playWhenReady = true
-                                    player.play()
+                                    activePlayer.playWhenReady = true
+                                    activePlayer.play()
                                 }
                             },
                             onSideSingleTap = {
@@ -1561,13 +1673,18 @@ fun VerticalVideoFeedScreen(
                                 }
                             },
                             onRetry = {
+                                inactivityInteractionNonce += 1
                                 if (pageVideoUrl.isNotBlank()) {
                                     playbackError = null
                                     isBuffering = true
-                                    player.stop()
-                                    player.setMediaItem(MediaItem.fromUri(pageVideoUrl))
-                                    player.prepare()
-                                    player.playWhenReady = true
+                                    if (isIdleReleased) {
+                                        isIdleReleased = false
+                                    } else {
+                                        player?.stop()
+                                        player?.setMediaItem(MediaItem.fromUri(pageVideoUrl))
+                                        player?.prepare()
+                                        player?.playWhenReady = true
+                                    }
                                 }
                             },
                         )
@@ -1605,16 +1722,22 @@ fun VerticalVideoFeedScreen(
                             onTogglePlayPause = {
                                 if (isCurrentSettledPage) {
                                     haptics.onSegmentTick()
+                                    inactivityInteractionNonce += 1
                                     showControlsOverlayOnly = false
                                     showSeekbarOverlay = true
                                     seekInteractionSeq += 1
-                                    if (player.isPlaying) {
+                                    val activePlayer = player
+                                    if (activePlayer == null) {
+                                        isIdleReleased = false
+                                        isManuallyPaused = false
+                                        isBuffering = true
+                                    } else if (activePlayer.isPlaying) {
                                         isManuallyPaused = true
-                                        player.pause()
+                                        activePlayer.pause()
                                     } else {
                                         isManuallyPaused = false
-                                        player.playWhenReady = true
-                                        player.play()
+                                        activePlayer.playWhenReady = true
+                                        activePlayer.play()
                                     }
                                 }
                             },
@@ -1635,12 +1758,17 @@ fun VerticalVideoFeedScreen(
                             },
                             onRetry = {
                                 if (isCurrentSettledPage && pageVideoUrl.isNotBlank()) {
+                                    inactivityInteractionNonce += 1
                                     playbackError = null
                                     isBuffering = true
-                                    player.stop()
-                                    player.setMediaItem(MediaItem.fromUri(pageVideoUrl))
-                                    player.prepare()
-                                    player.playWhenReady = true
+                                    if (isIdleReleased) {
+                                        isIdleReleased = false
+                                    } else {
+                                        player?.stop()
+                                        player?.setMediaItem(MediaItem.fromUri(pageVideoUrl))
+                                        player?.prepare()
+                                        player?.playWhenReady = true
+                                    }
                                 }
                             },
                         )
@@ -1917,7 +2045,7 @@ fun VerticalVideoFeedScreen(
                                             onClick = {
                                                 authorMenuExpanded = false
                                                 haptics.onSegmentTick()
-                                                player.pause()
+                                                player?.pause()
                                                 deleteErrorMessage = null
                                                 showDeleteConfirmForPost = activePost
                                             },
@@ -2170,7 +2298,7 @@ fun VerticalVideoFeedScreen(
                         },
                         onScrubFinished = {
                             if (safeDurationMs > 0L) {
-                                player.seekTo(scrubPositionMs)
+                                player?.seekTo(scrubPositionMs)
                                 currentPositionMs = scrubPositionMs
                             }
                             isScrubbing = false
@@ -2308,6 +2436,7 @@ private fun ReelsVerticalVideoPage(
                     }
                 },
                 onRelease = { pv ->
+                    pv.keepScreenOn = false
                     pv.player = null
                 },
                 modifier = Modifier.fillMaxSize(),
@@ -2329,8 +2458,8 @@ private fun ReelsVerticalVideoPage(
             )
         }
 
-        // Hiển thị ảnh Thumbnail trong lúc vuốt trang hoặc chờ frame đầu tiên để chuyển cảnh 0ms không nháy đen
-        if (!isSettledActivePage || !isFirstFrameRendered || playbackError != null) {
+        // Hiển thị ảnh Thumbnail trong lúc vuốt trang, khi ở trạng thái idle hoặc chờ frame đầu tiên để không nháy đen
+        if (!isSettledActivePage || player == null || !isFirstFrameRendered || playbackError != null) {
             when {
                 hasCachedThumb && !post.videoThumbnailMediaId.isNullOrBlank() -> {
                     val req = rememberFeedCardImageRequest(
