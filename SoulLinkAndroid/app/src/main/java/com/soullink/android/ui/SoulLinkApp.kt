@@ -78,7 +78,9 @@ import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -86,6 +88,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -109,6 +112,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
@@ -118,12 +122,14 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -261,7 +267,7 @@ private val MainNavTabs: ImmutableList<LiquidNavTabItem> = persistentListOf(
 fun SoulLinkApp(
     stateViewModel: SoulLinkStateViewModel,
     engine: SoulLinkEngine,
-    themeMode: ThemeMode = ThemeMode.DARK,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
     onThemeModeChange: (ThemeMode) -> Unit = {},
     dynamicColorEnabled: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
@@ -546,6 +552,7 @@ private fun SessionKickedAlertDialog(
     )
 }
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 private fun AuthScreen(
     engine: SoulLinkEngine,
@@ -557,13 +564,43 @@ private fun AuthScreen(
     val context = LocalContext.current
     val haptics = LocalSoulLinkHaptics.current
     val scope = rememberCoroutineScope()
+    val isDark = LocalLiquidGlassDarkTheme.current
+    val cardBgColor = if (isDark) Color(0xFF141418).copy(alpha = 0.90f) else Color.White.copy(alpha = 0.94f)
+    val cardBorderColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
+    val textPrimary = if (isDark) Color(0xFFFFFFFF) else Color(0xFF111111)
+    val textSecondary = if (isDark) Color(0xFFE5E5E5) else Color(0xFF222222)
+    val inputContainerBg = if (isDark) Color(0xFF1F1F24) else Color(0xFFF7F7F9)
+    val inputBorderUnfocused = if (isDark) Color.White.copy(alpha = 0.34f) else Color(0xFF71717A)
+    val inputBorderFocused = if (isDark) Color(0xFFFF5FA2) else Color(0xFF111111)
+    val accountCardBg = if (isDark) Color(0xFF1C1C22) else Color(0xFFF4F4F6)
+    val accountRowBg = if (isDark) Color(0xFF26262E) else Color.White
+    val accountBorder = if (isDark) Color.White.copy(alpha = 0.18f) else Color(0xFFD4D4D8)
+    val brandGradientBrush = remember {
+        Brush.linearGradient(
+            colors = listOf(Color(0xFF8B5CF6), Color(0xFFFF5FA2)),
+        )
+    }
+    val authTextFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = textPrimary,
+        unfocusedTextColor = textPrimary,
+        focusedContainerColor = inputContainerBg,
+        unfocusedContainerColor = inputContainerBg,
+        focusedBorderColor = inputBorderFocused,
+        unfocusedBorderColor = inputBorderUnfocused,
+        focusedLabelColor = textPrimary,
+        unfocusedLabelColor = textSecondary,
+        focusedPlaceholderColor = textSecondary,
+        unfocusedPlaceholderColor = textSecondary,
+        focusedSupportingTextColor = textSecondary,
+        unfocusedSupportingTextColor = textSecondary,
+        cursorColor = inputBorderFocused,
+    )
     var isRegister by rememberSaveable { mutableStateOf(false) }
     var username by rememberSaveable { mutableStateOf("") }
     var displayName by rememberSaveable { mutableStateOf("") }
     val passwordState = rememberTextFieldState()
     var loading by remember { mutableStateOf(false) }
     var diagnosticError by remember { mutableStateOf<AppDiagnosticError?>(null) }
-    var showServerUrlDialog by rememberSaveable { mutableStateOf(false) }
     var showForgotPasswordDialog by rememberSaveable { mutableStateOf(false) }
     var biometricNotice by remember { mutableStateOf<String?>(null) }
     var quickLoginNotice by remember { mutableStateOf<String?>(null) }
@@ -768,55 +805,64 @@ private fun AuthScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                    color = cardBgColor,
                     shape = RoundedCornerShape(24.dp),
-                    tonalElevation = 2.dp,
+                    border = BorderStroke(1.dp, cardBorderColor),
+                    tonalElevation = 0.dp,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(22.dp),
+                            .padding(horizontal = 22.dp, vertical = 26.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = "E2EE Auth",
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = if (isRegister) "Tạo tài khoản Meyin" else "Đăng nhập Meyin",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-            Text(
-                text = "Khóa E2EE X25519 đã sẵn sàng trên thiết bị",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                                contentDescription = "Meyin Logo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(14.dp)),
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "Meyin",
+                                style = MaterialTheme.typography.headlineMedium.merge(
+                                    TextStyle(
+                                        brush = brandGradientBrush,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = (-0.5).sp,
+                                    ),
+                                ),
+                            )
+                        }
             if (!sessionExpiredNotice.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(14.dp))
                 Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    color = if (isDark) Color(0xFF2D2235) else Color(0xFFF3E8FF),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
                         text = sessionExpiredNotice,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = textPrimary,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
             if (!isRegister && savedQuickAccounts.isNotEmpty()) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    color = accountCardBg,
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    border = BorderStroke(1.dp, accountBorder),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -827,11 +873,13 @@ private fun AuthScreen(
                             text = "Tài khoản đã lưu trên thiết bị",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
+                            color = textPrimary,
                         )
                         savedQuickAccounts.forEach { account ->
                             Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                color = accountRowBg,
                                 shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, accountBorder),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable(enabled = !loading) {
@@ -874,13 +922,14 @@ private fun AuthScreen(
                                             text = account.displayName,
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
+                                            color = textPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
                                             text = "@${account.handle}",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = textSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -900,7 +949,7 @@ private fun AuthScreen(
                                         Icon(
                                             imageVector = Icons.Default.Close,
                                             contentDescription = "Gỡ tài khoản khỏi thiết bị",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tint = textSecondary,
                                             modifier = Modifier.size(16.dp),
                                         )
                                     }
@@ -920,7 +969,7 @@ private fun AuthScreen(
                 Text(
                     text = "Hoặc đăng nhập bằng tài khoản khác",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = textSecondary,
                 )
                 Spacer(modifier = Modifier.height(12.dp))
             } else if (!isRegister) {
@@ -943,9 +992,9 @@ private fun AuthScreen(
 
             if (!isRegister && savedBiometricAccounts.isNotEmpty()) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    color = accountCardBg,
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    border = BorderStroke(1.dp, accountBorder),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -966,12 +1015,14 @@ private fun AuthScreen(
                                 text = "Đăng nhập nhanh trên thiết bị này",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
+                                color = textPrimary,
                             )
                         }
                         savedBiometricAccounts.forEach { account ->
                             Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                color = accountRowBg,
                                 shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, accountBorder),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable(enabled = !loading) {
@@ -1014,11 +1065,12 @@ private fun AuthScreen(
                                             text = account.displayName,
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
+                                            color = textPrimary,
                                         )
                                         Text(
                                             text = "@${account.username}",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = textSecondary,
                                         )
                                     }
                                     Icon(
@@ -1038,7 +1090,7 @@ private fun AuthScreen(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
             }
 
             OutlinedTextField(
@@ -1047,9 +1099,16 @@ private fun AuthScreen(
                     username = input.lowercase().filter { c -> c in 'a'..'z' || c in '0'..'9' }
                 },
                 label = { Text("Tên đăng nhập") },
-                supportingText = { Text("Chỉ gồm chữ thường và số, dùng riêng để đăng nhập") },
+                supportingText = {
+                    Text(
+                        text = "Chỉ gồm chữ thường và số, dùng riêng để đăng nhập",
+                        color = textSecondary,
+                    )
+                },
+                colors = authTextFieldColors,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
             if (isRegister) {
@@ -1058,7 +1117,9 @@ private fun AuthScreen(
                     value = displayName,
                     onValueChange = { displayName = it },
                     label = { Text("Tên hiển thị") },
+                    colors = authTextFieldColors,
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -1066,6 +1127,8 @@ private fun AuthScreen(
             OutlinedSecureTextField(
                 state = passwordState,
                 label = { Text("Mật khẩu") },
+                colors = authTextFieldColors,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
             if (isRegister || passwordState.text.isNotEmpty()) {
@@ -1078,7 +1141,7 @@ private fun AuthScreen(
                 val score = listOf(hasMinLen, hasUpper, hasLower, hasDigit, hasSpecial).count { it }
                 val strengthProgress = (score / 5f).coerceIn(0f, 1f)
                 val (strengthLabel, strengthColor) = when {
-                    pwd.isEmpty() -> "Tối thiểu 8 ký tự (chữ hoa, thường, số, ký tự đặc biệt)" to MaterialTheme.colorScheme.onSurfaceVariant
+                    pwd.isEmpty() -> "Tối thiểu 8 ký tự (chữ hoa, thường, số, ký tự đặc biệt)" to textSecondary
                     !hasMinLen || score <= 2 -> "Yếu (cần tối thiểu 8 ký tự)" to MaterialTheme.colorScheme.error
                     score == 3 -> "Trung bình" to MaterialTheme.colorScheme.tertiary
                     score == 4 -> "Khá" to MaterialTheme.colorScheme.primary
@@ -1092,7 +1155,7 @@ private fun AuthScreen(
                         .height(4.dp)
                         .clip(RoundedCornerShape(2.dp)),
                     color = strengthColor,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    trackColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f),
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
@@ -1114,6 +1177,7 @@ private fun AuthScreen(
 
             if (termsCheckLoaded && !hasAcceptedTermsBefore) {
                 Spacer(modifier = Modifier.height(14.dp))
+                val termsLinkColor = if (isDark) Color(0xFFF472B6) else Color(0xFF7C3AED)
                 val termsAnnotatedText = buildAnnotatedString {
                     append("Tôi đồng ý với ")
                     withLink(
@@ -1121,7 +1185,7 @@ private fun AuthScreen(
                             tag = "terms_of_service",
                             styles = TextLinkStyles(
                                 style = SpanStyle(
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = termsLinkColor,
                                     fontWeight = FontWeight.SemiBold,
                                     textDecoration = TextDecoration.Underline,
                                 ),
@@ -1145,6 +1209,11 @@ private fun AuthScreen(
                             haptics.onSegmentTick()
                             termsAcceptedChecked = checked
                         },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = if (isDark) Color(0xFF8B5CF6) else Color(0xFF111111),
+                            uncheckedColor = textSecondary,
+                            checkmarkColor = Color.White,
+                        ),
                     )
                     Column(
                         modifier = Modifier
@@ -1154,26 +1223,30 @@ private fun AuthScreen(
                         Text(
                             text = termsAnnotatedText,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = textPrimary,
                         )
                         TextButton(
                             onClick = {
                                 haptics.onSegmentTick()
                                 showTermsSheet = true
                             },
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = textPrimary,
+                            ),
                             contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
                         ) {
                             Text(
                                 text = "Xem chi tiết",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
+                                color = textPrimary,
                             )
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
             Button(
                 onClick = {
                     scope.launch {
@@ -1273,6 +1346,13 @@ private fun AuthScreen(
                     passwordState.text.isNotBlank() &&
                     termsCheckLoaded &&
                     (hasAcceptedTermsBefore || termsAcceptedChecked),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isDark) Color(0xFF8B5CF6) else Color(0xFFE9D5FF),
+                    contentColor = textPrimary,
+                    disabledContainerColor = if (isDark) Color(0xFF2D2D36) else Color(0xFFE5E5EA),
+                    disabledContentColor = textSecondary,
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp),
@@ -1280,11 +1360,24 @@ private fun AuthScreen(
                 if (loading) {
                     MeyinLoadingIndicator(strokeWidth = 2.dp)
                 } else {
-                    Text(if (isRegister) "Đăng ký E2EE" else "Đăng nhập")
+                    Text(
+                        text = if (isRegister) "Đăng ký" else "Đăng nhập",
+                        fontWeight = FontWeight.Bold,
+                        color = if (!loading &&
+                            username.isNotBlank() &&
+                            passwordState.text.isNotBlank() &&
+                            termsCheckLoaded &&
+                            (hasAcceptedTermsBefore || termsAcceptedChecked)
+                        ) {
+                            textPrimary
+                        } else {
+                            textSecondary
+                        },
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             OutlinedButton(
                 onClick = {
                     haptics.onSegmentTick()
@@ -1293,60 +1386,46 @@ private fun AuthScreen(
                     biometricNotice = null
                     quickLoginNotice = null
                 },
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (isDark) Color.White.copy(alpha = 0.55f) else Color(0xFF222222).copy(alpha = 0.55f),
+                ),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Color.Transparent,
+                    contentColor = textPrimary,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    if (isRegister) "Đã có tài khoản? Đăng nhập"
-                    else "Chưa có tài khoản? Đăng ký ngay"
+                    text = if (isRegister) "Đã có tài khoản? Đăng nhập"
+                    else "Chưa có tài khoản? Đăng ký ngay",
+                    fontWeight = FontWeight.SemiBold,
+                    color = textPrimary,
                 )
             }
             if (!isRegister) {
+                Spacer(modifier = Modifier.height(4.dp))
                 TextButton(
                     onClick = {
                         haptics.onSegmentTick()
                         showForgotPasswordDialog = true
                     },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = textPrimary,
+                    ),
                 ) {
-                    Text("Quên mật khẩu?")
+                    Text(
+                        text = "Quên mật khẩu?",
+                        fontWeight = FontWeight.SemiBold,
+                        color = textPrimary,
+                    )
                 }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "API: ${status.apiBaseUrl}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(
-                onClick = {
-                    haptics.onSegmentTick()
-                    showServerUrlDialog = true
-                },
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Cloud,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Cấu hình Server URL (Tunnel mới)")
             }
                     }
                 }
             }
         }
-    }
-
-    if (showServerUrlDialog) {
-        ServerUrlConfigDialog(
-            engine = engine,
-            currentUrl = SoulLinkPreferences.normalizeServerUrlOrDefault(status.apiBaseUrl),
-            onDismiss = { showServerUrlDialog = false },
-            onUrlSaved = {
-                showServerUrlDialog = false
-                diagnosticError = null
-                onServerUrlUpdated()
-            },
-        )
     }
 
     if (showTermsSheet) {
@@ -2240,14 +2319,35 @@ private fun MainHomeScreen(
     suspend fun refreshDashboardAndFriends() {
         val profileRes = withContext(Dispatchers.IO) {
             runCatching {
+                val keyHint = stateViewModel.profile.id.ifBlank { stateViewModel.profile.username }.ifBlank { "default" }
+                val legacyPair = SoulLinkPreferences.peekLegacySharedPrefsContactMetadata(context, keyHint)
                 val fetchedProfile = engine.fetchMyProfile()
                 val ui = fetchedProfile.toUiModel()
                 val key = ui.id.ifBlank { ui.username }.ifBlank { "default" }
-                val contact = SoulLinkPreferences.migrateUserContactMetadataToRustIfNeeded(context, engine, key)
-                ui.copy(
-                    phoneNumber = contact.phoneNumber,
-                    email = contact.email,
-                )
+                val legacyAfter = SoulLinkPreferences.peekLegacySharedPrefsContactMetadata(context, key)
+                val legacyPhone = legacyAfter.first.ifBlank { legacyPair.first }
+                val legacyEmail = legacyAfter.second.ifBlank { legacyPair.second }
+
+                // Server is strictly source of truth for phone/email.
+                // Only migrate legacy SharedPreferences values up once if server has empty fields.
+                if ((ui.phoneNumber.isBlank() && legacyPhone.isNotBlank()) ||
+                    (ui.email.isBlank() && legacyEmail.isNotBlank())
+                ) {
+                    val pushPhone = ui.phoneNumber.ifBlank { legacyPhone }
+                    val pushEmail = ui.email.ifBlank { legacyEmail }
+                    val uploaded = runCatching {
+                        engine.updateUserContactMetadata(key, pushPhone, pushEmail)
+                    }.getOrNull()
+                    SoulLinkPreferences.migrateUserContactMetadataToRustIfNeeded(context, engine, key)
+                    if (uploaded != null) {
+                        ui.copy(phoneNumber = uploaded.phoneNumber, email = uploaded.email)
+                    } else {
+                        ui
+                    }
+                } else {
+                    SoulLinkPreferences.migrateUserContactMetadataToRustIfNeeded(context, engine, key)
+                    ui
+                }
             }
         }
         profileRes.onSuccess { mappedProfile ->
@@ -2571,6 +2671,7 @@ private fun MainHomeScreen(
                                 currentUserDisplayName = profile.displayName.ifBlank { profile.username },
                                 currentUserAvatarUrl = profile.avatarUrl,
                                 allFriends = meycAllFriends,
+                                engine = engine,
                                 contentPadding = contentPadding,
                                 isActive = isMomentCameraActive,
                                 onReplyToMoment = { entry, replyText ->
@@ -3406,7 +3507,7 @@ private fun MainHomeScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = "Chưa khôi phục khóa E2EE. Chạm để nhập mã PIN.",
+                                text = "Chưa khôi phục tin nhắn cũ. Chạm để nhập mã PIN.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFFE5E7EB),
                                 modifier = Modifier.weight(1f),

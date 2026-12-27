@@ -556,6 +556,8 @@ fun UserProfileRecord.toUiModel(): UserProfileUiModel = UserProfileUiModel(
     isOnline = isOnline,
     isVerifiedRealUser = isVerifiedRealUser,
     isPrivate = isPrivate,
+    phoneNumber = phoneNumber.orEmpty(),
+    email = email.orEmpty(),
     lastSeenAt = lastSeenAt,
     createdAt = createdAt,
 )

@@ -5,10 +5,16 @@ package com.soullink.android.ui.components
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.util.Base64
+import java.io.ByteArrayOutputStream
+import com.soullink.android.ui.preferences.SoulLinkPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -495,27 +501,159 @@ fun MessagesScreen(
         is ActiveConversationTarget.Group -> "group_${t.group.id}"
         null -> ""
     }
-    LaunchedEffect(chatBgKey) {
+    val canonicalConvId = remember(validActiveTarget, currentUserId) {
+        when (val t = validActiveTarget) {
+            is ActiveConversationTarget.Direct -> {
+                val a = currentUserId.trim().lowercase()
+                val b = t.partner.userId.trim().lowercase()
+                if (a.isNotEmpty() && b.isNotEmpty()) {
+                    if (a <= b) "direct:${a}_${b}" else "direct:${b}_${a}"
+                } else {
+                    ""
+                }
+            }
+            is ActiveConversationTarget.Group -> {
+                val gid = t.group.id.trim().lowercase()
+                if (gid.isNotEmpty()) "group:$gid" else ""
+            }
+            null -> ""
+        }
+    }
+    val apiBaseUrl = remember(context) { SoulLinkPreferences.getCustomServerUrl(context).trimEnd('/') }
+    val screenScope = rememberCoroutineScope()
+
+    fun resolveChatBgImageModel(rawUrlOrUri: String?): Any? {
+        val clean = rawUrlOrUri?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return when {
+            clean.startsWith("/uploads/") || clean.startsWith("/media/") ->
+                ProtectedRemoteImageModel("$apiBaseUrl$clean")
+            clean.startsWith("http://") || clean.startsWith("https://") ->
+                if (clean.contains("/uploads/backgrounds/") || clean.contains("/media/backgrounds/")) {
+                    ProtectedRemoteImageModel(clean)
+                } else {
+                    clean
+                }
+            else -> clean
+        }
+    }
+
+    LaunchedEffect(chatBgKey, canonicalConvId, engine) {
         if (chatBgKey.isNotEmpty()) {
+            // Instant local cache display while fetching server truth
             chatBgTheme = chatBgPrefs.getString("theme_$chatBgKey", "SYSTEM") ?: "SYSTEM"
             chatBgImageUri = chatBgPrefs.getString("img_$chatBgKey", null)
             chatBgNotice = chatBgPrefs.getString("notice_$chatBgKey", null)
+        }
+        if (canonicalConvId.isNotEmpty()) {
+            val remote = withContext(Dispatchers.IO) {
+                runCatching {
+                    val respText = engine.sendSignedApiRequest(
+                        "GET",
+                        "/api/v1/conversations/$canonicalConvId/background",
+                        null,
+                    )
+                    JSONObject(respText).optJSONObject("data")
+                }.getOrNull()
+            }
+            if (remote != null) {
+                val rTheme = remote.optString("theme_type", "SYSTEM").ifBlank { "SYSTEM" }
+                val rImg = remote.optString("image_url").takeIf { it.isNotBlank() && it != "null" }
+                val rNotice = remote.optString("notice_text").takeIf { it.isNotBlank() && it != "null" }
+                chatBgTheme = rTheme
+                chatBgImageUri = rImg
+                chatBgNotice = rNotice
+                chatBgPrefs.edit().apply {
+                    putString("theme_$chatBgKey", rTheme)
+                    if (rImg != null) putString("img_$chatBgKey", rImg) else remove("img_$chatBgKey")
+                    if (rNotice != null) putString("notice_$chatBgKey", rNotice) else remove("notice_$chatBgKey")
+                }.apply()
+            }
         }
     }
     val chatBgImagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
     ) { uri ->
-        if (uri != null && chatBgKey.isNotEmpty()) {
-            val uriStr = uri.toString()
-            chatBgTheme = "IMAGE"
-            chatBgImageUri = uriStr
-            val notice = "Bạn đã thay đổi hình nền cuộc trò chuyện"
-            chatBgNotice = notice
-            chatBgPrefs.edit()
-                .putString("theme_$chatBgKey", "IMAGE")
-                .putString("img_$chatBgKey", uriStr)
-                .putString("notice_$chatBgKey", notice)
-                .apply()
+        if (uri != null && chatBgKey.isNotEmpty() && canonicalConvId.isNotEmpty()) {
+            screenScope.launch {
+                val compressedBytes = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            ?: return@runCatching null
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+                        var sample = 1
+                        val maxDim = 1080
+                        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxDim) {
+                            sample *= 2
+                        }
+                        val decoded = BitmapFactory.decodeByteArray(
+                            rawBytes,
+                            0,
+                            rawBytes.size,
+                            BitmapFactory.Options().apply { inSampleSize = sample },
+                        ) ?: return@runCatching null
+                        val scale = minOf(1f, maxDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat())
+                        val scaled = if (scale < 1f) {
+                            Bitmap.createScaledBitmap(
+                                decoded,
+                                (decoded.width * scale).toInt().coerceAtLeast(1),
+                                (decoded.height * scale).toInt().coerceAtLeast(1),
+                                true,
+                            ).also { if (it !== decoded) decoded.recycle() }
+                        } else {
+                            decoded
+                        }
+                        val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            Bitmap.CompressFormat.WEBP_LOSSY
+                        } else {
+                            @Suppress("DEPRECATION")
+                            Bitmap.CompressFormat.WEBP
+                        }
+                        val out = ByteArrayOutputStream()
+                        var quality = 82
+                        scaled.compress(format, quality, out)
+                        while (out.size() > 350 * 1024 && quality > 45) {
+                            out.reset()
+                            quality -= 10
+                            scaled.compress(format, quality, out)
+                        }
+                        scaled.recycle()
+                        out.toByteArray()
+                    }.getOrNull()
+                }
+                if (compressedBytes == null || compressedBytes.isEmpty()) {
+                    return@launch
+                }
+                val remote = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val b64 = Base64.encodeToString(compressedBytes, Base64.NO_WRAP)
+                        val body = JSONObject()
+                            .put("image_base64", b64)
+                            .put("content_type", "image/webp")
+                            .toString()
+                        val respText = engine.sendSignedApiRequest(
+                            "POST",
+                            "/api/v1/conversations/$canonicalConvId/background/upload-json",
+                            body,
+                        )
+                        JSONObject(respText).optJSONObject("data")
+                    }.getOrNull()
+                }
+                if (remote != null) {
+                    val rImg = remote.optString("image_url").takeIf { it.isNotBlank() && it != "null" }
+                    val rNotice = remote.optString("notice_text")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                        ?: "Bạn đã thay đổi hình nền cuộc trò chuyện"
+                    chatBgTheme = "IMAGE"
+                    chatBgImageUri = rImg
+                    chatBgNotice = rNotice
+                    chatBgPrefs.edit().apply {
+                        putString("theme_$chatBgKey", "IMAGE")
+                        if (rImg != null) putString("img_$chatBgKey", rImg) else remove("img_$chatBgKey")
+                        putString("notice_$chatBgKey", rNotice)
+                    }.apply()
+                }
+            }
         }
     }
     var conversationPendingClear by remember { mutableStateOf<ActiveConversationTarget?>(null) }
@@ -527,7 +665,6 @@ fun MessagesScreen(
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
     var highlightJob by remember { mutableStateOf<Job?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
-    val screenScope = rememberCoroutineScope()
 
     fun scrollToAndHighlightMessage(targetId: String?) {
         val cleanId = targetId?.takeIf { it.isNotBlank() } ?: return
@@ -882,7 +1019,7 @@ fun MessagesScreen(
                 ) {
                     if (validActiveTarget != null && chatBgTheme == "IMAGE" && !chatBgImageUri.isNullOrBlank()) {
                         AsyncImage(
-                            model = chatBgImageUri,
+                            model = resolveChatBgImageModel(chatBgImageUri),
                             imageLoader = imageLoader,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
@@ -1352,7 +1489,7 @@ fun MessagesScreen(
                                                 if (isDirectOnline) {
                                                     "● Đang hoạt động"
                                                 } else {
-                                                    "@${validActiveTarget.partner.username} · E2EE · Vuốt để trả lời"
+                                                    "@${validActiveTarget.partner.username} · Vuốt để trả lời"
                                                 }
                                             }
                                             is ActiveConversationTarget.Group -> {
@@ -2313,6 +2450,30 @@ fun MessagesScreen(
                                             .remove("img_$chatBgKey")
                                             .putString("notice_$chatBgKey", notice)
                                             .apply()
+                                        if (canonicalConvId.isNotEmpty()) {
+                                            screenScope.launch {
+                                                val remote = withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        val body = JSONObject().put("theme_type", key).toString()
+                                                        val respText = engine.sendSignedApiRequest(
+                                                            "POST",
+                                                            "/api/v1/conversations/$canonicalConvId/background",
+                                                            body,
+                                                        )
+                                                        JSONObject(respText).optJSONObject("data")
+                                                    }.getOrNull()
+                                                }
+                                                if (remote != null) {
+                                                    val rNotice = remote.optString("notice_text")
+                                                        .takeIf { it.isNotBlank() && it != "null" }
+                                                        ?: notice
+                                                    chatBgNotice = rNotice
+                                                    chatBgPrefs.edit()
+                                                        .putString("notice_$chatBgKey", rNotice)
+                                                        .apply()
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 .padding(horizontal = 8.dp, vertical = 10.dp),

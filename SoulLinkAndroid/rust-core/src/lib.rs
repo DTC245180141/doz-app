@@ -258,6 +258,8 @@ pub struct UserProfileRecord {
     pub is_online: bool,
     pub is_verified_real_user: bool,
     pub is_private: bool,
+    pub phone_number: Option<String>,
+    pub email: Option<String>,
     pub last_seen_at: String,
     pub created_at: String,
 }
@@ -1461,6 +1463,66 @@ impl SoulLinkEngine {
         })
     }
 
+    pub async fn update_user_contact_metadata(
+        &self,
+        user_key: String,
+        phone_number: String,
+        email: String,
+    ) -> Result<UserContactMetadataRecord, AppError> {
+        let normalized_phone = domain::validators::normalize_phone(&phone_number);
+        if !domain::validators::is_valid_phone_number(&normalized_phone) {
+            return Err(AppError::InvalidInput {
+                reason:
+                    "Số điện thoại không hợp lệ (hỗ trợ đầu số 0... hoặc +84..., 10–11 chữ số)."
+                        .to_string(),
+            });
+        }
+        let trimmed_email = email.trim().to_lowercase();
+        if !domain::validators::is_valid_email(&trimmed_email) {
+            return Err(AppError::InvalidInput {
+                reason: "Định dạng Email không hợp lệ.".to_string(),
+            });
+        }
+
+        let payload = UpdateProfileRequest {
+            display_name: None,
+            bio: None,
+            mood_status: None,
+            avatar_url: None,
+            cover_url: None,
+            nickname_for_partner: None,
+            birthday: None,
+            gender: None,
+            profile_theme: None,
+            public_key_x25519: None,
+            phone_number: Some(normalized_phone.clone()),
+            email: Some(trimmed_email.clone()),
+        };
+
+        let path = obfstr!("/api/v1/users/profile").to_string();
+        let profile: UserProfile = self
+            .authenticated_request(reqwest::Method::PATCH, &path, Some(&payload))
+            .await?;
+
+        let saved_phone = profile.phone_number.unwrap_or_default();
+        let saved_email = profile.email.unwrap_or_default();
+        let key = if user_key.trim().is_empty() {
+            profile.id.to_string()
+        } else {
+            user_key.trim().to_string()
+        };
+        let _ = self
+            .local_cache
+            .set_app_setting(&format!("user_phone_{key}"), &saved_phone);
+        let _ = self
+            .local_cache
+            .set_app_setting(&format!("user_email_{key}"), &saved_email);
+        Ok(UserContactMetadataRecord {
+            phone_number: saved_phone,
+            email: saved_email,
+        })
+    }
+
     pub fn set_user_contact_metadata(
         &self,
         user_key: String,
@@ -2096,6 +2158,8 @@ impl SoulLinkEngine {
             is_online: true,
             is_verified_real_user: false,
             is_private: false,
+            phone_number: None,
+            email: None,
             last_seen_at: now.clone(),
             created_at: now,
         }
@@ -2107,17 +2171,27 @@ impl SoulLinkEngine {
             .authenticated_request::<(), UserProfile>(reqwest::Method::GET, &path, None)
             .await?;
 
+        let user_id_str = profile.id.to_string();
         let _ = self.update_session(|s| {
-            s.user_id = Some(profile.id.to_string());
+            s.user_id = Some(user_id_str.clone());
             s.username = Some(profile.username.clone());
             s.display_name = Some(profile.display_name.clone());
         });
 
-        self.reconcile_identity_after_auth(&profile.id.to_string(), &profile.public_key_x25519)
+        let saved_phone = profile.phone_number.clone().unwrap_or_default();
+        let saved_email = profile.email.clone().unwrap_or_default();
+        let _ = self
+            .local_cache
+            .set_app_setting(&format!("user_phone_{user_id_str}"), &saved_phone);
+        let _ = self
+            .local_cache
+            .set_app_setting(&format!("user_email_{user_id_str}"), &saved_email);
+
+        self.reconcile_identity_after_auth(&user_id_str, &profile.public_key_x25519)
             .await;
 
         Ok(UserProfileRecord {
-            id: profile.id.to_string(),
+            id: user_id_str,
             username: profile.username,
             display_name: profile.display_name,
             avatar_url: profile.avatar_url,
@@ -2131,6 +2205,8 @@ impl SoulLinkEngine {
             is_online: profile.is_online,
             is_verified_real_user: profile.is_verified_real_user,
             is_private: profile.is_private,
+            phone_number: profile.phone_number,
+            email: profile.email,
             last_seen_at: profile.last_seen_at.to_rfc3339(),
             created_at: profile.created_at.to_rfc3339(),
         })
@@ -2158,6 +2234,8 @@ impl SoulLinkEngine {
                 .map(|s| s.trim().to_lowercase())
                 .filter(|s| !s.is_empty()),
             public_key_x25519: None,
+            phone_number: None,
+            email: None,
         };
 
         let path = obfstr!("/api/v1/users/profile").to_string();
@@ -2184,6 +2262,8 @@ impl SoulLinkEngine {
             is_online: profile.is_online,
             is_verified_real_user: profile.is_verified_real_user,
             is_private: profile.is_private,
+            phone_number: profile.phone_number,
+            email: profile.email,
             last_seen_at: profile.last_seen_at.to_rfc3339(),
             created_at: profile.created_at.to_rfc3339(),
         })
@@ -2413,6 +2493,8 @@ impl SoulLinkEngine {
                     gender: None,
                     profile_theme: None,
                     public_key_x25519: Some(new_pub),
+                    phone_number: None,
+                    email: None,
                 };
                 let path = obfstr!("/api/v1/users/profile").to_string();
                 match http_ctx
@@ -2783,7 +2865,7 @@ impl SoulLinkEngine {
         })
         .await
         .map_err(|err| AppError::Storage {
-            reason: format!("Tác vụ khôi phục khóa E2EE bị gián đoạn: {err}"),
+            reason: format!("Tác vụ khôi phục tin nhắn bị gián đoạn: {err}"),
         })??;
 
         let has_session = self
@@ -2825,6 +2907,8 @@ impl SoulLinkEngine {
             gender: None,
             profile_theme: None,
             public_key_x25519: Some(self.identity.public_key_b64()),
+            phone_number: None,
+            email: None,
         };
         let path = obfstr!("/api/v1/users/profile").to_string();
         let _: UserProfile = self

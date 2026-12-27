@@ -1118,14 +1118,14 @@ impl IdentityKeyPair {
         let decoded_bytes = BASE64_STANDARD
             .decode(trimmed)
             .map_err(|err| AppError::Crypto {
-                reason: format!("Chuỗi sao lưu Base64 không hợp lệ: {err}"),
+                reason: format!("Mã dự phòng không hợp lệ: {err}"),
             })?;
 
         let (private_key_b64, backup_prev_b64s) = if decoded_bytes.len() == X25519_KEY_LEN {
             (BASE64_STANDARD.encode(&decoded_bytes), Vec::new())
         } else {
             let json_str = String::from_utf8(decoded_bytes).map_err(|_| AppError::Crypto {
-                reason: "Bản sao lưu khóa E2EE không đúng định dạng".to_string(),
+                reason: "Mã dự phòng không đúng định dạng".to_string(),
             })?;
             let parsed = serde_json::from_str::<PersistedIdentity>(&json_str).map_err(|err| {
                 AppError::Crypto {

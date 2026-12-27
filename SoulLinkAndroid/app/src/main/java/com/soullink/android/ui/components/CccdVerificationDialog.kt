@@ -262,7 +262,7 @@ fun CccdVerificationDialog(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Ảnh camera chỉ xử lý tức thì trên RAM bằng ML Kit và được xóa ngay. Máy chủ tuyệt đối không lưu ảnh hay số CCCD gốc (chỉ lưu mã băm SHA-256 chống tài khoản ảo).",
+                            text = "Ảnh camera chỉ xử lý tức thì trên máy và được xóa ngay. Máy chủ tuyệt đối không lưu ảnh hay số CCCD gốc của bạn.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

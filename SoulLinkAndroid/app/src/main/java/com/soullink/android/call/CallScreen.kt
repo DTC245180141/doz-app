@@ -377,7 +377,7 @@ fun CallScreen(
                                 modifier = Modifier.size(14.dp),
                             )
                             Text(
-                                text = "Cuộc gọi thoại E2EE",
+                                text = "Cuộc gọi thoại bảo mật",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color.White,
                             )
@@ -568,7 +568,7 @@ private fun IncomingSolidMaterialCallView(
                         modifier = Modifier.size(15.dp),
                     )
                     Text(
-                        text = if (isVideoCall) "Cuộc gọi video đến · E2EE" else "Cuộc gọi thoại đến · E2EE",
+                        text = if (isVideoCall) "Cuộc gọi video đến · Bảo mật" else "Cuộc gọi thoại đến · Bảo mật",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,

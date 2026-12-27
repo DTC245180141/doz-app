@@ -861,17 +861,10 @@ internal fun E2eeKeyManagementDialog(
     status: CoreStatusDto,
     onDismiss: () -> Unit,
 ) {
-    val context = LocalContext.current
     val haptics = LocalSoulLinkHaptics.current
-    val scope = rememberCoroutineScope()
-    val fingerprint = remember(engine) { engine.getE2eeKeyFingerprint() }
-    var backupBase64 by remember { mutableStateOf("") }
-    var importBase64 by remember { mutableStateOf("") }
     var feedback by remember { mutableStateOf<String?>(null) }
-    var diagnosticError by remember { mutableStateOf<AppDiagnosticError?>(null) }
     var showCreatePinSheet by remember { mutableStateOf(false) }
     var showRestorePinDialog by remember { mutableStateOf(false) }
-    var isExportingBackup by remember { mutableStateOf(false) }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -882,7 +875,7 @@ internal fun E2eeKeyManagementDialog(
         ) {
             Column(
                 modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -892,6 +885,7 @@ internal fun E2eeKeyManagementDialog(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Icon(
                             imageVector = Icons.Default.Key,
@@ -899,7 +893,7 @@ internal fun E2eeKeyManagementDialog(
                             tint = MaterialTheme.colorScheme.primary,
                         )
                         Text(
-                            text = "Quản lý & Sao lưu khóa E2EE",
+                            text = "Sao lưu & Khôi phục tin nhắn",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
@@ -914,137 +908,35 @@ internal fun E2eeKeyManagementDialog(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(
+                    Text(
+                        text = "Tạo mã PIN 6 số để không bị mất tin nhắn cũ khi đổi điện thoại.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = "Fingerprint SHA-256 (X25519):",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = fingerprint,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Public Key (Base64): ${status.publicKeyX25519}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            haptics.onSegmentTick()
-                            showCreatePinSheet = true
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Sao lưu PIN 6 số", style = MaterialTheme.typography.labelSmall)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            haptics.onSegmentTick()
-                            showRestorePinDialog = true
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Khôi phục PIN", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("E2EE Fingerprint", fingerprint))
-                            haptics.onPinUnlockSuccess()
-                            diagnosticError = null
-                            feedback = "Đã sao chép Fingerprint SHA-256"
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Copy Fingerprint", style = MaterialTheme.typography.labelSmall)
-                    }
-                    Button(
-                        enabled = !isExportingBackup,
-                        onClick = {
-                            if (isExportingBackup) return@Button
-                            isExportingBackup = true
-                            scope.launch {
-                                try {
-                                    val result = withContext(Dispatchers.IO) {
-                                        runCatching { engine.exportE2eeKeyBackup() }
-                                    }
-                                    result
-                                        .onSuccess { exported ->
-                                            backupBase64 = exported
-                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            val clip = ClipData.newPlainText("Meyin E2EE Backup", exported)
-                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                                clip.description.extras = PersistableBundle().apply {
-                                                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-                                                }
-                                            }
-                                            cm.setPrimaryClip(clip)
-                                            haptics.onPinUnlockSuccess()
-                                            diagnosticError = null
-                                            feedback = "Đã xuất & sao chép bản sao lưu khóa Base64 vào Clipboard"
-                                        }
-                                        .onFailure { err ->
-                                            haptics.onPinUnlockError()
-                                            feedback = null
-                                            diagnosticError = err.toDiagnosticError(
-                                                featureName = "Profile_E2EE_Backup",
-                                                endpointOrSource = "engine.exportE2eeKeyBackup",
-                                            )
-                                        }
-                                } finally {
-                                    isExportingBackup = false
-                                }
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            if (isExportingBackup) "Đang xuất..." else "Sao lưu Base64",
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                }
-
-                if (backupBase64.isNotBlank()) {
-                    OutlinedTextField(
-                        value = backupBase64,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Bản sao lưu Khóa E2EE (Base64)") },
-                        maxLines = 2,
-                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
 
-                OutlinedTextField(
-                    value = importBase64,
-                    onValueChange = { importBase64 = it },
-                    label = { Text("Khôi phục từ chuỗi sao lưu Base64") },
-                    placeholder = { Text("Dán chuỗi Base64 đã sao lưu...") },
-                    maxLines = 2,
+                Button(
+                    onClick = {
+                        haptics.onSegmentTick()
+                        showCreatePinSheet = true
+                    },
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
-                )
+                ) {
+                    Text("Đặt / Đổi mã PIN 6 số", fontWeight = FontWeight.SemiBold)
+                }
 
-                InlineErrorDiagnosticText(
-                    error = diagnosticError,
+                OutlinedButton(
+                    onClick = {
+                        haptics.onSegmentTick()
+                        showRestorePinDialog = true
+                    },
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
-                )
+                ) {
+                    Text("Khôi phục bằng mã PIN", fontWeight = FontWeight.SemiBold)
+                }
 
                 feedback?.takeIf { it.isNotBlank() }?.let { msg ->
                     Text(
@@ -1056,35 +948,10 @@ internal fun E2eeKeyManagementDialog(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    horizontalArrangement = Arrangement.End,
                 ) {
-                    OutlinedButton(onClick = onDismiss) {
+                    TextButton(onClick = onDismiss) {
                         Text("Đóng")
-                    }
-                    Button(
-                        onClick = {
-                            runCatching { engine.importE2eeKeyBackup(importBase64) }
-                                .onSuccess { pubKey ->
-                                    haptics.onPinUnlockSuccess()
-                                    diagnosticError = null
-                                    feedback = "Khôi phục khóa thành công! Public Key: ${pubKey.take(18)}..."
-                                    importBase64 = ""
-                                    scope.launch(Dispatchers.IO) {
-                                        runCatching { engine.syncE2eePublicKey() }
-                                    }
-                                }
-                                .onFailure { err ->
-                                    haptics.onPinUnlockError()
-                                    feedback = null
-                                    diagnosticError = err.toDiagnosticError(
-                                        featureName = "Profile_E2EE_Restore",
-                                        endpointOrSource = "engine.importE2eeKeyBackup",
-                                    )
-                                }
-                        },
-                        enabled = importBase64.isNotBlank(),
-                    ) {
-                        Text("Khôi phục khóa")
                     }
                 }
             }
@@ -1097,8 +964,7 @@ internal fun E2eeKeyManagementDialog(
             onDismiss = { showCreatePinSheet = false },
             onBackupSuccess = {
                 showCreatePinSheet = false
-                diagnosticError = null
-                feedback = "Đã mã hóa & sao lưu khóa E2EE bằng mã PIN 6 số lên đám mây."
+                feedback = "Đã lưu mã PIN sao lưu tin nhắn."
             },
         )
     }
@@ -1107,10 +973,9 @@ internal fun E2eeKeyManagementDialog(
         RestoreE2eePinBackupDialog(
             engine = engine,
             onDismissSkip = { showRestorePinDialog = false },
-            onRestored = { pubKey ->
+            onRestored = {
                 showRestorePinDialog = false
-                diagnosticError = null
-                feedback = "Khôi phục khóa bằng PIN thành công! Public Key: ${pubKey.take(18)}..."
+                feedback = "Khôi phục tin nhắn bằng mã PIN thành công!"
             },
         )
     }
@@ -1248,9 +1113,7 @@ fun ServerUrlConfigDialog(
 @Composable
 internal fun DataQualityPreferenceDialog(
     selectedPreference: DataQualityPreference,
-    networkStatus: com.soullink.android.ui.media.NetworkStatus,
     onSelectPreference: (DataQualityPreference) -> Unit,
-    onRetestSpeed: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     Dialog(onDismissRequest = onDismiss) {
@@ -1261,8 +1124,8 @@ internal fun DataQualityPreferenceDialog(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1272,6 +1135,7 @@ internal fun DataQualityPreferenceDialog(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Icon(
                             imageVector = Icons.Default.Tune,
@@ -1313,7 +1177,7 @@ internal fun DataQualityPreferenceDialog(
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.Top,
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             RadioButton(
@@ -1321,10 +1185,8 @@ internal fun DataQualityPreferenceDialog(
                                 onClick = { onSelectPreference(option) },
                             )
                             Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(top = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Text(
                                     text = option.titleVi,
@@ -1342,48 +1204,7 @@ internal fun DataQualityPreferenceDialog(
                     }
                 }
 
-                IosDivider()
-
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = networkStatus.detailedStatusLineVi(),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        OutlinedButton(
-                            onClick = onRetestSpeed,
-                            enabled = !networkStatus.isTestingSpeed,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(30.dp),
-                        ) {
-                            if (networkStatus.isTestingSpeed) {
-                                MeyinLoadingIndicator(
-                                    modifier = Modifier.size(13.dp),
-                                    strokeWidth = 1.8.dp,
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Đang đo...", style = MaterialTheme.typography.labelSmall)
-                            } else {
-                                Text("Kiểm tra lại", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                }
-
+                Spacer(modifier = Modifier.height(2.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,

@@ -822,7 +822,7 @@ internal fun UnifiedConversationPickerList(
                             text = if (selectedFilter == ConversationFilter.GROUP) {
                                 "Nhấn nút (+) trên thanh tiêu đề hoặc bên dưới để chọn bạn bè và tạo Nhóm Chat nhanh."
                             } else {
-                                "Tìm kiếm bạn bè hoặc ghép đôi để bắt đầu cuộc trò chuyện E2EE."
+                                "Tìm kiếm bạn bè hoặc ghép đôi để bắt đầu trò chuyện."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

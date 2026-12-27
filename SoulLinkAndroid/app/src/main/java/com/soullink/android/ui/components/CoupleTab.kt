@@ -1077,9 +1077,9 @@ private fun LoveCounterHeroCard(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (!partnerName.isNullOrBlank()) {
-                                "Nhắn tin E2EE với $partnerName"
+                                "Nhắn tin với $partnerName"
                             } else {
-                                "Mở phòng Chat Cặp đôi E2EE"
+                                "Mở phòng Chat Cặp đôi"
                             },
                         )
                     }

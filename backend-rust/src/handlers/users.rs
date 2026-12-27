@@ -252,7 +252,7 @@ pub async fn get_my_profile(
     let row = sqlx::query(
         "SELECT id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, \
                 nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, \
-                last_seen_at, created_at \
+                phone_number, email, last_seen_at, created_at \
          FROM users \
          WHERE id = $1",
     )
@@ -296,7 +296,7 @@ pub async fn get_user_profile(
     let row = sqlx::query(
         "SELECT id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, \
                 nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, \
-                last_seen_at, created_at \
+                phone_number, email, last_seen_at, created_at \
          FROM users \
          WHERE id = $1",
     )
@@ -313,6 +313,8 @@ pub async fn get_user_profile(
 
     let mut profile = row_to_user_profile(&row)?;
     if user_id != auth.user_id {
+        profile.phone_number = None;
+        profile.email = None;
         let has_relation = sqlx::query_scalar::<_, i32>(
             "SELECT 1 FROM friendships \
              WHERE LOWER(status) = 'accepted' \
@@ -674,7 +676,7 @@ fn normalize_and_validate_handle(raw: &str) -> AppResult<String> {
     let len = normalized.chars().count();
     if !(3..=15).contains(&len) {
         return Err(AppError::BadRequest(
-            "@handle phải có độ dài từ 3 đến 15 ký tự.".to_string(),
+            "Tên người dùng phải có độ dài từ 3 đến 15 ký tự.".to_string(),
         ));
     }
     if !normalized
@@ -682,7 +684,7 @@ fn normalize_and_validate_handle(raw: &str) -> AppResult<String> {
         .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
     {
         return Err(AppError::BadRequest(
-            "@handle chỉ được chứa chữ thường không dấu, chữ số và dấu gạch dưới (^[a-z0-9_]{3,15}$)."
+            "Tên người dùng chỉ được chứa chữ thường không dấu, chữ số và dấu gạch dưới (3–15 ký tự)."
                 .to_string(),
         ));
     }
@@ -761,7 +763,7 @@ pub async fn update_my_handle(
                 }),
                 error_code: Some("ERR_HANDLE_COOLDOWN".to_string()),
                 message: Some(format!(
-                    "Bạn chỉ có thể đổi @handle 7 ngày một lần. Thời điểm được phép đổi tiếp: {}",
+                    "Bạn chỉ có thể đổi tên người dùng 7 ngày một lần. Thời điểm được phép đổi tiếp: {}",
                     next_available_at.to_rfc3339()
                 )),
             };
@@ -816,7 +818,7 @@ pub async fn update_my_handle(
         Ok(row) => row,
         Err(sqlx::Error::Database(db_err)) if db_err.code().as_deref() == Some("23505") => {
             return Err(AppError::Conflict(
-                "@handle này đã có người sử dụng, vui lòng chọn @handle khác.".to_string(),
+                "Tên người dùng này đã có người sử dụng, vui lòng chọn tên khác.".to_string(),
             ));
         }
         Err(err) => return Err(AppError::Database(err)),
@@ -834,8 +836,8 @@ pub async fn update_my_handle(
         &state,
         auth.user_id,
         "SECURITY_CHANGE",
-        "Username định danh đã được thay đổi",
-        &format!("@handle của bạn vừa được cập nhật thành @{saved_handle}."),
+        "Đã đổi tên người dùng",
+        &format!("Tên người dùng của bạn đã đổi thành @{saved_handle}."),
         serde_json::json!({
             "handle": saved_handle,
             "timestamp": saved_updated_at.to_rfc3339(),
@@ -895,7 +897,7 @@ pub async fn update_my_profile(
     // vẫn giữ nguyên cooldown 7 ngày và brute-force rate limit.
     let current_row = sqlx::query(
         "SELECT id, username, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, \
-                nickname_for_partner, birthday, gender, profile_theme, last_seen_at, created_at \
+                nickname_for_partner, birthday, gender, profile_theme, phone_number, email, last_seen_at, created_at \
          FROM users \
          WHERE id = $1",
     )
@@ -921,6 +923,8 @@ pub async fn update_my_profile(
         .try_get("profile_theme")
         .unwrap_or_else(|_| "indigo".to_string());
     let mut public_key_x25519: String = current_row.try_get("public_key_x25519")?;
+    let mut phone_number: Option<String> = current_row.try_get("phone_number").ok().flatten();
+    let mut email: Option<String> = current_row.try_get("email").ok().flatten();
 
     if let Some(new_name) = payload.display_name {
         let trimmed = new_name.trim();
@@ -1001,15 +1005,64 @@ pub async fn update_my_profile(
         public_key_x25519 = trimmed.to_string();
     }
 
+    if let Some(new_phone) = payload.phone_number {
+        let normalized = new_phone
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_digit() || *c == '+')
+            .collect::<String>();
+        if normalized.is_empty() {
+            phone_number = None;
+        } else {
+            let digits_valid = if let Some(rest) = normalized.strip_prefix("+84") {
+                rest.len() >= 9 && rest.len() <= 10 && rest.chars().all(|c| c.is_ascii_digit())
+            } else if let Some(rest) = normalized.strip_prefix('0') {
+                rest.len() >= 9 && rest.len() <= 10 && rest.chars().all(|c| c.is_ascii_digit())
+            } else {
+                false
+            };
+            if !digits_valid {
+                return Err(AppError::BadRequest(
+                    "Số điện thoại không hợp lệ (hỗ trợ đầu số 0... hoặc +84..., 10–11 chữ số)."
+                        .to_string(),
+                ));
+            }
+            phone_number = Some(normalized);
+        }
+    }
+
+    if let Some(new_email) = payload.email {
+        let normalized = new_email.trim().to_lowercase();
+        if normalized.is_empty() {
+            email = None;
+        } else {
+            let parts: Vec<&str> = normalized.split('@').collect();
+            let is_valid = parts.len() == 2
+                && !parts[0].is_empty()
+                && !parts[1].is_empty()
+                && parts[1].contains('.')
+                && !parts[1].starts_with('.')
+                && !parts[1].ends_with('.')
+                && normalized.len() <= 255
+                && !normalized.contains(' ');
+            if !is_valid {
+                return Err(AppError::BadRequest(
+                    "Định dạng Email không hợp lệ.".to_string(),
+                ));
+            }
+            email = Some(normalized);
+        }
+    }
+
     let updated_row = sqlx::query(
         "UPDATE users \
          SET display_name = $1, bio = $2, mood_status = $3, avatar_url = $4, cover_url = $5, \
              nickname_for_partner = $6, birthday = $7, gender = $8, profile_theme = $9, \
-             public_key_x25519 = $10, last_seen_at = NOW() \
-         WHERE id = $11 \
+             public_key_x25519 = $10, phone_number = $11, email = $12, last_seen_at = NOW() \
+         WHERE id = $13 \
          RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, \
                    nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, \
-                   last_seen_at, created_at",
+                   phone_number, email, last_seen_at, created_at",
     )
     .bind(&display_name)
     .bind(&bio)
@@ -1021,6 +1074,8 @@ pub async fn update_my_profile(
     .bind(&gender)
     .bind(&profile_theme)
     .bind(&public_key_x25519)
+    .bind(&phone_number)
+    .bind(&email)
     .bind(auth.user_id)
     .fetch_one(&state.db.pg_pool)
     .await?;

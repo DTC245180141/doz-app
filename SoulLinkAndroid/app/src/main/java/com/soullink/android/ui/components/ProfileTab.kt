@@ -268,7 +268,7 @@ fun ProfileTabContent(
     status: CoreStatusDto,
     profile: UserProfileUiModel,
     scaffoldInnerPadding: PaddingValues,
-    themeMode: ThemeMode = ThemeMode.DARK,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
     onThemeModeChange: (ThemeMode) -> Unit = {},
     showSettingsSubScreen: Boolean = false,
     onOpenSettingsSubScreen: () -> Unit = {},
@@ -445,13 +445,25 @@ fun ProfileTabContent(
         }
     }
 
+    // Keep local phone/email inputs strictly synchronized with server-authoritative profile
+    LaunchedEffect(profile.id, profile.phoneNumber, profile.email) {
+        if (profile.phoneNumber != phoneInput) {
+            phoneInput = profile.phoneNumber
+        }
+        if (profile.email != emailInput) {
+            emailInput = profile.email
+        }
+    }
+
     // Sync local phone/email from Rust Core SQLite into profile UI model on initial composition
     LaunchedEffect(userStorageKey) {
         val saved = withContext(Dispatchers.IO) {
             SoulLinkPreferences.migrateUserContactMetadataToRustIfNeeded(context, engine, userStorageKey)
         }
-        if (saved.phoneNumber != profile.phoneNumber || saved.email != profile.email) {
-            onProfileUpdated(profile.copy(phoneNumber = saved.phoneNumber, email = saved.email))
+        val mergedPhone = profile.phoneNumber.ifBlank { saved.phoneNumber }
+        val mergedEmail = profile.email.ifBlank { saved.email }
+        if (mergedPhone != profile.phoneNumber || mergedEmail != profile.email) {
+            onProfileUpdated(profile.copy(phoneNumber = mergedPhone, email = mergedEmail))
         }
     }
 
@@ -1440,7 +1452,7 @@ fun ProfileTabContent(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Edit,
-                                    contentDescription = "Đổi @handle",
+                                    contentDescription = "Đổi tên người dùng",
                                     modifier = Modifier.size(15.dp),
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -1588,7 +1600,7 @@ fun ProfileTabContent(
 
         AlertDialog(
             onDismissRequest = { if (!isUpdatingHandle) showChangeHandleDialog = false },
-            title = { Text("Đổi @handle định danh") },
+            title = { Text("Đổi tên người dùng") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -1602,7 +1614,7 @@ fun ProfileTabContent(
                                 handleError = null
                             }
                         },
-                        label = { Text("Handle mới") },
+                        label = { Text("Tên người dùng mới") },
                         prefix = { Text("@") },
                         singleLine = true,
                         enabled = !isUpdatingHandle && !isCooldownActive,
@@ -1653,7 +1665,7 @@ fun ProfileTabContent(
                                 onProfileUpdated(profile.copy(username = updated.handle))
                                 nextAvailableAtIso = updated.nextAvailableAtIso
                                 showChangeHandleDialog = false
-                                profileFeedback = "Đã cập nhật @handle thành @${updated.handle}"
+                                profileFeedback = "Đã đổi tên người dùng thành @${updated.handle}"
                                 profileFeedbackIsError = false
                                 haptics.onPinUnlockSuccess()
                             }.onFailure { err ->

@@ -52,7 +52,7 @@ enum class ThemeMode(
 
     companion object {
         fun fromId(id: String?): ThemeMode =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: DARK
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: SYSTEM
     }
 }
 
@@ -259,7 +259,7 @@ private fun fallbackLightScheme(accent: CoupleThemeAccent): ColorScheme = lightC
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SoulLinkTheme(
-    themeMode: ThemeMode = ThemeMode.DARK,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
     dynamicColor: Boolean = false,
     coupleAccent: CoupleThemeAccent = CoupleThemeAccent.ROSE,
     content: @Composable () -> Unit,

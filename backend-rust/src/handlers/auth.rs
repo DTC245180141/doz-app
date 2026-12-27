@@ -280,6 +280,18 @@ pub(crate) fn row_to_user_profile(row: &sqlx::postgres::PgRow) -> AppResult<User
     let is_online: bool = true;
     let is_verified_real_user: bool = row.try_get("is_verified_real_user").unwrap_or(false);
     let is_private: bool = row.try_get("is_private").unwrap_or(false);
+    let phone_number: Option<String> = row
+        .try_get::<Option<String>, _>("phone_number")
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let email: Option<String> = row
+        .try_get::<Option<String>, _>("email")
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let last_seen_at: DateTime<Utc> = row.try_get("last_seen_at")?;
     let created_at: DateTime<Utc> = row.try_get("created_at")?;
 
@@ -303,6 +315,8 @@ pub(crate) fn row_to_user_profile(row: &sqlx::postgres::PgRow) -> AppResult<User
         is_private,
         is_live: false,
         active_live_room_id: None,
+        phone_number,
+        email,
         last_seen_at,
         created_at,
     })
@@ -713,7 +727,7 @@ pub async fn register(
     let insert_result = sqlx::query(
         "INSERT INTO users (id, login_username, username, handle, display_name, password_hash, public_key_x25519, accepted_terms_version, terms_accepted_at, last_login_country) \
          VALUES ($1, $2, $3, $3, $4, $5, $6, $7, CASE WHEN $7::VARCHAR IS NOT NULL THEN NOW() ELSE NULL END, $8) \
-         RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, last_seen_at, created_at",
+         RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, phone_number, email, last_seen_at, created_at",
     )
     .bind(user_id)
     .bind(&login_username)
@@ -1173,7 +1187,7 @@ pub async fn login(
                  last_login_country = COALESCE($4, last_login_country), \
                  sensitive_change_locked_until = COALESCE($5, sensitive_change_locked_until) \
              WHERE id = $2 \
-             RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, last_seen_at, created_at",
+             RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, phone_number, email, last_seen_at, created_at",
         )
         .bind(public_key_x25519)
         .bind(user_id)
@@ -1192,7 +1206,7 @@ pub async fn login(
                  last_login_country = COALESCE($3, last_login_country), \
                  sensitive_change_locked_until = COALESCE($4, sensitive_change_locked_until) \
              WHERE id = $1 \
-             RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, last_seen_at, created_at",
+             RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, phone_number, email, last_seen_at, created_at",
         )
         .bind(user_id)
         .bind(terms_to_update.as_deref())
@@ -1404,7 +1418,7 @@ pub async fn refresh(
         "UPDATE users \
          SET last_seen_at = NOW() \
          WHERE id = $1 \
-         RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, last_seen_at, created_at, account_status, is_banned, locked_at",
+         RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, phone_number, email, last_seen_at, created_at, account_status, is_banned, locked_at",
     )
     .bind(claims.sub)
     .fetch_optional(&state.db.pg_pool)

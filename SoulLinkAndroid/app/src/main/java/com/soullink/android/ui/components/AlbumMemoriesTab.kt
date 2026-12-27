@@ -195,7 +195,7 @@ private fun MemoriesStaggeredGrid(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Nhật ký & khoảnh khắc riêng tư mã hóa E2EE",
+                    text = "Nhật ký & khoảnh khắc riêng tư được bảo mật",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -241,7 +241,7 @@ private fun MemoriesStaggeredGrid(
                             textAlign = TextAlign.Center,
                         )
                         Text(
-                            text = "Khi bạn và người thương tạo ảnh hoặc nhật ký mới, nội dung mã hóa E2EE từ máy chủ sẽ hiển thị tại đây.",
+                            text = "Khi bạn và người thương tạo ảnh hoặc nhật ký mới, nội dung sẽ hiển thị tại đây.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,

@@ -158,7 +158,7 @@ class MainActivity : FragmentActivity() {
                                 )
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Text(
-                                    text = "Meyin yêu cầu thiết bị Android 13+ (64-bit arm64-v8a) với bộ nhớ RAM tiêu chuẩn (không phải Android Go / Low-RAM) để vận hành mã hóa E2EE và giải mã video ổn định.",
+                                    text = "Meyin yêu cầu thiết bị Android 13+ (64-bit) với bộ nhớ RAM tiêu chuẩn để vận hành bảo mật tin nhắn và phát video ổn định.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = Color.White.copy(alpha = 0.80f),
                                     textAlign = TextAlign.Center,

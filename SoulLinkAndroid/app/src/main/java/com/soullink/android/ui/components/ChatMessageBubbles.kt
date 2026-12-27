@@ -290,8 +290,8 @@ internal fun ChatRoomReadyEmptyState(
 ) {
     val (title, subtitle) = when (activeTarget) {
         is ActiveConversationTarget.Direct -> {
-            "Phòng chat E2EE với ${activeTarget.partner.displayName}" to
-                "Tin nhắn và hình ảnh gửi tới @${activeTarget.partner.username} được mã hóa đầu cuối X25519 trên thiết bị. Hãy gửi lời chào đầu tiên!"
+            "Trò chuyện với ${activeTarget.partner.displayName}" to
+                "Tin nhắn và hình ảnh gửi tới @${activeTarget.partner.username} được bảo mật riêng tư. Hãy gửi lời chào đầu tiên!"
         }
         is ActiveConversationTarget.Group -> {
             "Nhóm Chat: ${activeTarget.group.name}" to
@@ -1749,7 +1749,7 @@ internal fun SharedEncryptedThumbnail(
     AsyncImage(
         model = imageRequest,
         imageLoader = imageLoader,
-        contentDescription = "Ảnh mã hóa E2EE",
+        contentDescription = "Ảnh bảo mật",
         contentScale = ContentScale.Crop,
         modifier = modifier
             .then(visibilityModifier)

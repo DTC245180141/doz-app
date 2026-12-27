@@ -2427,8 +2427,8 @@ class SoulLinkStateViewModel(
         val key = snap.id.ifBlank { snap.username }.ifBlank { "default" }
         val contact = SoulLinkPreferences.migrateUserContactMetadataToRustIfNeeded(appContext, engine, key)
         return snap.copy(
-            phoneNumber = contact.phoneNumber,
-            email = contact.email,
+            phoneNumber = snap.phoneNumber.ifBlank { contact.phoneNumber },
+            email = snap.email.ifBlank { contact.email },
         )
     }
 

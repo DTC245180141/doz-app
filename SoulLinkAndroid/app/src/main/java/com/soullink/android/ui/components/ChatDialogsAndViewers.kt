@@ -1024,7 +1024,7 @@ internal fun MessageUserSearchDialog(
                     onValueChange = { query = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    placeholder = { Text("Nhập tên, username hoặc @handle...") },
+                    placeholder = { Text("Nhập tên hoặc tên người dùng...") },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Default.Search,
@@ -1067,7 +1067,7 @@ internal fun MessageUserSearchDialog(
                     cleanedQuery.isEmpty() -> {
                         if (suggestedPartners.isEmpty()) {
                             Text(
-                                text = "Nhập tên, username hoặc @handle để tìm người dùng trên Meyin.",
+                                text = "Nhập tên hoặc tên người dùng để tìm mọi người trên Meyin.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(vertical = 12.dp),

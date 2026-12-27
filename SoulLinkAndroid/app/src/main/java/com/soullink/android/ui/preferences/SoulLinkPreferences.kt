@@ -85,7 +85,7 @@ object SoulLinkPreferences {
     }
 
     fun getThemeMode(context: Context): ThemeMode {
-        val raw = prefs(context).getString(KEY_THEME_MODE, ThemeMode.DARK.id)
+        val raw = prefs(context).getString(KEY_THEME_MODE, ThemeMode.SYSTEM.id)
         return ThemeMode.fromId(raw)
     }
 
@@ -287,6 +287,20 @@ object SoulLinkPreferences {
             .remove(KEY_LAST_UNLOCKED_BG_ELAPSED_MS)
             .remove(KEY_WAS_LOCKED_ON_EXIT)
             .apply()
+    }
+
+    /**
+     * Đọc số điện thoại / email legacy còn sót trong SharedPreferences (chưa từng di trú).
+     */
+    fun peekLegacySharedPrefsContactMetadata(
+        context: Context,
+        userKey: String,
+    ): Pair<String, String> {
+        val normalizedKey = userKey.ifBlank { "default" }
+        val sp = prefs(context)
+        val phone = sp.getString("user_phone_$normalizedKey", null)?.trim().orEmpty()
+        val email = sp.getString("user_email_$normalizedKey", null)?.trim().orEmpty()
+        return phone to email
     }
 
     /**

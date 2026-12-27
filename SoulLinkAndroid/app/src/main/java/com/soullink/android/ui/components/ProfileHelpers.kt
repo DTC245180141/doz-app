@@ -284,7 +284,7 @@ internal fun parseHandleUpdateError(err: Throwable): Pair<String, String?> {
         rawDetail.contains("đóng băng 7 ngày", ignoreCase = true)
     ) {
         val msg = if (formattedVnTime != null) {
-            "Tài khoản đang trong thời gian bảo vệ 7 ngày do đăng nhập từ thiết bị mới. Bạn có thể đổi @handle lại vào $formattedVnTime (giờ Việt Nam)."
+            "Tài khoản đang trong thời gian bảo vệ 7 ngày do đăng nhập từ thiết bị mới. Bạn có thể đổi tên người dùng lại vào $formattedVnTime (giờ Việt Nam)."
         } else {
             "Tài khoản đang trong thời gian bảo vệ 7 ngày do đăng nhập từ thiết bị mới. Vui lòng thử lại sau."
         }
@@ -296,9 +296,9 @@ internal fun parseHandleUpdateError(err: Throwable): Pair<String, String?> {
         rawDetail.contains("7 ngày một lần", ignoreCase = true)
     ) {
         val msg = if (formattedVnTime != null) {
-            "Bạn chỉ có thể đổi @handle 7 ngày một lần. Có thể đổi lại vào $formattedVnTime (giờ Việt Nam)."
+            "Bạn chỉ có thể đổi tên người dùng 7 ngày một lần. Có thể đổi lại vào $formattedVnTime (giờ Việt Nam)."
         } else {
-            "Bạn chỉ có thể đổi @handle 7 ngày một lần. Vui lòng thử lại sau."
+            "Bạn chỉ có thể đổi tên người dùng 7 ngày một lần. Vui lòng thử lại sau."
         }
         return msg to unlockIso
     }
@@ -308,7 +308,7 @@ internal fun parseHandleUpdateError(err: Throwable): Pair<String, String?> {
         .replace(Regex("^API error \\([^)]*\\):\\s*", RegexOption.IGNORE_CASE), "")
         .replace(Regex("^HTTP \\d{3}[^:]*:\\s*", RegexOption.IGNORE_CASE), "")
         .trim()
-        .ifBlank { "Không thể cập nhật @handle. Vui lòng thử lại." }
+        .ifBlank { "Không thể cập nhật tên người dùng. Vui lòng thử lại." }
     return cleaned to null
 }
 

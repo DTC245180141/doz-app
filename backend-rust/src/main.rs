@@ -135,6 +135,24 @@ async fn run() -> AppResult<()> {
          ); \
          CREATE INDEX IF NOT EXISTS idx_moments_author_captured ON moments(author_id, captured_at DESC); \
          CREATE INDEX IF NOT EXISTS idx_moments_captured_at ON moments(captured_at DESC); \
+         CREATE TABLE IF NOT EXISTS moment_friends ( \
+             user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, \
+             friend_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, \
+             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), \
+             PRIMARY KEY (user_id, friend_id), \
+             CHECK (user_id <> friend_id) \
+         ); \
+         CREATE INDEX IF NOT EXISTS idx_moment_friends_user_created ON moment_friends(user_id, created_at DESC); \
+         CREATE TABLE IF NOT EXISTS moment_reactions ( \
+             moment_id UUID NOT NULL REFERENCES moments(id) ON DELETE CASCADE, \
+             user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, \
+             reaction VARCHAR(32) NOT NULL, \
+             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), \
+             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), \
+             PRIMARY KEY (moment_id, user_id) \
+         ); \
+         CREATE INDEX IF NOT EXISTS idx_moment_reactions_moment_id ON moment_reactions(moment_id); \
+         CREATE INDEX IF NOT EXISTS idx_moment_reactions_user_id ON moment_reactions(user_id); \
          ALTER TABLE users ADD COLUMN IF NOT EXISTS cccd_identity_hash VARCHAR(64); \
          ALTER TABLE users ADD COLUMN IF NOT EXISTS cccd_full_name_hash VARCHAR(64); \
          ALTER TABLE messages ADD COLUMN IF NOT EXISTS sender_delivered_local BOOLEAN NOT NULL DEFAULT FALSE; \
@@ -143,6 +161,9 @@ async fn run() -> AppResult<()> {
          ALTER TABLE users ADD COLUMN IF NOT EXISTS login_username VARCHAR(32); \
          ALTER TABLE users ADD COLUMN IF NOT EXISTS handle VARCHAR(15); \
          ALTER TABLE users ADD COLUMN IF NOT EXISTS handle_updated_at TIMESTAMPTZ; \
+         ALTER TABLE users ADD COLUMN IF NOT EXISTS phone_number VARCHAR(32) NULL; \
+         ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(255) NULL; \
+         CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email)) WHERE email IS NOT NULL; \
          UPDATE users SET login_username = LOWER(TRIM(username)) WHERE login_username IS NULL; \
          UPDATE users SET handle = LEFT(LOWER(REGEXP_REPLACE(TRIM(username), '[^a-zA-Z0-9_]', '_', 'g')), 15) WHERE handle IS NULL; \
          CREATE UNIQUE INDEX IF NOT EXISTS idx_users_login_username_unique ON users (LOWER(login_username)) WHERE login_username IS NOT NULL; \
@@ -643,12 +664,34 @@ async fn run() -> AppResult<()> {
         .route("/api/v1/stories/{id}/react", post(stories::react_story))
         .route("/api/stories/{id}/reactions", get(stories::list_story_reactions))
         .route("/api/v1/stories/{id}/reactions", get(stories::list_story_reactions))
-        // Moments (persistent photo calendar)
+        // Moments (persistent photo calendar, dedicated friend circle, & reactions)
         .route(
-            "/api/v1/moments",
-            get(moments::list_moments).post(moments::create_moment),
+            "/api/v1/moments/friends",
+            get(moments::list_moment_friends).post(moments::add_moment_friend),
+        )
+        .route(
+            "/api/v1/moments/friends/{friend_id}",
+            delete(moments::remove_moment_friend),
+        )
+        .merge(
+            Router::new()
+                .route(
+                    "/api/v1/moments",
+                    get(moments::list_moments).post(moments::create_moment),
+                )
+                .route(
+                    "/api/v1/moments/upload-json",
+                    post(moments::create_moment_json),
+                )
+                .layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/moments/{id}/reactions",
+            post(moments::react_moment).delete(moments::unreact_moment),
         )
         .route("/api/v1/moments/{id}", delete(moments::delete_moment))
+        .route("/uploads/moments/{filename}", get(moments::serve_moment_upload))
+        .route("/media/moments/{filename}", get(moments::serve_moment_upload))
         // Groups (Community & Private)
         .route("/api/v1/groups", post(groups::create_group))
         .route("/api/v1/groups/my", get(groups::list_my_groups))
@@ -673,9 +716,25 @@ async fn run() -> AppResult<()> {
             "/api/v1/conversations/{conv_id}/background",
             get(messages::get_conversation_background).post(messages::set_conversation_background),
         )
+        .merge(
+            Router::new()
+                .route(
+                    "/api/v1/conversations/{conv_id}/background/upload",
+                    post(messages::upload_conversation_background),
+                )
+                .route(
+                    "/api/v1/conversations/{conv_id}/background/upload-json",
+                    post(messages::upload_conversation_background_json),
+                )
+                .layer(DefaultBodyLimit::max(14 * 1024 * 1024)),
+        )
         .route(
-            "/api/v1/conversations/{conv_id}/background/upload",
-            post(messages::upload_conversation_background),
+            "/uploads/backgrounds/{filename}",
+            get(messages::serve_conversation_background),
+        )
+        .route(
+            "/media/backgrounds/{filename}",
+            get(messages::serve_conversation_background),
         )
         .route(
             "/api/v1/groups/{id}/feed",

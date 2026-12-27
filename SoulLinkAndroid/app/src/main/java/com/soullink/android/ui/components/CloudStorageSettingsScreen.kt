@@ -274,7 +274,7 @@ fun CloudStorageSettingsScreen(
                             } else if (ratio > 0.8f) {
                                 "Dung lượng sắp đầy (> 80%). Hãy cân nhắc dọn dẹp dữ liệu không cần thiết."
                             } else {
-                                "Tin nhắn sao lưu được mã hóa E2EE bằng Mã khóa đoạn chat trước khi tải lên."
+                                "Tin nhắn sao lưu được bảo mật bằng Mã khóa đoạn chat trước khi tải lên."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

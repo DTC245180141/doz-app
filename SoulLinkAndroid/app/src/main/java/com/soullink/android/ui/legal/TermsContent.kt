@@ -13,7 +13,7 @@ data class TermsSection(
 object TermsContent {
     const val CURRENT_TERMS_VERSION = "v1.0"
 
-    const val TITLE = "Điều khoản sử dụng & Miễn trừ trách nhiệm E2EE"
+    const val TITLE = "Điều khoản sử dụng & Chính sách bảo mật"
     const val SUBTITLE = "Meyin · Phiên bản $CURRENT_TERMS_VERSION"
     const val INTRO =
         "Chào mừng bạn đến với Meyin. Để bảo vệ quyền riêng tư tuyệt đối và duy trì một cộng đồng an toàn, vui lòng đọc kỹ và xác nhận 3 nguyên tắc cốt lõi dưới đây trước khi sử dụng:"
@@ -21,7 +21,7 @@ object TermsContent {
     val sections: List<TermsSection> = listOf(
         TermsSection(
             index = 1,
-            title = "Bảo mật E2EE tuyệt đối",
+            title = "Bảo mật tin nhắn tuyệt đối",
             body = "Mọi tin nhắn riêng tư và tệp phương tiện được mã hóa đầu cuối (End-to-End Encryption) trực tiếp trên thiết bị của bạn trước khi gửi đi. Hệ thống máy chủ chỉ đóng vai trò trung chuyển dữ liệu đã mã hóa, hoàn toàn không thể đọc, giải mã hay can thiệp tự động vào nội dung trao đổi.",
         ),
         TermsSection(

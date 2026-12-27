@@ -523,7 +523,7 @@ pub async fn biometric_login(
                      last_login_country = COALESCE($3, last_login_country), \
                      sensitive_change_locked_until = COALESCE($4, sensitive_change_locked_until) \
                  WHERE id = $2 \
-                 RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, last_seen_at, created_at",
+                 RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, phone_number, email, last_seen_at, created_at",
             )
             .bind(new_pk)
             .bind(user_id)
@@ -540,7 +540,7 @@ pub async fn biometric_login(
                      last_login_country = COALESCE($2, last_login_country), \
                      sensitive_change_locked_until = COALESCE($3, sensitive_change_locked_until) \
                  WHERE id = $1 \
-                 RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, last_seen_at, created_at",
+                 RETURNING id, username, handle, handle_updated_at, display_name, public_key_x25519, avatar_url, cover_url, bio, mood_status, nickname_for_partner, birthday, gender, profile_theme, is_verified_real_user, is_private, phone_number, email, last_seen_at, created_at",
             )
             .bind(user_id)
             .bind(country_to_persist)

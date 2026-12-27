@@ -201,6 +201,10 @@ pub struct UserProfile {
     pub is_live: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_live_room_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
     pub last_seen_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
 }
@@ -334,6 +338,10 @@ pub struct UpdateProfileRequest {
     pub profile_theme: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public_key_x25519: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

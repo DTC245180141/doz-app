@@ -591,18 +591,22 @@ internal fun BugReportModalBottomSheet(
                                             haptics.onPinUnlockError()
                                             return@Button
                                         }
-                                        val savedRes = runCatching {
-                                            engine.setUserContactMetadata(userStorageKey, phoneInput, candidate)
-                                        }
-                                        savedRes.onSuccess { saved ->
-                                            onEmailSaved(saved.email)
-                                            showQuickEmailEditor = false
-                                            haptics.onPinUnlockSuccess()
-                                            feedbackMessage = "Đã lưu Email cá nhân: ${saved.email}"
-                                            feedbackIsError = false
-                                        }.onFailure { err ->
-                                            quickEmailError = err.message ?: "Không thể lưu Email."
-                                            haptics.onPinUnlockError()
+                                        scope.launch {
+                                            val savedRes = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    engine.updateUserContactMetadata(userStorageKey, phoneInput, candidate)
+                                                }
+                                            }
+                                            savedRes.onSuccess { saved ->
+                                                onEmailSaved(saved.email)
+                                                showQuickEmailEditor = false
+                                                haptics.onPinUnlockSuccess()
+                                                feedbackMessage = "Đã lưu Email cá nhân: ${saved.email}"
+                                                feedbackIsError = false
+                                            }.onFailure { err ->
+                                                quickEmailError = err.message ?: "Không thể lưu Email lên máy chủ."
+                                                haptics.onPinUnlockError()
+                                            }
                                         }
                                     },
                                 ) {

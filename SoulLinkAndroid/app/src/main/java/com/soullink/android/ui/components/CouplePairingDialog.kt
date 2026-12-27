@@ -219,7 +219,7 @@ fun CouplePairingDialog(
                             tint = palette.heartColor,
                         )
                         Text(
-                            text = "Ghép đôi Cặp đôi E2EE",
+                            text = "Ghép đôi Cặp đôi",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )

@@ -537,7 +537,7 @@ internal fun SharePostToFriendsBottomSheet(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Tìm bạn bè theo tên hoặc @handle...") },
+                placeholder = { Text("Tìm bạn bè theo tên hoặc tên người dùng...") },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.Search,
@@ -1069,7 +1069,7 @@ internal fun FriendsManagementBottomSheet(
                         value = friendsFilterQuery,
                         onValueChange = { friendsFilterQuery = it },
                         singleLine = true,
-                        placeholder = { Text("Lọc bạn bè theo tên hoặc @handle...") },
+                        placeholder = { Text("Lọc bạn bè theo tên hoặc tên người dùng...") },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1187,7 +1187,7 @@ internal fun FriendsManagementBottomSheet(
                                 scope.launch { runUserSearch(next) }
                             },
                             singleLine = true,
-                            placeholder = { Text("Tìm bạn mới theo tên hoặc @handle...") },
+                            placeholder = { Text("Tìm bạn mới theo tên hoặc tên người dùng...") },
                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                             trailingIcon = {
                                 IconButton(

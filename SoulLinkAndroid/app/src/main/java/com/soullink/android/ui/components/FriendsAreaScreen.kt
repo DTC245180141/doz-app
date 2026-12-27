@@ -808,7 +808,7 @@ fun FriendsAreaScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Hãy tìm kiếm theo @handle (vd: @doanhabc1) hoặc tên hiển thị ở trên để kết bạn.",
+                            text = "Hãy tìm kiếm theo tên người dùng (vd: @doanhabc1) hoặc tên hiển thị ở trên để kết bạn.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

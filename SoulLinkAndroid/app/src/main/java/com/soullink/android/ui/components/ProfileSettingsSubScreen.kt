@@ -260,7 +260,7 @@ internal fun ProfileSettingsSubScreen(
     engine: SoulLinkEngine,
     status: CoreStatusDto,
     profile: UserProfileUiModel,
-    themeMode: ThemeMode = ThemeMode.DARK,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
     onThemeModeChange: (ThemeMode) -> Unit = {},
     userStorageKey: String,
     phoneInput: String,
@@ -303,6 +303,25 @@ internal fun ProfileSettingsSubScreen(
         )
         return
     }
+    var isSavingContact by remember { mutableStateOf(false) }
+
+    // Fetch latest profile (including phone & email) from server when opening Settings & Security
+    LaunchedEffect(userStorageKey) {
+        val refreshed = withContext(Dispatchers.IO) {
+            runCatching { engine.fetchMyProfile() }.getOrNull()
+        }
+        if (refreshed != null) {
+            val ui = refreshed.toUiModel()
+            onProfileUpdated(ui)
+            if (ui.phoneNumber.isNotBlank()) {
+                onPhoneInputChange(ui.phoneNumber)
+            }
+            if (ui.email.isNotBlank()) {
+                onEmailInputChange(ui.email)
+            }
+        }
+    }
+
     LaunchedEffect(openCccdOnStart) {
         if (openCccdOnStart) {
             showCccdDialog = true
@@ -522,6 +541,7 @@ internal fun ProfileSettingsSubScreen(
 
                     Button(
                         onClick = {
+                            if (isSavingContact) return@Button
                             if (!isPhoneValid) {
                                 haptics.onPinUnlockError()
                                 contactFeedback = "Số điện thoại không hợp lệ (hỗ trợ đầu số 0... hoặc +84..., 10–11 chữ số)."
@@ -534,34 +554,53 @@ internal fun ProfileSettingsSubScreen(
                                 contactFeedbackIsError = true
                                 return@Button
                             }
-                            val savedRes = runCatching {
-                                engine.setUserContactMetadata(userStorageKey, phoneInput, emailInput)
-                            }
-                            savedRes.onSuccess { saved ->
-                                onProfileUpdated(
-                                    profile.copy(
-                                        phoneNumber = saved.phoneNumber,
-                                        email = saved.email,
+                            scope.launch {
+                                isSavingContact = true
+                                contactFeedback = null
+                                val savedRes = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        engine.updateUserContactMetadata(userStorageKey, phoneInput, emailInput)
+                                    }
+                                }
+                                savedRes.onSuccess { saved ->
+                                    onPhoneInputChange(saved.phoneNumber)
+                                    onEmailInputChange(saved.email)
+                                    onProfileUpdated(
+                                        profile.copy(
+                                            phoneNumber = saved.phoneNumber,
+                                            email = saved.email,
+                                        )
                                     )
-                                )
-                                haptics.onPinUnlockSuccess()
-                                contactFeedback = "Đã lưu thông tin liên hệ an toàn trên thiết bị!"
-                                contactFeedbackIsError = false
-                            }.onFailure { err ->
-                                haptics.onPinUnlockError()
-                                contactFeedback = err.message ?: "Không thể lưu thông tin liên hệ."
-                                contactFeedbackIsError = true
+                                    haptics.onPinUnlockSuccess()
+                                    contactFeedback = "Đã lưu thông tin liên hệ lên máy chủ!"
+                                    contactFeedbackIsError = false
+                                }.onFailure { err ->
+                                    haptics.onPinUnlockError()
+                                    contactFeedback = err.message ?: "Không thể lưu thông tin liên hệ lên máy chủ."
+                                    contactFeedbackIsError = true
+                                }
+                                isSavingContact = false
                             }
                         },
+                        enabled = !isSavingContact,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Save,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Lưu thông tin liên hệ")
+                        if (isSavingContact) {
+                            MeyinLoadingIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Đang lưu...")
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Save,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Lưu thông tin liên hệ")
+                        }
                     }
 
                     IosDivider()
@@ -609,22 +648,26 @@ internal fun ProfileSettingsSubScreen(
 
                             Text(
                                 text = if (profile.isVerifiedRealUser) {
-                                    "Trạng thái: Đã xác thực Người dùng thực (SHA-256). Tài khoản của bạn đã có huy hiệu xanh Người dùng thực, giúp tăng độ tin cậy khi mua bán và kết nối bạn bè."
+                                    "Đã xác thực"
                                 } else {
-                                    "Quét nhanh mã QR trên thẻ CCCD gắn chip (ML Kit + băm SHA-256 trên RAM) để nhận huy hiệu \"Người dùng thực\". Không lưu ảnh hay số CCCD gốc."
+                                    "Quét nhanh mã QR trên thẻ CCCD gắn chip để xác thực tài khoản."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = if (profile.isVerifiedRealUser) 1 else Int.MAX_VALUE,
                             )
 
                             if (sensitiveLockInstant != null && isSensitiveLocked) {
+                                val unlockTimeText = DeviceFingerprintProvider
+                                    .formatLocalUnlockTime(sensitiveLockInstant)
+                                    .replace("·", "•")
                                 Surface(
                                     color = MaterialTheme.colorScheme.errorContainer,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
-                                        text = "Bảo vệ thiết bị mới: Đang đóng băng thao tác nhạy cảm (còn ${DeviceFingerprintProvider.formatRemainingDuration(sensitiveLockInstant)} · mở lúc ${DeviceFingerprintProvider.formatLocalUnlockTime(sensitiveLockInstant)}). Không thể đổi mật khẩu, @handle hoặc gỡ/đổi CCCD.",
+                                        text = "Hạn chế thiết bị mới: Đang khóa thao tác nhạy cảm (còn ${DeviceFingerprintProvider.formatRemainingDuration(sensitiveLockInstant)} • mở lúc $unlockTimeText).",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onErrorContainer,
                                         modifier = Modifier.padding(10.dp),
@@ -771,7 +814,7 @@ internal fun ProfileSettingsSubScreen(
                                                 }
                                                 privacyDiagnosticError = err.toDiagnosticError(
                                                     featureName = "Profile_Privacy",
-                                                    endpointOrSource = "$baseUrl/api/v1/users/privacy",
+                                                    endpointOrSource = "$baseUrl/api/v1/users/me/privacy",
                                                 )
                                             }
                                             isUpdatingPrivacy = false
@@ -1220,20 +1263,13 @@ internal fun ProfileSettingsSubScreen(
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "Giao diện ứng dụng",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = themeMode.subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        Text(
+                            text = "Giao diện ứng dụng",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                         val themeOptions = listOf(
                             ThemeMode.DARK to "Tối (OLED)",
                             ThemeMode.LIGHT to "Sáng",
@@ -1260,27 +1296,20 @@ internal fun ProfileSettingsSubScreen(
                         mutableStateOf(SoulLinkPreferences.isAutoPipEnabled(context))
                     }
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Column(
+                        Text(
+                            text = "Hình trong hình (PiP) tự động",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "Hình trong hình (PiP) tự động",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "Thu nhỏ video khi thoát app",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        )
                         IosToggleSwitch(
                             checked = isAutoPipEnabled,
                             onCheckedChange = { enabled ->
@@ -1760,15 +1789,6 @@ internal fun ProfileSettingsSubScreen(
                         fontWeight = FontWeight.Bold,
                     )
                 },
-                subtitle = {
-                    Text(
-                        text = "Liên hệ, xác thực, khóa ứng dụng & hệ thống",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
             )
         }
     }
@@ -1900,8 +1920,8 @@ internal fun ProfileSettingsSubScreen(
                             biometricHintIsError = false
                         }
                         securityFeedback = when (completedMode) {
-                            PinManagementMode.CREATE -> "Đã tạo mã PIN 4 số (SHA-256) và bật tự động khóa!"
-                            PinManagementMode.CHANGE -> "Đã đổi mã PIN mới (băm SHA-256) thành công!"
+                            PinManagementMode.CREATE -> "Đã tạo mã PIN 4 số và bật tự động khóa!"
+                            PinManagementMode.CHANGE -> "Đã đổi mã PIN mới thành công!"
                             PinManagementMode.REMOVE -> "Đã xóa mã PIN bảo vệ ứng dụng."
                         }
                     }
@@ -1955,14 +1975,9 @@ internal fun ProfileSettingsSubScreen(
     if (showDataQualityDialog) {
         DataQualityPreferenceDialog(
             selectedPreference = liveQualityPreference,
-            networkStatus = liveNetworkStatus,
             onSelectPreference = { nextPref ->
                 haptics.onSegmentTick()
                 NetworkStateMonitor.setQualityPreference(context, nextPref)
-            },
-            onRetestSpeed = {
-                haptics.onSegmentTick()
-                NetworkStateMonitor.triggerManualSpeedTest(context)
             },
             onDismiss = { showDataQualityDialog = false },
         )

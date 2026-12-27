@@ -122,8 +122,8 @@ pub async fn upsert_key_backup(
         &state,
         auth.user_id,
         "SECURITY_CHANGE",
-        "Đã cập nhật mã PIN sao lưu E2EE",
-        "Khóa riêng tư E2EE đã được mã hóa bằng mã PIN 6 số mới và đồng bộ lên đám mây.",
+        "Đã đổi mã PIN sao lưu",
+        "Mã PIN 6 số dùng để sao lưu tin nhắn đã được cập nhật.",
         serde_json::json!({
             "timestamp": Utc::now().to_rfc3339(),
         }),
@@ -161,7 +161,7 @@ pub async fn get_key_backup(
 
     let Some(row) = row else {
         return Err(AppError::NotFound(
-            "Chưa có bản sao lưu khóa E2EE nào trên máy chủ".to_string(),
+            "Chưa có bản sao lưu tin nhắn nào.".to_string(),
         ));
     };
 
@@ -217,7 +217,7 @@ pub async fn record_key_backup_attempt(
 
     let Some(row) = existing else {
         return Err(AppError::NotFound(
-            "Chưa có bản sao lưu khóa E2EE nào trên máy chủ".to_string(),
+            "Chưa có bản sao lưu tin nhắn nào.".to_string(),
         ));
     };
 
@@ -242,8 +242,8 @@ pub async fn record_key_backup_attempt(
             &state,
             auth.user_id,
             "SECURITY_CHANGE",
-            "Đã khôi phục khóa E2EE bằng mã PIN",
-            "Khóa mã hóa tin nhắn E2EE vừa được giải mã và khôi phục thành công.",
+            "Đã khôi phục tin nhắn",
+            "Bạn đã khôi phục thành công tin nhắn cũ bằng mã PIN.",
             serde_json::json!({
                 "timestamp": now.to_rfc3339(),
             }),
@@ -280,8 +280,8 @@ pub async fn record_key_backup_attempt(
             &state,
             auth.user_id,
             "SUSPICIOUS_ACTIVITY",
-            "Nhập sai mã PIN sao lưu E2EE quá 5 lần",
-            "Tính năng khôi phục khóa E2EE bằng mã PIN đã tạm khóa 15 phút để bảo vệ tài khoản.",
+            "Nhập sai mã PIN sao lưu quá 5 lần",
+            "Tính năng khôi phục tin nhắn bằng mã PIN đã tạm khóa 15 phút để bảo vệ tài khoản.",
             serde_json::json!({
                 "timestamp": now.to_rfc3339(),
             }),
