@@ -17,14 +17,279 @@ enum NotificationFilterTab: Int, CaseIterable, Identifiable {
     }
 }
 
+/// Shared unified model merging interaction notifications (`NotificationRecord`)
+/// and security/system notifications (`SystemNotificationRecord`) from `EngineManager`.
+enum UnifiedNotificationItem: Identifiable {
+    case interaction(NotificationRecord)
+    case system(SystemNotificationRecord)
+
+    var id: String {
+        switch self {
+        case .interaction(let n): return "i:\(n.id)"
+        case .system(let s): return "s:\(s.id)"
+        }
+    }
+
+    var createdAt: String {
+        switch self {
+        case .interaction(let n): return n.createdAt
+        case .system(let s): return s.createdAt
+        }
+    }
+
+    var isRead: Bool {
+        switch self {
+        case .interaction(let n): return n.isRead
+        case .system(let s): return s.isRead
+        }
+    }
+
+    var isSystemOrReminder: Bool {
+        switch self {
+        case .system:
+            return true
+        case .interaction(let n):
+            let t = n.notificationType.uppercased()
+            return NotificationsViewModel.moderationAndSystemTypes.contains(t)
+                || NotificationsViewModel.reminderTypes.contains(t)
+        }
+    }
+}
+
+enum UnifiedNotificationHelper {
+    private static let bodyFallbackKeys = ["message", "body", "content", "detail", "description", "reason", "text"]
+
+    static func mergedAndSorted(
+        interactions: [NotificationRecord],
+        system: [SystemNotificationRecord]
+    ) -> [UnifiedNotificationItem] {
+        var seen = Set<String>()
+        var combined: [UnifiedNotificationItem] = []
+        combined.reserveCapacity(interactions.count + system.count)
+
+        for sys in system {
+            let item = UnifiedNotificationItem.system(sys)
+            if seen.insert(item.id).inserted {
+                combined.append(item)
+            }
+        }
+        for notif in interactions {
+            let item = UnifiedNotificationItem.interaction(notif)
+            if seen.insert(item.id).inserted {
+                combined.append(item)
+            }
+        }
+
+        return combined.sorted { lhs, rhs in
+            let lTs = VietnameseTimeFormatter.parseDate(lhs.createdAt)?.timeIntervalSince1970 ?? 0
+            let rTs = VietnameseTimeFormatter.parseDate(rhs.createdAt)?.timeIntervalSince1970 ?? 0
+            if lTs != rTs { return lTs > rTs }
+            return lhs.createdAt > rhs.createdAt
+        }
+    }
+
+    static func filter(
+        _ items: [UnifiedNotificationItem],
+        by tab: NotificationFilterTab
+    ) -> [UnifiedNotificationItem] {
+        switch tab {
+        case .all:
+            return items
+        case .interactions:
+            return items.filter { !$0.isSystemOrReminder }
+        case .systemAndModeration:
+            return items.filter { $0.isSystemOrReminder }
+        }
+    }
+
+    static func latestBannerSummary(
+        interactions: [NotificationRecord],
+        system: [SystemNotificationRecord]
+    ) -> String {
+        guard let newest = mergedAndSorted(interactions: interactions, system: system).first else {
+            return "Tương tác, bảo mật & thông báo hệ thống"
+        }
+        switch newest {
+        case .system(let sys):
+            let title = resolvedSystemTitle(for: sys)
+            let body = resolvedSystemBody(for: sys)
+            return body.isEmpty ? title : "\(title) — \(body)"
+        case .interaction(let notif):
+            let type = notif.notificationType.uppercased()
+            let actor = resolvedActorName(for: notif, normalizedType: type)
+            let (actionText, _, _) = interactionPresentation(for: type)
+            let detail = notif.previewText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !detail.isEmpty {
+                return "\(actor) \(actionText): \(detail)"
+            }
+            return "\(actor) \(actionText)"
+        }
+    }
+
+    static func resolvedActorName(for notif: NotificationRecord, normalizedType: String) -> String {
+        switch normalizedType {
+        case "POST_MODERATION":
+            return "Quản trị viên Meyin"
+        case "ACCOUNT_MODERATION", "SYSTEM_NOTICE", "APP_UPDATE", "SECURITY_ALERT", "NEW_DEVICE_LOGIN":
+            return "Hệ thống Meyin"
+        case "ANNIVERSARY_REMINDER", "COUPLE_REMINDER", "REMINDER", "SCHEDULE_REMINDER":
+            return notif.actorDisplayName.isEmpty ? "Nhắc lịch Meyin" : notif.actorDisplayName
+        default:
+            if !notif.actorDisplayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return notif.actorDisplayName
+            }
+            if !notif.actorUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return notif.actorUsername
+            }
+            return "Meyin"
+        }
+    }
+
+    static func interactionPresentation(for normalizedType: String) -> (String, String, Color) {
+        switch normalizedType {
+        case "POST_LIKE":
+            return ("đã thả cảm xúc bài viết của bạn", "heart.fill", AppPalette.primary)
+        case "POST_COMMENT":
+            return ("đã bình luận bài viết của bạn", "bubble.right.fill", AppPalette.secondary)
+        case "MENTION":
+            return ("đã nhắc đến bạn (@mention) trong bình luận", "at", AppPalette.primary)
+        case "FRIEND_REQUEST":
+            return ("đã gửi cho bạn lời mời kết bạn", "person.badge.plus", AppPalette.success)
+        case "COUPLE_REQUEST":
+            return ("đã gửi cho bạn lời mời ghép đôi", "heart.circle.fill", AppPalette.primary)
+        case "ANNIVERSARY_REMINDER", "COUPLE_REMINDER", "REMINDER", "SCHEDULE_REMINDER":
+            return ("Nhắc lịch kỷ niệm & sự kiện quan trọng", "calendar.badge.clock", AppPalette.warning)
+        case "POST_MODERATION":
+            return ("Thông báo bài viết bị kiểm duyệt / xóa", "exclamationmark.shield.fill", AppPalette.danger)
+        case "ACCOUNT_MODERATION":
+            return ("Thông báo trạng thái & kiểm duyệt tài khoản", "shield.lefthalf.filled", AppPalette.warning)
+        case "SECURITY_ALERT", "NEW_DEVICE_LOGIN":
+            return ("Cảnh báo bảo mật tài khoản", "lock.shield.fill", AppPalette.danger)
+        case "SYSTEM_NOTICE", "APP_UPDATE":
+            return ("Thông báo hệ thống Meyin", "bell.badge.fill", AppPalette.secondary)
+        default:
+            return ("đã gửi một thông báo cho bạn", "bell.fill", AppPalette.secondary)
+        }
+    }
+
+    static func resolvedSystemTitle(for sys: SystemNotificationRecord) -> String {
+        let trimmed = sys.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        switch sys.category.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "NEW_DEVICE_LOGIN", "LOGIN_ALERT":
+            return "Đăng nhập từ thiết bị mới"
+        case "SECURITY_ALERT", "SECURITY", "PASSWORD_CHANGED", "KEY_CHANGED":
+            return "Cảnh báo bảo mật"
+        case "POST_MODERATION":
+            return "Kiểm duyệt bài viết"
+        case "ACCOUNT_MODERATION":
+            return "Trạng thái tài khoản"
+        case "APP_UPDATE":
+            return "Cập nhật ứng dụng"
+        default:
+            return "Thông báo hệ thống Meyin"
+        }
+    }
+
+    static func resolvedSystemBody(for sys: SystemNotificationRecord) -> String {
+        let trimmed = sys.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+
+        if let data = sys.metadataJson.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            for key in bodyFallbackKeys {
+                if let val = obj[key] as? String {
+                    let clean = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty { return clean }
+                }
+            }
+            var parts: [String] = []
+            if let model = (obj["device_model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !model.isEmpty {
+                parts.append("Thiết bị: \(model)")
+            }
+            if let ip = ((obj["masked_ip"] as? String) ?? (obj["ip"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !ip.isEmpty {
+                parts.append("IP: \(ip)")
+            }
+            if !parts.isEmpty {
+                return parts.joined(separator: " • ")
+            }
+        }
+        return "Nhấn để xem chi tiết thông báo hệ thống từ Meyin."
+    }
+
+    static func systemPresentation(for sys: SystemNotificationRecord) -> (String, Color) {
+        let cat = sys.category.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if cat.contains("LOGIN") || cat.contains("SECURITY") || cat.contains("DEVICE") || cat.contains("KEY") {
+            return ("lock.shield.fill", AppPalette.danger)
+        }
+        if cat.contains("POST_MODERATION") {
+            return ("exclamationmark.shield.fill", AppPalette.danger)
+        }
+        if cat.contains("ACCOUNT_MODERATION") || cat.contains("WARN") {
+            return ("shield.lefthalf.filled", AppPalette.warning)
+        }
+        if cat.contains("UPDATE") {
+            return ("arrow.down.app.fill", AppPalette.primary)
+        }
+        return ("bell.badge.fill", AppPalette.secondary)
+    }
+
+    static func systemAlertTitle(for notif: NotificationRecord?) -> String {
+        guard let notif else { return "Thông báo hệ thống" }
+        switch notif.notificationType.uppercased() {
+        case "POST_MODERATION": return "Kiểm duyệt bài viết"
+        case "ACCOUNT_MODERATION": return "Trạng thái tài khoản"
+        case "SECURITY_ALERT", "NEW_DEVICE_LOGIN": return "Cảnh báo bảo mật"
+        default: return "Thông báo hệ thống"
+        }
+    }
+
+    static func markReadCopy(_ n: NotificationRecord, isRead: Bool) -> NotificationRecord {
+        NotificationRecord(
+            id: n.id,
+            notificationType: n.notificationType,
+            actorId: n.actorId,
+            actorUsername: n.actorUsername,
+            actorDisplayName: n.actorDisplayName,
+            actorAvatarUrl: n.actorAvatarUrl,
+            actorIsVerifiedRealUser: n.actorIsVerifiedRealUser,
+            postId: n.postId,
+            commentId: n.commentId,
+            referenceId: n.referenceId,
+            previewText: n.previewText,
+            isRead: isRead,
+            createdAt: n.createdAt
+        )
+    }
+
+    static func markSystemReadCopy(_ s: SystemNotificationRecord, isRead: Bool) -> SystemNotificationRecord {
+        SystemNotificationRecord(
+            id: s.id,
+            userId: s.userId,
+            category: s.category,
+            title: s.title,
+            body: s.body,
+            metadataJson: s.metadataJson,
+            isRead: isRead,
+            createdAt: s.createdAt
+        )
+    }
+}
+
+private struct NotificationAlertDetail: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+}
+
 @MainActor
 final class NotificationsViewModel: ObservableObject {
-    @Published var notifications: [NotificationRecord] = []
     @Published var isLoading: Bool = false
     @Published var errorMessage: String?
 
     private var hasLoadedOnce: Bool = false
-    private var cancellables: Set<AnyCancellable> = []
 
     static let interactionTypes: Set<String> = [
         "POST_LIKE",
@@ -47,108 +312,54 @@ final class NotificationsViewModel: ObservableObject {
         "SYSTEM_NOTICE",
         "APP_UPDATE",
         "SECURITY_ALERT",
+        "NEW_DEVICE_LOGIN",
     ]
 
-    static let allowedTypes: Set<String> = interactionTypes
-        .union(reminderTypes)
-        .union(moderationAndSystemTypes)
-
-    var hasUnread: Bool {
-        notifications.contains { !$0.isRead }
-    }
-
-    var unreadTotalCount: Int {
-        notifications.filter { !$0.isRead }.count
-    }
-
-    func filtered(_ tab: NotificationFilterTab) -> [NotificationRecord] {
-        switch tab {
-        case .all:
-            return notifications
-        case .interactions:
-            return notifications.filter { Self.interactionTypes.contains($0.notificationType.uppercased()) }
-        case .systemAndModeration:
-            return notifications.filter {
-                let t = $0.notificationType.uppercased()
-                return Self.moderationAndSystemTypes.contains(t) || Self.reminderTypes.contains(t)
-            }
-        }
-    }
-
-    func bindEvents(from engineManager: EngineManager) {
-        guard cancellables.isEmpty else { return }
-        engineManager.eventBridge.eventsPublisher
-            .sink { [weak self] event in
-                guard let self else { return }
-                if case .notificationReceived(let incoming, let unreadCount) = event {
-                    guard Self.allowedTypes.contains(incoming.notificationType.uppercased()) else { return }
-                    self.notifications.removeAll { $0.id == incoming.id }
-                    self.notifications.insert(incoming, at: 0)
-                    engineManager.unreadNotificationsCount = max(0, Int(unreadCount))
-                }
-            }
-            .store(in: &cancellables)
-    }
-
     func loadInitialIfNeeded(using engineManager: EngineManager) async {
-        bindEvents(from: engineManager)
-        if notifications.isEmpty, let engine = engineManager.engine {
-            if let cached = try? engine.getCachedNotifications() {
-                self.notifications = cached.filter { Self.allowedTypes.contains($0.notificationType.uppercased()) }
-            }
-        }
         guard !hasLoadedOnce else { return }
         hasLoadedOnce = true
         await refresh(using: engineManager)
     }
 
     func refresh(using engineManager: EngineManager) async {
-        guard let engine = engineManager.engine else { return }
+        guard engineManager.engine != nil else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
-
-        do {
-            let snapshot = try await engine.fetchNotifications()
-            self.notifications = snapshot.notifications.filter {
-                Self.allowedTypes.contains($0.notificationType.uppercased())
-            }
-            engineManager.unreadNotificationsCount = max(0, Int(snapshot.unreadNotificationsCount))
-            engineManager.unreadMessagesCount = max(0, Int(snapshot.unreadMessagesCount))
-        } catch {
-            self.errorMessage = EngineManager.formatCoreError(error)
-        }
+        await engineManager.refreshAllNotifications(markAllRead: false)
     }
 
     func markAllRead(using engineManager: EngineManager) async {
-        guard let engine = engineManager.engine else { return }
-        let backup = notifications
-        notifications = notifications.map { markCopy($0, isRead: true) }
-        engineManager.unreadNotificationsCount = 0
+        guard engineManager.engine != nil else { return }
+        await engineManager.refreshAllNotifications(markAllRead: true)
+        HapticFeedback.success()
+    }
 
-        do {
-            let remaining = try await engine.markNotificationsRead(notificationId: nil)
+    func markSingleInteractionRead(_ notif: NotificationRecord, using engineManager: EngineManager) async {
+        guard !notif.isRead, let engine = engineManager.engine else { return }
+        engineManager.interactionNotifications = engineManager.interactionNotifications.map { item in
+            item.id == notif.id ? UnifiedNotificationHelper.markReadCopy(item, isRead: true) : item
+        }
+        engineManager.unreadNotificationsCount = max(0, engineManager.unreadNotificationsCount - 1)
+        engineManager.syncAppBadgeCount()
+
+        if let remaining = try? await engine.markNotificationsRead(notificationId: notif.id) {
             engineManager.unreadNotificationsCount = max(0, Int(remaining))
-            HapticFeedback.success()
-        } catch {
-            notifications = backup
-            errorMessage = EngineManager.formatCoreError(error)
-            HapticFeedback.error()
+            engineManager.syncAppBadgeCount()
         }
     }
 
-    func markSingleRead(_ notif: NotificationRecord, using engineManager: EngineManager) async {
-        guard !notif.isRead, let engine = engineManager.engine else { return }
-        notifications = notifications.map { item in
-            item.id == notif.id ? markCopy(item, isRead: true) : item
+    func markSingleSystemRead(_ sys: SystemNotificationRecord, using engineManager: EngineManager) async {
+        guard !sys.isRead, let engine = engineManager.engine else { return }
+        engineManager.systemNotifications = engineManager.systemNotifications.map { item in
+            item.id == sys.id ? UnifiedNotificationHelper.markSystemReadCopy(item, isRead: true) : item
         }
-        engineManager.unreadNotificationsCount = max(0, engineManager.unreadNotificationsCount - 1)
+        engineManager.unreadSystemNotificationsCount = max(0, engineManager.unreadSystemNotificationsCount - 1)
+        engineManager.syncAppBadgeCount()
 
-        do {
-            let remaining = try await engine.markNotificationsRead(notificationId: notif.id)
-            engineManager.unreadNotificationsCount = max(0, Int(remaining))
-        } catch {
-            // Keep optimistic read locally if transient network error
+        if let remaining = try? await engine.markSystemNotificationsRead(notificationIds: [sys.id]) {
+            engineManager.unreadSystemNotificationsCount = max(0, Int(remaining))
+            engineManager.syncAppBadgeCount()
         }
     }
 
@@ -164,28 +375,9 @@ final class NotificationsViewModel: ObservableObject {
         }
         return nil
     }
-
-    private func markCopy(_ n: NotificationRecord, isRead: Bool) -> NotificationRecord {
-        NotificationRecord(
-            id: n.id,
-            notificationType: n.notificationType,
-            actorId: n.actorId,
-            actorUsername: n.actorUsername,
-            actorDisplayName: n.actorDisplayName,
-            actorAvatarUrl: n.actorAvatarUrl,
-            actorIsVerifiedRealUser: n.actorIsVerifiedRealUser,
-            postId: n.postId,
-            commentId: n.commentId,
-            referenceId: n.referenceId,
-            previewText: n.previewText,
-            isRead: isRead,
-            createdAt: n.createdAt
-        )
-    }
 }
 
-/// Notifications tab supporting interactions (`POST_LIKE`, `POST_COMMENT`), `@mention` (`MENTION`),
-/// reminders (`ANNIVERSARY_REMINDER`/`REMINDER`), friend/couple invites, and moderation/system alerts (`POST_MODERATION`, `ACCOUNT_MODERATION`).
+/// Notifications screen synced with `EngineManager` (`interactionNotifications` + `systemNotifications`).
 struct NotificationsTabView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
@@ -198,18 +390,35 @@ struct NotificationsTabView: View {
     @State private var activeFilter: NotificationFilterTab = .all
     @State private var commentingPost: FeedPostRecord?
     @State private var isOpeningPost: Bool = false
-    @State private var selectedSystemAlert: NotificationRecord?
+    @State private var selectedAlertDetail: NotificationAlertDetail?
     @State private var unavailablePostAlert: String?
 
-    private var visibleItems: [NotificationRecord] {
-        vm.filtered(activeFilter)
+    private var allItems: [UnifiedNotificationItem] {
+        UnifiedNotificationHelper.mergedAndSorted(
+            interactions: engineManager.interactionNotifications,
+            system: engineManager.systemNotifications
+        )
+    }
+
+    private var visibleItems: [UnifiedNotificationItem] {
+        UnifiedNotificationHelper.filter(allItems, by: activeFilter)
+    }
+
+    private var unreadTotalCount: Int {
+        allItems.filter { !$0.isRead }.count
     }
 
     var body: some View {
+        let content = scrollContent
+        let withOverlays = attachOverlays(to: content)
+        return attachAlerts(to: withOverlays)
+    }
+
+    @MainActor
+    private var scrollContent: some View {
         ScrollView {
             LazyVStack(spacing: 12) {
                 headerCard
-
                 Picker("Bộ lọc thông báo", selection: $activeFilter) {
                     ForEach(NotificationFilterTab.allCases) { tab in
                         Text(tab.title).tag(tab)
@@ -218,55 +427,10 @@ struct NotificationsTabView: View {
                 .pickerStyle(.segmented)
 
                 if let errorMsg = vm.errorMessage, !errorMsg.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundColor(AppPalette.warning)
-                        Text(errorMsg)
-                            .font(.caption)
-                            .foregroundColor(AppPalette.textPrimary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button("Thử lại") {
-                            Task { await vm.refresh(using: engineManager) }
-                        }
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(AppPalette.primary)
-                    }
-                    .padding(12)
-                    .background(AppPalette.warningSoft)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    errorBanner(errorMsg)
                 }
 
-                if vm.isLoading && visibleItems.isEmpty {
-                    VStack(spacing: 10) {
-                        MeyinLoadingView()
-                        Text("Đang tải thông báo...")
-                            .font(.footnote)
-                            .foregroundColor(AppPalette.textSecondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 48)
-                    .solidCard()
-                } else if visibleItems.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "bell.slash.fill")
-                            .font(.system(size: 36))
-                            .foregroundColor(AppPalette.primary)
-                        Text("Chưa có thông báo mới")
-                            .font(.headline)
-                            .foregroundColor(AppPalette.textPrimary)
-                        Text("Thông báo tương tác, @mention, nhắc lịch kỷ niệm, kết bạn và kiểm duyệt nội dung sẽ hiển thị tại đây.")
-                            .font(.footnote)
-                            .foregroundColor(AppPalette.textSecondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 20)
-                    .solidCard()
-                } else {
-                    ForEach(visibleItems, id: \.id) { notif in
-                        notificationRow(notif)
-                    }
-                }
+                listStateView
             }
             .padding(.horizontal, layoutMetrics.horizontalPadding)
             .padding(.top, 12)
@@ -280,68 +444,131 @@ struct NotificationsTabView: View {
         .task {
             await vm.loadInitialIfNeeded(using: engineManager)
         }
-        .overlay {
-            if isOpeningPost {
-                ZStack {
-                    Color.black.opacity(0.25).ignoresSafeArea()
-                    ProgressView("Đang mở bài viết...")
-                        .padding(18)
-                        .background(AppPalette.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    @MainActor
+    private func attachOverlays<Content: View>(to content: Content) -> some View {
+        content
+            .overlay {
+                if isOpeningPost {
+                    ZStack {
+                        Color.black.opacity(0.25).ignoresSafeArea()
+                        ProgressView("Đang mở bài viết...")
+                            .padding(18)
+                            .background(AppPalette.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                }
+            }
+            .sheet(item: $commentingPost) { activePost in
+                CommentsSheetView(post: activePost) {}
+                    .environmentObject(engineManager)
+            }
+    }
+
+    @MainActor
+    private func attachAlerts<Content: View>(to content: Content) -> some View {
+        content
+            .alert(
+                selectedAlertDetail?.title ?? "Thông báo hệ thống",
+                isPresented: Binding(
+                    get: { selectedAlertDetail != nil },
+                    set: { if !$0 { selectedAlertDetail = nil } }
+                )
+            ) {
+                Button("Đã hiểu", role: .cancel) { selectedAlertDetail = nil }
+            } message: {
+                Text(verbatim: selectedAlertDetail?.message ?? "")
+            }
+            .alert(
+                "Không thể mở bài viết",
+                isPresented: Binding(
+                    get: { unavailablePostAlert != nil },
+                    set: { if !$0 { unavailablePostAlert = nil } }
+                )
+            ) {
+                Button("Đóng", role: .cancel) { unavailablePostAlert = nil }
+            } message: {
+                Text(verbatim: unavailablePostAlert ?? "")
+            }
+    }
+
+    @ViewBuilder
+    private var listStateView: some View {
+        if vm.isLoading && visibleItems.isEmpty {
+            VStack(spacing: 10) {
+                MeyinLoadingView()
+                Text("Đang tải thông báo...")
+                    .font(.footnote)
+                    .foregroundColor(AppPalette.textSecondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 48)
+            .solidCard()
+        } else if visibleItems.isEmpty {
+            VStack(spacing: 12) {
+                Image(systemName: "bell.slash.fill")
+                    .font(.system(size: 36))
+                    .foregroundColor(AppPalette.primary)
+                Text("Chưa có thông báo mới")
+                    .font(.headline)
+                    .foregroundColor(AppPalette.textPrimary)
+                Text("Thông báo bảo mật, tương tác, @mention, nhắc lịch kỷ niệm, kết bạn và kiểm duyệt nội dung sẽ hiển thị tại đây.")
+                    .font(.footnote)
+                    .foregroundColor(AppPalette.textSecondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 20)
+            .solidCard()
+        } else {
+            ForEach(visibleItems) { item in
+                switch item {
+                case .system(let sys):
+                    systemNotificationRow(sys)
+                case .interaction(let notif):
+                    interactionNotificationRow(notif)
                 }
             }
         }
-        .sheet(item: $commentingPost) { activePost in
-            CommentsSheetView(post: activePost) {
-                // Comment added from notification sheet
+    }
+
+    private func errorBanner(_ errorMsg: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(AppPalette.warning)
+            Text(verbatim: errorMsg)
+                .font(.caption)
+                .foregroundColor(AppPalette.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Thử lại") {
+                Task { await vm.refresh(using: engineManager) }
             }
-            .environmentObject(engineManager)
+            .font(.caption.weight(.bold))
+            .foregroundColor(AppPalette.primary)
         }
-        .alert(
-            systemAlertTitle(for: selectedSystemAlert),
-            isPresented: Binding(
-                get: { selectedSystemAlert != nil },
-                set: { if !$0 { selectedSystemAlert = nil } }
-            )
-        ) {
-            Button("Đã hiểu", role: .cancel) {
-                selectedSystemAlert = nil
-            }
-        } message: {
-            Text(selectedSystemAlert?.previewText ?? "")
-        }
-        .alert(
-            "Không thể mở bài viết",
-            isPresented: Binding(
-                get: { unavailablePostAlert != nil },
-                set: { if !$0 { unavailablePostAlert = nil } }
-            )
-        ) {
-            Button("Đóng", role: .cancel) {
-                unavailablePostAlert = nil
-            }
-        } message: {
-            Text(unavailablePostAlert ?? "")
-        }
+        .padding(12)
+        .background(AppPalette.warningSoft)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var headerCard: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(vm.unreadTotalCount > 0
-                     ? "\(vm.unreadTotalCount) thông báo chưa đọc"
+                Text(unreadTotalCount > 0
+                     ? "\(unreadTotalCount) thông báo chưa đọc"
                      : "Tất cả thông báo đã cập nhật")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(AppPalette.textPrimary)
                     .lineLimit(2)
-                Text("Tương tác, @mention, nhắc lịch & kiểm duyệt")
+                Text("Bảo mật, tương tác, @mention & nhắc lịch")
                     .font(.caption2)
                     .foregroundColor(AppPalette.textSecondary)
                     .lineLimit(2)
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-            if vm.hasUnread {
+            if unreadTotalCount > 0 {
                 Button {
                     HapticFeedback.light()
                     Task { await vm.markAllRead(using: engineManager) }
@@ -376,15 +603,76 @@ struct NotificationsTabView: View {
         .solidCard(cornerRadius: 14, padding: layoutMetrics.cardPadding)
     }
 
-    private func notificationRow(_ notif: NotificationRecord) -> some View {
-        let type = notif.notificationType.uppercased()
-        let actorName = resolvedActorName(for: notif, normalizedType: type)
-        let (actionText, badgeIcon, badgeColor) = notificationPresentation(for: type)
-        let isModerationOrSystem = NotificationsViewModel.moderationAndSystemTypes.contains(type)
+    private func systemNotificationRow(_ sys: SystemNotificationRecord) -> some View {
+        let title = UnifiedNotificationHelper.resolvedSystemTitle(for: sys)
+        let bodyText = UnifiedNotificationHelper.resolvedSystemBody(for: sys)
+        let (badgeIcon, badgeColor) = UnifiedNotificationHelper.systemPresentation(for: sys)
 
         return Button {
             HapticFeedback.light()
-            Task { await handleNotificationTap(notif) }
+            Task { await vm.markSingleSystemRead(sys, using: engineManager) }
+            selectedAlertDetail = NotificationAlertDetail(title: title, message: bodyText)
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(badgeColor.opacity(0.16))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: badgeIcon)
+                        .font(.title3.weight(.semibold))
+                        .foregroundColor(badgeColor)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 4) {
+                        Text(verbatim: title)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(AppPalette.textPrimary)
+                            .lineLimit(2)
+                        Spacer()
+                        if !sys.isRead {
+                            Circle()
+                                .fill(AppPalette.primary)
+                                .frame(width: 8, height: 8)
+                        }
+                    }
+
+                    Text(verbatim: bodyText)
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text(VietnameseTimeFormatter.relative(from: sys.createdAt))
+                        .font(.caption2)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(sys.isRead ? AppPalette.surface : AppPalette.primarySoft)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(
+                        sys.isRead ? AppPalette.border.opacity(0.45) : badgeColor.opacity(0.42),
+                        lineWidth: 0.75
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func interactionNotificationRow(_ notif: NotificationRecord) -> some View {
+        let type = notif.notificationType.uppercased()
+        let actorName = UnifiedNotificationHelper.resolvedActorName(for: notif, normalizedType: type)
+        let (actionText, badgeIcon, badgeColor) = UnifiedNotificationHelper.interactionPresentation(for: type)
+        let isModerationOrSystem = NotificationsViewModel.moderationAndSystemTypes.contains(type)
+        let preview = notif.previewText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return Button {
+            HapticFeedback.light()
+            Task { await handleInteractionTap(notif) }
         } label: {
             HStack(alignment: .top, spacing: 12) {
                 ZStack(alignment: .bottomTrailing) {
@@ -413,7 +701,7 @@ struct NotificationsTabView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 4) {
-                        Text(actorName)
+                        Text(verbatim: actorName)
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(AppPalette.textPrimary)
                             .lineLimit(1)
@@ -428,12 +716,13 @@ struct NotificationsTabView: View {
                         }
                     }
 
-                    Text(actionText)
+                    Text(verbatim: actionText)
                         .font(.caption.weight(.medium))
                         .foregroundColor(type == "POST_MODERATION" ? AppPalette.danger : AppPalette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                    if !notif.previewText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(isModerationOrSystem ? notif.previewText : "\"\(notif.previewText)\"")
+                    if !preview.isEmpty {
+                        Text(verbatim: isModerationOrSystem ? preview : "\"\(preview)\"")
                             .font(.caption2)
                             .foregroundColor(AppPalette.textSecondary)
                             .lineLimit(isModerationOrSystem ? 3 : 2)
@@ -461,58 +750,8 @@ struct NotificationsTabView: View {
         .buttonStyle(.plain)
     }
 
-    private func resolvedActorName(for notif: NotificationRecord, normalizedType: String) -> String {
-        switch normalizedType {
-        case "POST_MODERATION":
-            return "Quản trị viên Meyin"
-        case "ACCOUNT_MODERATION", "SYSTEM_NOTICE", "APP_UPDATE", "SECURITY_ALERT":
-            return "Hệ thống Meyin"
-        case "ANNIVERSARY_REMINDER", "COUPLE_REMINDER", "REMINDER", "SCHEDULE_REMINDER":
-            return notif.actorDisplayName.isEmpty ? "Nhắc lịch Meyin" : notif.actorDisplayName
-        default:
-            return notif.actorDisplayName.isEmpty ? notif.actorUsername : notif.actorDisplayName
-        }
-    }
-
-    private func notificationPresentation(for normalizedType: String) -> (String, String, Color) {
-        switch normalizedType {
-        case "POST_LIKE":
-            return ("đã thả cảm xúc bài viết của bạn", "heart.fill", AppPalette.primary)
-        case "POST_COMMENT":
-            return ("đã bình luận bài viết của bạn", "bubble.right.fill", AppPalette.secondary)
-        case "MENTION":
-            return ("đã nhắc đến bạn (@mention) trong bình luận", "at", AppPalette.primary)
-        case "FRIEND_REQUEST":
-            return ("đã gửi cho bạn lời mời kết bạn", "person.badge.plus", AppPalette.success)
-        case "COUPLE_REQUEST":
-            return ("đã gửi cho bạn lời mời ghép đôi", "heart.circle.fill", AppPalette.primary)
-        case "ANNIVERSARY_REMINDER", "COUPLE_REMINDER", "REMINDER", "SCHEDULE_REMINDER":
-            return ("Nhắc lịch kỷ niệm & sự kiện quan trọng", "calendar.badge.clock", AppPalette.warning)
-        case "POST_MODERATION":
-            return ("Thông báo bài viết bị kiểm duyệt / xóa", "exclamationmark.shield.fill", AppPalette.danger)
-        case "ACCOUNT_MODERATION":
-            return ("Thông báo trạng thái & kiểm duyệt tài khoản", "shield.lefthalf.filled", AppPalette.warning)
-        case "SECURITY_ALERT":
-            return ("Cảnh báo bảo mật tài khoản", "lock.shield.fill", AppPalette.danger)
-        case "SYSTEM_NOTICE", "APP_UPDATE":
-            return ("Thông báo hệ thống Meyin", "bell.badge.fill", AppPalette.secondary)
-        default:
-            return ("đã tương tác với bạn", "bell.fill", AppPalette.secondary)
-        }
-    }
-
-    private func systemAlertTitle(for notif: NotificationRecord?) -> String {
-        guard let notif else { return "Thông báo hệ thống" }
-        switch notif.notificationType.uppercased() {
-        case "POST_MODERATION": return "Kiểm duyệt bài viết"
-        case "ACCOUNT_MODERATION": return "Trạng thái tài khoản"
-        case "SECURITY_ALERT": return "Cảnh báo bảo mật"
-        default: return "Thông báo hệ thống"
-        }
-    }
-
-    private func handleNotificationTap(_ notif: NotificationRecord) async {
-        await vm.markSingleRead(notif, using: engineManager)
+    private func handleInteractionTap(_ notif: NotificationRecord) async {
+        await vm.markSingleInteractionRead(notif, using: engineManager)
         let type = notif.notificationType.uppercased()
         switch type {
         case "POST_LIKE", "POST_COMMENT", "MENTION":
@@ -532,10 +771,14 @@ struct NotificationsTabView: View {
             onOpenFriendsTab()
         case "COUPLE_REQUEST", "ANNIVERSARY_REMINDER", "COUPLE_REMINDER", "REMINDER", "SCHEDULE_REMINDER":
             onOpenCouple()
-        case "POST_MODERATION", "ACCOUNT_MODERATION", "SYSTEM_NOTICE", "APP_UPDATE", "SECURITY_ALERT":
-            selectedSystemAlert = notif
         default:
-            break
+            let title = UnifiedNotificationHelper.systemAlertTitle(for: notif)
+            let detail = notif.previewText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let (fallback, _, _) = UnifiedNotificationHelper.interactionPresentation(for: type)
+            selectedAlertDetail = NotificationAlertDetail(
+                title: title,
+                message: detail.isEmpty ? fallback : detail
+            )
         }
     }
 }

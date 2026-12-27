@@ -40,6 +40,7 @@ final class MessagesViewModel: ObservableObject {
 
     private var cancellables: Set<AnyCancellable> = []
     private var hasLoadedOnce: Bool = false
+    private var lastRefreshedAt: Date = .distantPast
 
     func bindEvents(from engineManager: EngineManager) {
         guard cancellables.isEmpty else { return }
@@ -80,6 +81,9 @@ final class MessagesViewModel: ObservableObject {
                 case .wsConnectionChanged(let state):
                     if case .connected = state {
                         self.errorMessage = nil
+                        guard !self.hasLoadedOnce || Date().timeIntervalSince(self.lastRefreshedAt) >= 60.0 else {
+                            return
+                        }
                         Task { [weak self] in
                             await self?.refreshAll(using: engineManager)
                         }
@@ -194,6 +198,7 @@ final class MessagesViewModel: ObservableObject {
             self.friendsMoods = moods
         }
         self.myCurrentMood = engine.getCurrentMood()
+        self.lastRefreshedAt = Date()
 
         seedPreviewsFromCache(using: engine)
     }
@@ -449,11 +454,13 @@ final class MessagesViewModel: ObservableObject {
 }
 
 enum InboxNotificationFolderKind: Identifiable {
+    case all
     case interaction
     case system
 
     var id: String {
         switch self {
+        case .all: return "all"
         case .interaction: return "interaction"
         case .system: return "system"
         }
@@ -509,10 +516,10 @@ struct MessagesView: View {
     }
 
     private var latestNotificationSummary: String {
-        if let sys = engineManager.systemNotifications.first {
-            return "\(sys.title) — \(sys.body)"
-        }
-        return "Tương tác, bảo mật & thông báo hệ thống"
+        UnifiedNotificationHelper.latestBannerSummary(
+            interactions: engineManager.interactionNotifications,
+            system: engineManager.systemNotifications
+        )
     }
 
     private var visibleConversations: [ConversationListItem] {
@@ -637,6 +644,7 @@ struct MessagesView: View {
         .sheet(item: $activeNotificationFolder) { folder in
             InboxNotificationsFolderSheetView(folder: folder)
                 .environmentObject(engineManager)
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showSearchSheet) {
             MessagesSearchSheetView(
@@ -869,7 +877,7 @@ struct MessagesView: View {
     private var inboxNotificationBannerRow: some View {
         Button {
             HapticFeedback.light()
-            activeNotificationFolder = engineManager.unreadSystemNotificationsCount > engineManager.unreadNotificationsCount ? .system : .interaction
+            activeNotificationFolder = .all
         } label: {
             HStack(spacing: 12) {
                 ZStack {
@@ -1604,7 +1612,7 @@ private struct CreateChatGroupSheet: View {
     }
 }
 
-// MARK: - Inbox Notifications Folder Sheet (Interaction & System Alerts)
+// MARK: - Inbox Notifications Sheet (Unified Sync with EngineManager & NotificationsTabView)
 
 private struct InboxNotificationsFolderSheetView: View {
     @EnvironmentObject private var engineManager: EngineManager
@@ -1612,139 +1620,303 @@ private struct InboxNotificationsFolderSheetView: View {
 
     let folder: InboxNotificationFolderKind
 
-    @State private var notifications: [NotificationRecord] = []
+    @State private var selectedTab: NotificationFilterTab = .all
     @State private var isLoading: Bool = false
+    @State private var selectedAlertTitle: String?
+    @State private var selectedAlertBody: String = ""
 
-    private var filteredNotifications: [NotificationRecord] {
-        notifications.filter { item in
-            let t = item.notificationType.uppercased()
-            let isSys = NotificationsViewModel.moderationAndSystemTypes.contains(t)
-                || NotificationsViewModel.reminderTypes.contains(t)
-            switch folder {
-            case .interaction:
-                return NotificationsViewModel.interactionTypes.contains(t)
-            case .system:
-                return isSys
-            }
-        }
+    private var allItems: [UnifiedNotificationItem] {
+        UnifiedNotificationHelper.mergedAndSorted(
+            interactions: engineManager.interactionNotifications,
+            system: engineManager.systemNotifications
+        )
+    }
+
+    private var visibleItems: [UnifiedNotificationItem] {
+        UnifiedNotificationHelper.filter(allItems, by: selectedTab)
+    }
+
+    private var hasUnread: Bool {
+        allItems.contains { !$0.isRead }
     }
 
     var body: some View {
+        let root = sheetMainContent
+        let withToolbar = attachSheetToolbar(to: root)
+        return attachSheetLifecycle(to: withToolbar)
+    }
+
+    @MainActor
+    private var sheetMainContent: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(spacing: 10) {
-                    if isLoading && filteredNotifications.isEmpty && engineManager.systemNotifications.isEmpty {
-                        MeyinLoadingView()
-                            .padding(.vertical, 40)
-                    } else if folder == .system {
-                        if engineManager.systemNotifications.isEmpty && filteredNotifications.isEmpty {
-                            Text("Chưa có thông báo hệ thống nào từ Meyin.")
-                                .font(.subheadline)
-                                .foregroundColor(AppPalette.textSecondary)
-                                .padding(.vertical, 48)
-                        } else {
-                            ForEach(engineManager.systemNotifications, id: \.id) { sys in
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack {
-                                        Label(sys.title, systemImage: "shield.checkmark.fill")
-                                            .font(.subheadline.weight(.bold))
-                                            .foregroundColor(AppPalette.primary)
-                                        Spacer()
-                                        Text(VietnameseTimeFormatter.relative(from: sys.createdAt))
-                                            .font(.caption2)
-                                            .foregroundColor(AppPalette.textSecondary)
-                                    }
-                                    Text(sys.body)
-                                        .font(.caption)
-                                        .foregroundColor(AppPalette.textPrimary)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .solidCard(cornerRadius: 14, padding: 14)
-                            }
-                            ForEach(filteredNotifications, id: \.id) { notif in
-                                notificationCard(notif)
-                            }
-                        }
-                    } else {
-                        if filteredNotifications.isEmpty {
-                            Text("Chưa có thông báo tương tác nào.")
-                                .font(.subheadline)
-                                .foregroundColor(AppPalette.textSecondary)
-                                .padding(.vertical, 48)
-                        } else {
-                            ForEach(filteredNotifications, id: \.id) { notif in
-                                notificationCard(notif)
-                            }
-                        }
+            VStack(spacing: 0) {
+                Picker("Bộ lọc thông báo", selection: $selectedTab) {
+                    ForEach(NotificationFilterTab.allCases) { tab in
+                        Text(tab.title).tag(tab)
                     }
                 }
-                .padding(16)
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        sheetListContent
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 20)
+                }
+                .refreshable {
+                    await refreshNotifications()
+                }
             }
             .background(AppPalette.background.ignoresSafeArea())
-            .navigationTitle(folder == .interaction ? "Thông báo" : "Thông báo hệ thống")
+            .navigationTitle("Thông báo")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Đóng") { dismiss() }
                 }
-            }
-            .task {
-                await loadAndMarkRead()
+                if hasUnread {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Đọc hết") {
+                            HapticFeedback.light()
+                            Task { await engineManager.refreshAllNotifications(markAllRead: true) }
+                        }
+                    }
+                }
             }
         }
     }
 
-    private func notificationCard(_ notif: NotificationRecord) -> some View {
-        HStack(spacing: 12) {
-            AvatarCircleView(
-                avatarUrl: notif.actorAvatarUrl,
-                displayName: notif.actorDisplayName.isEmpty ? notif.actorUsername : notif.actorDisplayName,
-                size: 40
+    @MainActor
+    private func attachSheetToolbar<Content: View>(to content: Content) -> some View {
+        content.alert(
+            selectedAlertTitle ?? "Thông báo hệ thống",
+            isPresented: Binding(
+                get: { selectedAlertTitle != nil },
+                set: { if !$0 { selectedAlertTitle = nil } }
             )
-            VStack(alignment: .leading, spacing: 3) {
-                Text(notif.actorDisplayName.isEmpty ? notif.actorUsername : notif.actorDisplayName)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundColor(AppPalette.textPrimary)
-                if !notif.previewText.isEmpty {
-                    Text(notif.previewText)
-                        .font(.caption)
-                        .foregroundColor(AppPalette.textSecondary)
-                        .lineLimit(2)
-                }
-                Text(VietnameseTimeFormatter.relative(from: notif.createdAt))
-                    .font(.caption2)
+        ) {
+            Button("Đã hiểu", role: .cancel) { selectedAlertTitle = nil }
+        } message: {
+            Text(verbatim: selectedAlertBody)
+        }
+    }
+
+    @MainActor
+    private func attachSheetLifecycle<Content: View>(to content: Content) -> some View {
+        content.task {
+            switch folder {
+            case .all: selectedTab = .all
+            case .interaction: selectedTab = .interactions
+            case .system: selectedTab = .systemAndModeration
+            }
+            await refreshNotifications()
+        }
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var sheetListContent: some View {
+        if isLoading && visibleItems.isEmpty {
+            MeyinLoadingView()
+                .padding(.vertical, 48)
+        } else if visibleItems.isEmpty {
+            VStack(spacing: 10) {
+                Image(systemName: "bell.slash.fill")
+                    .font(.system(size: 32))
+                    .foregroundColor(AppPalette.textSecondary)
+                Text("Chưa có thông báo nào.")
+                    .font(.subheadline)
                     .foregroundColor(AppPalette.textSecondary)
             }
-            Spacer()
+            .padding(.vertical, 48)
+        } else {
+            ForEach(visibleItems) { item in
+                switch item {
+                case .system(let sys):
+                    systemNotificationCard(sys)
+                case .interaction(let notif):
+                    interactionNotificationCard(notif)
+                }
+            }
         }
-        .solidCard(cornerRadius: 14, padding: 12)
     }
 
-    private func loadAndMarkRead() async {
-        guard let engine = engineManager.engine else { return }
+    @MainActor
+    private func systemNotificationCard(_ sys: SystemNotificationRecord) -> some View {
+        let title = UnifiedNotificationHelper.resolvedSystemTitle(for: sys)
+        let bodyText = UnifiedNotificationHelper.resolvedSystemBody(for: sys)
+        let (iconName, tint) = UnifiedNotificationHelper.systemPresentation(for: sys)
+
+        return Button {
+            HapticFeedback.light()
+            Task { await markSystemRead(sys) }
+            selectedAlertTitle = title
+            selectedAlertBody = bodyText
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(tint.opacity(0.16))
+                        .frame(width: 42, height: 42)
+                    Image(systemName: iconName)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(tint)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(verbatim: title)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(AppPalette.textPrimary)
+                            .lineLimit(2)
+                        Spacer()
+                        if !sys.isRead {
+                            Circle()
+                                .fill(AppPalette.primary)
+                                .frame(width: 8, height: 8)
+                        }
+                    }
+                    Text(verbatim: bodyText)
+                        .font(.caption)
+                        .foregroundColor(AppPalette.textSecondary)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(VietnameseTimeFormatter.relative(from: sys.createdAt))
+                        .font(.caption2)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(sys.isRead ? AppPalette.surface : AppPalette.primarySoft)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(sys.isRead ? AppPalette.border.opacity(0.45) : tint.opacity(0.42), lineWidth: 0.75)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @MainActor
+    private func interactionNotificationCard(_ notif: NotificationRecord) -> some View {
+        let type = notif.notificationType.uppercased()
+        let actorName = UnifiedNotificationHelper.resolvedActorName(for: notif, normalizedType: type)
+        let (actionText, badgeIcon, badgeColor) = UnifiedNotificationHelper.interactionPresentation(for: type)
+        let isModerationOrSystem = NotificationsViewModel.moderationAndSystemTypes.contains(type)
+        let preview = notif.previewText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return Button {
+            HapticFeedback.light()
+            Task { await markInteractionRead(notif) }
+            if isModerationOrSystem {
+                selectedAlertTitle = UnifiedNotificationHelper.systemAlertTitle(for: notif)
+                selectedAlertBody = preview.isEmpty ? actionText : preview
+            }
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                ZStack(alignment: .bottomTrailing) {
+                    if isModerationOrSystem {
+                        ZStack {
+                            Circle()
+                                .fill(badgeColor.opacity(0.16))
+                                .frame(width: 42, height: 42)
+                            Image(systemName: badgeIcon)
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundColor(badgeColor)
+                        }
+                    } else {
+                        AvatarCircleView(avatarUrl: notif.actorAvatarUrl, displayName: actorName, size: 42)
+                        ZStack {
+                            Circle()
+                                .fill(badgeColor)
+                                .frame(width: 17, height: 17)
+                            Image(systemName: badgeIcon)
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundColor(.white)
+                        }
+                        .offset(x: 2, y: 2)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 4) {
+                        Text(verbatim: actorName)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(AppPalette.textPrimary)
+                            .lineLimit(1)
+                        if !isModerationOrSystem && notif.actorIsVerifiedRealUser {
+                            VerifiedRealUserStarBadge(compact: true)
+                        }
+                        Spacer()
+                        if !notif.isRead {
+                            Circle()
+                                .fill(AppPalette.primary)
+                                .frame(width: 8, height: 8)
+                        }
+                    }
+                    Text(verbatim: actionText)
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(type == "POST_MODERATION" ? AppPalette.danger : AppPalette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !preview.isEmpty {
+                        Text(verbatim: isModerationOrSystem ? preview : "\"\(preview)\"")
+                            .font(.caption2)
+                            .foregroundColor(AppPalette.textSecondary)
+                            .lineLimit(isModerationOrSystem ? 3 : 2)
+                    }
+                    Text(VietnameseTimeFormatter.relative(from: notif.createdAt))
+                        .font(.caption2)
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(notif.isRead ? AppPalette.surface : AppPalette.primarySoft)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(
+                        notif.isRead ? AppPalette.border.opacity(0.45) : AppPalette.primary.opacity(0.35),
+                        lineWidth: 0.75
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func refreshNotifications() async {
         isLoading = true
         defer { isLoading = false }
+        await engineManager.refreshAllNotifications(markAllRead: false)
+    }
 
-        if folder == .system {
-            await engineManager.refreshSystemNotifications(markRead: true)
+    private func markInteractionRead(_ notif: NotificationRecord) async {
+        guard !notif.isRead, let engine = engineManager.engine else { return }
+        engineManager.interactionNotifications = engineManager.interactionNotifications.map { item in
+            item.id == notif.id ? UnifiedNotificationHelper.markReadCopy(item, isRead: true) : item
         }
-        if let snap = try? await engine.fetchNotifications() {
-            self.notifications = snap.notifications
-            let unreadIds = snap.notifications
-                .filter { !$0.isRead }
-                .filter { item in
-                    let t = item.notificationType.uppercased()
-                    let isSys = NotificationsViewModel.moderationAndSystemTypes.contains(t)
-                        || NotificationsViewModel.reminderTypes.contains(t)
-                    return folder == .system ? isSys : NotificationsViewModel.interactionTypes.contains(t)
-                }
-                .map(\.id)
-            for id in unreadIds {
-                _ = try? await engine.markNotificationsRead(notificationId: id)
-            }
-            if !unreadIds.isEmpty {
-                engineManager.unreadNotificationsCount = max(0, engineManager.unreadNotificationsCount - unreadIds.count)
-            }
+        engineManager.unreadNotificationsCount = max(0, engineManager.unreadNotificationsCount - 1)
+        engineManager.syncAppBadgeCount()
+        if let remaining = try? await engine.markNotificationsRead(notificationId: notif.id) {
+            engineManager.unreadNotificationsCount = max(0, Int(remaining))
+            engineManager.syncAppBadgeCount()
+        }
+    }
+
+    private func markSystemRead(_ sys: SystemNotificationRecord) async {
+        guard !sys.isRead, let engine = engineManager.engine else { return }
+        engineManager.systemNotifications = engineManager.systemNotifications.map { item in
+            item.id == sys.id ? UnifiedNotificationHelper.markSystemReadCopy(item, isRead: true) : item
+        }
+        engineManager.unreadSystemNotificationsCount = max(0, engineManager.unreadSystemNotificationsCount - 1)
+        engineManager.syncAppBadgeCount()
+        if let remaining = try? await engine.markSystemNotificationsRead(notificationIds: [sys.id]) {
+            engineManager.unreadSystemNotificationsCount = max(0, Int(remaining))
+            engineManager.syncAppBadgeCount()
         }
     }
 }

@@ -257,10 +257,12 @@ private final class ReelsClipsViewModel: ObservableObject {
 struct ReelsClipsView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @ObservedObject private var layoutMetrics = DeviceLayoutMetrics.shared
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var vm = ReelsClipsViewModel()
 
     var bottomOverlayPadding: CGFloat = 20
     var refreshTrigger: Int = 0
+    var isTabActive: Bool = true
 
     @State private var activePostId: String?
     @State private var previousActivePostId: String?
@@ -394,8 +396,13 @@ struct ReelsClipsView: View {
         }
     }
 
+    private var isEffectivelyActive: Bool {
+        isTabActive && scenePhase == .active
+    }
+
     private func isClipPageActive(_ clipId: String) -> Bool {
-        activePostId == clipId
+        isEffectivelyActive
+            && activePostId == clipId
             && commentingClip == nil
             && sharingClipTarget == nil
             && reportingClipTarget == nil
@@ -477,6 +484,8 @@ struct ReelsClipsView: View {
     private func attachReelsLifecycle<Content: View>(to content: Content) -> some View {
         content
             .task { await handleReelsInitialTask() }
+            .onChange(of: isTabActive) { active in handleReelsTabActiveChanged(active) }
+            .onChange(of: scenePhase) { newPhase in handleReelsScenePhaseChanged(newPhase) }
             .onChange(of: refreshTrigger) { _ in handleReelsRefresh() }
             .onChange(of: reelsClipIds) { ids in handleClipIdsChanged(ids) }
             .onChange(of: activePostId) { nextId in handleActivePostChanged(nextId) }
@@ -513,10 +522,30 @@ struct ReelsClipsView: View {
     @MainActor
     private func handleReelsInitialTask() async {
         FeedEventTracker.shared.startIfNeeded()
+        if isEffectivelyActive {
+            DozMediaPlayerManager.shared.pauseIfPlaying()
+        }
         await vm.loadInitialIfNeeded()
         if activePostId == nil, let first = vm.clips.first {
             activePostId = first.id
         }
+    }
+
+    @MainActor
+    private func handleReelsTabActiveChanged(_ active: Bool) {
+        if active && scenePhase == .active {
+            DozMediaPlayerManager.shared.pauseIfPlaying()
+        } else {
+            FeedEventTracker.shared.endAllImpressions()
+            Task { await FeedEventTracker.shared.flushNow() }
+        }
+    }
+
+    @MainActor
+    private func handleReelsScenePhaseChanged(_ phase: ScenePhase) {
+        guard phase != .active else { return }
+        FeedEventTracker.shared.endAllImpressions()
+        Task { await FeedEventTracker.shared.flushNow() }
     }
 
     @MainActor
@@ -771,6 +800,7 @@ struct ReelsClipsView: View {
 
 private struct ReelClipPageView: View {
     @EnvironmentObject private var engineManager: EngineManager
+    @Environment(\.scenePhase) private var scenePhase
 
     let clip: FeedPostRecord
     var locationLabel: String? = nil
@@ -808,6 +838,10 @@ private struct ReelClipPageView: View {
     @State private var showSeekbarOverlay: Bool = false
     @State private var seekbarAutoHideTask: Task<Void, Never>?
     @State private var captionExpanded: Bool = false
+
+    private var canPlayNow: Bool {
+        isActive && scenePhase == .active && !isHoldPaused && !isManuallyPaused
+    }
 
     private var authorName: String {
         clip.authorDisplayName.isEmpty ? clip.authorUsername : clip.authorDisplayName
@@ -964,8 +998,10 @@ private struct ReelClipPageView: View {
             }
         }
         .onAppear {
-            if isActive {
+            if canPlayNow {
                 syncPlayback()
+            } else {
+                player?.pause()
             }
         }
         .onChange(of: isActive) { active in
@@ -981,8 +1017,33 @@ private struct ReelClipPageView: View {
                 syncPlayback()
             }
         }
+        .onChange(of: scenePhase) { newPhase in
+            if newPhase != .active {
+                pendingSingleTapTask?.cancel()
+                pendingSingleTapTask = nil
+                preparePlayerTask?.cancel()
+                preparePlayerTask = nil
+                isHoldPaused = false
+                player?.pause()
+                AudioPlaybackCoordinator.shared.releaseFocus(owner: .video(id: clip.id), deactivateSession: true)
+            } else {
+                syncPlayback()
+            }
+        }
         .onChange(of: isMuted) { muted in
             player?.isMuted = muted
+            if !muted && canPlayNow {
+                AudioPlaybackCoordinator.shared.claimVideoFocus(id: clip.id, hasSound: true)
+            } else if muted {
+                AudioPlaybackCoordinator.shared.releaseFocus(owner: .video(id: clip.id), deactivateSession: true)
+            }
+        }
+        .onReceive(AudioPlaybackCoordinator.shared.yieldVideoPublisher) { exceptId in
+            guard exceptId != clip.id else { return }
+            if player != nil || preparePlayerTask != nil {
+                isManuallyPaused = true
+                player?.pause()
+            }
         }
         .onDisappear {
             pendingSingleTapTask?.cancel()
@@ -1305,7 +1366,7 @@ private struct ReelClipPageView: View {
     // MARK: - Player Lifecycle
 
     private func preparePlayerIfNeeded() {
-        guard isActive,
+        guard canPlayNow,
               player == nil,
               preparePlayerTask == nil,
               let rawVideo = clip.videoUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1315,10 +1376,14 @@ private struct ReelClipPageView: View {
 
         preparePlayerTask = Task { @MainActor in
             defer { preparePlayerTask = nil }
+            // Let tab opacity transition finish cleanly before heavy video decode/download starts.
+            try? await Task.sleep(nanoseconds: MeyinMotion.tabTransitionDelayNs)
+            guard !Task.isCancelled, canPlayNow, player == nil else { return }
             let item: AVPlayerItem
             if let prepared = try? await ProtectedVideoLoader.preparePlayableItem(
                 for: rawVideo,
-                using: EngineManager.shared
+                using: EngineManager.shared,
+                configureAudio: !isMuted && canPlayNow
             ) {
                 item = prepared
             } else if let fallback = EngineManager.shared.makeProtectedPlayerItem(for: rawVideo) {
@@ -1327,7 +1392,7 @@ private struct ReelClipPageView: View {
                 return
             }
 
-            guard !Task.isCancelled, isActive, player == nil else { return }
+            guard !Task.isCancelled, canPlayNow, player == nil else { return }
             let created = AVPlayer(playerItem: item)
             created.isMuted = isMuted
             created.actionAtItemEnd = .none
@@ -1358,7 +1423,7 @@ private struct ReelClipPageView: View {
                     FeedEventTracker.shared.trackLoop(post: clip)
                     created.seek(to: .zero)
                     currentSeconds = 0
-                    if isActive && !isHoldPaused && !isManuallyPaused {
+                    if canPlayNow {
                         created.play()
                     }
                 }
@@ -1370,13 +1435,19 @@ private struct ReelClipPageView: View {
     }
 
     private func syncPlayback() {
-        if isActive && !isHoldPaused && !isManuallyPaused {
+        if canPlayNow {
             preparePlayerIfNeeded()
-            ProtectedVideoLoader.configurePlaybackAudioSession()
+            guard player != nil else { return }
+            if !isMuted {
+                AudioPlaybackCoordinator.shared.claimVideoFocus(id: clip.id, hasSound: true)
+            }
             player?.isMuted = isMuted
             player?.play()
         } else {
+            preparePlayerTask?.cancel()
+            preparePlayerTask = nil
             player?.pause()
+            AudioPlaybackCoordinator.shared.releaseFocus(owner: .video(id: clip.id), deactivateSession: true)
         }
     }
 
@@ -1394,6 +1465,7 @@ private struct ReelClipPageView: View {
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
+        AudioPlaybackCoordinator.shared.releaseFocus(owner: .video(id: clip.id), deactivateSession: true)
     }
 }
 

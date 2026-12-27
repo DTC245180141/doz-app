@@ -78,101 +78,173 @@ struct PostSearchSheetView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 10) {
-                Picker("Loại tìm kiếm", selection: $selectedTab) {
-                    ForEach(PostSearchTab.allCases) { tab in
-                        Text(tab.rawValue).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
+        let base = searchMainContent
+        let withLifecycle = attachSearchLifecycle(to: base)
+        return attachSearchModals(to: withLifecycle)
+    }
 
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundColor(AppPalette.textSecondary)
-                    TextField("Tìm kiếm bài viết, clip, tác giả...", text: $query)
-                        .onSubmit {
-                            saveRecentKeyword(query)
-                            triggerSearch(immediate: true)
-                        }
-                    if !query.isEmpty {
-                        Button {
-                            query = ""
-                            remoteResults = []
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundColor(AppPalette.textSecondary)
-                        }
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(AppPalette.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
+    private var searchMainContent: some View {
+        VStack(spacing: 0) {
+            searchHeaderBar
+
+            VStack(spacing: 12) {
+                MeyinSegmentedControl(
+                    options: PostSearchTab.allCases.map(\.rawValue),
+                    selectedIndex: selectedTab == .video ? 0 : 1,
+                    onSelect: { idx in
+                        selectedTab = idx == 0 ? .video : .post
+                    },
+                    height: 36,
+                    cornerRadius: 10
                 )
                 .padding(.horizontal, 16)
 
-                if let onOpenPeopleSearch {
-                    Button {
-                        dismiss()
-                        onOpenPeopleSearch()
-                    } label: {
-                        HStack {
-                            Label("Tìm kiếm bạn bè & nhóm cộng đồng", systemImage: "person.2.fill")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(AppPalette.primary)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption2)
-                                .foregroundColor(AppPalette.textSecondary)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(AppPalette.primarySoft)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
+                searchInputField
                     .padding(.horizontal, 16)
-                }
 
-                ScrollView {
-                    LazyVStack(spacing: 10) {
-                        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            recentKeywordsSection
-                        } else if isSearching && displayedResults.isEmpty {
-                            VStack(spacing: 10) {
-                                MeyinLoadingView()
-                                Text("Đang tìm kiếm...")
-                                    .font(.caption)
-                                    .foregroundColor(AppPalette.textSecondary)
-                            }
-                            .padding(.vertical, 40)
-                        } else if displayedResults.isEmpty {
-                            Text("Không tìm thấy kết quả phù hợp cho \"\(query)\".")
-                                .font(.subheadline)
-                                .foregroundColor(AppPalette.textSecondary)
-                                .padding(.vertical, 40)
-                        } else {
-                            ForEach(displayedResults, id: \.id) { post in
-                                resultRow(post)
-                            }
-                        }
+                if let onOpenPeopleSearch {
+                    peopleSearchRow(onOpenPeopleSearch: onOpenPeopleSearch)
+                        .padding(.horizontal, 16)
+                }
+            }
+            .padding(.top, 12)
+            .padding(.bottom, 12)
+
+            searchResultsScroll
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppPalette.background.ignoresSafeArea())
+    }
+
+    private var searchHeaderBar: some View {
+        ZStack {
+            Text("Tìm kiếm")
+                .font(.headline.weight(.semibold))
+                .foregroundColor(AppPalette.textPrimary)
+                .frame(maxWidth: .infinity)
+                .multilineTextAlignment(.center)
+
+            HStack {
+                Button {
+                    HapticFeedback.light()
+                    dismiss()
+                } label: {
+                    Text("Đóng")
+                        .font(.body.weight(.regular))
+                        .foregroundColor(MeyinAccent.purple)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+        }
+        .frame(height: 52)
+        .background(AppPalette.canvas)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(AppPalette.border.opacity(0.45))
+                .frame(height: 0.5)
+        }
+    }
+
+    private var searchInputField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundColor(AppPalette.textSecondary)
+            TextField("Tìm kiếm bài viết, clip, tác giả...", text: $query)
+                .font(.subheadline)
+                .submitLabel(.search)
+                .onSubmit {
+                    saveRecentKeyword(query)
+                    triggerSearch(immediate: true)
+                }
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                    remoteResults = []
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(AppPalette.textSecondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .background(AppPalette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(AppPalette.border.opacity(0.55), lineWidth: 0.7)
+        )
+    }
+
+    private func peopleSearchRow(onOpenPeopleSearch: @escaping () -> Void) -> some View {
+        Button {
+            HapticFeedback.light()
+            dismiss()
+            onOpenPeopleSearch()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "person.2.fill")
+                    .font(.subheadline)
+                    .foregroundColor(MeyinAccent.purple)
+                Text("Tìm kiếm bạn bè & nhóm cộng đồng")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(MeyinAccent.purple)
+                    .lineLimit(1)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(MeyinAccent.purple.opacity(0.7))
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 44)
+            .background(MeyinAccent.purple.opacity(0.10))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var searchResultsScroll: some View {
+        ScrollView {
+            LazyVStack(spacing: 10) {
+                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    recentKeywordsSection
+                } else if isSearching && displayedResults.isEmpty {
+                    VStack(spacing: 10) {
+                        MeyinLoadingView()
+                        Text("Đang tìm kiếm...")
+                            .font(.caption)
+                            .foregroundColor(AppPalette.textSecondary)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 64)
+                } else if displayedResults.isEmpty {
+                    Text(verbatim: "Không tìm thấy kết quả phù hợp cho \"\(query)\".")
+                        .font(.subheadline)
+                        .foregroundColor(AppPalette.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 64)
+                } else {
+                    ForEach(displayedResults, id: \.id) { post in
+                        resultRow(post)
+                    }
                 }
             }
-            .background(AppPalette.background.ignoresSafeArea())
-            .navigationTitle("Tìm kiếm")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Đóng") { dismiss() }
-                }
-            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func attachSearchLifecycle<Content: View>(to content: Content) -> some View {
+        content
             .onAppear {
                 selectedTab = initialTab
                 recentKeywords = UserDefaults.standard.stringArray(forKey: Self.historyDefaultsKey) ?? []
@@ -183,6 +255,10 @@ struct PostSearchSheetView: View {
             .onChange(of: selectedTab) { _ in
                 triggerSearch(immediate: true)
             }
+    }
+
+    private func attachSearchModals<Content: View>(to content: Content) -> some View {
+        content
             .fullScreenCover(item: $selectedVideoPost) { post in
                 if let videoPath = post.videoUrl {
                     FullScreenVideoPlayerSheet(
@@ -200,43 +276,46 @@ struct PostSearchSheetView: View {
                 )
             }
             .sheet(item: $selectedDetailPost) { post in
-                NavigationStack {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack(spacing: 10) {
-                                AvatarCircleView(
-                                    avatarUrl: post.authorAvatarUrl,
-                                    displayName: post.authorDisplayName.isEmpty ? post.authorUsername : post.authorDisplayName,
-                                    size: 40
-                                )
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(post.authorDisplayName.isEmpty ? post.authorUsername : post.authorDisplayName)
-                                        .font(.subheadline.weight(.bold))
-                                    Text("@\(post.authorUsername)")
-                                        .font(.caption)
-                                        .foregroundColor(AppPalette.textSecondary)
-                                }
-                            }
-                            if !post.content.isEmpty {
-                                Text(post.content)
-                                    .font(.body)
-                            }
-                            if let img = post.imageUrls.first {
-                                ProtectedAsyncImage(urlOrPath: img, contentMode: .fill)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 240)
-                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            }
-                        }
-                        .padding(18)
-                    }
-                    .navigationTitle("Chi tiết bài viết")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Đóng") { selectedDetailPost = nil }
+                postDetailSheetContent(post)
+            }
+    }
+
+    private func postDetailSheetContent(_ post: FeedPostRecord) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        AvatarCircleView(
+                            avatarUrl: post.authorAvatarUrl,
+                            displayName: post.authorDisplayName.isEmpty ? post.authorUsername : post.authorDisplayName,
+                            size: 40
+                        )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(post.authorDisplayName.isEmpty ? post.authorUsername : post.authorDisplayName)
+                                .font(.subheadline.weight(.bold))
+                            Text("@\(post.authorUsername)")
+                                .font(.caption)
+                                .foregroundColor(AppPalette.textSecondary)
                         }
                     }
+                    if !post.content.isEmpty {
+                        Text(post.content)
+                            .font(.body)
+                    }
+                    if let img = post.imageUrls.first {
+                        ProtectedAsyncImage(urlOrPath: img, contentMode: .fill)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 240)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                }
+                .padding(18)
+            }
+            .navigationTitle("Chi tiết bài viết")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { selectedDetailPost = nil }
                 }
             }
         }
@@ -256,7 +335,7 @@ struct PostSearchSheetView: View {
                         UserDefaults.standard.removeObject(forKey: Self.historyDefaultsKey)
                     }
                     .font(.caption.weight(.semibold))
-                    .foregroundColor(AppPalette.primary)
+                    .foregroundColor(MeyinAccent.purple)
                 }
 
                 ForEach(recentKeywords, id: \.self) { kw in
@@ -280,10 +359,19 @@ struct PostSearchSheetView: View {
             }
             .solidCard()
         } else {
-            Text("Nhập từ khóa để tìm Video Clips hoặc Bài viết.")
-                .font(.caption)
-                .foregroundColor(AppPalette.textSecondary)
-                .padding(.top, 36)
+            VStack(spacing: 12) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 32, weight: .light))
+                    .foregroundColor(AppPalette.textSecondary.opacity(0.45))
+                Text("Nhập từ khóa để tìm Video Clips hoặc Bài viết.")
+                    .font(.subheadline)
+                    .foregroundColor(AppPalette.textSecondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 28)
+            .padding(.top, 92)
+            .padding(.bottom, 92)
         }
     }
 

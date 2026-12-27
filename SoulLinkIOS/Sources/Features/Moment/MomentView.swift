@@ -357,12 +357,12 @@ struct MomentView: View {
 
     var isActive: Bool = true
     var bottomClearance: CGFloat = 84
+    @Binding var showHistoryView: Bool
 
     @State private var moments: [MomentEntry] = []
     @State private var momentFriends: [MomentFriend] = []
     @State private var allAppFriends: [FriendLocationInfo] = []
     @State private var selectedFilterId: String = kMomentFilterAll
-    @State private var showHistoryView: Bool = false
     @State private var showFriendsSheet: Bool = false
     @State private var selectedDay: CalendarDaySelection?
 
@@ -506,13 +506,7 @@ struct MomentView: View {
     }
 
     private var cameraTopHeader: some View {
-        HStack {
-            Text("Moment")
-                .font(.title3.bold())
-                .foregroundColor(AppPalette.textPrimary)
-
-            Spacer()
-
+        ZStack {
             Menu {
                 Button("Mọi người (\(momentFriends.count))") { selectedFilterId = kMomentFilterAll }
                 Button("Của tôi") { selectedFilterId = kMomentFilterMe }
@@ -538,28 +532,35 @@ struct MomentView: View {
                 .overlay(Capsule().stroke(AppPalette.border.opacity(0.6), lineWidth: 0.6))
             }
 
-            Spacer()
+            HStack {
+                Text("Moment")
+                    .font(.title3.bold())
+                    .foregroundColor(AppPalette.textPrimary)
 
-            Button {
-                HapticFeedback.light()
-                showFriendsSheet = true
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "person.badge.plus")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text("\(momentFriends.count)")
-                        .font(.caption.weight(.bold))
+                Spacer()
+
+                Button {
+                    HapticFeedback.light()
+                    showFriendsSheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "person.badge.plus")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("\(momentFriends.count)")
+                            .font(.caption.weight(.bold))
+                    }
+                    .foregroundColor(AppPalette.textPrimary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(AppPalette.surface)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(AppPalette.border.opacity(0.6), lineWidth: 0.6))
                 }
-                .foregroundColor(AppPalette.textPrimary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(AppPalette.surface)
-                .clipShape(Capsule())
-                .overlay(Capsule().stroke(AppPalette.border.opacity(0.6), lineWidth: 0.6))
+                .buttonStyle(.plain)
+                .accessibilityLabel("Quản lý Bạn bè Moment")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Quản lý Bạn bè Moment")
         }
+        .frame(height: 44)
     }
 
     private var cameraSquarePreviewFrame: some View {
@@ -675,30 +676,33 @@ struct MomentView: View {
 
     private var cameraControlsRow: some View {
         HStack {
-            // Left: Latest photo thumbnail with Calendar badge
+            // Left: Latest photo thumbnail with Calendar badge, or centered calendar icon
             Button {
                 HapticFeedback.light()
                 showHistoryView = true
             } label: {
-                ZStack(alignment: .bottomTrailing) {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(AppPalette.surface)
-                        .frame(width: 56, height: 56)
+                Group {
                     if let latest = filteredMoments.first {
-                        MomentThumbnailView(entry: latest)
-                            .frame(width: 56, height: 56)
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        Image(systemName: "calendar")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(.white)
-                            .frame(width: 20, height: 20)
-                            .background(Color.black.opacity(0.72))
-                            .clipShape(Circle())
-                            .padding(3)
+                        ZStack(alignment: .bottomTrailing) {
+                            MomentThumbnailView(entry: latest)
+                                .frame(width: 56, height: 56)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            Image(systemName: "calendar")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(width: 18, height: 18)
+                                .background(Color.black.opacity(0.74))
+                                .clipShape(Circle())
+                                .padding(4)
+                        }
                     } else {
-                        Image(systemName: "calendar")
-                            .font(.system(size: 24))
-                            .foregroundColor(AppPalette.textPrimary)
+                        ZStack(alignment: .center) {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(AppPalette.surface)
+                            Image(systemName: "calendar")
+                                .font(.system(size: 23, weight: .medium))
+                                .foregroundColor(AppPalette.textPrimary)
+                        }
                     }
                 }
                 .frame(width: 56, height: 56)
@@ -712,7 +716,7 @@ struct MomentView: View {
 
             Spacer()
 
-            // Center: Large Locket-style circular shutter with pink-purple gradient ring
+            // Center: Large circular shutter with gradient ring
             Button {
                 guard camera.permissionGranted, !camera.isCapturing else { return }
                 HapticFeedback.medium()
@@ -760,7 +764,7 @@ struct MomentView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Xoay camera")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 16)
     }
 
     private var postCaptureActionRow: some View {
@@ -1048,17 +1052,7 @@ private struct MomentCalendarHistoryView: View {
     }
 
     private var calendarTopHeader: some View {
-        HStack {
-            Button(action: onBack) {
-                Image(systemName: "arrow.left")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(AppPalette.textPrimary)
-                    .frame(width: 40, height: 40)
-            }
-            .buttonStyle(.plain)
-
-            Spacer()
-
+        ZStack {
             Menu {
                 Button("Mọi người (\(momentFriends.count))") { onSelectFilter(kMomentFilterAll) }
                 Button("Của tôi") { onSelectFilter(kMomentFilterMe) }
@@ -1081,26 +1075,43 @@ private struct MomentCalendarHistoryView: View {
                 .overlay(Capsule().stroke(AppPalette.border.opacity(0.6), lineWidth: 0.6))
             }
 
-            Spacer()
-
-            HStack(spacing: 4) {
-                Button {
-                    HapticFeedback.light()
-                    showAllGrid = true
-                } label: {
-                    Text("Xem tất cả")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(MeyinAccent.pink)
-                }
-                Button(action: onOpenFriends) {
-                    Image(systemName: "person.badge.plus")
-                        .font(.system(size: 16, weight: .semibold))
+            HStack {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 18, weight: .semibold))
                         .foregroundColor(AppPalette.textPrimary)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 40, height: 40, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Quay lại Camera Moment")
+
+                Spacer()
+
+                HStack(spacing: 12) {
+                    Button {
+                        HapticFeedback.light()
+                        showAllGrid = true
+                    } label: {
+                        Text("Xem tất cả")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(MeyinAccent.purple)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(action: onOpenFriends) {
+                        Image(systemName: "person.badge.plus")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(AppPalette.textPrimary)
+                            .frame(width: 32, height: 32)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Quản lý Bạn bè Moment")
                 }
             }
         }
-        .padding(.vertical, 6)
+        .frame(height: 44)
+        .padding(.vertical, 4)
     }
 
     private var monthSwitcherRow: some View {
@@ -1139,8 +1150,8 @@ private struct MomentCalendarHistoryView: View {
         HStack(spacing: 6) {
             ForEach(["T2", "T3", "T4", "T5", "T6", "T7", "CN"], id: \.self) { label in
                 Text(label)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(AppPalette.textSecondary)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(AppPalette.textPrimary.opacity(0.62))
                     .frame(maxWidth: .infinity)
             }
         }
@@ -1180,7 +1191,11 @@ private struct MomentCalendarHistoryView: View {
             GeometryReader { geo in
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(latest != nil ? AppPalette.surfaceElevated : AppPalette.surface)
+                        .fill(
+                            latest != nil
+                                ? AppPalette.surfaceElevated
+                                : (isToday ? MeyinAccent.purple.opacity(0.10) : AppPalette.surface)
+                        )
 
                     if let latest {
                         MomentThumbnailView(entry: latest)
@@ -1188,7 +1203,7 @@ private struct MomentCalendarHistoryView: View {
                             .clipped()
                         Color.black.opacity(0.28)
                         Text("\(dayNum)")
-                            .font(.caption.bold())
+                            .font(.subheadline.bold())
                             .foregroundColor(.white)
                         if entries.count > 1 {
                             VStack {
@@ -1208,8 +1223,8 @@ private struct MomentCalendarHistoryView: View {
                         }
                     } else {
                         Text("\(dayNum)")
-                            .font(.caption.weight(isToday ? .bold : .regular))
-                            .foregroundColor(isToday ? MeyinAccent.pink : AppPalette.textSecondary)
+                            .font(.subheadline.weight(isToday ? .bold : .medium))
+                            .foregroundColor(isToday ? MeyinAccent.purple : AppPalette.textPrimary.opacity(0.78))
                     }
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
@@ -1217,8 +1232,8 @@ private struct MomentCalendarHistoryView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .stroke(
-                            isToday ? MeyinAccent.pink : AppPalette.border.opacity(0.4),
-                            lineWidth: isToday ? 1.8 : 0.6
+                            isToday ? MeyinAccent.purple : AppPalette.border.opacity(0.55),
+                            lineWidth: isToday ? 1.8 : 0.7
                         )
                 )
             }

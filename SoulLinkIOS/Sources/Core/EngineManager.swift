@@ -55,6 +55,8 @@ final class EngineManager: ObservableObject {
     static let fallbackAppVersionCode: Int32 = 67
     /// Minimum 5-second immunity window after login to ignore stale `SessionExpired` events.
     static let postLoginGraceWindowSeconds: TimeInterval = 6.0
+    /// Minimum age before returning from background triggers a quiet catch-up sync.
+    static let staleSyncThresholdSeconds: TimeInterval = 120.0
 
     static func resolvedAppVersionName() -> String {
         let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
@@ -90,6 +92,8 @@ final class EngineManager: ObservableObject {
     private var sessionExpiryHandled = false
     private var sessionKickedHandled = false
     private var wasBackgrounded = false
+    private var lastBackgroundedAt: Date?
+    private var lastFeedWarmupAt: Date = .distantPast
     private var autoReconnectTask: Task<Void, Never>?
     private var autoReconnectAttempt: Int = 0
     private var fullSyncTask: Task<Void, Never>?
@@ -138,6 +142,19 @@ final class EngineManager: ObservableObject {
     @Published var pinSecurityState: PinSecurityStateRecord?
     @Published var biometricPromptEpoch: Int = 0
 
+    /// True only when the user has enabled App Lock (PIN / Face ID).
+    var isAppLockEnabled: Bool {
+        guard let sec = pinSecurityState else { return false }
+        return sec.pinEnabled && sec.hasPin
+    }
+
+    /// Show the App Switcher privacy mask strictly when App Lock is enabled
+    /// and either currently locked or configured to auto-lock on background.
+    var shouldShowAppSwitcherPrivacyMask: Bool {
+        guard stage == .main, isAppLockEnabled else { return false }
+        return isAppLocked || (pinSecurityState?.autoLockEnabled ?? false)
+    }
+
     @Published var sessionExpiredNotice: String?
     @Published var sessionKickedNotice: SessionKickedNotice?
     @Published var pendingLoginUsernamePrefill: String?
@@ -182,6 +199,7 @@ final class EngineManager: ObservableObject {
     @Published var activeLiveRooms: [LiveRoomRecord] = []
     @Published var activeLiveRoom: LiveRoomRecord?
     @Published var activeLiveIsHost: Bool = false
+    @Published var interactionNotifications: [NotificationRecord] = []
     @Published var systemNotifications: [SystemNotificationRecord] = []
     @Published var unreadSystemNotificationsCount: Int = 0
     @Published var showCreatePinKeyBackupSheet: Bool = false
@@ -367,7 +385,7 @@ final class EngineManager: ObservableObject {
 
     /// Synchronizes Profile, Friends/DM metadata, Chat Groups, Notifications, Archived Conversations, and Feed
     /// immediately after login, session restore, foreground resume, or WebSocket recovery.
-    func triggerFullRealtimeSync(force: Bool = false) {
+    func triggerFullRealtimeSync(force: Bool = false, includeFeedWarmup: Bool = true) {
         guard stage == .main, !isNetworkOffline, let engine else { return }
         if !force && Date().timeIntervalSince(lastFullSyncAt) < 4.0 {
             return
@@ -399,6 +417,7 @@ final class EngineManager: ObservableObject {
             // 2. Notifications & unread badges
             do {
                 let notifSnapshot = try await engine.fetchNotifications()
+                self.interactionNotifications = notifSnapshot.notifications
                 self.unreadNotificationsCount = max(0, Int(notifSnapshot.unreadNotificationsCount))
                 self.unreadMessagesCount = max(0, Int(notifSnapshot.unreadMessagesCount))
                 self.lastSyncErrorMessage = nil
@@ -436,16 +455,20 @@ final class EngineManager: ObservableObject {
             }
             guard !Task.isCancelled, self.stage == .main else { return }
 
-            // 5. Archived conversations, System Notifications, Live Rooms & Feed warm-up
+            // 5. Archived conversations, System Notifications, Live Rooms & optional Feed warm-up
             _ = try? await engine.syncArchivedConversations()
             if let sysFeed = try? await engine.fetchSystemNotifications() {
                 self.systemNotifications = sysFeed.notifications
                 self.unreadSystemNotificationsCount = max(0, Int(sysFeed.unreadCount))
             }
+            self.syncAppBadgeCount()
             if let rooms = try? await engine.fetchActiveLiveRooms() {
                 self.activeLiveRooms = rooms.filter { $0.isActive }
             }
-            _ = try? await engine.fetchFeedPosts()
+            if includeFeedWarmup && (force || Date().timeIntervalSince(self.lastFeedWarmupAt) >= Self.staleSyncThresholdSeconds) {
+                self.lastFeedWarmupAt = Date()
+                _ = try? await engine.fetchFeedPosts()
+            }
 
             evaluatePostAuthE2eeBackupPrompts()
 
@@ -467,6 +490,7 @@ final class EngineManager: ObservableObject {
         let diagnostics: [CoreDiagnosticError]
         let sensitiveLock: String?
         let profileSnapshot: UserProfileRecord?
+        let cachedNotifications: [NotificationRecord]
     }
 
     func initializeEngine() {
@@ -518,6 +542,9 @@ final class EngineManager: ObservableObject {
                 let profileSnapshot: UserProfileRecord? = status.stage.uppercased() == "MAIN"
                     ? created.getProfileSnapshot()
                     : nil
+                let cachedNotifications: [NotificationRecord] = status.stage.uppercased() == "MAIN"
+                    ? ((try? created.getCachedNotifications()) ?? [])
+                    : []
 
                 let snapshot = EngineInitSnapshot(
                     engine: created,
@@ -528,7 +555,8 @@ final class EngineManager: ObservableObject {
                     pinState: pinState,
                     diagnostics: diagnostics,
                     sensitiveLock: sensitiveLock,
-                    profileSnapshot: profileSnapshot
+                    profileSnapshot: profileSnapshot,
+                    cachedNotifications: cachedNotifications
                 )
 
                 await MainActor.run { [weak self] in
@@ -570,6 +598,9 @@ final class EngineManager: ObservableObject {
             self.stage = .main
             if currentProfile == nil {
                 self.currentProfile = snapshot.profileSnapshot ?? snapshot.engine.getProfileSnapshot()
+            }
+            if interactionNotifications.isEmpty && !snapshot.cachedNotifications.isEmpty {
+                self.interactionNotifications = snapshot.cachedNotifications
             }
             if publicHandle.isEmpty, let uname = currentProfile?.username, !uname.isEmpty {
                 self.publicHandle = uname
@@ -696,6 +727,9 @@ final class EngineManager: ObservableObject {
         switch phase {
         case .background:
             wasBackgrounded = true
+            if lastBackgroundedAt == nil {
+                lastBackgroundedAt = Date()
+            }
             autoReconnectTask?.cancel()
             guard stage == .main else { return }
             let sec = engine.getPinSecurityState()
@@ -716,10 +750,14 @@ final class EngineManager: ObservableObject {
             self.pinSecurityState = sec
             guard stage == .main else {
                 wasBackgrounded = false
+                lastBackgroundedAt = nil
                 return
             }
             if wasBackgrounded {
                 wasBackgrounded = false
+                let elapsed = lastBackgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
+                lastBackgroundedAt = nil
+                let isStale = elapsed >= Self.staleSyncThresholdSeconds
                 let shouldLock = (try? engine.shouldLockOnForeground(nowMs: Self.currentEpochMs())) ?? false
                 if shouldLock {
                     isAppLocked = true
@@ -730,8 +768,13 @@ final class EngineManager: ObservableObject {
                 } else {
                     _ = try? engine.markAppUnlocked()
                 }
-                // iOS suspends TCP sockets in background: force clean WS reconnect + catch-up sync
-                reconnectRealtimeNow(triggerFullSync: true)
+                // Preserve UI state & scroll position: reconnect socket only if dropped,
+                // and run a quiet background catch-up only when data is stale.
+                if !engine.isRealtimeWsConnected() && !isNetworkOffline {
+                    reconnectRealtimeNow(triggerFullSync: isStale)
+                } else if isStale && Date().timeIntervalSince(lastFullSyncAt) >= Self.staleSyncThresholdSeconds {
+                    triggerFullRealtimeSync(force: false, includeFeedWarmup: false)
+                }
             } else {
                 ensureRealtimeConnected()
             }
@@ -811,6 +854,8 @@ final class EngineManager: ObservableObject {
             }
 
         case .notificationReceived(let notif, let unreadCount):
+            self.interactionNotifications.removeAll { $0.id == notif.id }
+            self.interactionNotifications.insert(notif, at: 0)
             self.unreadNotificationsCount = max(0, Int(unreadCount))
             self.syncAppBadgeCount()
             if !notif.isRead {
@@ -1576,6 +1621,7 @@ final class EngineManager: ObservableObject {
         self.unreadNotificationsCount = 0
         self.unreadSystemNotificationsCount = 0
         self.syncAppBadgeCount()
+        self.interactionNotifications = []
         self.systemNotifications = []
         self.activeLiveRooms = []
         self.activeLiveRoom = nil
@@ -2175,6 +2221,44 @@ final class EngineManager: ObservableObject {
 
     // MARK: - System Notifications & Live Rooms Wrappers
 
+    func refreshAllNotifications(markAllRead: Bool = false) async {
+        guard let engine else { return }
+        if interactionNotifications.isEmpty,
+           let cached = try? engine.getCachedNotifications(),
+           !cached.isEmpty {
+            self.interactionNotifications = cached
+        }
+        if let snap = try? await engine.fetchNotifications() {
+            self.interactionNotifications = snap.notifications
+            self.unreadNotificationsCount = max(0, Int(snap.unreadNotificationsCount))
+            self.unreadMessagesCount = max(0, Int(snap.unreadMessagesCount))
+        }
+        await refreshSystemNotifications(markRead: markAllRead)
+        if markAllRead && (unreadNotificationsCount > 0 || interactionNotifications.contains { !$0.isRead }) {
+            if let remaining = try? await engine.markNotificationsRead(notificationId: nil) {
+                self.unreadNotificationsCount = max(0, Int(remaining))
+                self.interactionNotifications = self.interactionNotifications.map { n in
+                    NotificationRecord(
+                        id: n.id,
+                        notificationType: n.notificationType,
+                        actorId: n.actorId,
+                        actorUsername: n.actorUsername,
+                        actorDisplayName: n.actorDisplayName,
+                        actorAvatarUrl: n.actorAvatarUrl,
+                        actorIsVerifiedRealUser: n.actorIsVerifiedRealUser,
+                        postId: n.postId,
+                        commentId: n.commentId,
+                        referenceId: n.referenceId,
+                        previewText: n.previewText,
+                        isRead: true,
+                        createdAt: n.createdAt
+                    )
+                }
+            }
+        }
+        self.syncAppBadgeCount()
+    }
+
     func refreshSystemNotifications(markRead: Bool = false) async {
         guard let engine else { return }
         do {
@@ -2197,6 +2281,7 @@ final class EngineManager: ObservableObject {
                     )
                 }
             }
+            self.syncAppBadgeCount()
         } catch {
             // Keep existing system notifications on transient failure
         }

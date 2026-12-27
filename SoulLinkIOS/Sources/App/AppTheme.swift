@@ -181,6 +181,8 @@ struct SolidPrimaryButtonStyle: ButtonStyle {
                     : (configuration.isPressed ? AppPalette.primary.opacity(0.84) : AppPalette.primary)
             )
             .clipShape(Capsule())
+            .scaleEffect(configuration.isPressed && !isDisabled ? 0.97 : 1.0)
+            .animation(MeyinMotion.press, value: configuration.isPressed)
     }
 }
 
@@ -197,6 +199,8 @@ struct SolidSecondaryButtonStyle: ButtonStyle {
                 Capsule()
                     .stroke(AppPalette.border, lineWidth: 0.8)
             )
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .animation(MeyinMotion.press, value: configuration.isPressed)
     }
 }
 

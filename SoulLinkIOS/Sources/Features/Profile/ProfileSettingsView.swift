@@ -5,6 +5,7 @@ import UserNotifications
 struct ProfileSettingsView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
+    @Environment(\.colorScheme) private var colorScheme
 
     let onOpenCloudStorage: () -> Void
     let onOpenPinSettings: () -> Void
@@ -90,11 +91,22 @@ struct ProfileSettingsView: View {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
     }
 
+    private var settingsAccent: Color {
+        colorScheme == .dark ? MeyinAccent.teal : MeyinAccent.tealDeep
+    }
+
     var body: some View {
+        let base = settingsMainContent
+        let withTask = attachSettingsLifecycle(to: base)
+        let withPrimarySheets = attachSettingsPrimarySheets(to: withTask)
+        return attachSettingsSecondarySheets(to: withPrimarySheets)
+    }
+
+    private var settingsMainContent: some View {
         VStack(spacing: 0) {
             settingsTopBar
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 0) {
                     savedAccountsCard
                     sectionHeader("THÔNG TIN LIÊN HỆ & XÁC THỰC")
                     contactAndCccdCard
@@ -106,73 +118,85 @@ struct ProfileSettingsView: View {
                     appInfoCard
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 12)
+                .padding(.top, 14)
                 .padding(.bottom, 36)
             }
             .background(AppPalette.background)
         }
         .background(AppPalette.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .task {
-            loadInitialValues()
-            await checkNotificationStatus()
-            let snap = await MeyinCacheInspector.scanAsync()
-            cacheBytesLabel = MeyinCacheInspector.formatBytes(snap.totalBytes)
-            if openCccdOnStart {
-                openCccdOnStart = false
-                if !isSensitiveLocked { showCccdSheet = true }
+    }
+
+    private func attachSettingsLifecycle<Content: View>(to content: Content) -> some View {
+        content
+            .task {
+                loadInitialValues()
+                await checkNotificationStatus()
+                let snap = await MeyinCacheInspector.scanAsync()
+                cacheBytesLabel = MeyinCacheInspector.formatBytes(snap.totalBytes)
+                if openCccdOnStart {
+                    openCccdOnStart = false
+                    if !isSensitiveLocked { showCccdSheet = true }
+                }
             }
-        }
-        .sheet(isPresented: $showCccdSheet) {
-            CccdVerificationSheet { msg in
-                securityFeedbackIsError = false
-                securityFeedback = msg
-                Task { await refreshMyProfile() }
-            }
-            .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showRevokeCccdSheet) {
-            RevokeCccdSheet { msg in
-                securityFeedbackIsError = false
-                securityFeedback = msg
-                Task { await refreshMyProfile() }
-            }
-            .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showChangePasswordSheet) {
-            ChangePasswordSheet {
-                securityFeedbackIsError = false
-                securityFeedback = "Đã đổi mật khẩu tài khoản thành công!"
-            }
-            .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showE2eeKeysSheet) {
-            E2eeKeyManagementSheet()
+    }
+
+    private func attachSettingsPrimarySheets<Content: View>(to content: Content) -> some View {
+        content
+            .sheet(isPresented: $showCccdSheet) {
+                CccdVerificationSheet { msg in
+                    securityFeedbackIsError = false
+                    securityFeedback = msg
+                    Task { await refreshMyProfile() }
+                }
                 .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showDataQualitySheet) {
-            DataQualitySettingsSheetView()
-                .environmentObject(engineManager)
-        }
-        .sheet(isPresented: $showActiveDevicesSheet) {
-            ActiveSessionsSheetView()
-                .environmentObject(engineManager)
-                .environmentObject(layoutMetrics)
-        }
-        .sheet(isPresented: $showCacheSheet) {
-            MeyinCacheManagerSheet { updatedBytes in
-                cacheBytesLabel = MeyinCacheInspector.formatBytes(updatedBytes)
             }
-        }
-        .sheet(isPresented: $showAppInfoSheet) {
-            AppInfoSheetView()
+            .sheet(isPresented: $showRevokeCccdSheet) {
+                RevokeCccdSheet { msg in
+                    securityFeedbackIsError = false
+                    securityFeedback = msg
+                    Task { await refreshMyProfile() }
+                }
                 .environmentObject(engineManager)
-        }
-        .alert("Đăng xuất khỏi Meyin?", isPresented: $showLogoutConfirm) {
-            logoutAlertButtons
-        } message: {
-            Text("Bạn có muốn lưu tài khoản để đăng nhập nhanh 1 chạm lần sau không?")
-        }
+            }
+            .sheet(isPresented: $showChangePasswordSheet) {
+                ChangePasswordSheet {
+                    securityFeedbackIsError = false
+                    securityFeedback = "Đã đổi mật khẩu tài khoản thành công!"
+                }
+                .environmentObject(engineManager)
+            }
+            .sheet(isPresented: $showE2eeKeysSheet) {
+                E2eeKeyManagementSheet()
+                    .environmentObject(engineManager)
+            }
+    }
+
+    private func attachSettingsSecondarySheets<Content: View>(to content: Content) -> some View {
+        content
+            .sheet(isPresented: $showDataQualitySheet) {
+                DataQualitySettingsSheetView()
+                    .environmentObject(engineManager)
+            }
+            .sheet(isPresented: $showActiveDevicesSheet) {
+                ActiveSessionsSheetView()
+                    .environmentObject(engineManager)
+                    .environmentObject(layoutMetrics)
+            }
+            .sheet(isPresented: $showCacheSheet) {
+                MeyinCacheManagerSheet { updatedBytes in
+                    cacheBytesLabel = MeyinCacheInspector.formatBytes(updatedBytes)
+                }
+            }
+            .sheet(isPresented: $showAppInfoSheet) {
+                AppInfoSheetView()
+                    .environmentObject(engineManager)
+            }
+            .alert("Đăng xuất khỏi Meyin?", isPresented: $showLogoutConfirm) {
+                logoutAlertButtons
+            } message: {
+                Text("Bạn có muốn lưu tài khoản để đăng nhập nhanh 1 chạm lần sau không?")
+            }
     }
 
     // MARK: - Top Bar & Section Header
@@ -197,8 +221,13 @@ struct ProfileSettingsView: View {
             Spacer()
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 8)
-        .background(AppPalette.primarySoft.opacity(0.65).background(AppPalette.surface))
+        .padding(.vertical, 6)
+        .background(AppPalette.canvas)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(AppPalette.border.opacity(0.45))
+                .frame(height: 0.5)
+        }
     }
 
     private func sectionHeader(_ text: String) -> some View {
@@ -206,7 +235,8 @@ struct ProfileSettingsView: View {
             .font(.caption.weight(.semibold))
             .foregroundColor(AppPalette.textSecondary)
             .padding(.horizontal, 4)
-            .padding(.top, 2)
+            .padding(.top, 20)
+            .padding(.bottom, 8)
     }
 
     // MARK: - Card 0: Tài khoản trên thiết bị (1/3)
@@ -220,15 +250,11 @@ struct ProfileSettingsView: View {
             HStack(spacing: 8) {
                 Image(systemName: "person.fill")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(MeyinAccent.pink)
+                    .foregroundColor(AppPalette.textSecondary)
                 Text("Tài khoản trên thiết bị (\(slots.count)/\(maxSlots))")
                     .font(.subheadline.bold())
                     .foregroundColor(AppPalette.textPrimary)
             }
-
-            Text("Lưu tối đa \(maxSlots) phiên tài khoản trên máy để chuyển đổi qua lại 1 chạm không cần gõ lại mật khẩu")
-                .font(.caption)
-                .foregroundColor(AppPalette.textSecondary)
 
             ForEach(slots) { slot in
                 savedAccountSlotRow(slot)
@@ -255,7 +281,7 @@ struct ProfileSettingsView: View {
             .buttonStyle(.plain)
             .disabled(!canAddMore || isSwitchingAccount)
         }
-        .solidCard(cornerRadius: 20, padding: 16)
+        .solidCard(cornerRadius: 18, padding: 16)
     }
 
     private func savedAccountSlotRow(_ slot: SavedAccountSlot) -> some View {
@@ -279,14 +305,14 @@ struct ProfileSettingsView: View {
                 }
                 Text("@\(slot.username)" + (isCurrent ? " • Đang sử dụng" : " • Chạm để chuyển"))
                     .font(.caption)
-                    .foregroundColor(isCurrent ? MeyinAccent.pink : AppPalette.textSecondary)
+                    .foregroundColor(AppPalette.textSecondary)
                     .lineLimit(1)
             }
             Spacer()
             if isCurrent {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 22))
-                    .foregroundColor(MeyinAccent.redBadge)
+                    .foregroundColor(settingsAccent)
             } else {
                 Button {
                     engineManager.removeSavedQuickAccount(slot)
@@ -301,11 +327,11 @@ struct ProfileSettingsView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(isCurrent ? MeyinAccent.pink.opacity(0.06) : AppPalette.surfaceElevated)
+        .background(AppPalette.surfaceElevated)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(isCurrent ? MeyinAccent.pink : AppPalette.border.opacity(0.5), lineWidth: isCurrent ? 1.2 : 0.7)
+                .stroke(AppPalette.border.opacity(isCurrent ? 0.9 : 0.45), lineWidth: isCurrent ? 1.0 : 0.6)
         )
         .contentShape(Rectangle())
         .onTapGesture {
@@ -324,7 +350,7 @@ struct ProfileSettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.shield.fill")
-                    .foregroundColor(MeyinAccent.pink)
+                    .foregroundColor(AppPalette.textSecondary)
                 Text("Thông tin liên hệ & Xác thực")
                     .font(.subheadline.bold())
                     .foregroundColor(AppPalette.textPrimary)
@@ -340,7 +366,7 @@ struct ProfileSettingsView: View {
                     .font(.subheadline)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 13)
+            .padding(.vertical, 12)
             .background(AppPalette.surface)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(AppPalette.border, lineWidth: 0.8))
@@ -357,7 +383,7 @@ struct ProfileSettingsView: View {
                     .font(.subheadline)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 13)
+            .padding(.vertical, 12)
             .background(AppPalette.surface)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(AppPalette.border, lineWidth: 0.8))
@@ -365,7 +391,7 @@ struct ProfileSettingsView: View {
             if let contactFeedback, !contactFeedback.isEmpty {
                 Text(verbatim: contactFeedback)
                     .font(.caption)
-                    .foregroundColor(contactFeedbackIsError ? AppPalette.danger : AppPalette.success)
+                    .foregroundColor(contactFeedbackIsError ? AppPalette.danger : settingsAccent)
             }
 
             Button {
@@ -379,15 +405,20 @@ struct ProfileSettingsView: View {
                             .font(.subheadline)
                     }
                     Text(isSavingContact ? "Đang lưu..." : "Lưu thông tin liên hệ")
-                        .font(.subheadline.bold())
+                        .font(.subheadline.weight(.semibold))
                 }
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .background(isSavingContact ? settingsAccent.opacity(0.45) : settingsAccent)
+                .clipShape(Capsule())
             }
-            .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isSavingContact))
+            .buttonStyle(.plain)
             .disabled(isSavingContact)
 
             cccdStatusBox
         }
-        .solidCard(cornerRadius: 20, padding: 16)
+        .solidCard(cornerRadius: 18, padding: 16)
     }
 
     private var cccdStatusBox: some View {
@@ -395,7 +426,7 @@ struct ProfileSettingsView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.shield.fill")
-                    .foregroundColor(MeyinAccent.tealDeep)
+                    .foregroundColor(settingsAccent)
                 Text("Xác thực Người dùng thực (CCCD)")
                     .font(.subheadline.bold())
                     .foregroundColor(AppPalette.textPrimary)
@@ -405,9 +436,11 @@ struct ProfileSettingsView: View {
                 }
             }
 
-            Text(verified ? "Đã xác thực" : "Quét nhanh mã QR trên thẻ CCCD gắn chip để xác thực tài khoản.")
-                .font(.caption)
-                .foregroundColor(AppPalette.textSecondary)
+            if verified {
+                Text("Đã xác thực")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(settingsAccent)
+            }
 
             if isSensitiveLocked {
                 Text(verbatim: "Hạn chế thiết bị mới: Đang khóa thao tác nhạy cảm (còn \(sensitiveRemainingDuration) • mở lúc \(sensitiveUnlockTimeText)).")
@@ -432,7 +465,7 @@ struct ProfileSettingsView: View {
                 .foregroundColor(isSensitiveLocked ? AppPalette.textSecondary : (verified ? AppPalette.textPrimary : .white))
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
-                .background(isSensitiveLocked ? AppPalette.surfaceElevated : (verified ? Color.clear : MeyinAccent.tealDeep))
+                .background(isSensitiveLocked ? AppPalette.surfaceElevated : (verified ? Color.clear : settingsAccent))
                 .clipShape(Capsule())
                 .overlay(
                     Capsule()
@@ -443,21 +476,21 @@ struct ProfileSettingsView: View {
             .disabled(isSensitiveLocked)
         }
         .padding(14)
-        .background(MeyinAccent.teal.opacity(0.10))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(MeyinAccent.teal.opacity(colorScheme == .dark ? 0.14 : 0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(MeyinAccent.teal.opacity(verified ? 0.55 : 0.30), lineWidth: 0.9)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(settingsAccent.opacity(verified ? 0.50 : 0.25), lineWidth: 0.8)
         )
     }
 
     // MARK: - Card 2: Quyền riêng tư & Khóa ứng dụng
 
     private var privacyAndLockCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Image(systemName: "shield.fill")
-                    .foregroundColor(MeyinAccent.pink)
+                    .foregroundColor(AppPalette.textSecondary)
                 Text("Quyền riêng tư & Khóa ứng dụng")
                     .font(.subheadline.bold())
                     .foregroundColor(AppPalette.textPrimary)
@@ -465,7 +498,7 @@ struct ProfileSettingsView: View {
 
             // Trang cá nhân riêng tư toggle inside rounded surface
             HStack(spacing: 12) {
-                circularIconBadge("eye.slash.fill", tint: MeyinAccent.pink)
+                circularIconBadge("eye.slash.fill", onElevated: true)
                 Text("Trang cá nhân riêng tư")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(AppPalette.textPrimary)
@@ -475,7 +508,7 @@ struct ProfileSettingsView: View {
                     set: { next in Task { await updatePrivacy(next) } }
                 ))
                 .labelsHidden()
-                .tint(MeyinAccent.pink)
+                .tint(settingsAccent)
                 .disabled(isUpdatingPrivacy)
             }
             .padding(.horizontal, 12)
@@ -556,10 +589,10 @@ struct ProfileSettingsView: View {
             if let securityFeedback, !securityFeedback.isEmpty {
                 Text(verbatim: securityFeedback)
                     .font(.caption)
-                    .foregroundColor(securityFeedbackIsError ? AppPalette.danger : AppPalette.primary)
+                    .foregroundColor(securityFeedbackIsError ? AppPalette.danger : settingsAccent)
             }
         }
-        .solidCard(cornerRadius: 20, padding: 16)
+        .solidCard(cornerRadius: 18, padding: 16)
     }
 
     // MARK: - Card 3: Tùy chỉnh & Phiên đăng nhập
@@ -568,7 +601,7 @@ struct ProfileSettingsView: View {
         let modes: [AppAppearanceMode] = [.dark, .light, .system]
         let selectedIdx = modes.firstIndex(of: engineManager.preferredAppearance) ?? 2
 
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Giao diện ứng dụng")
                     .font(.subheadline.weight(.semibold))
@@ -581,8 +614,8 @@ struct ProfileSettingsView: View {
                         guard modes.indices.contains(idx) else { return }
                         engineManager.setAppearanceMode(modes[idx])
                     },
-                    height: 38,
-                    cornerRadius: 11
+                    height: 36,
+                    cornerRadius: 10
                 )
             }
 
@@ -595,7 +628,7 @@ struct ProfileSettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Toggle("", isOn: $autoPipEnabled)
                     .labelsHidden()
-                    .tint(MeyinAccent.pink)
+                    .tint(settingsAccent)
                     .onChange(of: autoPipEnabled) { val in
                         UserDefaults.standard.set(val, forKey: "meyin_auto_pip_enabled_v1")
                     }
@@ -642,7 +675,7 @@ struct ProfileSettingsView: View {
 
             // Bộ nhớ đệm row
             HStack(spacing: 12) {
-                circularIconBadge("internaldrive.fill", tint: MeyinAccent.pink)
+                circularIconBadge("internaldrive.fill", onElevated: true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Bộ nhớ đệm")
                         .font(.subheadline.weight(.semibold))
@@ -668,7 +701,7 @@ struct ProfileSettingsView: View {
                     .foregroundColor(.white)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(MeyinAccent.gradient)
+                    .background(settingsAccent)
                     .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -699,7 +732,7 @@ struct ProfileSettingsView: View {
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
                     .frame(height: 44)
-                    .background(MeyinAccent.gradient)
+                    .background(settingsAccent)
                     .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -714,17 +747,17 @@ struct ProfileSettingsView: View {
                         Text("Đăng xuất")
                             .font(.subheadline.weight(.semibold))
                     }
-                    .foregroundColor(MeyinAccent.pink)
+                    .foregroundColor(AppPalette.danger)
                     .frame(maxWidth: .infinity)
                     .frame(height: 44)
-                    .background(MeyinAccent.pink.opacity(0.12))
+                    .background(AppPalette.surface)
                     .clipShape(Capsule())
-                    .overlay(Capsule().stroke(MeyinAccent.pink.opacity(0.45), lineWidth: 0.9))
+                    .overlay(Capsule().stroke(AppPalette.danger.opacity(0.38), lineWidth: 0.9))
                 }
                 .buttonStyle(.plain)
             }
         }
-        .solidCard(cornerRadius: 20, padding: 16)
+        .solidCard(cornerRadius: 18, padding: 16)
     }
 
     // MARK: - Card 4: Thông tin ứng dụng
@@ -737,7 +770,7 @@ struct ProfileSettingsView: View {
             HStack(spacing: 12) {
                 Image(systemName: "info.circle.fill")
                     .font(.system(size: 20))
-                    .foregroundColor(MeyinAccent.pink)
+                    .foregroundColor(AppPalette.textSecondary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Thông tin ứng dụng / Phiên bản")
                         .font(.subheadline.weight(.semibold))
@@ -753,22 +786,22 @@ struct ProfileSettingsView: View {
             }
             .padding(16)
             .background(AppPalette.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(AppPalette.border.opacity(0.65), lineWidth: 0.6))
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(AppPalette.border.opacity(0.65), lineWidth: 0.6))
         }
         .buttonStyle(.plain)
     }
 
     // MARK: - Reusable Row Helpers
 
-    private func circularIconBadge(_ systemImage: String, tint: Color, dimmed: Bool = false) -> some View {
+    private func circularIconBadge(_ systemImage: String, dimmed: Bool = false, onElevated: Bool = false) -> some View {
         ZStack {
             Circle()
-                .fill(tint.opacity(dimmed ? 0.08 : 0.14))
+                .fill(onElevated ? AppPalette.surface : AppPalette.surfaceElevated)
                 .frame(width: 34, height: 34)
             Image(systemName: systemImage)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(tint.opacity(dimmed ? 0.38 : 1.0))
+                .font(.system(size: 15, weight: .medium))
+                .foregroundColor(AppPalette.textSecondary.opacity(dimmed ? 0.38 : 1.0))
         }
     }
 
@@ -781,7 +814,7 @@ struct ProfileSettingsView: View {
         action: @escaping () -> Void
     ) -> some View {
         HStack(spacing: 12) {
-            circularIconBadge(icon, tint: MeyinAccent.pink, dimmed: disabled)
+            circularIconBadge(icon, dimmed: disabled)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
@@ -819,14 +852,14 @@ struct ProfileSettingsView: View {
         dimmed: Bool
     ) -> some View {
         HStack(spacing: 12) {
-            circularIconBadge("faceid", tint: MeyinAccent.pink, dimmed: dimmed)
+            circularIconBadge("faceid", dimmed: dimmed, onElevated: true)
             Text(title)
                 .font(.caption.weight(.semibold))
                 .foregroundColor(AppPalette.textPrimary.opacity(dimmed ? 0.42 : 1.0))
                 .frame(maxWidth: .infinity, alignment: .leading)
             Toggle("", isOn: isOn)
                 .labelsHidden()
-                .tint(MeyinAccent.pink)
+                .tint(settingsAccent)
                 .disabled(!isEnabled)
         }
     }

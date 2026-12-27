@@ -1302,40 +1302,74 @@ struct ProfileView: View {
             return "Đăng ký Bán chuyên"
         }()
 
-        return VStack(alignment: .leading, spacing: 12) {
+        let base = VStack(alignment: .leading, spacing: 0) {
             Text("Menu & Tiện ích")
-                .font(.title3.bold())
+                .font(.headline.weight(.semibold))
                 .foregroundColor(AppPalette.textPrimary)
-                .padding(.bottom, 2)
+                .padding(.horizontal, 20)
+                .padding(.top, 24)
+                .padding(.bottom, 14)
 
-            profileMenuRow(icon: "qrcode", title: "Chia sẻ trang cá nhân") {
-                showProfileMenuSheet = false
-                showMyQrSheet = true
-            }
-            profileMenuRow(icon: "storefront.fill", title: sellerTitle) {
-                showProfileMenuSheet = false
-                if profile?.isVerifiedRealUser == true {
-                    showProSellerSheet = true
-                } else {
+            VStack(spacing: 0) {
+                profileMenuRow(icon: "qrcode", title: "Chia sẻ trang cá nhân") {
+                    showProfileMenuSheet = false
+                    showMyQrSheet = true
+                }
+                profileMenuDivider
+                profileMenuRow(icon: "storefront", title: sellerTitle) {
+                    showProfileMenuSheet = false
+                    if profile?.isVerifiedRealUser == true {
+                        showProSellerSheet = true
+                    } else {
+                        onOpenSettings()
+                    }
+                }
+                profileMenuDivider
+                profileMenuRow(icon: "ladybug", title: "Liên hệ & Báo cáo sự cố") {
+                    showProfileMenuSheet = false
+                    showBugReportSheet = true
+                }
+                profileMenuDivider
+                profileMenuRow(icon: "shield", title: "Cài đặt & Bảo mật") {
+                    showProfileMenuSheet = false
                     onOpenSettings()
                 }
             }
-            profileMenuRow(icon: "ladybug.fill", title: "Liên hệ & Báo cáo sự cố") {
-                showProfileMenuSheet = false
-                showBugReportSheet = true
-            }
-            profileMenuRow(icon: "shield.fill", title: "Cài đặt & Bảo mật") {
-                showProfileMenuSheet = false
-                onOpenSettings()
-            }
+            .background(AppPalette.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(AppPalette.border.opacity(0.42), lineWidth: 0.5)
+            )
+            .padding(.horizontal, 16)
+
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 20)
-        .padding(.bottom, 28)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(AppPalette.background.ignoresSafeArea())
-        .presentationDetents([.height(340), .medium])
-        .presentationDragIndicator(.visible)
+
+        return applyProfileMenuSheetPresentation(to: base)
+    }
+
+    private var profileMenuDivider: some View {
+        Rectangle()
+            .fill(AppPalette.border.opacity(0.5))
+            .frame(height: 0.5)
+            .padding(.leading, 54)
+    }
+
+    @ViewBuilder
+    private func applyProfileMenuSheetPresentation<Content: View>(to content: Content) -> some View {
+        if #available(iOS 16.4, *) {
+            content
+                .presentationDetents([.height(326)])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(AppPalette.background)
+        } else {
+            content
+                .presentationDetents([.height(326)])
+                .presentationDragIndicator(.visible)
+        }
     }
 
     private func profileMenuRow(icon: String, title: String, action: @escaping () -> Void) -> some View {
@@ -1343,23 +1377,21 @@ struct ProfileView: View {
             HapticFeedback.light()
             action()
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: 14) {
                 Image(systemName: icon)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundColor(MeyinAccent.pink)
-                    .frame(width: 24)
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .frame(width: 24, alignment: .center)
                 Text(title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.subheadline.weight(.medium))
                     .foregroundColor(AppPalette.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(AppPalette.textSecondary)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(Color(uiColor: .tertiaryLabel))
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-            .background(AppPalette.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.horizontal, 16)
+            .frame(minHeight: 52)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -763,6 +763,9 @@ struct FeedVideoPlayerView: View {
                                 HapticFeedback.light()
                                 isMuted.toggle()
                                 player.isMuted = isMuted
+                                if !isMuted && player.timeControlStatus != .paused {
+                                    AudioPlaybackCoordinator.shared.claimVideoFocus(id: "inline-\(videoPath)", hasSound: true)
+                                }
                             } label: {
                                 Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                                     .font(.caption.bold())
@@ -855,6 +858,11 @@ struct FeedVideoPlayerView: View {
         .frame(maxWidth: .infinity)
         .frame(height: height)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .onReceive(AudioPlaybackCoordinator.shared.yieldVideoPublisher) { exceptId in
+            if exceptId != "inline-\(videoPath)" {
+                player?.pause()
+            }
+        }
         .onDisappear {
             teardownPlayer()
         }
@@ -868,13 +876,16 @@ struct FeedVideoPlayerView: View {
         teardownPlayer()
         loadError = nil
         isPreparing = true
-        ProtectedVideoLoader.configurePlaybackAudioSession()
+        if !isMuted {
+            AudioPlaybackCoordinator.shared.claimVideoFocus(id: "inline-\(videoPath)", hasSound: true)
+        }
 
         loadTask = Task {
             do {
                 let preparedItem = try await ProtectedVideoLoader.preparePlayableItem(
                     for: videoPath,
-                    using: engineManager
+                    using: engineManager,
+                    configureAudio: !isMuted
                 )
                 guard !Task.isCancelled else { return }
 
@@ -886,6 +897,9 @@ struct FeedVideoPlayerView: View {
                 self.player = newPlayer
                 self.isPreparing = false
                 self.isStarted = true
+                if !isMuted {
+                    AudioPlaybackCoordinator.shared.claimVideoFocus(id: "inline-\(videoPath)", hasSound: true)
+                }
                 newPlayer.playImmediately(atRate: 1.0)
             } catch is CancellationError {
                 self.isPreparing = false

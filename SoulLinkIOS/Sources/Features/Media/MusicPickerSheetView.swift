@@ -124,13 +124,7 @@ private final class MusicPickerViewModel: ObservableObject {
 
         stopPreview()
         HapticFeedback.light()
-
-        do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-            try AVAudioSession.sharedInstance().setActive(true)
-        } catch {
-            // Continue playback attempt even if audio session category fails
-        }
+        AudioPlaybackCoordinator.shared.claimPreviewFocus(id: track.id)
 
         let streamTarget = "/api/v1/music/stream/\(track.id)"
         guard let item = EngineManager.shared.makeProtectedPlayerItem(for: streamTarget)

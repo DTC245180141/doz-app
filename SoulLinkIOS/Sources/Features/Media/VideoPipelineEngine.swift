@@ -160,9 +160,12 @@ internal enum ProtectedVideoLoader {
     /// (avoiding AVPlayer multi-Range nonce replay 401 errors on Zero-Trust backends).
     static func preparePlayableItem(
         for rawVideoPath: String,
-        using engineManager: EngineManager
+        using engineManager: EngineManager,
+        configureAudio: Bool = true
     ) async throws -> AVPlayerItem {
-        configurePlaybackAudioSession()
+        if configureAudio {
+            configurePlaybackAudioSession()
+        }
 
         let trimmed = rawVideoPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -566,6 +569,9 @@ struct FullScreenVideoPlayerSheet: View {
                         HapticFeedback.light()
                         isMuted.toggle()
                         player?.isMuted = isMuted
+                        if !isMuted && player?.timeControlStatus != .paused {
+                            AudioPlaybackCoordinator.shared.claimVideoFocus(id: "fullscreen-\(videoPath)", hasSound: true)
+                        }
                     } label: {
                         Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                             .font(.subheadline.bold())
@@ -598,6 +604,11 @@ struct FullScreenVideoPlayerSheet: View {
         .onAppear {
             setupAndPlay()
         }
+        .onReceive(AudioPlaybackCoordinator.shared.yieldVideoPublisher) { exceptId in
+            if exceptId != "fullscreen-\(videoPath)" {
+                player?.pause()
+            }
+        }
         .onDisappear {
             teardown()
         }
@@ -607,13 +618,16 @@ struct FullScreenVideoPlayerSheet: View {
         teardown()
         loadError = nil
         isPreparing = true
-        ProtectedVideoLoader.configurePlaybackAudioSession()
+        if !isMuted {
+            AudioPlaybackCoordinator.shared.claimVideoFocus(id: "fullscreen-\(videoPath)", hasSound: true)
+        }
 
         loadTask = Task {
             do {
                 let item = try await ProtectedVideoLoader.preparePlayableItem(
                     for: videoPath,
-                    using: engineManager
+                    using: engineManager,
+                    configureAudio: !isMuted
                 )
                 guard !Task.isCancelled else { return }
 
@@ -622,6 +636,9 @@ struct FullScreenVideoPlayerSheet: View {
                 itemMonitor.observe(item: item)
                 self.player = avPlayer
                 self.isPreparing = false
+                if !isMuted {
+                    AudioPlaybackCoordinator.shared.claimVideoFocus(id: "fullscreen-\(videoPath)", hasSound: true)
+                }
                 avPlayer.play()
             } catch is CancellationError {
                 self.isPreparing = false

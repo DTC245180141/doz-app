@@ -1,6 +1,7 @@
 import AVFoundation
 import PhotosUI
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 private enum MusicLibraryTab: Int, CaseIterable, Identifiable {
@@ -178,6 +179,7 @@ struct MusicPlayerView: View {
         }
         .sheet(isPresented: $showEqualizerSheet) {
             AudioEqualizerSheetView()
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showFullPlayerSheet) {
             fullPlayerSheetContent
@@ -205,6 +207,7 @@ struct MusicPlayerView: View {
                 player.playQueue(tracks, startAt: 0)
             }
             .onDisappear { cleanupTempFileIfOwned(target.url) }
+            .presentationDragIndicator(.visible)
         }
         .sheet(item: $pendingCoverCrop) { payload in
             SquareImageCropSheet(
@@ -1715,109 +1718,165 @@ private struct AddTrackToAlbumSheet: View {
     }
 }
 
-// MARK: - Equalizer Sheet
+// MARK: - Equalizer Sheet (Minimal Calm UI + Real 5-Band AVAudioUnitEQ)
 
 private struct AudioEqualizerSheetView: View {
     @ObservedObject private var eq = DozAudioEqualizerManager.shared
     @Environment(\.dismiss) private var dismiss
 
-    private let presetColumns = [GridItem(.adaptive(minimum: 96), spacing: 8)]
+    private let presetColumns = [
+        GridItem(.flexible(), spacing: 8),
+        GridItem(.flexible(), spacing: 8),
+        GridItem(.flexible(), spacing: 8),
+    ]
+
+    private var eqAccent: Color {
+        Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 196.0 / 255.0, green: 190.0 / 255.0, blue: 224.0 / 255.0, alpha: 1.0)
+                : UIColor(red: 63.0 / 255.0, green: 63.0 / 255.0, blue: 70.0 / 255.0, alpha: 1.0)
+        })
+    }
+
+    private var eqOnAccentText: Color {
+        Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark ? UIColor.black : UIColor.white
+        })
+    }
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            centeredHeaderBar
+            Divider().background(AppPalette.border.opacity(0.55))
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Bộ chỉnh âm (EQ)")
-                                .font(.headline.bold())
-                                .foregroundColor(AppPalette.textPrimary)
-                            Text("Lưu tự động cấu hình cá nhân")
-                                .font(.caption)
-                                .foregroundColor(AppPalette.textSecondary)
-                        }
-                        Spacer()
-                        Toggle("", isOn: $eq.isEnabled)
-                            .labelsHidden()
-                            .tint(MeyinAccent.heart)
-                    }
-                    .solidCard()
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Chế độ có sẵn (Preset)")
-                            .font(.subheadline.bold())
-                            .foregroundColor(AppPalette.textPrimary)
-                        LazyVGrid(columns: presetColumns, spacing: 8) {
-                            ForEach(DozEqPreset.allCases) { preset in
-                                let isSelected = eq.selectedPreset == preset
-                                Button {
-                                    HapticFeedback.light()
-                                    eq.applyPreset(preset)
-                                } label: {
-                                    Text(preset.displayName)
-                                        .font(.caption.weight(isSelected ? .bold : .medium))
-                                        .foregroundColor(isSelected ? .white : AppPalette.textPrimary)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 9)
-                                        .background(isSelected ? MeyinAccent.heart : AppPalette.surfaceElevated)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .solidCard()
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("Tùy chỉnh dải tần (-12dB đến +12dB)")
-                                .font(.subheadline.bold())
-                                .foregroundColor(AppPalette.textPrimary)
-                            Spacer()
-                            Button("Đặt lại") {
-                                HapticFeedback.light()
-                                eq.reset()
-                            }
-                            .font(.caption.bold())
-                            .foregroundColor(MeyinAccent.heart)
-                        }
-                        ForEach(0..<DozAudioEqualizerManager.bandLabels.count, id: \.self) { idx in
-                            let val = eq.gains[idx]
-                            VStack(spacing: 4) {
-                                HStack {
-                                    Text(DozAudioEqualizerManager.bandLabels[idx])
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundColor(AppPalette.textPrimary)
-                                    Spacer()
-                                    Text(String(format: "%+.1f dB", val))
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundColor(eq.isEnabled ? MeyinAccent.heart : AppPalette.textSecondary)
-                                }
-                                Slider(
-                                    value: Binding(
-                                        get: { Double(eq.gains[idx]) },
-                                        set: { eq.setGain(bandIndex: idx, value: Float($0)) }
-                                    ),
-                                    in: Double(DozAudioEqualizerManager.minGainDb)...Double(DozAudioEqualizerManager.maxGainDb),
-                                    step: 0.5
-                                )
-                                .tint(eq.isEnabled ? MeyinAccent.heart : AppPalette.textSecondary)
-                                .disabled(!eq.isEnabled)
-                            }
-                        }
-                    }
-                    .solidCard()
+                VStack(alignment: .leading, spacing: 14) {
+                    toggleCard
+                    presetGridCard
+                    bandsCard
                 }
                 .padding(16)
             }
-            .background(AppPalette.background.ignoresSafeArea())
-            .navigationTitle("Chỉnh âm thanh (EQ)")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Xong") { dismiss() }
+        }
+        .background(AppPalette.background.ignoresSafeArea())
+    }
+
+    private var centeredHeaderBar: some View {
+        ZStack {
+            Text("Chỉnh âm thanh (EQ)")
+                .font(.headline.weight(.semibold))
+                .foregroundColor(AppPalette.textPrimary)
+                .lineLimit(1)
+                .padding(.horizontal, 72)
+
+            HStack {
+                Button("Xong") { dismiss() }
+                    .font(.body.weight(.medium))
+                    .foregroundColor(AppPalette.textPrimary)
+                    .padding(.horizontal, 4)
+                    .frame(minHeight: 36)
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(AppPalette.surface)
+    }
+
+    private var toggleCard: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Bộ chỉnh âm (EQ)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                Text("Áp dụng trực tiếp cho trình phát nhạc nền")
+                    .font(.caption)
+                    .foregroundColor(AppPalette.textSecondary)
+            }
+            Spacer()
+            Toggle("", isOn: $eq.isEnabled)
+                .labelsHidden()
+                .tint(eqAccent)
+        }
+        .solidCard(cornerRadius: 16, padding: 14)
+    }
+
+    private var presetGridCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Chế độ có sẵn")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(AppPalette.textPrimary)
+
+            LazyVGrid(columns: presetColumns, spacing: 8) {
+                ForEach(DozEqPreset.allCases) { preset in
+                    let isSelected = eq.selectedPreset == preset
+                    Button {
+                        HapticFeedback.light()
+                        eq.applyPreset(preset)
+                    } label: {
+                        Text(preset.displayName)
+                            .font(.caption.weight(isSelected ? .semibold : .medium))
+                            .foregroundColor(isSelected ? eqOnAccentText : AppPalette.textPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 36)
+                            .background(isSelected ? eqAccent : AppPalette.surfaceElevated)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.meyinPress)
                 }
             }
+        }
+        .solidCard(cornerRadius: 16, padding: 14)
+    }
+
+    private var bandsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Dải tần (-12 đến +12 dB)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                Spacer()
+                Button("Đặt lại") {
+                    HapticFeedback.light()
+                    eq.reset()
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundColor(AppPalette.textSecondary)
+            }
+
+            ForEach(0..<DozAudioEqualizerManager.bandLabels.count, id: \.self) { idx in
+                eqBandRow(index: idx)
+            }
+        }
+        .solidCard(cornerRadius: 16, padding: 14)
+    }
+
+    private func eqBandRow(index idx: Int) -> some View {
+        let val = eq.gains[idx]
+        let dbText = String(format: "%+.1f dB", val)
+        return VStack(spacing: 2) {
+            HStack {
+                Text(DozAudioEqualizerManager.bandLabels[idx])
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(AppPalette.textPrimary)
+                Spacer()
+                Text(verbatim: dbText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(eq.isEnabled && abs(val) > 0.05 ? AppPalette.textPrimary : AppPalette.textSecondary)
+            }
+            MeyinSlimSlider(
+                value: Binding(
+                    get: { Double(eq.gains[idx]) },
+                    set: { eq.setGain(bandIndex: idx, value: Float($0)) }
+                ),
+                range: Double(DozAudioEqualizerManager.minGainDb)...Double(DozAudioEqualizerManager.maxGainDb),
+                step: 0.5,
+                activeTint: eqAccent,
+                trackTint: AppPalette.border.opacity(0.75),
+                centerOrigin: 0.0,
+                isEnabled: eq.isEnabled
+            )
         }
     }
 }

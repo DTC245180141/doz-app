@@ -61,7 +61,7 @@ struct RootRouterView: View {
                         .zIndex(30)
                 }
 
-                if engineManager.stage == .main && scenePhase == .inactive {
+                if engineManager.shouldShowAppSwitcherPrivacyMask && (scenePhase == .inactive || scenePhase == .background) {
                     privacyShieldView(maxWidth: boundedWidth, minHeight: minHeight)
                         .zIndex(35)
                 }
@@ -73,6 +73,9 @@ struct RootRouterView: View {
             }
             .frame(width: boundedWidth)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(MeyinMotion.standard, value: engineManager.stage)
+            .animation(MeyinMotion.standard, value: engineManager.isAppLocked)
+            .animation(MeyinMotion.standard, value: callManager.activeCall != nil)
             .onAppear {
                 layoutMetrics.update(for: proxy.size)
             }

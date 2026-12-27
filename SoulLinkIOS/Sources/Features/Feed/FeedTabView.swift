@@ -605,13 +605,17 @@ struct FeedTabView: View {
                 homeSideDrawerOverlay
             }
         }
-        .animation(.spring(response: 0.28, dampingFraction: 0.88), value: showMenuSheet)
+        .animation(MeyinMotion.panel, value: showMenuSheet)
         .onChange(of: showMenuSheet) { isOpen in
             onDrawerVisibilityChanged(isOpen)
             if isOpen {
                 Task {
+                    try? await Task.sleep(nanoseconds: MeyinMotion.panelTransitionDelayNs)
+                    guard !Task.isCancelled, showMenuSheet else { return }
                     let snap = await MeyinCacheInspector.scanAsync()
-                    measuredCacheBytes = snap.totalBytes
+                    if showMenuSheet {
+                        measuredCacheBytes = snap.totalBytes
+                    }
                 }
             }
         }
@@ -638,7 +642,9 @@ struct FeedTabView: View {
         .task {
             FeedEventTracker.shared.startIfNeeded()
             await vm.loadInitialIfNeeded(using: engineManager)
-            await engineManager.refreshActiveLiveRooms()
+            if engineManager.activeLiveRooms.isEmpty {
+                await engineManager.refreshActiveLiveRooms()
+            }
         }
         .onDisappear {
             FeedEventTracker.shared.endAllImpressions()
@@ -680,12 +686,10 @@ struct FeedTabView: View {
     @ViewBuilder
     private var homeSideDrawerOverlay: some View {
         ZStack(alignment: .leading) {
-            Color.black.opacity(0.36)
-                .ignoresSafeArea()
-                .onTapGesture {
-                    showMenuSheet = false
-                }
-                .transition(.opacity)
+            FeedHomeDrawerDimBackdrop {
+                showMenuSheet = false
+            }
+            .transition(.opacity)
 
             FeedHomeDrawerContent(
                 activeMode: activeTabMode,
@@ -720,7 +724,7 @@ struct FeedTabView: View {
                     showCacheSheet = true
                 }
             )
-            .transition(.move(edge: .leading))
+            .transition(.meyinDrawer)
         }
         .zIndex(20)
     }
@@ -852,7 +856,7 @@ struct FeedTabView: View {
                     .background(AppPalette.surface)
                     .clipShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.meyinPress)
             .fixedSize()
             .accessibilityLabel("Menu Trang chủ")
 
@@ -878,61 +882,47 @@ struct FeedTabView: View {
 
             Spacer(minLength: 6)
 
-            Button {
-                HapticFeedback.light()
-                showCreatePostSheet = true
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: iconFont, weight: .bold))
-                    .foregroundColor(AppPalette.textPrimary)
-                    .frame(width: iconSize, height: iconSize)
-                    .aspectRatio(1, contentMode: .fit)
-                    .background(AppPalette.surface)
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
-                    )
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .accessibilityLabel("Tạo bài viết mới")
+            HStack(spacing: layoutMetrics.isCompact ? 8 : 10) {
+                Button {
+                    HapticFeedback.light()
+                    showCreatePostSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: iconFont, weight: .bold))
+                        .foregroundColor(AppPalette.textPrimary)
+                        .frame(width: iconSize, height: iconSize)
+                        .aspectRatio(1, contentMode: .fit)
+                        .background(AppPalette.surface)
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle()
+                                .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
+                        )
+                }
+                .buttonStyle(.meyinPress)
+                .fixedSize()
+                .accessibilityLabel("Tạo bài viết mới")
 
-            Button {
-                HapticFeedback.light()
-                showSearchSheet = true
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: iconFont, weight: .semibold))
-                    .foregroundColor(AppPalette.textPrimary)
-                    .frame(width: iconSize, height: iconSize)
-                    .aspectRatio(1, contentMode: .fit)
-                    .background(AppPalette.surface)
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
-                    )
+                Button {
+                    HapticFeedback.light()
+                    showSearchSheet = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: iconFont, weight: .semibold))
+                        .foregroundColor(AppPalette.textPrimary)
+                        .frame(width: iconSize, height: iconSize)
+                        .aspectRatio(1, contentMode: .fit)
+                        .background(AppPalette.surface)
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle()
+                                .stroke(AppPalette.border.opacity(0.45), lineWidth: 0.75)
+                        )
+                }
+                .buttonStyle(.meyinPress)
+                .fixedSize()
+                .accessibilityLabel("Tìm kiếm")
             }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .accessibilityLabel("Tìm kiếm")
-
-            Button {
-                HapticFeedback.light()
-                onOpenCouple()
-            } label: {
-                Image(systemName: "heart.fill")
-                    .font(.system(size: iconFont, weight: .semibold))
-                    .foregroundColor(AppPalette.primary)
-                    .frame(width: iconSize, height: iconSize)
-                    .aspectRatio(1, contentMode: .fit)
-                    .background(AppPalette.primarySoft)
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .accessibilityLabel("Mở Couple")
         }
         .padding(.horizontal, layoutMetrics.horizontalPadding)
         .padding(.vertical, layoutMetrics.isCompact ? 8 : 10)
@@ -1114,7 +1104,7 @@ struct FeedTabView: View {
             )
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.meyinPress)
     }
 
     private func reloadActiveFeed() async {
@@ -1182,7 +1172,20 @@ struct FeedTabView: View {
     }
 }
 
-// MARK: - Feed Home Side Drawer Content (Đồng bộ Android `FeedHomeNavigationDrawerSheet`)
+// MARK: - Feed Home Side Drawer Content (Full-Height Seamless iOS Drawer)
+
+private struct FeedHomeDrawerDimBackdrop: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let onTap: () -> Void
+
+    var body: some View {
+        // GPU-only flat scrim avoids animating heavy live UIVisualEffectView blur during drawer slide.
+        Color.black.opacity(colorScheme == .dark ? 0.62 : 0.42)
+            .ignoresSafeArea()
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onTap)
+    }
+}
 
 struct FeedHomeDrawerContent: View {
     @ObservedObject private var mediaPlayer = DozMediaPlayerManager.shared
@@ -1206,41 +1209,52 @@ struct FeedHomeDrawerContent: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 0) {
                 drawerHeader
-                Divider().background(AppPalette.border)
-                musicCardRow
-                feedFilterCard
-                drawerRow(icon: "storefront.fill", title: "Cửa hàng", action: onOpenStore)
-                drawerRow(icon: "bookmark.fill", title: "Bài viết đã lưu", action: onOpenSavedPosts)
-                drawerRow(icon: "safari.fill", title: "Tìm bạn quanh đây", action: onOpenNearbyFriends)
+                drawerDivider
+                VStack(alignment: .leading, spacing: 8) {
+                    musicCardRow
+                    feedFilterSection
+                }
+                .padding(.vertical, 8)
+                drawerDivider
+                VStack(alignment: .leading, spacing: 8) {
+                    drawerRow(icon: "storefront", title: "Cửa hàng", action: onOpenStore)
+                    drawerRow(icon: "bookmark", title: "Bài viết đã lưu", action: onOpenSavedPosts)
+                    drawerRow(icon: "safari", title: "Tìm bạn quanh đây", action: onOpenNearbyFriends)
+                    drawerRow(
+                        icon: "heart",
+                        title: "Couple & Hẹn hò",
+                        iconTint: MeyinAccent.pink,
+                        action: onOpenCouple
+                    )
+                }
+                .padding(.vertical, 8)
+                drawerDivider
                 drawerRow(
-                    icon: "heart.fill",
-                    title: "Couple & Hẹn hò",
-                    iconTint: MeyinAccent.pink,
-                    action: onOpenCouple
-                )
-                Divider().background(AppPalette.border)
-                drawerRow(
-                    icon: "trash.fill",
+                    icon: "trash",
                     title: "Dọn bộ nhớ đệm",
                     trailingText: cacheSizeLabel,
                     action: onOpenCacheManager
                 )
+                .padding(.vertical, 8)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 16)
-            .padding(.bottom, 28)
+            .padding(.top, 14)
+            .padding(.bottom, 24)
         }
-        .frame(width: 304)
-        .frame(maxHeight: .infinity)
-        .background(AppPalette.background)
-        .clipShape(FeedDrawerTrailingCornerShape(radius: 24))
-        .overlay(
-            FeedDrawerTrailingCornerShape(radius: 24)
-                .stroke(AppPalette.border.opacity(0.6), lineWidth: 0.6)
-        )
-        .shadow(color: Color.black.opacity(0.18), radius: 18, x: 4, y: 0)
+        .frame(width: 296)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background {
+            AppPalette.surface
+                .ignoresSafeArea(edges: [.top, .bottom, .leading])
+        }
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(AppPalette.border.opacity(0.5))
+                .frame(width: 0.5)
+                .ignoresSafeArea(edges: [.top, .bottom])
+        }
+        .shadow(color: Color.black.opacity(0.22), radius: 22, x: 4, y: 0)
         .gesture(
             DragGesture(minimumDistance: 20)
                 .onEnded { value in
@@ -1252,16 +1266,39 @@ struct FeedHomeDrawerContent: View {
     }
 
     private var drawerHeader: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Meyin")
-                .font(.title2.bold())
-                .foregroundColor(AppPalette.textPrimary)
-            Text("Menu Trang chủ")
-                .font(.caption)
-                .foregroundColor(AppPalette.textSecondary)
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Meyin")
+                    .font(.title2.bold())
+                    .foregroundColor(AppPalette.textPrimary)
+                Text("Menu Trang chủ")
+                    .font(.caption)
+                    .foregroundColor(AppPalette.textSecondary)
+            }
+            Spacer()
+            Button {
+                HapticFeedback.light()
+                onClose()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(AppPalette.textSecondary)
+                    .frame(width: 32, height: 32)
+                    .background(AppPalette.surfaceElevated)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Đóng menu")
         }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 14)
+    }
+
+    private var drawerDivider: some View {
+        Rectangle()
+            .fill(AppPalette.border.opacity(0.45))
+            .frame(height: 0.5)
+            .padding(.horizontal, 18)
     }
 
     private var musicCardRow: some View {
@@ -1274,17 +1311,19 @@ struct FeedHomeDrawerContent: View {
         )
     }
 
-    private var feedFilterCard: some View {
+    private var feedFilterSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
+            HStack(spacing: 14) {
                 Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 18, weight: .medium))
                     .foregroundColor(AppPalette.textPrimary)
-                    .frame(width: 22)
+                    .frame(width: 24, alignment: .center)
                 Text("Lọc bảng tin")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(AppPalette.textPrimary)
+                Spacer()
             }
+            .padding(.horizontal, 18)
 
             MeyinSegmentedControl(
                 options: filterModes.map { $0.rawValue },
@@ -1293,19 +1332,12 @@ struct FeedHomeDrawerContent: View {
                     guard filterModes.indices.contains(idx) else { return }
                     onSelectMode(filterModes[idx])
                 },
-                height: 36,
-                cornerRadius: 10
+                height: 34,
+                cornerRadius: 9
             )
+            .padding(.horizontal, 18)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppPalette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(AppPalette.border.opacity(0.65), lineWidth: 0.6)
-        )
+        .padding(.vertical, 8)
     }
 
     private func drawerRow(
@@ -1320,20 +1352,21 @@ struct FeedHomeDrawerContent: View {
             HapticFeedback.light()
             action()
         } label: {
-            HStack(spacing: 12) {
+            HStack(alignment: .center, spacing: 14) {
                 Image(systemName: icon)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 18, weight: .medium))
                     .foregroundColor(iconTint ?? AppPalette.textPrimary)
-                    .frame(width: 22)
+                    .frame(width: 24, alignment: .center)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(AppPalette.textPrimary)
+                        .lineLimit(1)
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
                             .font(.caption2)
-                            .foregroundColor(AppPalette.textSecondary)
+                            .foregroundColor(AppPalette.textSecondary.opacity(0.82))
                             .lineLimit(1)
                     }
                 }
@@ -1341,38 +1374,21 @@ struct FeedHomeDrawerContent: View {
 
                 if let trailingText, !trailingText.isEmpty {
                     Text(verbatim: trailingText)
-                        .font(.caption.weight(.medium))
+                        .font(.caption.weight(.medium).monospacedDigit())
                         .foregroundColor(AppPalette.textSecondary)
                 }
 
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(Color(uiColor: .tertiaryLabel))
+                    .frame(width: 12, alignment: .trailing)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-            .background(AppPalette.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(AppPalette.border.opacity(0.65), lineWidth: 0.6)
-            )
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-}
-
-private struct FeedDrawerTrailingCornerShape: Shape {
-    var radius: CGFloat = 24
-
-    func path(in rect: CGRect) -> Path {
-        let path = UIBezierPath(
-            roundedRect: rect,
-            byRoundingCorners: [.topRight, .bottomRight],
-            cornerRadii: CGSize(width: radius, height: radius)
-        )
-        return Path(path.cgPath)
     }
 }
 

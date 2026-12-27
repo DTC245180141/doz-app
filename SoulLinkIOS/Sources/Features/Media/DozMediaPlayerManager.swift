@@ -183,6 +183,47 @@ enum LocalMusicLibraryStore {
     private static let favoritesFileName = "favorite_track_ids.json"
     private static let albumsFileName = "personal_albums.json"
 
+    static func audioStreamCacheDirectory() -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = caches.appendingPathComponent("MeyinAudioStreamCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static func cachedRemoteAudioFileUrl(for track: DozMusicTrack, extOverride: String? = nil) -> URL {
+        let safeId = track.id
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+        let rawExt = (extOverride ?? track.inferredFormatLabel).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let finalExt = rawExt.isEmpty ? "mp3" : rawExt
+        return audioStreamCacheDirectory().appendingPathComponent("\(safeId).\(finalExt)")
+    }
+
+    static func existingLocalAudioFileUrl(for track: DozMusicTrack) -> URL? {
+        let fm = FileManager.default
+        if let localPath = track.localFilePath,
+           !localPath.isEmpty,
+           let attrs = try? fm.attributesOfItem(atPath: localPath),
+           ((attrs[.size] as? NSNumber)?.int64Value ?? 0) > 1024 {
+            return URL(fileURLWithPath: localPath)
+        }
+        let downloaded = downloadedFileUrl(for: track)
+        if let attrs = try? fm.attributesOfItem(atPath: downloaded.path),
+           ((attrs[.size] as? NSNumber)?.int64Value ?? 0) > 1024 {
+            return downloaded
+        }
+        for ext in [track.inferredFormatLabel.lowercased(), "mp3", "m4a", "aac", "wav", "flac", "caf", "aiff"] where !ext.isEmpty {
+            let candidate = cachedRemoteAudioFileUrl(for: track, extOverride: ext)
+            if let attrs = try? fm.attributesOfItem(atPath: candidate.path),
+               ((attrs[.size] as? NSNumber)?.int64Value ?? 0) > 1024 {
+                return candidate
+            }
+        }
+        return nil
+    }
+
     static func downloadsDirectory() -> URL {
         let dir = studioDirectory().appendingPathComponent("Downloads", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -357,6 +398,68 @@ enum LocalMusicLibraryStore {
     }
 }
 
+/// Quản lý tập trung audio focus giữa Nhạc nền (`DozMediaPlayerManager`), Video (Clips/Feed/Story) và Preview nhạc.
+enum AudioFocusOwner: Equatable {
+    case none
+    case backgroundMusic
+    case video(id: String)
+    case preview(id: String)
+}
+
+@MainActor
+final class AudioPlaybackCoordinator {
+    static let shared = AudioPlaybackCoordinator()
+
+    /// Phát tín hiệu tạm dừng cho toàn bộ video trừ `exceptVideoId` (`nil` = tạm dừng tất cả video).
+    let yieldVideoPublisher = PassthroughSubject<String?, Never>()
+
+    private(set) var currentOwner: AudioFocusOwner = .none
+
+    private init() {}
+
+    func claimBackgroundMusicFocus() {
+        currentOwner = .backgroundMusic
+        yieldVideoPublisher.send(nil)
+        configureAudioSession(mode: .default)
+    }
+
+    func claimVideoFocus(id: String, hasSound: Bool) {
+        guard hasSound else { return }
+        currentOwner = .video(id: id)
+        DozMediaPlayerManager.shared.pauseIfPlaying()
+        yieldVideoPublisher.send(id)
+        configureAudioSession(mode: .moviePlayback)
+    }
+
+    func claimPreviewFocus(id: String) {
+        currentOwner = .preview(id: id)
+        DozMediaPlayerManager.shared.pauseIfPlaying()
+        yieldVideoPublisher.send(nil)
+        configureAudioSession(mode: .default)
+    }
+
+    func releaseFocus(owner: AudioFocusOwner, deactivateSession: Bool = true) {
+        if currentOwner == owner {
+            currentOwner = .none
+            if deactivateSession {
+                deactivateAudioSessionIfIdle()
+            }
+        }
+    }
+
+    func deactivateAudioSessionIfIdle() {
+        guard currentOwner == .none, CallSessionManager.shared.activeCall == nil else { return }
+        let session = AVAudioSession.sharedInstance()
+        try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+    }
+
+    func configureAudioSession(mode: AVAudioSession.Mode) {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: mode, options: [])
+        try? session.setActive(true)
+    }
+}
+
 /// Trình phát nhạc nền toàn app (`AVPlayer` + `MPNowPlayingInfoCenter` + `MPRemoteCommandCenter`),
 /// tương đương `DozMediaPlaybackController` trên Android.
 @MainActor
@@ -367,6 +470,7 @@ final class DozMediaPlayerManager: ObservableObject {
     @Published private(set) var currentIndex: Int = -1
     @Published private(set) var isPlaying: Bool = false
     @Published private(set) var isBuffering: Bool = false
+    @Published private(set) var isMiniPlayerVisible: Bool = false
     @Published private(set) var currentPositionMs: Int64 = 0
     @Published private(set) var durationMs: Int64 = 0
     @Published private(set) var currentArtworkImage: UIImage?
@@ -394,10 +498,21 @@ final class DozMediaPlayerManager: ObservableObject {
     }
 
     var isActive: Bool {
-        currentTrack != nil
+        currentTrack != nil && isMiniPlayerVisible
     }
 
     private var player: AVPlayer?
+    private let playerNode = AVAudioPlayerNode()
+    private var audioFile: AVAudioFile?
+    private var isUsingAudioEngine: Bool = false
+    private var segmentStartFrame: AVAudioFramePosition = 0
+    private var playbackGeneration: Int = 0
+    private var wasPlayingBeforeInterruption: Bool = false
+    private var loadTrackTask: Task<Void, Never>?
+    private var engineProgressTimer: Timer?
+    private var engineConfigObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var statusObserver: NSKeyValueObservation?
@@ -443,6 +558,78 @@ final class DozMediaPlayerManager: ObservableObject {
 
     private init() {
         configureRemoteCommandsIfNeeded()
+        configureAudioSystemObservers()
+    }
+
+    private func configureAudioSystemObservers() {
+        engineConfigObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: DozAudioEqualizerManager.shared.audioEngine,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAudioEngineConfigurationChange()
+            }
+        }
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            let typeRaw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let optRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+            Task { @MainActor [weak self] in
+                self?.handleAudioInterruption(typeRaw: typeRaw, optionsRaw: optRaw)
+            }
+        }
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            let reasonRaw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            Task { @MainActor [weak self] in
+                guard reasonRaw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+                self?.pauseIfPlaying()
+            }
+        }
+    }
+
+    private func handleAudioEngineConfigurationChange() {
+        guard isUsingAudioEngine, let file = audioFile else { return }
+        let resumeMs = currentPositionMs
+        let resumePlay = isPlaying
+        do {
+            try DozAudioEqualizerManager.shared.prepareConnection(playerNode: playerNode, format: file.processingFormat)
+            let sampleRate = file.processingFormat.sampleRate
+            let targetFrame = sampleRate > 0 ? AVAudioFramePosition((Double(resumeMs) / 1000.0) * sampleRate) : 0
+            scheduleEngineSegment(fromFrame: targetFrame, autoPlay: resumePlay)
+        } catch {
+            isPlaying = false
+        }
+    }
+
+    private func handleAudioInterruption(typeRaw: UInt?, optionsRaw: UInt?) {
+        guard let typeRaw, let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+        switch type {
+        case .began:
+            wasPlayingBeforeInterruption = isPlaying
+            if isPlaying {
+                pauseIfPlaying()
+            }
+        case .ended:
+            let opts = AVAudioSession.InterruptionOptions(rawValue: optionsRaw ?? 0)
+            if wasPlayingBeforeInterruption && opts.contains(.shouldResume) && isActive {
+                wasPlayingBeforeInterruption = false
+                if !isPlaying {
+                    togglePlayPause()
+                }
+            } else {
+                wasPlayingBeforeInterruption = false
+            }
+        @unknown default:
+            break
+        }
     }
 
     func playQueue(_ tracks: [DozMusicTrack], startAt index: Int) {
@@ -452,12 +639,38 @@ final class DozMediaPlayerManager: ObservableObject {
     }
 
     func togglePlayPause() {
+        if isUsingAudioEngine, audioFile != nil {
+            if isPlaying {
+                playerNode.pause()
+                isPlaying = false
+                AudioPlaybackCoordinator.shared.releaseFocus(owner: .backgroundMusic, deactivateSession: true)
+            } else {
+                AudioPlaybackCoordinator.shared.claimBackgroundMusicFocus()
+                do {
+                    try DozAudioEqualizerManager.shared.ensureRunning()
+                    if !playerNode.isPlaying {
+                        if currentPositionMs >= max(0, durationMs - 250) && durationMs > 0 {
+                            scheduleEngineSegment(fromFrame: 0, autoPlay: true)
+                        } else {
+                            playerNode.play()
+                        }
+                    }
+                    isPlaying = true
+                } catch {
+                    isPlaying = false
+                }
+            }
+            updateNowPlayingInfo()
+            return
+        }
+
         guard let player else { return }
         if isPlaying {
             player.pause()
             isPlaying = false
+            AudioPlaybackCoordinator.shared.releaseFocus(owner: .backgroundMusic)
         } else {
-            activateAudioSession()
+            AudioPlaybackCoordinator.shared.claimBackgroundMusicFocus()
             player.play()
             isPlaying = true
         }
@@ -465,9 +678,22 @@ final class DozMediaPlayerManager: ObservableObject {
     }
 
     func pauseIfPlaying() {
-        guard isPlaying, let player else { return }
+        if isUsingAudioEngine {
+            guard isPlaying || isBuffering || playerNode.isPlaying else { return }
+            playerNode.pause()
+            isPlaying = false
+            isBuffering = false
+            AudioPlaybackCoordinator.shared.releaseFocus(owner: .backgroundMusic, deactivateSession: true)
+            updateNowPlayingInfo()
+            return
+        }
+        guard let player else { return }
+        let shouldPause = isPlaying || isBuffering || player.rate != 0 || player.timeControlStatus != .paused
+        guard shouldPause else { return }
         player.pause()
         isPlaying = false
+        isBuffering = false
+        AudioPlaybackCoordinator.shared.releaseFocus(owner: .backgroundMusic)
         updateNowPlayingInfo()
     }
 
@@ -501,6 +727,9 @@ final class DozMediaPlayerManager: ObservableObject {
     }
 
     func stopAndDismiss() {
+        cancelSleepTimer()
+        loadTrackTask?.cancel()
+        loadTrackTask = nil
         artworkLoadTask?.cancel()
         artworkLoadTask = nil
         cleanupPlayer()
@@ -508,15 +737,26 @@ final class DozMediaPlayerManager: ObservableObject {
         currentIndex = -1
         isPlaying = false
         isBuffering = false
+        isMiniPlayerVisible = false
         currentPositionMs = 0
         durationMs = 0
         currentArtworkImage = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        AudioPlaybackCoordinator.shared.releaseFocus(owner: .backgroundMusic, deactivateSession: true)
     }
 
     func seek(toMs ms: Int64) {
+        let clamped = max(0, durationMs > 0 ? min(durationMs, ms) : ms)
+        if isUsingAudioEngine, let file = audioFile {
+            let sr = file.processingFormat.sampleRate
+            let targetFrame = sr > 0 ? AVAudioFramePosition((Double(clamped) / 1000.0) * sr) : 0
+            let wasPlaying = isPlaying
+            scheduleEngineSegment(fromFrame: targetFrame, autoPlay: wasPlaying)
+            currentPositionMs = clamped
+            updateNowPlayingInfo()
+            return
+        }
         guard let player else { return }
-        let clamped = max(0, ms)
         let targetTime = CMTime(value: clamped, timescale: 1000)
         player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -564,16 +804,188 @@ final class DozMediaPlayerManager: ObservableObject {
     private func playTrack(at index: Int) {
         guard queue.indices.contains(index) else { return }
         let track = queue[index]
+        loadTrackTask?.cancel()
+        loadTrackTask = nil
         cleanupPlayer()
 
+        let activeGen = playbackGeneration
         currentIndex = index
         currentPositionMs = 0
         durationMs = max(0, track.durationMs)
+        isMiniPlayerVisible = true
         isBuffering = true
         isPlaying = false
 
-        activateAudioSession()
+        AudioPlaybackCoordinator.shared.claimBackgroundMusicFocus()
+        loadArtworkForCurrentTrackIfNeeded()
+        updateNowPlayingInfo()
 
+        // Primary path: play via AVAudioEngine + AVAudioUnitEQ(numberOfBands: 5) for real-time 5-band EQ.
+        if let localUrl = LocalMusicLibraryStore.existingLocalAudioFileUrl(for: track) {
+            if startAudioEnginePlayback(fileUrl: localUrl, generation: activeGen) {
+                return
+            }
+            startAVPlayerFallback(for: track)
+            return
+        }
+
+        // Remote track: download once into Caches/MeyinAudioStreamCache/ so AVAudioEngine processes EQ natively.
+        loadTrackTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.loadTrackTask = nil }
+            if let cachedUrl = await Self.downloadRemoteAudioToCache(track: track),
+               !Task.isCancelled,
+               self.playbackGeneration == activeGen {
+                if self.startAudioEnginePlayback(fileUrl: cachedUrl, generation: activeGen) {
+                    return
+                }
+            }
+            guard !Task.isCancelled, self.playbackGeneration == activeGen else { return }
+            self.startAVPlayerFallback(for: track)
+        }
+    }
+
+    private func startAudioEnginePlayback(fileUrl: URL, generation: Int) -> Bool {
+        guard playbackGeneration == generation else { return false }
+        do {
+            let file = try AVAudioFile(forReading: fileUrl)
+            let sampleRate = file.processingFormat.sampleRate
+            guard sampleRate > 0, file.length > 0 else { return false }
+
+            AudioPlaybackCoordinator.shared.configureAudioSession(mode: .default)
+            try DozAudioEqualizerManager.shared.prepareConnection(playerNode: playerNode, format: file.processingFormat)
+
+            self.audioFile = file
+            self.isUsingAudioEngine = true
+            self.durationMs = max(0, Int64((Double(file.length) / sampleRate) * 1000.0))
+            self.isBuffering = false
+
+            scheduleEngineSegment(fromFrame: 0, autoPlay: true)
+            startEngineProgressTimer()
+            updateNowPlayingInfo()
+            return true
+        } catch {
+            audioFile = nil
+            isUsingAudioEngine = false
+            return false
+        }
+    }
+
+    private func scheduleEngineSegment(fromFrame frame: AVAudioFramePosition, autoPlay: Bool) {
+        guard let file = audioFile else { return }
+        let sampleRate = file.processingFormat.sampleRate
+        guard sampleRate > 0 else { return }
+
+        let safeStart = max(0, min(file.length, frame))
+        let remaining = AVAudioFrameCount(max(0, file.length - safeStart))
+
+        playbackGeneration += 1
+        let activeGen = playbackGeneration
+
+        playerNode.stop()
+        segmentStartFrame = safeStart
+        currentPositionMs = Int64((Double(safeStart) / sampleRate) * 1000.0)
+
+        guard remaining > 0 else {
+            if autoPlay { handleTrackFinished() }
+            return
+        }
+
+        try? DozAudioEqualizerManager.shared.ensureRunning()
+        playerNode.scheduleSegment(
+            file,
+            startingFrame: safeStart,
+            frameCount: remaining,
+            at: nil,
+            completionCallbackType: .dataPlayedBack
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.isUsingAudioEngine,
+                      self.playbackGeneration == activeGen,
+                      self.isPlaying else {
+                    return
+                }
+                self.handleTrackFinished()
+            }
+        }
+
+        if autoPlay {
+            playerNode.play()
+            isPlaying = true
+        } else {
+            isPlaying = false
+        }
+    }
+
+    private func startEngineProgressTimer() {
+        engineProgressTimer?.invalidate()
+        engineProgressTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isUsingAudioEngine, let file = self.audioFile, self.isPlaying else { return }
+                guard let nodeTime = self.playerNode.lastRenderTime,
+                      let playerTime = self.playerNode.playerTime(forNodeTime: nodeTime) else {
+                    return
+                }
+                let sampleRate = file.processingFormat.sampleRate
+                guard sampleRate > 0 else { return }
+                let absFrame = max(0, min(file.length, self.segmentStartFrame + playerTime.sampleTime))
+                self.currentPositionMs = Int64((Double(absFrame) / sampleRate) * 1000.0)
+            }
+        }
+    }
+
+    private func handleTrackFinished() {
+        if sleepTimerEndOfTrack {
+            sleepTimerEndOfTrack = false
+            pauseIfPlaying()
+            return
+        }
+        if repeatMode == .one {
+            if isUsingAudioEngine, audioFile != nil {
+                scheduleEngineSegment(fromFrame: 0, autoPlay: true)
+            } else {
+                seek(toMs: 0)
+                player?.play()
+                isPlaying = true
+            }
+            updateNowPlayingInfo()
+        } else {
+            nextTrack()
+        }
+    }
+
+    private static func downloadRemoteAudioToCache(track: DozMusicTrack) async -> URL? {
+        guard let req = EngineManager.shared.buildMediaRequestHeaders(for: track.streamPath) else {
+            return nil
+        }
+        var urlRequest = URLRequest(url: req.url)
+        req.headers.forEach { urlRequest.setValue($1, forHTTPHeaderField: $0) }
+        guard let (data, resp) = try? await URLSession.shared.data(for: urlRequest),
+              let http = resp as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              data.count > 1024 else {
+            return nil
+        }
+        let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        let ext: String = {
+            if contentType.contains("mp4") || contentType.contains("m4a") || contentType.contains("aac") { return "m4a" }
+            if contentType.contains("flac") { return "flac" }
+            if contentType.contains("wav") { return "wav" }
+            if contentType.contains("mpeg") || contentType.contains("mp3") { return "mp3" }
+            return track.inferredFormatLabel.lowercased()
+        }()
+        let dest = LocalMusicLibraryStore.cachedRemoteAudioFileUrl(for: track, extOverride: ext)
+        do {
+            try data.write(to: dest, options: [.atomic])
+            return dest
+        } catch {
+            return nil
+        }
+    }
+
+    private func startAVPlayerFallback(for track: DozMusicTrack) {
+        isUsingAudioEngine = false
         let playerItem: AVPlayerItem?
         if let localPath = track.localFilePath, FileManager.default.fileExists(atPath: localPath) {
             playerItem = AVPlayerItem(url: URL(fileURLWithPath: localPath))
@@ -643,27 +1055,24 @@ final class DozMediaPlayerManager: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                if self.sleepTimerEndOfTrack {
-                    self.sleepTimerEndOfTrack = false
-                    self.pauseIfPlaying()
-                    return
-                }
-                if self.repeatMode == .one {
-                    self.seek(toMs: 0)
-                    self.player?.play()
-                } else {
-                    self.nextTrack()
-                }
+                self?.handleTrackFinished()
             }
         }
 
         avPlayer.play()
-        loadArtworkForCurrentTrackIfNeeded()
         updateNowPlayingInfo()
     }
 
     private func cleanupPlayer() {
+        playbackGeneration += 1
+        engineProgressTimer?.invalidate()
+        engineProgressTimer = nil
+        if isUsingAudioEngine || playerNode.isPlaying {
+            playerNode.stop()
+        }
+        audioFile = nil
+        isUsingAudioEngine = false
+        segmentStartFrame = 0
         if let timeObserver, let player {
             player.removeTimeObserver(timeObserver)
             self.timeObserver = nil
@@ -681,9 +1090,7 @@ final class DozMediaPlayerManager: ObservableObject {
     }
 
     private func activateAudioSession() {
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default, options: [])
-        try? session.setActive(true)
+        AudioPlaybackCoordinator.shared.configureAudioSession(mode: .default)
     }
 
     private func configureRemoteCommandsIfNeeded() {
@@ -871,6 +1278,8 @@ final class DozAudioEqualizerManager: ObservableObject {
 
     let audioEngine = AVAudioEngine()
     let eqNode = AVAudioUnitEQ(numberOfBands: 5)
+    private var connectedSampleRate: Double = 0
+    private var connectedChannelCount: AVAudioChannelCount = 0
 
     @Published var isEnabled: Bool {
         didSet {
@@ -927,6 +1336,40 @@ final class DozAudioEqualizerManager: ObservableObject {
         }
     }
 
+    func prepareConnection(playerNode: AVAudioPlayerNode, format: AVAudioFormat) throws {
+        if !audioEngine.attachedNodes.contains(playerNode) {
+            audioEngine.attach(playerNode)
+        }
+        if !audioEngine.attachedNodes.contains(eqNode) {
+            audioEngine.attach(eqNode)
+        }
+        let needsRewire = connectedSampleRate != format.sampleRate || connectedChannelCount != format.channelCount
+        if needsRewire {
+            if audioEngine.isRunning {
+                audioEngine.stop()
+            }
+            audioEngine.disconnectNodeOutput(playerNode)
+            audioEngine.disconnectNodeOutput(eqNode)
+            audioEngine.connect(playerNode, to: eqNode, format: format)
+            audioEngine.connect(eqNode, to: audioEngine.mainMixerNode, format: format)
+            connectedSampleRate = format.sampleRate
+            connectedChannelCount = format.channelCount
+        }
+        syncNodeParameters()
+        audioEngine.prepare()
+        if !audioEngine.isRunning {
+            try audioEngine.start()
+        }
+    }
+
+    func ensureRunning() throws {
+        syncNodeParameters()
+        if !audioEngine.isRunning {
+            audioEngine.prepare()
+            try audioEngine.start()
+        }
+    }
+
     func applyPreset(_ preset: DozEqPreset) {
         selectedPreset = preset
         gains = preset.gains
@@ -951,8 +1394,16 @@ final class DozAudioEqualizerManager: ObservableObject {
 
     private func syncNodeParameters() {
         eqNode.bypass = !isEnabled
+        if isEnabled {
+            let maxPositive = gains.max() ?? 0
+            eqNode.globalGain = maxPositive > 2.0 ? -min(3.5, (maxPositive - 2.0) * 0.35) : 0
+        } else {
+            eqNode.globalGain = 0
+        }
         for idx in 0..<min(gains.count, eqNode.bands.count) {
-            eqNode.bands[idx].gain = isEnabled ? gains[idx] : 0
+            let band = eqNode.bands[idx]
+            band.bypass = false
+            band.gain = isEnabled ? gains[idx] : 0
         }
     }
 }

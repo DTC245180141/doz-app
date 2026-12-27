@@ -39,10 +39,13 @@ enum MeycSubTab: Int, Equatable {
 struct MainHomeView: View {
     @EnvironmentObject private var engineManager: EngineManager
     @EnvironmentObject private var layoutMetrics: DeviceLayoutMetrics
+    @ObservedObject private var callManager = CallSessionManager.shared
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var selectedTab: MainTab = .feed
     @State private var meycSubTab: MeycSubTab = .moment
+    @State private var isMomentHistoryOpen: Bool = false
     @State private var visitedTabs: Set<MainTab> = [.feed]
     @State private var homeRefreshTrigger: Int = 0
     @State private var videoRefreshTrigger: Int = 0
@@ -76,6 +79,35 @@ struct MainHomeView: View {
 
     private var meycUnreadBadge: Int {
         max(0, engineManager.unreadMessagesCount) + max(0, engineManager.unreadNotificationsCount)
+    }
+
+    private var isBlockingForceUpdateActive: Bool {
+        guard let notice = engineManager.forceUpdateNotice else { return false }
+        return notice.minSupportedVersionCode > EngineManager.resolvedAppVersionCode()
+    }
+
+    private var isReelsTabActive: Bool {
+        selectedTab == .reels
+            && scenePhase == .active
+            && !engineManager.isAppLocked
+            && !engineManager.isLockedGracePeriod
+            && !isBlockingForceUpdateActive
+            && engineManager.deviceBannedReason == nil
+            && callManager.activeCall == nil
+            && !showMusicPlayer
+            && !showFriendsSubScreen
+            && !showStoreSubScreen
+            && !showCoupleSubScreen
+            && !showCommunityGroupsSubScreen
+            && !showCloudStorageSettings
+            && !showNotificationsSubScreen
+            && !showProfileSettings
+            && !showSavedAndLiked
+            && !showPinSettingsSheet
+            && !engineManager.showCreatePinKeyBackupSheet
+            && !engineManager.showRestorePinKeyBackupSheet
+            && deepLinkProfileUserId == nil
+            && engineManager.activeLiveRoom == nil
     }
 
     var body: some View {
@@ -211,7 +243,8 @@ struct MainHomeView: View {
             if visitedTabs.contains(.reels) {
                 ReelsClipsView(
                     bottomOverlayPadding: 20,
-                    refreshTrigger: videoRefreshTrigger
+                    refreshTrigger: videoRefreshTrigger,
+                    isTabActive: isReelsTabActive
                 )
                 .environmentObject(engineManager)
                 .opacity(selectedTab == .reels ? 1 : 0)
@@ -246,6 +279,7 @@ struct MainHomeView: View {
                 .accessibilityHidden(selectedTab != .profile)
             }
         }
+        .animation(MeyinMotion.tabFade, value: selectedTab)
     }
 
     @ViewBuilder
@@ -253,7 +287,8 @@ struct MainHomeView: View {
         ZStack {
             MomentView(
                 isActive: selectedTab == .meyc && meycSubTab == .moment && !isInChatDetail,
-                bottomClearance: shouldShowMeycSwitcher ? 84 : 16
+                bottomClearance: shouldShowMeycSwitcher ? 84 : 16,
+                showHistoryView: $isMomentHistoryOpen
             )
             .environmentObject(engineManager)
             .environmentObject(layoutMetrics)
@@ -269,6 +304,7 @@ struct MainHomeView: View {
             .allowsHitTesting(meycSubTab == .messages)
             .accessibilityHidden(meycSubTab != .messages)
         }
+        .animation(MeyinMotion.tabFade, value: meycSubTab)
     }
 
     // MARK: - Bottom Navigation & Floating Chrome
@@ -282,22 +318,37 @@ struct MainHomeView: View {
             if !showMusicPlayer && !isHomeDrawerOpen {
                 MiniPlayerPillWrapper(
                     horizontalPadding: layoutMetrics.horizontalPadding,
+                    isDarkSurface: selectedTab == .reels,
                     onOpenMusicPlayer: { showMusicPlayer = true }
                 )
+                .padding(.top, selectedTab == .reels ? 4 : 0)
             }
 
             if shouldShowMeycSwitcher {
                 MeycSwitcherBar(
-                    selectedSubTab: meycSubTab,
+                    isCameraActive: meycSubTab == .moment && !isMomentHistoryOpen,
+                    isMessagesActive: meycSubTab == .messages,
+                    backAccessibilityLabel: (meycSubTab == .moment && isMomentHistoryOpen)
+                        ? "Quay lại Camera Moment"
+                        : "Quay lại Trang chủ",
                     unreadBadgeCount: meycUnreadBadge,
-                    onBackToHome: { selectTab(.feed) },
+                    onBack: {
+                        if meycSubTab == .moment && isMomentHistoryOpen {
+                            withAnimation(MeyinMotion.tabFade) {
+                                isMomentHistoryOpen = false
+                            }
+                        } else {
+                            selectTab(.feed)
+                        }
+                    },
                     onSelectMoment: {
-                        withAnimation(.easeInOut(duration: 0.16)) {
+                        withAnimation(MeyinMotion.tabFade) {
+                            isMomentHistoryOpen = false
                             meycSubTab = .moment
                         }
                     },
                     onSelectMessages: {
-                        withAnimation(.easeInOut(duration: 0.16)) {
+                        withAnimation(MeyinMotion.tabFade) {
                             meycSubTab = .messages
                         }
                     }
@@ -529,8 +580,12 @@ struct MainHomeView: View {
             return
         }
         visitedTabs.insert(tab)
+        if tab == .reels {
+            DozMediaPlayerManager.shared.pauseIfPlaying()
+        }
         if tab == .meyc {
             meycSubTab = .moment
+            isMomentHistoryOpen = false
         }
         selectedTab = tab
     }
@@ -593,7 +648,7 @@ private struct MainNavTabButton: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.meyinPress)
         .accessibilityLabel(tab.title)
     }
 }
@@ -602,9 +657,11 @@ private struct MainNavTabButton: View {
 struct MeycSwitcherBar: View {
     @Environment(\.colorScheme) private var colorScheme
 
-    let selectedSubTab: MeycSubTab
+    let isCameraActive: Bool
+    let isMessagesActive: Bool
+    var backAccessibilityLabel: String = "Quay lại Trang chủ"
     let unreadBadgeCount: Int
-    let onBackToHome: () -> Void
+    let onBack: () -> Void
     let onSelectMoment: () -> Void
     let onSelectMessages: () -> Void
 
@@ -617,7 +674,7 @@ struct MeycSwitcherBar: View {
         HStack(spacing: 10) {
             Button {
                 HapticFeedback.light()
-                onBackToHome()
+                onBack()
             } label: {
                 Image(systemName: "arrow.left")
                     .font(.system(size: 18, weight: .semibold))
@@ -625,29 +682,29 @@ struct MeycSwitcherBar: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Quay lại Trang chủ")
+            .buttonStyle(.meyinPress)
+            .accessibilityLabel(backAccessibilityLabel)
 
             Button {
                 HapticFeedback.light()
                 onSelectMoment()
             } label: {
-                Image(systemName: selectedSubTab == .moment ? "camera.fill" : "camera")
+                Image(systemName: isCameraActive ? "camera.fill" : "camera")
                     .font(.system(size: 19, weight: .semibold))
-                    .foregroundColor(selectedSubTab == .moment ? activeIconColor : inactiveIconColor)
+                    .foregroundColor(isCameraActive ? activeIconColor : inactiveIconColor)
                     .frame(width: 46, height: 46)
                     .background {
-                        if selectedSubTab == .moment {
+                        if isCameraActive {
                             RoundedRectangle(cornerRadius: 16, style: .continuous)
                                 .fill(MeyinAccent.activeNavPillGradient(isDark: isDark))
                         }
                     }
                     .overlay(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(selectedSubTab == .moment ? Color.clear : inactiveBorder, lineWidth: 0.75)
+                            .stroke(isCameraActive ? Color.clear : inactiveBorder, lineWidth: 0.75)
                     )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.meyinPress)
             .accessibilityLabel("Moment")
 
             Button {
@@ -655,19 +712,19 @@ struct MeycSwitcherBar: View {
                 onSelectMessages()
             } label: {
                 ZStack(alignment: .topTrailing) {
-                    Image(systemName: selectedSubTab == .messages ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
+                    Image(systemName: isMessagesActive ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
                         .font(.system(size: 19, weight: .semibold))
-                        .foregroundColor(selectedSubTab == .messages ? activeIconColor : inactiveIconColor)
+                        .foregroundColor(isMessagesActive ? activeIconColor : inactiveIconColor)
                         .frame(width: 46, height: 46)
                         .background {
-                            if selectedSubTab == .messages {
+                            if isMessagesActive {
                                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                                     .fill(MeyinAccent.activeNavPillGradient(isDark: isDark))
                             }
                         }
                         .overlay(
                             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .stroke(selectedSubTab == .messages ? Color.clear : inactiveBorder, lineWidth: 0.75)
+                                .stroke(isMessagesActive ? Color.clear : inactiveBorder, lineWidth: 0.75)
                         )
 
                     if unreadBadgeCount > 0 {
@@ -682,7 +739,7 @@ struct MeycSwitcherBar: View {
                     }
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.meyinPress)
             .accessibilityLabel("Tin nhắn")
         }
         .padding(.horizontal, 12)
@@ -720,12 +777,21 @@ private struct IdentifiableLiveRoom: Identifiable {
 private struct MiniPlayerPillWrapper: View {
     @ObservedObject private var mediaPlayer = DozMediaPlayerManager.shared
     let horizontalPadding: CGFloat
+    var isDarkSurface: Bool = false
     let onOpenMusicPlayer: () -> Void
 
     var body: some View {
-        if mediaPlayer.isActive {
-            DynamicMediaPillHost(onOpenMusicPlayer: onOpenMusicPlayer)
+        let isVisible = mediaPlayer.isActive && mediaPlayer.isMiniPlayerVisible
+        return Group {
+            if isVisible {
+                DynamicMediaPillHost(
+                    isDarkSurface: isDarkSurface,
+                    onOpenMusicPlayer: onOpenMusicPlayer
+                )
                 .padding(.horizontal, horizontalPadding)
+                .transition(.meyinMiniPlayer)
+            }
         }
+        .animation(MeyinMotion.miniPlayer, value: isVisible)
     }
 }

@@ -163,6 +163,13 @@ struct StoryViewerView: View {
             }
             prepareActiveStory()
         }
+        .onReceive(AudioPlaybackCoordinator.shared.yieldVideoPublisher) { exceptId in
+            let currentId = activeStory.map { "story-\($0.id)" }
+            if exceptId != currentId {
+                isPaused = true
+                videoPlayer?.pause()
+            }
+        }
         .onDisappear {
             teardownVideo()
         }
@@ -382,13 +389,14 @@ struct StoryViewerView: View {
             activeVideoLoadToken = token
             isPreparingVideo = true
             videoLoadError = nil
-            ProtectedVideoLoader.configurePlaybackAudioSession()
+            AudioPlaybackCoordinator.shared.claimVideoFocus(id: "story-\(story.id)", hasSound: true)
 
             videoLoadTask = Task {
                 do {
                     let item = try await ProtectedVideoLoader.preparePlayableItem(
                         for: targetUrl,
-                        using: engineManager
+                        using: engineManager,
+                        configureAudio: true
                     )
                     guard !Task.isCancelled && activeVideoLoadToken == token else { return }
                     let player = AVPlayer(playerItem: item)
@@ -397,6 +405,7 @@ struct StoryViewerView: View {
                     self.videoPlayer = player
                     self.isPreparingVideo = false
                     if !self.isPaused {
+                        AudioPlaybackCoordinator.shared.claimVideoFocus(id: "story-\(story.id)", hasSound: true)
                         player.play()
                     }
                 } catch is CancellationError {
