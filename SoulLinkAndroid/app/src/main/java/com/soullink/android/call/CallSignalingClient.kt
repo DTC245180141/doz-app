@@ -398,10 +398,17 @@ object CallSignalingClient {
         }
     }
 
-    fun markIncomingCallAnswered(context: Context, callId: String, peerId: String, peerName: String, isVideo: Boolean) {
+    fun markIncomingCallAnswered(
+        context: Context,
+        callId: String,
+        peerId: String,
+        peerName: String,
+        isVideo: Boolean,
+        allowCameraFgs: Boolean = true,
+    ) {
         val appContext = context.applicationContext
         appContextRef = appContext
-        Log.i(TAG, "markIncomingCallAnswered callId=$callId peerId=$peerId isVideo=$isVideo")
+        Log.i(TAG, "MeyinWebRTC markIncomingCallAnswered callId=$callId peerId=$peerId isVideo=$isVideo allowCam=$allowCameraFgs")
         CallRingtoneController.stopRinging()
         setActiveCallId(callId)
         CallForegroundService.startCallService(
@@ -412,6 +419,7 @@ object CallSignalingClient {
             isVideoCall = isVideo,
             isIncoming = false,
             status = CallSessionStatus.ACTIVE,
+            allowCameraFgs = allowCameraFgs,
         )
     }
 

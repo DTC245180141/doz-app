@@ -897,6 +897,8 @@ internal fun SystemNoticeMessageRow(message: MessageUiModel) {
 internal const val LEGACY_E2EE_UNDECRYPTABLE_TEXT =
     "Tin nhắn được mã hóa bằng khóa thiết bị cũ, không thể giải mã trên thiết bị này"
 
+internal val LocalOnRequestE2eeRestore = androidx.compose.runtime.compositionLocalOf<(() -> Unit)?> { null }
+
 @Composable
 internal fun LegacyLockedMessageBubble(
     message: MessageUiModel,
@@ -906,6 +908,7 @@ internal fun LegacyLockedMessageBubble(
     onLongPressMenu: () -> Unit,
 ) {
     val latestOnMenu by rememberUpdatedState(onLongPressMenu)
+    val onRequestRestore = LocalOnRequestE2eeRestore.current
     Box(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = if (message.isMine) Alignment.CenterEnd else Alignment.CenterStart,
@@ -959,6 +962,25 @@ internal fun LegacyLockedMessageBubble(
                         fontStyle = FontStyle.Italic,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                     )
+                }
+                if (onRequestRestore != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        onClick = {
+                            haptics.onSegmentTick()
+                            onRequestRestore()
+                        },
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text(
+                            text = "Khôi phục tin nhắn cũ",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
                 }
             }
         }

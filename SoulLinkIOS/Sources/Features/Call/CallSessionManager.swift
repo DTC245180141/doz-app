@@ -63,6 +63,7 @@ final class CallSessionManager: NSObject, ObservableObject {
     private var callIdByUuid: [UUID: String] = [:]
     private var reportedCallIds: Set<String> = []
     private var pendingIceCandidates: [String: [RTCIceCandidate]] = [:]
+    private var pendingRemoteAnswer: (callId: String, sdp: String, uuid: UUID)?
     private var remoteDescriptionSet: Bool = false
     private var cancellables: Set<AnyCancellable> = []
     private var durationTimer: Timer?
@@ -247,6 +248,12 @@ final class CallSessionManager: NSObject, ObservableObject {
                         )
                         self.provider.reportOutgoingCall(with: uuid, startedConnectingAt: Date())
                         HapticFeedback.medium()
+                        if let pending = self.pendingRemoteAnswer,
+                           pending.callId.caseInsensitiveCompare(callId) == .orderedSame {
+                            self.pendingRemoteAnswer = nil
+                            print("[MeyinWebRTC] Flushing buffered early CallAnswer callId=\(callId)")
+                            self.applyRemoteAnswerSdp(pending.sdp, callId: pending.callId, callKitUuid: pending.uuid)
+                        }
                     } catch {
                         // Retry once after triggering realtime reconnect to avoid killing outgoing call on transient WS drops
                         self.statusNotice = "Đang kết nối lại máy chủ cuộc gọi..."
@@ -703,15 +710,21 @@ final class CallSessionManager: NSObject, ObservableObject {
 
     private func applyRemoteAnswerSdp(_ rawSdp: String?, callId: String, callKitUuid: UUID) {
         guard let cleanAnswer = rawSdp?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !cleanAnswer.isEmpty,
-              let pc = peerConnection else {
+              !cleanAnswer.isEmpty else {
+            return
+        }
+        guard let pc = peerConnection, pc.signalingState == .haveLocalOffer else {
+            let sigState = peerConnection?.signalingState.rawValue ?? -1
+            print("[MeyinWebRTC] Buffering early CallAnswer callId=\(callId) pcReady=\(peerConnection != nil) signalingState=\(sigState)")
+            pendingRemoteAnswer = (callId: callId, sdp: cleanAnswer, uuid: callKitUuid)
             return
         }
         let remoteAnswer = RTCSessionDescription(type: .answer, sdp: cleanAnswer)
         pc.setRemoteDescription(remoteAnswer) { [weak self, weak pc] err in
             Task { @MainActor [weak self] in
-                guard let self, let pc else { return }
+                guard let self, let pc, self.peerConnection === pc else { return }
                 if let err {
+                    print("[MeyinWebRTC] setRemoteDescription(answer) failed callId=\(callId): \(err.localizedDescription)")
                     self.terminateLocalCall(
                         reasonText: err.localizedDescription,
                         callKitReason: .failed,
@@ -720,6 +733,7 @@ final class CallSessionManager: NSObject, ObservableObject {
                     return
                 }
                 self.remoteDescriptionSet = true
+                print("[MeyinWebRTC] setRemoteDescription(answer) OK callId=\(callId) signaling=\(pc.signalingState.rawValue) ice=\(pc.iceConnectionState.rawValue)")
                 self.flushPendingIceCandidates(callId: callId, pc: pc)
                 if var current = self.activeCall,
                    current.callId.caseInsensitiveCompare(callId) == .orderedSame {
@@ -912,6 +926,7 @@ final class CallSessionManager: NSObject, ObservableObject {
         localVideoTrack = nil
         remoteVideoTrack = nil
         remoteDescriptionSet = false
+        pendingRemoteAnswer = nil
         peerConnection?.close()
         peerConnection = nil
     }
@@ -976,7 +991,13 @@ final class CallSessionManager: NSObject, ObservableObject {
 // MARK: - RTCPeerConnectionDelegate
 
 extension CallSessionManager: RTCPeerConnectionDelegate {
-    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {
+        Task { @MainActor [weak self] in
+            guard let self, self.peerConnection === peerConnection else { return }
+            let cid = self.activeCall?.callId ?? "-"
+            print("[MeyinWebRTC] signalingState changed callId=\(cid) state=\(stateChanged.rawValue)")
+        }
+    }
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
         if let firstVideo = stream.videoTracks.first {
@@ -1002,7 +1023,9 @@ extension CallSessionManager: RTCPeerConnectionDelegate {
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.peerConnection === peerConnection else { return }
+            let cid = self.activeCall?.callId ?? "-"
+            print("[MeyinWebRTC] iceConnectionState changed callId=\(cid) iceState=\(newState.rawValue) signalingState=\(peerConnection.signalingState.rawValue)")
             switch newState {
             case .connected, .completed:
                 if var current = self.activeCall, current.phase != .connected {
@@ -1011,6 +1034,10 @@ extension CallSessionManager: RTCPeerConnectionDelegate {
                     self.activeCall = current
                     self.startDurationTimer()
                 }
+                self.statusNotice = nil
+            case .disconnected:
+                // Transient disconnect: do NOT tear down PeerConnection; allow ICE to recover.
+                self.statusNotice = "Đang ổn định lại kết nối cuộc gọi..."
             case .failed:
                 self.statusNotice = "Kết nối WebRTC ICE gặp sự cố."
             default:

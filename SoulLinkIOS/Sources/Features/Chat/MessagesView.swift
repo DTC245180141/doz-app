@@ -1562,6 +1562,9 @@ private struct InboxNotificationsFolderSheetView: View {
     @State private var isLoading: Bool = false
     @State private var selectedAlertTitle: String?
     @State private var selectedAlertBody: String = ""
+    @State private var openedPost: FeedPostRecord?
+    @State private var openedHighlightCommentId: String?
+    @State private var isOpeningPost: Bool = false
 
     private var allItems: [UnifiedNotificationItem] {
         UnifiedNotificationHelper.mergedAndSorted(
@@ -1629,17 +1632,39 @@ private struct InboxNotificationsFolderSheetView: View {
 
     @MainActor
     private func attachSheetToolbar<Content: View>(to content: Content) -> some View {
-        content.alert(
-            selectedAlertTitle ?? "Thông báo hệ thống",
-            isPresented: Binding(
-                get: { selectedAlertTitle != nil },
-                set: { if !$0 { selectedAlertTitle = nil } }
-            )
-        ) {
-            Button("Đã hiểu", role: .cancel) { selectedAlertTitle = nil }
-        } message: {
-            Text(verbatim: selectedAlertBody)
-        }
+        content
+            .overlay {
+                if isOpeningPost {
+                    ZStack {
+                        Color.black.opacity(0.25).ignoresSafeArea()
+                        ProgressView("Đang mở bài viết...")
+                            .padding(18)
+                            .background(AppPalette.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                }
+            }
+            .sheet(item: $openedPost, onDismiss: {
+                openedHighlightCommentId = nil
+            }) { activePost in
+                CommentsSheetView(
+                    post: activePost,
+                    onCommentAdded: {},
+                    highlightCommentId: openedHighlightCommentId
+                )
+                .environmentObject(engineManager)
+            }
+            .alert(
+                selectedAlertTitle ?? "Thông báo hệ thống",
+                isPresented: Binding(
+                    get: { selectedAlertTitle != nil },
+                    set: { if !$0 { selectedAlertTitle = nil } }
+                )
+            ) {
+                Button("Đã hiểu", role: .cancel) { selectedAlertTitle = nil }
+            } message: {
+                Text(verbatim: selectedAlertBody)
+            }
     }
 
     @MainActor
@@ -1749,11 +1774,7 @@ private struct InboxNotificationsFolderSheetView: View {
 
         return Button {
             HapticFeedback.light()
-            Task { await markInteractionRead(notif) }
-            if isModerationOrSystem {
-                selectedAlertTitle = UnifiedNotificationHelper.systemAlertTitle(for: notif)
-                selectedAlertBody = preview.isEmpty ? actionText : preview
-            }
+            Task { await handleInboxInteractionTap(notif) }
         } label: {
             HStack(alignment: .top, spacing: 12) {
                 ZStack(alignment: .bottomTrailing) {
@@ -1824,6 +1845,44 @@ private struct InboxNotificationsFolderSheetView: View {
             )
         }
         .buttonStyle(.plain)
+    }
+
+    private func handleInboxInteractionTap(_ notif: NotificationRecord) async {
+        await markInteractionRead(notif)
+        let type = notif.notificationType.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let isPostInteraction: Bool = [
+            "POST_LIKE",
+            "POST_REACTION",
+            "POST_COMMENT",
+            "COMMENT_REPLY",
+            "MENTION",
+            "POST_MENTION",
+        ].contains(type)
+        if isPostInteraction {
+            guard let postId = notif.postId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !postId.isEmpty else {
+                selectedAlertTitle = "Không thể mở bài viết"
+                selectedAlertBody = "Bài viết liên quan không còn khả dụng."
+                return
+            }
+            isOpeningPost = true
+            let resolved = await engineManager.resolvePostForNotification(postId: postId)
+            isOpeningPost = false
+            if let resolved {
+                openedHighlightCommentId = notif.commentId
+                openedPost = resolved
+            } else {
+                selectedAlertTitle = "Không thể mở bài viết"
+                selectedAlertBody = "Bài viết này có thể đã bị xóa hoặc bạn không còn quyền xem."
+            }
+            return
+        }
+        if NotificationsViewModel.moderationAndSystemTypes.contains(type) {
+            let preview = notif.previewText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let (actionText, _, _) = UnifiedNotificationHelper.interactionPresentation(for: type)
+            selectedAlertTitle = UnifiedNotificationHelper.systemAlertTitle(for: notif)
+            selectedAlertBody = preview.isEmpty ? actionText : preview
+        }
     }
 
     private func refreshNotifications() async {

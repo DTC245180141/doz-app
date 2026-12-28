@@ -172,7 +172,11 @@ import com.soullink.android.ui.components.FeedTabContent
 import com.soullink.android.ui.components.MeyinCacheManagerSheet
 import com.soullink.android.ui.components.ForceUpdateBlockingScreen
 import com.soullink.android.ui.components.GlobalVideoDownloadBarHost
+import android.widget.Toast
+import com.soullink.android.ui.components.CommentsBottomSheet
+import com.soullink.android.ui.components.LocalOnRequestE2eeRestore
 import com.soullink.android.ui.components.InAppNotificationBannerHost
+import com.soullink.android.ui.model.FeedPostUiModel
 import com.soullink.android.ui.components.FriendsAreaScreen
 import com.soullink.android.ui.components.formatMeyinCacheSize
 import com.soullink.android.ui.components.scanMeyinCacheSnapshot
@@ -430,6 +434,7 @@ fun SoulLinkApp(
         LocalAppInForeground provides isAppInForeground,
         LocalEffectiveNetworkQuality provides effectiveNetworkQuality,
         LocalIsLowEndDevice provides isLowEndDevice,
+        LocalOnRequestE2eeRestore provides { stateViewModel.requestOpenE2eeRestoreDialog() },
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -1874,7 +1879,7 @@ private fun MainHomeScreen(
     var wasBackgrounded by rememberSaveable { mutableStateOf(false) }
     var couplePairingDialogOpen by rememberSaveable { mutableStateOf(false) }
     var meycSubTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Moment (Camera), 1 = Tin nhắn
-    val isInMessagesArea = showMessagesScreen || (selectedTab == 3 && meycSubTab == 1)
+    val isInMessagesArea = showMessagesScreen || selectedTab == 3
     var showCreateE2eePinBackupSheet by rememberSaveable(stateViewModel.profile.id) { mutableStateOf(false) }
     var showRestoreE2eePinBackupDialog by rememberSaveable(stateViewModel.profile.id) { mutableStateOf(false) }
     var hasPendingE2eeRestore by rememberSaveable(stateViewModel.profile.id) { mutableStateOf(false) }
@@ -1883,11 +1888,18 @@ private fun MainHomeScreen(
     var isJoiningPendingGroup by remember { mutableStateOf(false) }
     var pendingGroupJoinError by remember { mutableStateOf<String?>(null) }
 
-    // Chỉ kiểm tra và bật dialog khôi phục/tạo PIN E2EE khi người dùng thực sự mở mục Tin nhắn,
-    // tránh bật popup chặn màn hình chính (Home/Đề xuất) và tránh nhầm lẫn với khóa mở app thường.
+    LaunchedEffect(stateViewModel.pendingOpenE2eeRestoreDialog) {
+        if (stateViewModel.pendingOpenE2eeRestoreDialog) {
+            stateViewModel.consumeOpenE2eeRestoreDialog()
+            showRestoreE2eePinBackupDialog = true
+        }
+    }
+
+    // Kiểm tra trạng thái sao lưu/khôi phục khóa E2EE ngay sau khi đăng nhập hoặc khi mở mục Tin nhắn.
+    // Nếu phát hiện thiết bị mới không khớp khóa cũ và server có bản sao lưu -> tự bật dialog nhập PIN khôi phục.
     LaunchedEffect(stateViewModel.profile.id, isInMessagesArea) {
         val uid = stateViewModel.profile.id.trim()
-        if (uid.isEmpty() || !isInMessagesArea) return@LaunchedEffect
+        if (uid.isEmpty()) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             val needsRestore = runCatching { engine.needsE2eeKeyBackup() }.getOrDefault(false)
             val alreadyPrompted = runCatching { engine.hasPinKeyBackupPrompted() }.getOrDefault(false)
@@ -1899,12 +1911,10 @@ private fun MainHomeScreen(
             }
             val cloudBackup = cloudResult.getOrNull()
             if (cloudBackup != null) {
-                // Server has an encrypted key backup: show PIN restore only inside Messages
-                // whenever local key needs restore or has not completed backup/restore on this device.
                 if (needsRestore || !hasLocalDone) {
                     withContext(Dispatchers.Main) {
                         hasPendingE2eeRestore = true
-                        if (!hasSkippedE2eeRestoreThisSession) {
+                        if ((needsRestore || isInMessagesArea) && !hasSkippedE2eeRestoreThisSession) {
                             showRestoreE2eePinBackupDialog = true
                         }
                     }
@@ -1913,7 +1923,7 @@ private fun MainHomeScreen(
                         hasPendingE2eeRestore = false
                     }
                 }
-            } else if (!alreadyPrompted) {
+            } else if (isInMessagesArea && !alreadyPrompted) {
                 // Confirmed no cloud backup on server (404): offer creating a new PIN backup inside Messages.
                 withContext(Dispatchers.Main) {
                     hasPendingE2eeRestore = false
@@ -1926,6 +1936,52 @@ private fun MainHomeScreen(
             }
         }
     }
+    var notificationOpenedPost by remember { mutableStateOf<FeedPostUiModel?>(null) }
+    var notificationHighlightCommentId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(
+        stateViewModel.pendingNotificationPostId,
+        stateViewModel.pendingNotificationCommentId,
+    ) {
+        val targetPostId = stateViewModel.pendingNotificationPostId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return@LaunchedEffect
+        val targetCommentId = stateViewModel.pendingNotificationCommentId?.trim()?.takeIf { it.isNotEmpty() }
+        stateViewModel.clearPendingNotificationPost()
+
+        val fromMemory = stateViewModel.feedPosts.firstOrNull {
+            it.id.equals(targetPostId, ignoreCase = true)
+        } ?: stateViewModel.clipPosts.firstOrNull {
+            it.id.equals(targetPostId, ignoreCase = true)
+        } ?: stateViewModel.savedPosts.firstOrNull {
+            it.id.equals(targetPostId, ignoreCase = true)
+        } ?: stateViewModel.likedPosts.firstOrNull {
+            it.id.equals(targetPostId, ignoreCase = true)
+        }
+
+        val resolvedPost = fromMemory ?: withContext(Dispatchers.IO) {
+            runCatching {
+                engine.getCachedFeedPosts("FEED")
+                    .firstOrNull { it.id.equals(targetPostId, ignoreCase = true) }
+                    ?.toUiModel()
+            }.getOrNull() ?: runCatching {
+                engine.fetchFeedPosts()
+                    .firstOrNull { it.id.equals(targetPostId, ignoreCase = true) }
+                    ?.toUiModel()
+            }.getOrNull()
+        }
+
+        if (resolvedPost != null) {
+            notificationHighlightCommentId = targetCommentId
+            notificationOpenedPost = resolvedPost
+        } else {
+            Toast.makeText(
+                context,
+                "Bài viết này có thể đã bị xóa hoặc bạn không còn quyền xem.",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
     val activeChatUploadCountCounter = remember { AtomicInteger(0) }
     val activeChatUploadCountFlow = remember { MutableStateFlow(0) }
     val activeChatUploadCount by activeChatUploadCountFlow.collectAsState()
@@ -4756,6 +4812,12 @@ private fun MainHomeScreen(
                             stateViewModel.updateShowMessageArchive(false)
                             stateViewModel.updateShowMessagesScreen(true)
                         }
+                        !banner.postId.isNullOrBlank() -> {
+                            stateViewModel.openPostFromNotification(
+                                postId = banner.postId,
+                                commentId = banner.commentId,
+                            )
+                        }
                         banner.openCoupleSubScreen -> {
                             stateViewModel.selectTab(4)
                             stateViewModel.updateShowCoupleSubScreen(true)
@@ -4829,7 +4891,7 @@ private fun MainHomeScreen(
         )
     }
 
-    if (allowForegroundModals && isInMessagesArea && showRestoreE2eePinBackupDialog) {
+    if (allowForegroundModals && showRestoreE2eePinBackupDialog) {
         RestoreE2eePinBackupDialog(
             engine = engine,
             onDismissSkip = {
@@ -4840,10 +4902,49 @@ private fun MainHomeScreen(
                 showRestoreE2eePinBackupDialog = false
                 hasPendingE2eeRestore = false
                 hasSkippedE2eeRestoreThisSession = false
+                stateViewModel.bumpE2eeRestoreRevision()
                 onRefreshStatus()
                 scope.launch {
                     refreshDashboardAndFriends()
                 }
+            },
+        )
+    }
+
+    val activeNotifPost = notificationOpenedPost
+    if (allowForegroundModals && activeNotifPost != null) {
+        CommentsBottomSheet(
+            post = activeNotifPost,
+            engine = engine,
+            imageLoader = feedImageLoader,
+            friends = stateViewModel.cachedFriends,
+            currentUserId = stateViewModel.profile.id,
+            highlightCommentId = notificationHighlightCommentId,
+            onDismiss = {
+                notificationOpenedPost = null
+                notificationHighlightCommentId = null
+            },
+            onCommentAdded = {
+                stateViewModel.incrementPostCommentCount(activeNotifPost.id)
+            },
+            onCommentsCountSynced = { syncedCount ->
+                val updated = stateViewModel.setPostCommentCount(activeNotifPost.id, syncedCount)
+                notificationOpenedPost = updated ?: activeNotifPost.copy(commentsCount = syncedCount)
+            },
+            onFetchComments = {
+                stateViewModel.fetchCommentsDetailed(activeNotifPost.id)
+                    .getOrNull()?.toImmutableList()
+                    ?: engine.fetchPostComments(activeNotifPost.id).map { it.toUiModel() }.toImmutableList()
+            },
+            onCreateCommentWithParent = { content, parentId ->
+                stateViewModel.createCommentDetailed(activeNotifPost.id, content, parentId)
+                    .getOrNull()
+                    ?: engine.createPostComment(activeNotifPost.id, content).toUiModel()
+            },
+            onAuthorClick = { uid ->
+                notificationOpenedPost = null
+                notificationHighlightCommentId = null
+                navigateToUserProfile(uid)
             },
         )
     }

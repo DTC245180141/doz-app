@@ -40,6 +40,8 @@ struct InAppBannerNotification: Identifiable, Equatable {
     let openCouple: Bool
     let openNotifications: Bool
     let targetTab: MainTab?
+    let postId: String?
+    let commentId: String?
     let createdAt: Date
 
     init(
@@ -53,6 +55,8 @@ struct InAppBannerNotification: Identifiable, Equatable {
         openCouple: Bool = false,
         openNotifications: Bool = false,
         targetTab: MainTab? = nil,
+        postId: String? = nil,
+        commentId: String? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -65,6 +69,8 @@ struct InAppBannerNotification: Identifiable, Equatable {
         self.openCouple = openCouple
         self.openNotifications = openNotifications
         self.targetTab = targetTab
+        self.postId = postId
+        self.commentId = commentId
         self.createdAt = createdAt
     }
 }

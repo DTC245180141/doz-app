@@ -2591,15 +2591,17 @@ pub async fn create_comment(
     let (post_author_id, visibility) =
         ensure_post_accessible(&state, post_id, auth.user_id).await?;
 
+    let mut parent_comment_author_id: Option<Uuid> = None;
     if let Some(pid) = payload.parent_id {
-        let parent_exists = sqlx::query("SELECT 1 FROM post_comments WHERE id = $1 AND post_id = $2")
+        let parent_row = sqlx::query("SELECT author_id FROM post_comments WHERE id = $1 AND post_id = $2")
             .bind(pid)
             .bind(post_id)
             .fetch_optional(&state.db.pg_pool)
             .await?;
-        if parent_exists.is_none() {
+        let Some(row) = parent_row else {
             return Err(AppError::BadRequest("Parent comment not found".to_string()));
-        }
+        };
+        parent_comment_author_id = row.try_get("author_id").ok();
     }
 
     let comment_id = Uuid::now_v7();
@@ -2717,6 +2719,23 @@ pub async fn create_comment(
         }
     }
 
+    if let (Some(parent_id), Some(parent_author_id)) = (payload.parent_id, parent_comment_author_id)
+        && parent_author_id != auth.user_id
+        && notified_mention_ids.insert(parent_author_id)
+    {
+        create_and_push_notification(
+            &state,
+            parent_author_id,
+            auth.user_id,
+            NotificationKind::PostComment,
+            Some(post_id),
+            Some(comment_id),
+            Some(parent_id),
+            &comment_preview,
+        )
+        .await;
+    }
+
     if !notified_mention_ids.contains(&post_author_id) {
         create_and_push_notification(
             &state,
@@ -2725,7 +2744,7 @@ pub async fn create_comment(
             NotificationKind::PostComment,
             Some(post_id),
             Some(comment_id),
-            None,
+            payload.parent_id,
             &comment_preview,
         )
         .await;

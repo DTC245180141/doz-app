@@ -210,6 +210,7 @@ class CallActivity : ComponentActivity() {
                             peerId = peerIdState,
                             peerName = peerNameState,
                             isVideo = isVideoCallState,
+                            allowCameraFgs = isVideoCallState && snap.hasCamera,
                         )
                         WebRtcCallManager.acceptIncomingCall(
                             context = applicationContext,

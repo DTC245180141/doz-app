@@ -271,7 +271,7 @@ struct RestoreE2eePinBackupSheet: View {
 
         do {
             let pubKey = try await engine.restorePinKeyBackup(pin6Digits: pin)
-            engineManager.refreshLocalCoreState()
+            engineManager.notifyE2eeKeyRestored()
             HapticFeedback.success()
             onRestored?(pubKey)
             dismiss()

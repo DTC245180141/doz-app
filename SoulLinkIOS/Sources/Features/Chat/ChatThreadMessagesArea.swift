@@ -32,6 +32,11 @@ struct ChatThreadMessagesArea: View {
             .onChange(of: vm.messages.count) { _ in
                 scrollAppropriately(proxy: proxy)
             }
+            .onChange(of: engineManager.e2eeRestoreRevision) { _ in
+                Task {
+                    await vm.start(using: engineManager)
+                }
+            }
             .onChange(of: vm.messages.last?.id) { newLastId in
                 if didPerformInitialScroll, let newLastId {
                     withAnimation(.easeOut(duration: 0.2)) {
@@ -281,13 +286,32 @@ struct ChatThreadMessagesArea: View {
                 .font(.subheadline.italic())
                 .foregroundColor(msg.isMine ? Color.white.opacity(0.8) : AppPalette.textSecondary)
         } else if let decryptErr = msg.decryptError, !decryptErr.isEmpty {
-            HStack(spacing: 6) {
-                Image(systemName: "lock.slash.fill")
-                    .font(.caption)
-                Text("Không thể giải mã E2EE: \(decryptErr)")
-                    .font(.caption)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "lock.slash.fill")
+                        .font(.caption)
+                    Text("Tin nhắn được mã hóa bằng khóa thiết bị cũ, không thể giải mã trên thiết bị này.")
+                        .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundColor(msg.isMine ? Color.white.opacity(0.9) : AppPalette.textSecondary)
+
+                Button {
+                    HapticFeedback.light()
+                    engineManager.showRestorePinKeyBackupSheet = true
+                } label: {
+                    Text("Khôi phục tin nhắn cũ")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(msg.isMine ? .white : AppPalette.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            (msg.isMine ? Color.white.opacity(0.2) : AppPalette.primarySoft)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
             }
-            .foregroundColor(msg.isMine ? .white : AppPalette.warning)
         } else {
             messageMediaSection(msg)
 

@@ -311,6 +311,7 @@ internal fun CommentsBottomSheet(
     onReactComment: (suspend (PostCommentUiModel, String?) -> PostCommentUiModel?)? = null,
     onDeleteComment: (suspend (PostCommentUiModel) -> Result<Unit>)? = null,
     currentUserId: String = "",
+    highlightCommentId: String? = null,
     onAuthorClick: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -333,6 +334,9 @@ internal fun CommentsBottomSheet(
     var diagnosticError by remember(post.id) { mutableStateOf<AppDiagnosticError?>(null) }
     var commentDraftField by remember(post.id) { mutableStateOf(TextFieldValue("")) }
     var loadedFriends by remember(friends) { mutableStateOf(friends) }
+    var activeHighlightCommentId by remember(post.id, highlightCommentId) {
+        mutableStateOf(highlightCommentId?.trim()?.takeIf { it.isNotEmpty() })
+    }
 
     LaunchedEffect(friends, engine) {
         if (friends.isNotEmpty()) {
@@ -717,6 +721,19 @@ internal fun CommentsBottomSheet(
                         }
                     }
                     else -> {
+                        LaunchedEffect(displayItems, activeHighlightCommentId) {
+                            val targetId = activeHighlightCommentId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+                            val targetIndex = displayItems.indexOfFirst { (c, _) ->
+                                c.id.equals(targetId, ignoreCase = true)
+                            }
+                            if (targetIndex >= 0) {
+                                runCatching { listState.animateScrollToItem(targetIndex) }
+                                delay(3_500L)
+                                if (activeHighlightCommentId.equals(targetId, ignoreCase = true)) {
+                                    activeHighlightCommentId = null
+                                }
+                            }
+                        }
                         LazyColumn(
                             state = listState,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -729,6 +746,8 @@ internal fun CommentsBottomSheet(
                                 contentType = { "post_comment" },
                             ) { (comment, depth) ->
                                 val startIndent = if (depth > 0) 32.dp else 0.dp
+                                val isHighlightedComment = !activeHighlightCommentId.isNullOrBlank() &&
+                                    comment.id.equals(activeHighlightCommentId, ignoreCase = true)
 
                                 Row(
                                     modifier = Modifier
@@ -760,7 +779,16 @@ internal fun CommentsBottomSheet(
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Surface(
-                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            color = if (isHighlightedComment) {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceVariant
+                                            },
+                                            border = if (isHighlightedComment) {
+                                                BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                                            } else {
+                                                null
+                                            },
                                             shape = RoundedCornerShape(16.dp),
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {

@@ -147,11 +147,13 @@ enum UnifiedNotificationHelper {
 
     static func interactionPresentation(for normalizedType: String) -> (String, String, Color) {
         switch normalizedType {
-        case "POST_LIKE":
+        case "POST_LIKE", "POST_REACTION":
             return ("đã thả cảm xúc bài viết của bạn", "heart.fill", AppPalette.primary)
         case "POST_COMMENT":
             return ("đã bình luận bài viết của bạn", "bubble.right.fill", AppPalette.secondary)
-        case "MENTION":
+        case "COMMENT_REPLY":
+            return ("đã trả lời bình luận của bạn", "arrowshape.turn.up.left.fill", AppPalette.secondary)
+        case "MENTION", "POST_MENTION":
             return ("đã nhắc đến bạn (@mention) trong bình luận", "at", AppPalette.primary)
         case "FRIEND_REQUEST":
             return ("đã gửi cho bạn lời mời kết bạn", "person.badge.plus", AppPalette.success)
@@ -293,8 +295,11 @@ final class NotificationsViewModel: ObservableObject {
 
     static let interactionTypes: Set<String> = [
         "POST_LIKE",
+        "POST_REACTION",
         "POST_COMMENT",
+        "COMMENT_REPLY",
         "MENTION",
+        "POST_MENTION",
         "FRIEND_REQUEST",
         "COUPLE_REQUEST",
     ]
@@ -389,6 +394,7 @@ struct NotificationsTabView: View {
 
     @State private var activeFilter: NotificationFilterTab = .all
     @State private var commentingPost: FeedPostRecord?
+    @State private var commentingHighlightCommentId: String?
     @State private var isOpeningPost: Bool = false
     @State private var selectedAlertDetail: NotificationAlertDetail?
     @State private var unavailablePostAlert: String?
@@ -466,9 +472,15 @@ struct NotificationsTabView: View {
                     }
                 }
             }
-            .sheet(item: $commentingPost) { activePost in
-                CommentsSheetView(post: activePost) {}
-                    .environmentObject(engineManager)
+            .sheet(item: $commentingPost, onDismiss: {
+                commentingHighlightCommentId = nil
+            }) { activePost in
+                CommentsSheetView(
+                    post: activePost,
+                    onCommentAdded: {},
+                    highlightCommentId: commentingHighlightCommentId
+                )
+                .environmentObject(engineManager)
             }
     }
 
@@ -754,15 +766,16 @@ struct NotificationsTabView: View {
         await vm.markSingleInteractionRead(notif, using: engineManager)
         let type = notif.notificationType.uppercased()
         switch type {
-        case "POST_LIKE", "POST_COMMENT", "MENTION":
+        case "POST_LIKE", "POST_REACTION", "POST_COMMENT", "COMMENT_REPLY", "MENTION", "POST_MENTION":
             guard let postId = notif.postId, !postId.isEmpty else {
                 unavailablePostAlert = "Bài viết liên quan không còn khả dụng."
                 return
             }
             isOpeningPost = true
-            let resolved = await vm.resolvePostForNotification(postId: postId, using: engineManager)
+            let resolved = await engineManager.resolvePostForNotification(postId: postId)
             isOpeningPost = false
             if let resolved {
+                commentingHighlightCommentId = notif.commentId
                 commentingPost = resolved
             } else {
                 unavailablePostAlert = "Bài viết này có thể đã bị xóa hoặc bạn không còn quyền xem."

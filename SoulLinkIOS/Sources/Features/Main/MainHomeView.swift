@@ -224,6 +224,19 @@ struct MainHomeView: View {
             .sheet(isPresented: deepLinkProfilePresentedBinding) {
                 deepLinkProfileSheetContent
             }
+            .sheet(
+                item: $engineManager.pendingNotificationOpenedPost,
+                onDismiss: {
+                    engineManager.pendingNotificationHighlightCommentId = nil
+                }
+            ) { activePost in
+                CommentsSheetView(
+                    post: activePost,
+                    onCommentAdded: {},
+                    highlightCommentId: engineManager.pendingNotificationHighlightCommentId
+                )
+                .environmentObject(engineManager)
+            }
     }
 
     @MainActor
@@ -446,7 +459,10 @@ struct MainHomeView: View {
             banner: engineManager.activeInAppBanner,
             onDismiss: { engineManager.dismissInAppBanner() },
             onTap: { banner in
-                if banner.openCouple {
+                if let postId = banner.postId, !postId.isEmpty {
+                    selectTab(.feed)
+                    engineManager.openPostFromNotification(postId: postId, commentId: banner.commentId)
+                } else if banner.openCouple {
                     showCoupleSubScreen = true
                 } else if banner.openNotifications {
                     showNotificationsSubScreen = true

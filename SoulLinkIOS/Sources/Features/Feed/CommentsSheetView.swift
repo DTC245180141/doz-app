@@ -95,8 +95,10 @@ struct CommentsSheetView: View {
     let post: FeedPostRecord
     let onCommentAdded: () -> Void
     var onCommentsCountSynced: ((Int64) -> Void)? = nil
+    var highlightCommentId: String? = nil
 
     @State private var comments: [ThreadedCommentItem] = []
+    @State private var activeHighlightCommentId: String?
     @State private var friends: [FriendLocationInfo] = []
     @State private var isLoading: Bool = false
     @State private var isSending: Bool = false
@@ -200,6 +202,7 @@ struct CommentsSheetView: View {
                 }
             }
             .task {
+                activeHighlightCommentId = highlightCommentId?.trimmingCharacters(in: .whitespacesAndNewlines)
                 await loadFriendsForMentions()
                 await loadComments()
             }
@@ -264,23 +267,53 @@ struct CommentsSheetView: View {
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundColor(AppPalette.danger)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(AppPalette.dangerSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundColor(AppPalette.danger)
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(AppPalette.dangerSoft)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
 
-                    ForEach(orderedDisplayItems, id: \.comment.id) { entry in
-                        commentRow(comment: entry.comment, depth: entry.depth)
+                        ForEach(orderedDisplayItems, id: \.comment.id) { entry in
+                            commentRow(comment: entry.comment, depth: entry.depth)
+                                .id(entry.comment.id.lowercased())
+                        }
                     }
+                    .padding(16)
                 }
-                .padding(16)
+                .onChange(of: comments.count) { _ in
+                    scrollToHighlightedCommentIfNeeded(using: proxy)
+                }
+                .onAppear {
+                    scrollToHighlightedCommentIfNeeded(using: proxy)
+                }
+            }
+        }
+    }
+
+    private func scrollToHighlightedCommentIfNeeded(using proxy: ScrollViewProxy) {
+        guard let targetId = activeHighlightCommentId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !targetId.isEmpty,
+              let matched = comments.first(where: { $0.id.caseInsensitiveCompare(targetId) == .orderedSame }) else {
+            return
+        }
+        let normalizedId = matched.id.lowercased()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                proxy.scrollTo(normalizedId, anchor: .center)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) {
+            if activeHighlightCommentId?.caseInsensitiveCompare(targetId) == .orderedSame {
+                withAnimation(.easeOut(duration: 0.3)) {
+                    activeHighlightCommentId = nil
+                }
             }
         }
     }
@@ -289,6 +322,9 @@ struct CommentsSheetView: View {
         let displayName = comment.authorDisplayName.isEmpty ? comment.authorUsername : comment.authorDisplayName
         let indent = CGFloat(depth) * 26.0
         let activeRx = comment.isLiked ? (FeedReactionKind.from(key: comment.userReaction) ?? .heart) : nil
+        let isHighlighted = activeHighlightCommentId.map {
+            !$0.isEmpty && comment.id.caseInsensitiveCompare($0) == .orderedSame
+        } ?? false
 
         return HStack(alignment: .top, spacing: 10) {
             if depth > 0 {
@@ -326,11 +362,14 @@ struct CommentsSheetView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
-                .background(AppPalette.surface)
+                .background(isHighlighted ? AppPalette.primarySoft : AppPalette.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(AppPalette.border.opacity(0.4), lineWidth: 0.75)
+                        .stroke(
+                            isHighlighted ? AppPalette.primary : AppPalette.border.opacity(0.4),
+                            lineWidth: isHighlighted ? 1.5 : 0.75
+                        )
                 )
 
                 if openReactionPickerCommentId == comment.id {

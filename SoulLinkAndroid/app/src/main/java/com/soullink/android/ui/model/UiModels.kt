@@ -914,7 +914,11 @@ fun GroupFeedEntryRecord.toUiModel(): GroupFeedEntryUiModel = GroupFeedEntryUiMo
 
 private val AllowedNotificationTypes: Set<String> = setOf(
     "POST_LIKE",
+    "POST_REACTION",
     "POST_COMMENT",
+    "COMMENT_REPLY",
+    "MENTION",
+    "POST_MENTION",
     "FRIEND_REQUEST",
     "COUPLE_REQUEST",
     "POST_MODERATION",
@@ -926,7 +930,11 @@ private val AllowedNotificationTypes: Set<String> = setOf(
 
 private val InteractionNotificationTypes: Set<String> = setOf(
     "POST_LIKE",
+    "POST_REACTION",
     "POST_COMMENT",
+    "COMMENT_REPLY",
+    "MENTION",
+    "POST_MENTION",
 )
 
 private val SystemNotificationTypes: Set<String> = setOf(

@@ -297,7 +297,7 @@ object SoulLinkNotificationHelper {
                 val actorName = notif.actorDisplayName.ifBlank { notif.actorUsername }.ifBlank { "Meyin" }
                 val notifType = notif.notificationType.trim().uppercase()
                 val (title, body, targetTab) = when (notifType) {
-                    "POST_LIKE" -> Triple(
+                    "POST_LIKE", "POST_REACTION" -> Triple(
                         "$actorName đã thích bài viết của bạn ❤️",
                         notif.previewText.ifBlank { "Nhấn để xem tương tác mới trên bảng tin." },
                         0,
@@ -305,6 +305,16 @@ object SoulLinkNotificationHelper {
                     "POST_COMMENT" -> Triple(
                         "$actorName đã bình luận bài viết 💬",
                         notif.previewText.ifBlank { "Đã để lại một bình luận mới." },
+                        0,
+                    )
+                    "COMMENT_REPLY" -> Triple(
+                        "$actorName đã trả lời bình luận của bạn 💬",
+                        notif.previewText.ifBlank { "Nhấn để xem câu trả lời mới." },
+                        0,
+                    )
+                    "MENTION", "POST_MENTION" -> Triple(
+                        "$actorName đã nhắc đến bạn",
+                        notif.previewText.ifBlank { "Nhấn để xem bình luận có nhắc đến bạn." },
                         0,
                     )
                     "FRIEND_REQUEST" -> Triple(

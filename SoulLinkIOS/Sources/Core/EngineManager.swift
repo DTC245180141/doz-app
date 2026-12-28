@@ -215,7 +215,40 @@ final class EngineManager: ObservableObject {
     @Published var showCreatePinKeyBackupSheet: Bool = false
     @Published var showRestorePinKeyBackupSheet: Bool = false
     @Published var hasDismissedE2eeBackupPromptInSession: Bool = false
+    @Published var e2eeRestoreRevision: Int = 0
     @Published var activeChatSwitchTarget: ChatConversationTarget?
+    @Published var pendingNotificationOpenedPost: FeedPostRecord?
+    @Published var pendingNotificationHighlightCommentId: String?
+
+    func openPostFromNotification(postId: String, commentId: String?) {
+        let cleanPostId = postId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPostId.isEmpty else { return }
+        let cleanCommentId = commentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task { @MainActor [weak self] in
+            guard let self, let resolved = await self.resolvePostForNotification(postId: cleanPostId) else {
+                return
+            }
+            self.pendingNotificationHighlightCommentId = (cleanCommentId?.isEmpty == false) ? cleanCommentId : nil
+            self.pendingNotificationOpenedPost = resolved
+        }
+    }
+
+    func resolvePostForNotification(postId: String) async -> FeedPostRecord? {
+        guard let engine else { return nil }
+        if let cached = try? engine.getCachedFeedPosts(bucket: "FEED"),
+           let match = cached.first(where: { $0.id.caseInsensitiveCompare(postId) == .orderedSame }) {
+            return match
+        }
+        if let cachedClips = try? engine.getCachedFeedPosts(bucket: "CLIPS"),
+           let match = cachedClips.first(where: { $0.id.caseInsensitiveCompare(postId) == .orderedSame }) {
+            return match
+        }
+        if let fetched = try? await engine.fetchFeedPosts(),
+           let match = fetched.first(where: { $0.id.caseInsensitiveCompare(postId) == .orderedSame }) {
+            return match
+        }
+        return nil
+    }
 
     var hasAcceptedCurrentTerms: Bool {
         UserDefaults.standard.string(forKey: Self.acceptedTermsDefaultsKey) == Self.currentTermsVersion
@@ -878,13 +911,23 @@ final class EngineManager: ObservableObject {
                 let actorName = notif.actorDisplayName.isEmpty ? "Meyin" : notif.actorDisplayName
                 let title: String = {
                     switch upperType {
-                    case "POST_LIKE": return "\(actorName) đã thích bài viết"
+                    case "POST_LIKE", "POST_REACTION": return "\(actorName) đã thả cảm xúc bài viết"
                     case "POST_COMMENT": return "\(actorName) đã bình luận"
+                    case "COMMENT_REPLY": return "\(actorName) đã trả lời bình luận"
+                    case "MENTION", "POST_MENTION": return "\(actorName) đã nhắc đến bạn"
                     case "FRIEND_REQUEST": return "Lời mời kết bạn mới"
                     case "COUPLE_REQUEST": return "Lời mời ghép đôi"
                     default: return "Thông báo mới"
                     }
                 }()
+                let isPostInteraction: Bool = [
+                    "POST_LIKE",
+                    "POST_REACTION",
+                    "POST_COMMENT",
+                    "COMMENT_REPLY",
+                    "MENTION",
+                    "POST_MENTION",
+                ].contains(upperType)
                 let body = notif.previewText.isEmpty ? "Nhấn để xem chi tiết" : notif.previewText
                 if UIApplication.shared.applicationState == .active {
                     self.showInAppBanner(
@@ -895,8 +938,10 @@ final class EngineManager: ObservableObject {
                             category: category,
                             avatarUrl: notif.actorAvatarUrl,
                             openCouple: upperType == "COUPLE_REQUEST",
-                            openNotifications: upperType != "COUPLE_REQUEST",
-                            targetTab: (upperType == "POST_LIKE" || upperType == "POST_COMMENT") ? .feed : nil
+                            openNotifications: upperType != "COUPLE_REQUEST" && !isPostInteraction,
+                            targetTab: isPostInteraction ? .feed : nil,
+                            postId: isPostInteraction ? notif.postId : nil,
+                            commentId: isPostInteraction ? notif.commentId : nil
                         )
                     )
                 } else {
@@ -2192,9 +2237,21 @@ final class EngineManager: ObservableObject {
 
     func dismissE2eeBackupPromptForSession() {
         hasDismissedE2eeBackupPromptInSession = true
-        engine?.markPinKeyBackupPrompted()
+        // Only permanently mark prompted when user does NOT need a key restore
+        // (so reinstalling on a new device will keep offering restore until resolved).
+        if engine?.needsE2eeKeyBackup() != true {
+            engine?.markPinKeyBackupPrompted()
+        }
         showCreatePinKeyBackupSheet = false
         showRestorePinKeyBackupSheet = false
+    }
+
+    func notifyE2eeKeyRestored() {
+        hasDismissedE2eeBackupPromptInSession = false
+        showRestorePinKeyBackupSheet = false
+        showCreatePinKeyBackupSheet = false
+        e2eeRestoreRevision &+= 1
+        refreshLocalCoreState()
     }
 
     func evaluatePostAuthE2eeBackupPrompts() {
@@ -2203,26 +2260,22 @@ final class EngineManager: ObservableObject {
         guard !isEvaluatingE2eeBackupPrompt else { return }
         guard Date().timeIntervalSince(lastE2eeBackupPromptCheckAt) >= 60.0 else { return }
 
-        if engine.needsE2eeKeyBackup() {
-            guard !engine.hasPinKeyBackupPrompted() else { return }
+        let needsRestore = engine.needsE2eeKeyBackup()
+        let hasLocalDone = engine.hasPinKeyBackupLocal()
+        let alreadyPrompted = engine.hasPinKeyBackupPrompted()
+
+        if needsRestore || !hasLocalDone {
             isEvaluatingE2eeBackupPrompt = true
             lastE2eeBackupPromptCheckAt = Date()
             Task { @MainActor [weak self] in
                 defer { self?.isEvaluatingE2eeBackupPrompt = false }
                 guard let self, !self.hasDismissedE2eeBackupPromptInSession else { return }
                 let hasCloud = (try? await engine.fetchCloudKeyBackup()) != nil
-                if hasCloud && !self.hasDismissedE2eeBackupPromptInSession && !engine.hasPinKeyBackupPrompted() {
-                    self.showRestorePinKeyBackupSheet = true
-                }
-            }
-        } else if !engine.hasPinKeyBackupLocal() && !engine.hasPinKeyBackupPrompted() {
-            isEvaluatingE2eeBackupPrompt = true
-            lastE2eeBackupPromptCheckAt = Date()
-            Task { @MainActor [weak self] in
-                defer { self?.isEvaluatingE2eeBackupPrompt = false }
-                guard let self, !self.hasDismissedE2eeBackupPromptInSession else { return }
-                let hasCloud = (try? await engine.fetchCloudKeyBackup()) != nil
-                if !hasCloud && !self.hasDismissedE2eeBackupPromptInSession && !engine.hasPinKeyBackupPrompted() {
+                if hasCloud {
+                    if !self.hasDismissedE2eeBackupPromptInSession {
+                        self.showRestorePinKeyBackupSheet = true
+                    }
+                } else if !alreadyPrompted && !self.hasDismissedE2eeBackupPromptInSession {
                     self.showCreatePinKeyBackupSheet = true
                 }
             }

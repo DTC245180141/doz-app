@@ -328,6 +328,7 @@ object WebRtcCallManager {
     @Volatile
     private var isCameraCapturing = false
     private val pendingIceCandidates = ConcurrentHashMap<String, CopyOnWriteArrayList<IceCandidate>>()
+    private var pendingRemoteAnswer: Pair<String, String>? = null
     private var iceRecoveryJob: Job? = null
     @Volatile
     private var stopCallAudioJob: Job? = null
@@ -545,13 +546,26 @@ object WebRtcCallManager {
                                 pc.setLocalDescription(
                                     object : SimpleSdpObserver("setLocalOffer") {
                                         override fun onSetSuccess() {
-                                            Log.i(TAG, "setLocalOffer success -> sending CallInvite callId=$callId")
+                                            Log.i(TAG, "MeyinWebRTC setLocalOffer success signaling=${pc.signalingState()} -> sending CallInvite callId=$callId")
                                             CallSignalingClient.sendCallInvite(
                                                 targetUserId = peerId,
                                                 callId = callId,
                                                 isVideo = isVideoCall,
                                                 sdpOffer = offer.description,
                                             )
+                                            val bufferedAnswer = synchronized(iceLock) {
+                                                val pending = pendingRemoteAnswer
+                                                if (pending != null && pending.first == callId) {
+                                                    pendingRemoteAnswer = null
+                                                    pending.second
+                                                } else {
+                                                    null
+                                                }
+                                            }
+                                            if (!bufferedAnswer.isNullOrBlank()) {
+                                                Log.i(TAG, "MeyinWebRTC flushing buffered early CallAnswer callId=$callId")
+                                                onRemoteAnswer(callId, bufferedAnswer)
+                                            }
                                         }
 
                                         override fun onSetFailure(error: String?) {
@@ -839,13 +853,24 @@ object WebRtcCallManager {
 
     fun onRemoteAnswer(callId: String, sdpAnswer: String) {
         if (sdpAnswer.isBlank()) return
-        Log.i(TAG, "onRemoteAnswer received callId=$callId sdpLen=${sdpAnswer.length}")
+        Log.i(TAG, "MeyinWebRTC onRemoteAnswer received callId=$callId sdpLen=${sdpAnswer.length}")
         rtcExecutor.execute {
             if (_callState.value.callId != callId) {
-                Log.w(TAG, "onRemoteAnswer ignored: callId mismatch (${_callState.value.callId} != $callId)")
+                Log.w(TAG, "MeyinWebRTC onRemoteAnswer ignored: callId mismatch (${_callState.value.callId} != $callId)")
                 return@execute
             }
-            val pc = peerConnection ?: return@execute
+            val pc = peerConnection
+            val currentSignaling = pc?.signalingState()
+            if (pc == null || currentSignaling != PeerConnection.SignalingState.HAVE_LOCAL_OFFER) {
+                Log.i(
+                    TAG,
+                    "MeyinWebRTC buffering early CallAnswer callId=$callId pcReady=${pc != null} signalingState=$currentSignaling",
+                )
+                synchronized(iceLock) {
+                    pendingRemoteAnswer = callId to sdpAnswer
+                }
+                return@execute
+            }
             _callState.update { it.copy(stage = WebRtcConnectionStage.CONNECTING) }
             val answerDesc = SessionDescription(
                 SessionDescription.Type.ANSWER,
@@ -854,7 +879,7 @@ object WebRtcCallManager {
             pc.setRemoteDescription(
                 object : SimpleSdpObserver("setRemoteAnswer") {
                     override fun onSetSuccess() {
-                        Log.i(TAG, "setRemoteAnswer success callId=$callId; flushing queued ICE")
+                        Log.i(TAG, "MeyinWebRTC setRemoteAnswer success callId=$callId signaling=${pc.signalingState()} ice=${pc.iceConnectionState()}; flushing queued ICE")
                         isMakingIceRestartOffer = false
                         val shouldFlush = synchronized(iceLock) {
                             if (_callState.value.callId == callId && peerConnection === pc) {
@@ -876,6 +901,7 @@ object WebRtcCallManager {
                     override fun onSetFailure(error: String?) {
                         super.onSetFailure(error)
                         isMakingIceRestartOffer = false
+                        Log.e(TAG, "MeyinWebRTC setRemoteAnswer failed callId=$callId signaling=${pc.signalingState()} err=$error")
                         _callState.update {
                             it.copy(
                                 errorMessage = error,
@@ -1463,13 +1489,17 @@ object WebRtcCallManager {
             iceCandidatePoolSize = 4
         }
 
-        return factory.createPeerConnection(
+        var createdPcRef: PeerConnection? = null
+        val createdPc = factory.createPeerConnection(
             rtcConfig,
             object : PeerConnection.Observer {
+                private fun isCurrentPc(): Boolean =
+                    createdPcRef != null && peerConnection === createdPcRef && _callState.value.callId == callId
+
                 override fun onIceCandidate(candidate: IceCandidate?) {
                     val ice = candidate ?: return
-                    if (_callState.value.callId != callId) return
-                    Log.d(TAG, "onIceCandidate callId=$callId sdpMid=${ice.sdpMid} mline=${ice.sdpMLineIndex}")
+                    if (!isCurrentPc()) return
+                    Log.d(TAG, "MeyinWebRTC onIceCandidate callId=$callId sdpMid=${ice.sdpMid} mline=${ice.sdpMLineIndex}")
                     CallSignalingClient.sendCallIceCandidate(
                         targetUserId = peerId,
                         callId = callId,
@@ -1480,9 +1510,9 @@ object WebRtcCallManager {
                 }
 
                 override fun onTrack(transceiver: RtpTransceiver?) {
-                    if (_callState.value.callId != callId) return
+                    if (!isCurrentPc()) return
                     val track = transceiver?.receiver?.track()
-                    Log.i(TAG, "onTrack callId=$callId kind=${track?.kind()}")
+                    Log.i(TAG, "MeyinWebRTC onTrack callId=$callId kind=${track?.kind()}")
                     if (track is VideoTrack) {
                         track.setEnabled(true)
                         _callState.update { it.copy(remoteVideoTrack = track) }
@@ -1490,7 +1520,7 @@ object WebRtcCallManager {
                 }
 
                 override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
-                    if (_callState.value.callId != callId) return
+                    if (!isCurrentPc()) return
                     val track = receiver?.track()
                     if (track is VideoTrack) {
                         track.setEnabled(true)
@@ -1499,45 +1529,48 @@ object WebRtcCallManager {
                 }
 
                 override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
-                    Log.i(TAG, "onConnectionChange callId=$callId activeCallId=${_callState.value.callId} state=$newState")
-                    if (_callState.value.callId != callId) return
+                    val current = isCurrentPc()
+                    val sigState = runCatching { createdPcRef?.signalingState() }.getOrNull()
+                    val iceState = runCatching { createdPcRef?.iceConnectionState() }.getOrNull()
+                    Log.i(TAG, "MeyinWebRTC onConnectionChange callId=$callId currentPc=$current peerState=$newState iceState=$iceState signalingState=$sigState")
+                    if (!current) return
                     latestPeerState = newState
                     when (newState) {
                         PeerConnection.PeerConnectionState.CONNECTED -> {
                             cancelIceRecoveryJob()
                             CallAudioManager.playConnectedBeep(callId)
-                            _callState.update { current ->
-                                current.copy(
+                            _callState.update { st ->
+                                st.copy(
                                     stage = WebRtcConnectionStage.CONNECTED,
-                                    connectedAtMs = if (current.connectedAtMs == 0L) {
+                                    connectedAtMs = if (st.connectedAtMs == 0L) {
                                         System.currentTimeMillis()
                                     } else {
-                                        current.connectedAtMs
+                                        st.connectedAtMs
                                     },
                                     diagnosticError = null,
                                 )
                             }
                         }
                         PeerConnection.PeerConnectionState.CONNECTING -> {
-                            _callState.update { current ->
-                                if (current.stage == WebRtcConnectionStage.CONNECTED ||
-                                    current.stage == WebRtcConnectionStage.ENDED
+                            _callState.update { st ->
+                                if (st.stage == WebRtcConnectionStage.CONNECTED ||
+                                    st.stage == WebRtcConnectionStage.ENDED
                                 ) {
-                                    current
+                                    st
                                 } else {
-                                    current.copy(stage = WebRtcConnectionStage.CONNECTING)
+                                    st.copy(stage = WebRtcConnectionStage.CONNECTING)
                                 }
                             }
                         }
                         PeerConnection.PeerConnectionState.DISCONNECTED -> {
-                            // Đường truyền quốc tế có thể dao động ngắn hạn; giữ nguyên cuộc gọi chờ TURN/ICE ổn định lại.
-                            _callState.update { current ->
-                                when (current.stage) {
+                            // Không đóng PeerConnection khi chỉ tạm thời DISCONNECTED; chờ ICE phục hồi.
+                            _callState.update { st ->
+                                when (st.stage) {
                                     WebRtcConnectionStage.CONNECTED,
                                     WebRtcConnectionStage.RECONNECTING,
-                                    -> current.copy(stage = WebRtcConnectionStage.RECONNECTING)
-                                    WebRtcConnectionStage.ENDED -> current
-                                    else -> current
+                                    -> st.copy(stage = WebRtcConnectionStage.RECONNECTING)
+                                    WebRtcConnectionStage.ENDED -> st
+                                    else -> st
                                 }
                             }
                         }
@@ -1551,15 +1584,23 @@ object WebRtcCallManager {
                         }
                         PeerConnection.PeerConnectionState.CLOSED -> {
                             cancelIceRecoveryJob()
-                            _callState.update { it.copy(stage = WebRtcConnectionStage.ENDED) }
+                            val activeStage = _callState.value.stage
+                            if (activeStage != WebRtcConnectionStage.RINGING_OUTGOING &&
+                                activeStage != WebRtcConnectionStage.RINGING_INCOMING
+                            ) {
+                                Log.w(TAG, "MeyinWebRTC PeerConnection CLOSED -> marking call ENDED callId=$callId prevStage=$activeStage")
+                                _callState.update { it.copy(stage = WebRtcConnectionStage.ENDED) }
+                            }
                         }
                         else -> Unit
                     }
                 }
 
                 override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
-                    Log.i(TAG, "onIceConnectionChange callId=$callId activeCallId=${_callState.value.callId} state=$newState")
-                    if (_callState.value.callId != callId) return
+                    val current = isCurrentPc()
+                    val sigState = runCatching { createdPcRef?.signalingState() }.getOrNull()
+                    Log.i(TAG, "MeyinWebRTC onIceConnectionChange callId=$callId currentPc=$current iceState=$newState signalingState=$sigState")
+                    if (!current) return
                     latestIceState = newState
                     when (newState) {
                         PeerConnection.IceConnectionState.CONNECTED,
@@ -1567,13 +1608,13 @@ object WebRtcCallManager {
                         -> {
                             cancelIceRecoveryJob()
                             CallAudioManager.playConnectedBeep(callId)
-                            _callState.update { current ->
-                                current.copy(
+                            _callState.update { st ->
+                                st.copy(
                                     stage = WebRtcConnectionStage.CONNECTED,
-                                    connectedAtMs = if (current.connectedAtMs == 0L) {
+                                    connectedAtMs = if (st.connectedAtMs == 0L) {
                                         System.currentTimeMillis()
                                     } else {
-                                        current.connectedAtMs
+                                        st.connectedAtMs
                                     },
                                     diagnosticError = null,
                                 )
@@ -1583,16 +1624,16 @@ object WebRtcCallManager {
                         PeerConnection.IceConnectionState.DISCONNECTED,
                         -> {
                             // Không ngắt cuộc gọi khi ICE tạm thời CHECKING/DISCONNECTED (đặc biệt qua tuyến quốc tế VN <-> KR).
-                            _callState.update { current ->
-                                when (current.stage) {
+                            _callState.update { st ->
+                                when (st.stage) {
                                     WebRtcConnectionStage.CONNECTED,
                                     WebRtcConnectionStage.RECONNECTING,
-                                    -> current.copy(stage = WebRtcConnectionStage.RECONNECTING)
-                                    WebRtcConnectionStage.ENDED -> current
+                                    -> st.copy(stage = WebRtcConnectionStage.RECONNECTING)
+                                    WebRtcConnectionStage.ENDED -> st
                                     WebRtcConnectionStage.RINGING_OUTGOING,
                                     WebRtcConnectionStage.RINGING_INCOMING,
-                                    -> current
-                                    else -> current.copy(stage = WebRtcConnectionStage.CONNECTING)
+                                    -> st
+                                    else -> st.copy(stage = WebRtcConnectionStage.CONNECTING)
                                 }
                             }
                         }
@@ -1612,18 +1653,18 @@ object WebRtcCallManager {
                 }
 
                 override fun onSignalingChange(newState: PeerConnection.SignalingState?) {
-                    Log.d(TAG, "onSignalingChange callId=$callId state=$newState")
+                    Log.i(TAG, "MeyinWebRTC onSignalingChange callId=$callId currentPc=${isCurrentPc()} signalingState=$newState")
                 }
 
                 override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
 
                 override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState?) {
-                    Log.d(TAG, "onIceGatheringChange callId=$callId state=$newState")
+                    Log.d(TAG, "MeyinWebRTC onIceGatheringChange callId=$callId gatheringState=$newState")
                 }
 
                 override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
                 override fun onAddStream(stream: MediaStream?) {
-                    if (_callState.value.callId != callId) return
+                    if (!isCurrentPc()) return
                     val video = stream?.videoTracks?.firstOrNull() ?: return
                     video.setEnabled(true)
                     _callState.update { it.copy(remoteVideoTrack = video) }
@@ -1634,6 +1675,8 @@ object WebRtcCallManager {
                 override fun onRenegotiationNeeded() = Unit
             },
         )
+        createdPcRef = createdPc
+        return createdPc
     }
 
     private fun attachLocalMediaTracks(
@@ -2188,8 +2231,12 @@ object WebRtcCallManager {
                 latestPeerState = null
                 if (preserveCallId == null) {
                     pendingIceCandidates.clear()
+                    pendingRemoteAnswer = null
                 } else {
                     pendingIceCandidates.keys.removeAll { it != preserveCallId }
+                    if (pendingRemoteAnswer?.first != preserveCallId) {
+                        pendingRemoteAnswer = null
+                    }
                 }
             }
 

@@ -37,6 +37,22 @@ impl ChatDomainService {
                     candidate_keys.push(clean.to_string());
                 }
             }
+            if !row.sender_id.trim().is_empty()
+                && !row.sender_id.eq_ignore_ascii_case(&row.target_id)
+                && let Some((_, sender_pk)) = self.local_cache.get_friend_contact(&row.sender_id)
+            {
+                let clean = sender_pk.trim();
+                if is_valid_x25519_public_key_b64(clean) && !candidate_keys.iter().any(|k| k == clean)
+                {
+                    candidate_keys.push(clean.to_string());
+                }
+            }
+            let self_pk = self.identity.public_key_b64();
+            if is_valid_x25519_public_key_b64(&self_pk)
+                && !candidate_keys.iter().any(|k| k == &self_pk)
+            {
+                candidate_keys.push(self_pk);
+            }
 
             for peer_pk in candidate_keys {
                 let mut decoded = self.decode_direct_message_record(

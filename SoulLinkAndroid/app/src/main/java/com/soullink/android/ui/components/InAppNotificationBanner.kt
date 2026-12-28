@@ -75,6 +75,8 @@ data class InAppBannerNotification(
     val directPeerId: String? = null,
     val groupId: String? = null,
     val targetTab: Int? = null,
+    val postId: String? = null,
+    val commentId: String? = null,
     val openCoupleSubScreen: Boolean = false,
     val openFriendsSubScreen: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis(),

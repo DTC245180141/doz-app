@@ -1573,13 +1573,12 @@ internal fun InboxNotificationsFolderScreen(
                                             Toast.LENGTH_SHORT,
                                         ).show()
                                     }
-                                    isVideoTarget && !notif.postId.isNullOrBlank() -> {
-                                        stateViewModel.updateShowMessagesScreen(false)
-                                        stateViewModel.selectTab(1)
-                                    }
                                     !notif.postId.isNullOrBlank() -> {
-                                        stateViewModel.updateShowMessagesScreen(false)
-                                        stateViewModel.selectTab(0)
+                                        stateViewModel.openPostFromNotification(
+                                            postId = notif.postId,
+                                            commentId = notif.commentId,
+                                            isVideoTarget = isVideoTarget,
+                                        )
                                     }
                                 }
                             }

@@ -470,6 +470,46 @@ class SoulLinkStateViewModel(
     var activeInAppBanner by mutableStateOf<InAppBannerNotification?>(null)
         private set
 
+    var pendingNotificationPostId by mutableStateOf<String?>(null)
+        private set
+    var pendingNotificationCommentId by mutableStateOf<String?>(null)
+        private set
+    var pendingOpenE2eeRestoreDialog by mutableStateOf(false)
+        private set
+    var e2eeRestoreRevision by mutableIntStateOf(0)
+        private set
+
+    fun requestOpenE2eeRestoreDialog() {
+        pendingOpenE2eeRestoreDialog = true
+    }
+
+    fun consumeOpenE2eeRestoreDialog() {
+        pendingOpenE2eeRestoreDialog = false
+    }
+
+    fun bumpE2eeRestoreRevision() {
+        e2eeRestoreRevision += 1
+    }
+
+    fun openPostFromNotification(
+        postId: String,
+        commentId: String? = null,
+        isVideoTarget: Boolean = false,
+    ) {
+        val cleanPostId = postId.trim()
+        if (cleanPostId.isEmpty()) return
+        val cleanCommentId = commentId?.trim()?.takeIf { it.isNotEmpty() }
+        updateShowMessagesScreen(false)
+        selectTab(if (isVideoTarget) 1 else 0)
+        pendingNotificationPostId = cleanPostId
+        pendingNotificationCommentId = cleanCommentId
+    }
+
+    fun clearPendingNotificationPost() {
+        pendingNotificationPostId = null
+        pendingNotificationCommentId = null
+    }
+
     fun showInAppBanner(banner: InAppBannerNotification) {
         activeInAppBanner = banner
     }
@@ -2144,12 +2184,22 @@ class SoulLinkStateViewModel(
                                                 InAppBannerCategory.INTERACTION
                                             }
                                             val bannerTitle = when (upperType) {
-                                                "POST_LIKE" -> "${incoming.actorDisplayName.ifBlank { "Ai đó" }} đã thích bài viết"
+                                                "POST_LIKE", "POST_REACTION" -> "${incoming.actorDisplayName.ifBlank { "Ai đó" }} đã thả cảm xúc bài viết"
                                                 "POST_COMMENT" -> "${incoming.actorDisplayName.ifBlank { "Ai đó" }} đã bình luận"
+                                                "COMMENT_REPLY" -> "${incoming.actorDisplayName.ifBlank { "Ai đó" }} đã trả lời bình luận"
+                                                "MENTION", "POST_MENTION" -> "${incoming.actorDisplayName.ifBlank { "Ai đó" }} đã nhắc đến bạn"
                                                 "FRIEND_REQUEST" -> "Lời mời kết bạn mới"
                                                 "COUPLE_REQUEST" -> "Lời mời ghép đôi"
                                                 else -> "Thông báo mới"
                                             }
+                                            val isPostInteraction = upperType in setOf(
+                                                "POST_LIKE",
+                                                "POST_REACTION",
+                                                "POST_COMMENT",
+                                                "COMMENT_REPLY",
+                                                "MENTION",
+                                                "POST_MENTION",
+                                            )
                                             showInAppBanner(
                                                 InAppBannerNotification(
                                                     id = "notif_${incoming.id}",
@@ -2158,6 +2208,8 @@ class SoulLinkStateViewModel(
                                                     category = bannerCat,
                                                     avatarUrl = incoming.actorAvatarUrl,
                                                     targetTab = if (upperType == "FRIEND_REQUEST" || upperType == "COUPLE_REQUEST") 4 else 0,
+                                                    postId = if (isPostInteraction) incoming.postId?.trim()?.takeIf { it.isNotEmpty() } else null,
+                                                    commentId = if (isPostInteraction) incoming.commentId?.trim()?.takeIf { it.isNotEmpty() } else null,
                                                     openCoupleSubScreen = upperType == "COUPLE_REQUEST",
                                                     openFriendsSubScreen = upperType == "FRIEND_REQUEST",
                                                 )

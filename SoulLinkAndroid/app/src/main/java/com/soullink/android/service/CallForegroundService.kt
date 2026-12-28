@@ -301,6 +301,10 @@ class CallForegroundService : Service() {
                 context,
                 Manifest.permission.CAMERA,
             ) == PackageManager.PERMISSION_GRANTED
+            val hasManageOwnCalls = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.MANAGE_OWN_CALLS,
+            ) == PackageManager.PERMISSION_GRANTED
 
             var type = 0
             if (hasMic) {
@@ -309,6 +313,13 @@ class CallForegroundService : Service() {
             if (isVideoCall && allowCameraFgs && hasCam) {
                 type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
             }
+            if (hasManageOwnCalls) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+            }
+            Log.i(
+                TAG,
+                "MeyinCallFGS resolveType isVideo=$isVideoCall allowCam=$allowCameraFgs hasMic=$hasMic hasCam=$hasCam hasPhoneCall=$hasManageOwnCalls -> fgsType=$type",
+            )
             return type
         }
 
