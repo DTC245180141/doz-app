@@ -679,12 +679,12 @@ internal fun BugReportModalBottomSheet(
             OutlinedButton(
                 onClick = {
                     haptics.onSegmentTick()
-                    val tgIntent = Intent(Intent.ACTION_VIEW, Uri.parse("tg://resolve?domain=adsoullink")).apply {
+                    val tgIntent = Intent(Intent.ACTION_VIEW, Uri.parse("tg://resolve?domain=meyinsupport")).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     val openedTg = runCatching { context.startActivity(tgIntent) }
                     if (openedTg.isFailure) {
-                        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/adsoullink")).apply {
+                        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/meyinsupport")).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         runCatching { context.startActivity(webIntent) }.onFailure {
@@ -701,7 +701,7 @@ internal fun BugReportModalBottomSheet(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Gửi trực tiếp qua Telegram (@adsoullink)")
+                Text("Liên hệ hỗ trợ Meyin qua Telegram")
             }
         }
     }

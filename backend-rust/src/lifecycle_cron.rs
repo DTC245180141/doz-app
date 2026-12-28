@@ -539,11 +539,43 @@ pub async fn run_violation_account_purge_tick(state: &AppState) {
     }
 }
 
+/// Task C: Purge expired biometric `auth_challenges` (`expires_at < NOW()`).
+pub async fn purge_expired_auth_challenges(state: &AppState) -> u64 {
+    match sqlx::query("DELETE FROM auth_challenges WHERE expires_at < NOW()")
+        .execute(&state.db.pg_pool)
+        .await
+    {
+        Ok(res) => res.rows_affected(),
+        Err(err) => {
+            tracing::warn!(error = %err, "Failed to purge expired auth_challenges");
+            0
+        }
+    }
+}
+
 pub async fn run_lifecycle_and_cleanup_tick(state: &AppState) {
     let purged_msgs = purge_expired_temp_messages(state).await;
     if purged_msgs > 0 {
         tracing::info!(purged_msgs, "Purged expired 30-day temporary messages");
     }
 
+    let purged_challenges = purge_expired_auth_challenges(state).await;
+    if purged_challenges > 0 {
+        tracing::info!(purged_challenges, "Purged expired auth_challenges");
+    }
+
     process_inactivity_warnings_and_locks(state).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use super::resolve_any_upload_disk_path;
+
+    #[test]
+    fn resolve_any_upload_disk_path_rejects_traversal_and_empty_inputs() {
+        let base = Path::new("/tmp/meyin_uploads");
+        assert!(resolve_any_upload_disk_path(base, "").is_none());
+        assert!(resolve_any_upload_disk_path(base, "../../../etc/passwd").is_none());
+    }
 }

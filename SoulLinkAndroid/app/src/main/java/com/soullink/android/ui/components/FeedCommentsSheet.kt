@@ -642,11 +642,8 @@ internal fun CommentsBottomSheet(
                                                         color = MaterialTheme.colorScheme.onSurface,
                                                     )
                                                 }
-                                                val fallbackTimeLabel = remember(comment.createdAt) {
-                                                    uniffi.soullink_core.formatRelativeTimeViShared(comment.createdAt)
-                                                }
                                                 val commentTimeLabel = comment.relativeTimeLabel.ifBlank {
-                                                    fallbackTimeLabel
+                                                    comment.createdAt
                                                 }
                                                 Text(
                                                     text = "@${comment.authorUsername} · $commentTimeLabel",

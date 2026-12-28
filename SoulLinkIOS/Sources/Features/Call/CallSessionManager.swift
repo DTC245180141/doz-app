@@ -65,6 +65,8 @@ final class CallSessionManager: NSObject, ObservableObject {
     private var pendingIceCandidates: [String: [RTCIceCandidate]] = [:]
     private var pendingRemoteAnswer: (callId: String, sdp: String, uuid: UUID)?
     private var remoteDescriptionSet: Bool = false
+    private var isMakingIceRestartOffer: Bool = false
+    private var iceRestartTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
     private var durationTimer: Timer?
     private var autoDismissTask: Task<Void, Never>?
@@ -451,6 +453,13 @@ final class CallSessionManager: NSObject, ObservableObject {
                 }
             }
 
+        case "call_ice_restart":
+            guard let current = activeCall,
+                  current.callId.caseInsensitiveCompare(signal.callId) == .orderedSame else {
+                return
+            }
+            handleRemoteIceRestartOffer(signal.sdp, call: current)
+
         case "call_reject":
             guard let current = activeCall,
                   current.callId.caseInsensitiveCompare(signal.callId) == .orderedSame else {
@@ -733,6 +742,7 @@ final class CallSessionManager: NSObject, ObservableObject {
                     return
                 }
                 self.remoteDescriptionSet = true
+                self.isMakingIceRestartOffer = false
                 print("[MeyinWebRTC] setRemoteDescription(answer) OK callId=\(callId) signaling=\(pc.signalingState.rawValue) ice=\(pc.iceConnectionState.rawValue)")
                 self.flushPendingIceCandidates(callId: callId, pc: pc)
                 if var current = self.activeCall,
@@ -919,6 +929,9 @@ final class CallSessionManager: NSObject, ObservableObject {
     }
 
     private func disposePeerResources() {
+        iceRestartTask?.cancel()
+        iceRestartTask = nil
+        isMakingIceRestartOffer = false
         videoCapturer?.stopCapture(completionHandler: nil)
         videoCapturer = nil
         videoSource = nil
@@ -929,6 +942,144 @@ final class CallSessionManager: NSObject, ObservableObject {
         pendingRemoteAnswer = nil
         peerConnection?.close()
         peerConnection = nil
+    }
+
+    // MARK: - ICE Restart (Wi-Fi <-> 4G Seamless Handover)
+
+    private func scheduleIceRestart(afterSeconds delaySeconds: Double) {
+        iceRestartTask?.cancel()
+        iceRestartTask = Task { @MainActor [weak self] in
+            if delaySeconds > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.triggerIceRestart()
+        }
+    }
+
+    private func triggerIceRestart() {
+        guard let call = activeCall,
+              let pc = peerConnection,
+              let engine = EngineManager.shared.engine else {
+            return
+        }
+        if case .ended = call.phase { return }
+        guard !isMakingIceRestartOffer, pc.signalingState == .stable else { return }
+
+        isMakingIceRestartOffer = true
+        statusNotice = "Đang khôi phục kết nối mạng cuộc gọi..."
+        pc.restartIce()
+
+        let constraints = RTCMediaConstraints(
+            mandatoryConstraints: [
+                "IceRestart": "true",
+                "OfferToReceiveAudio": "true",
+                "OfferToReceiveVideo": call.isVideo ? "true" : "false",
+            ],
+            optionalConstraints: nil
+        )
+        pc.offer(for: constraints) { [weak self, weak pc] sdp, error in
+            guard let sdp, let pc else {
+                Task { @MainActor [weak self] in
+                    self?.isMakingIceRestartOffer = false
+                    print("[MeyinWebRTC] createIceRestartOffer failed: \(error?.localizedDescription ?? "unknown")")
+                }
+                return
+            }
+            pc.setLocalDescription(sdp) { [weak self] setErr in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let setErr {
+                        self.isMakingIceRestartOffer = false
+                        print("[MeyinWebRTC] setLocalIceRestartOffer failed: \(setErr.localizedDescription)")
+                        return
+                    }
+                    guard self.activeCall?.callId.caseInsensitiveCompare(call.callId) == .orderedSame else {
+                        self.isMakingIceRestartOffer = false
+                        return
+                    }
+                    do {
+                        try engine.sendWsCallIceRestart(
+                            targetUserId: call.peerId,
+                            callId: call.callId,
+                            sdpOffer: sdp.sdp
+                        )
+                        print("[MeyinWebRTC] Sent call_ice_restart offer callId=\(call.callId)")
+                    } catch {
+                        self.isMakingIceRestartOffer = false
+                        print("[MeyinWebRTC] sendWsCallIceRestart failed: \(error.localizedDescription)")
+                    }
+                }
+            }
+        }
+    }
+
+    private func handleRemoteIceRestartOffer(_ rawSdp: String?, call: ActiveCallSession) {
+        guard let cleanOffer = rawSdp?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cleanOffer.isEmpty,
+              let pc = peerConnection else {
+            return
+        }
+        if case .ended = call.phase { return }
+
+        let applyOffer: () -> Void = { [weak self, weak pc] in
+            guard let self, let pc, self.peerConnection === pc else { return }
+            let remoteDesc = RTCSessionDescription(type: .offer, sdp: cleanOffer)
+            pc.setRemoteDescription(remoteDesc) { [weak self, weak pc] setRemoteErr in
+                Task { @MainActor [weak self] in
+                    guard let self, let pc, self.peerConnection === pc else { return }
+                    if let setRemoteErr {
+                        print("[MeyinWebRTC] setRemoteDescription(ice_restart) failed: \(setRemoteErr.localizedDescription)")
+                        return
+                    }
+                    self.remoteDescriptionSet = true
+                    self.flushPendingIceCandidates(callId: call.callId, pc: pc)
+                    let constraints = RTCMediaConstraints(
+                        mandatoryConstraints: [
+                            "OfferToReceiveAudio": "true",
+                            "OfferToReceiveVideo": call.isVideo ? "true" : "false",
+                        ],
+                        optionalConstraints: nil
+                    )
+                    pc.answer(for: constraints) { [weak self, weak pc] answerSdp, ansErr in
+                        guard let answerSdp, let pc else {
+                            Task { @MainActor in
+                                print("[MeyinWebRTC] createAnswer(ice_restart) failed: \(ansErr?.localizedDescription ?? "unknown")")
+                            }
+                            return
+                        }
+                        pc.setLocalDescription(answerSdp) { [weak self] localErr in
+                            Task { @MainActor [weak self] in
+                                guard let self else { return }
+                                if let localErr {
+                                    print("[MeyinWebRTC] setLocalAnswer(ice_restart) failed: \(localErr.localizedDescription)")
+                                    return
+                                }
+                                guard let engine = EngineManager.shared.engine else { return }
+                                _ = try? engine.sendWsCallAnswer(
+                                    targetUserId: call.peerId,
+                                    callId: call.callId,
+                                    sdpAnswer: answerSdp.sdp
+                                )
+                                print("[MeyinWebRTC] Sent CallAnswer for call_ice_restart callId=\(call.callId)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if isMakingIceRestartOffer || pc.signalingState != .stable {
+            let rollback = RTCSessionDescription(type: .rollback, sdp: "")
+            pc.setLocalDescription(rollback) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.isMakingIceRestartOffer = false
+                    applyOffer()
+                }
+            }
+        } else {
+            applyOffer()
+        }
     }
 
     private func applyMuteState(_ muted: Bool) {
@@ -1028,6 +1179,9 @@ extension CallSessionManager: RTCPeerConnectionDelegate {
             print("[MeyinWebRTC] iceConnectionState changed callId=\(cid) iceState=\(newState.rawValue) signalingState=\(peerConnection.signalingState.rawValue)")
             switch newState {
             case .connected, .completed:
+                self.iceRestartTask?.cancel()
+                self.iceRestartTask = nil
+                self.isMakingIceRestartOffer = false
                 if var current = self.activeCall, current.phase != .connected {
                     current.phase = .connected
                     current.connectedAt = current.connectedAt ?? Date()
@@ -1036,10 +1190,12 @@ extension CallSessionManager: RTCPeerConnectionDelegate {
                 }
                 self.statusNotice = nil
             case .disconnected:
-                // Transient disconnect: do NOT tear down PeerConnection; allow ICE to recover.
+                // Transient disconnect (e.g., Wi-Fi <-> 4G handover): schedule ICE restart if it does not self-heal shortly.
                 self.statusNotice = "Đang ổn định lại kết nối cuộc gọi..."
+                self.scheduleIceRestart(afterSeconds: 2.5)
             case .failed:
-                self.statusNotice = "Kết nối WebRTC ICE gặp sự cố."
+                self.statusNotice = "Đang khôi phục kết nối mạng cuộc gọi..."
+                self.scheduleIceRestart(afterSeconds: 0.0)
             default:
                 break
             }

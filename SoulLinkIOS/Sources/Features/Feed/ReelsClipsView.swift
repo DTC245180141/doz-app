@@ -437,10 +437,21 @@ struct ReelsClipsView: View {
 
     @MainActor
     private func attachReelsLifecycle<Content: View>(to content: Content) -> some View {
+        let withTaskAndPhase = attachReelsTaskAndPhase(to: content)
+        return attachReelsFeedObservers(to: withTaskAndPhase)
+    }
+
+    @MainActor
+    private func attachReelsTaskAndPhase<Content: View>(to content: Content) -> some View {
         content
             .task { await handleReelsInitialTask() }
             .onChange(of: isTabActive) { active in handleReelsTabActiveChanged(active) }
             .onChange(of: scenePhase) { newPhase in handleReelsScenePhaseChanged(newPhase) }
+    }
+
+    @MainActor
+    private func attachReelsFeedObservers<Content: View>(to content: Content) -> some View {
+        content
             .onChange(of: refreshTrigger) { _ in handleReelsRefresh() }
             .onChange(of: reelsClipIds) { ids in handleClipIdsChanged(ids) }
             .onChange(of: activePostId) { nextId in handleActivePostChanged(nextId) }

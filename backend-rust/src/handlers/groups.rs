@@ -356,17 +356,18 @@ pub async fn create_group(
         .fetch_all(&mut *tx)
         .await?;
 
-        for member_id in valid_ids {
-            sqlx::query(
+        if !valid_ids.is_empty() {
+            let res = sqlx::query(
                 "INSERT INTO group_members (group_id, user_id, role) \
-                 VALUES ($1, $2, 'MEMBER') \
+                 SELECT $1, member_id, 'MEMBER' \
+                 FROM UNNEST($2::uuid[]) AS member_id \
                  ON CONFLICT (group_id, user_id) DO NOTHING",
             )
             .bind(group_id)
-            .bind(member_id)
+            .bind(&valid_ids)
             .execute(&mut *tx)
             .await?;
-            added_count += 1;
+            added_count += i64::try_from(res.rows_affected()).unwrap_or(0);
         }
     }
 

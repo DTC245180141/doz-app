@@ -795,6 +795,7 @@ data class GroupFeedEntryUiModel(
     val isRecalled: Boolean = false,
     val commentsCount: Long,
     val createdAt: String,
+    val relativeTimeLabel: String = "",
 ) {
     fun toFeedPostUiModel(): FeedPostUiModel = FeedPostUiModel(
         id = id,
@@ -862,6 +863,7 @@ fun GroupFeedEntryRecord.toUiModel(): GroupFeedEntryUiModel = GroupFeedEntryUiMo
     isRecalled = isRecalled,
     commentsCount = commentsCount,
     createdAt = createdAt,
+    relativeTimeLabel = formatRelativeTimeViShared(createdAt),
 )
 
 private val AllowedNotificationTypes: Set<String> = setOf(

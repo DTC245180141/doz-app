@@ -178,116 +178,151 @@ struct MusicPickerSheetView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                searchBar
-                Divider().opacity(0.45)
-
-                ScrollView {
-                    LazyVStack(spacing: 10) {
-                        if let currentId = selectedTrackId, !currentId.isEmpty {
-                            Button {
-                                HapticFeedback.light()
-                                vm.stopPreview()
-                                onSelectTrack(nil)
-                                dismiss()
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "speaker.slash.fill")
-                                    Text("Gỡ nhạc nền đang chọn")
-                                        .font(.subheadline.weight(.semibold))
-                                }
-                                .foregroundColor(AppPalette.danger)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 11)
-                                .background(AppPalette.dangerSoft)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        if vm.isLoading && vm.tracks.isEmpty {
-                            VStack(spacing: 10) {
-                                MeyinLoadingView(tint: AppPalette.primary)
-                                Text("Đang tải kho nhạc Meyin...")
-                                    .font(.footnote)
-                                    .foregroundColor(AppPalette.textSecondary)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 48)
-                            .solidCard(padding: layoutMetrics.cardPadding)
-                        } else if let error = vm.errorMessage, !error.isEmpty, vm.tracks.isEmpty {
-                            VStack(spacing: 12) {
-                                Image(systemName: "music.note.list")
-                                    .font(.system(size: 34))
-                                    .foregroundColor(AppPalette.danger)
-                                Text(error)
-                                    .font(.footnote)
-                                    .foregroundColor(AppPalette.textSecondary)
-                                    .multilineTextAlignment(.center)
-                                Button("Thử lại") {
-                                    Task { await vm.loadTracks(query: searchQuery) }
-                                }
-                                .buttonStyle(SolidPrimaryButtonStyle())
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 24)
-                            .solidCard(padding: layoutMetrics.cardPadding)
-                        } else if vm.tracks.isEmpty {
-                            VStack(spacing: 10) {
-                                Image(systemName: "magnifyingglass")
-                                    .font(.system(size: 30))
-                                    .foregroundColor(AppPalette.textSecondary)
-                                Text("Không tìm thấy bài nhạc phù hợp")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundColor(AppPalette.textPrimary)
-                                Text("Thử từ khóa khác hoặc làm mới danh sách kho nhạc.")
-                                    .font(.caption)
-                                    .foregroundColor(AppPalette.textSecondary)
-                                    .multilineTextAlignment(.center)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 32)
-                            .solidCard(padding: layoutMetrics.cardPadding)
-                        } else {
-                            ForEach(vm.tracks) { track in
-                                trackRow(track)
-                            }
+            let content = pickerBodyContent
+            attachLifecycle(to: content)
+                .background(AppPalette.background.ignoresSafeArea())
+                .navigationTitle("Kho nhạc Meyin")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Đóng") {
+                            vm.stopPreview()
+                            dismiss()
                         }
                     }
-                    .padding(.horizontal, layoutMetrics.horizontalPadding)
-                    .padding(.vertical, 12)
                 }
-                .refreshable {
-                    await vm.loadTracks(query: searchQuery)
+        }
+    }
+
+    @MainActor
+    private var pickerBodyContent: some View {
+        VStack(spacing: 0) {
+            searchBar
+            Divider().opacity(0.45)
+
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    clearSelectionButton
+                    trackListContent
                 }
+                .padding(.horizontal, layoutMetrics.horizontalPadding)
+                .padding(.vertical, 12)
             }
-            .background(AppPalette.background.ignoresSafeArea())
-            .navigationTitle("Kho nhạc Meyin")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Đóng") {
-                        vm.stopPreview()
-                        dismiss()
-                    }
-                }
-            }
-            .task {
+            .refreshable {
                 await vm.loadTracks(query: searchQuery)
             }
+        }
+    }
+
+    @MainActor
+    private func attachLifecycle<Content: View>(to content: Content) -> some View {
+        content
+            .task { await vm.loadTracks(query: searchQuery) }
             .onChange(of: searchQuery) { nextQuery in
-                searchDebounceTask?.cancel()
-                searchDebounceTask = Task {
-                    try? await Task.sleep(nanoseconds: 350_000_000)
-                    guard !Task.isCancelled else { return }
-                    await vm.loadTracks(query: nextQuery)
-                }
+                handleSearchQueryChanged(nextQuery)
             }
             .onDisappear {
                 searchDebounceTask?.cancel()
                 vm.stopPreview()
             }
+    }
+
+    private func handleSearchQueryChanged(_ nextQuery: String) {
+        searchDebounceTask?.cancel()
+        searchDebounceTask = Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            await vm.loadTracks(query: nextQuery)
         }
+    }
+
+    @ViewBuilder
+    private var clearSelectionButton: some View {
+        if let currentId = selectedTrackId, !currentId.isEmpty {
+            Button {
+                HapticFeedback.light()
+                vm.stopPreview()
+                onSelectTrack(nil)
+                dismiss()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "speaker.slash.fill")
+                    Text("Gỡ nhạc nền đang chọn")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundColor(AppPalette.danger)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11)
+                .background(AppPalette.dangerSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    @MainActor
+    @ViewBuilder
+    private var trackListContent: some View {
+        if vm.isLoading && vm.tracks.isEmpty {
+            loadingStateView
+        } else if let error = vm.errorMessage, !error.isEmpty, vm.tracks.isEmpty {
+            errorStateView(error)
+        } else if vm.tracks.isEmpty {
+            emptyStateView
+        } else {
+            ForEach(vm.tracks) { track in
+                trackRow(track)
+            }
+        }
+    }
+
+    private var loadingStateView: some View {
+        VStack(spacing: 10) {
+            MeyinLoadingView(tint: AppPalette.primary)
+            Text("Đang tải kho nhạc Meyin...")
+                .font(.footnote)
+                .foregroundColor(AppPalette.textSecondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
+        .solidCard(padding: layoutMetrics.cardPadding)
+    }
+
+    private func errorStateView(_ error: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "music.note.list")
+                .font(.system(size: 34))
+                .foregroundColor(AppPalette.danger)
+            Text(verbatim: error)
+                .font(.footnote)
+                .foregroundColor(AppPalette.textSecondary)
+                .multilineTextAlignment(.center)
+            Button("Thử lại") {
+                Task { await vm.loadTracks(query: searchQuery) }
+            }
+            .buttonStyle(SolidPrimaryButtonStyle())
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
+        .solidCard(padding: layoutMetrics.cardPadding)
+    }
+
+    private var emptyStateView: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 30))
+                .foregroundColor(AppPalette.textSecondary)
+            Text("Không tìm thấy bài nhạc phù hợp")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(AppPalette.textPrimary)
+            Text("Thử từ khóa khác hoặc làm mới danh sách kho nhạc.")
+                .font(.caption)
+                .foregroundColor(AppPalette.textSecondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 32)
+        .solidCard(padding: layoutMetrics.cardPadding)
     }
 
     private var searchBar: some View {

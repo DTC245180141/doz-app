@@ -5,4 +5,5 @@ pub mod compression;
 pub mod device_ban;
 pub mod error_tracker;
 pub mod jwt_auth;
+pub mod observability;
 pub mod zero_trust;

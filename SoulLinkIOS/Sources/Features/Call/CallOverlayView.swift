@@ -64,107 +64,15 @@ struct CallOverlayView: View {
     var body: some View {
         if let call = callManager.activeCall {
             ZStack {
-                ZStack {
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.08, green: 0.09, blue: 0.15),
-                            Color(red: 0.04, green: 0.05, blue: 0.09)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    Rectangle()
-                        .fill(.ultraThinMaterial)
-                        .opacity(0.28)
-                }
-                .ignoresSafeArea()
-
-                if call.isVideo {
-                    if let remoteTrack = callManager.remoteVideoTrack {
-                        RTCVideoTrackView(
-                            track: remoteTrack,
-                            isMirrored: false,
-                            contentMode: .scaleAspectFill
-                        )
-                        .ignoresSafeArea()
-                        .overlay(Color.black.opacity(0.18).ignoresSafeArea())
-                    } else if callManager.isLocalVideoEnabled, let localTrack = callManager.localVideoTrack {
-                        RTCVideoTrackView(
-                            track: localTrack,
-                            isMirrored: callManager.isUsingFrontCamera,
-                            contentMode: .scaleAspectFill
-                        )
-                        .ignoresSafeArea()
-                        .overlay(Color.black.opacity(0.32).ignoresSafeArea())
-                    }
-                }
+                backgroundGradientLayer
+                videoBackdropLayer(for: call)
 
                 VStack(spacing: 20) {
                     topBadgeBar(call)
-
-                    if call.isVideo && callManager.remoteVideoTrack != nil && callManager.isLocalVideoEnabled,
-                       let localTrack = callManager.localVideoTrack {
-                        HStack {
-                            Spacer()
-                            RTCVideoTrackView(
-                                track: localTrack,
-                                isMirrored: callManager.isUsingFrontCamera,
-                                contentMode: .scaleAspectFill
-                            )
-                            .frame(width: 112, height: 162)
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .stroke(Color.white.opacity(0.35), lineWidth: 1)
-                            )
-                            .shadow(color: .black.opacity(0.45), radius: 8)
-                        }
-                    }
-
+                    localVideoPipOverlay(for: call)
                     Spacer()
-
-                    if !call.isVideo || callManager.remoteVideoTrack == nil {
-                        VStack(spacing: 14) {
-                            AvatarCircleView(
-                                avatarUrl: call.peerAvatar,
-                                displayName: call.peerName,
-                                size: 96
-                            )
-                            .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 2))
-
-                            Text(call.peerName)
-                                .font(.title2.bold())
-                                .foregroundColor(.white)
-
-                            Text(phaseSubtitle(for: call))
-                                .font(.subheadline.weight(.medium))
-                                .foregroundColor(Color.white.opacity(0.84))
-
-                            if let notice = callManager.statusNotice, !notice.isEmpty {
-                                Text(notice)
-                                    .font(.caption)
-                                    .foregroundColor(AppPalette.warning)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(Color.black.opacity(0.65))
-                                    .clipShape(Capsule())
-                            }
-                        }
-                    } else {
-                        VStack(spacing: 4) {
-                            Text(call.peerName)
-                                .font(.headline.bold())
-                                .foregroundColor(.white)
-                                .shadow(color: .black.opacity(0.6), radius: 4)
-                            Text(phaseSubtitle(for: call))
-                                .font(.subheadline.weight(.medium))
-                                .foregroundColor(.white.opacity(0.9))
-                                .shadow(color: .black.opacity(0.6), radius: 4)
-                        }
-                    }
-
+                    callerIdentitySection(for: call)
                     Spacer(minLength: 24)
-
                     callControlsBar(for: call)
                         .padding(.bottom, 18)
                 }
@@ -173,6 +81,111 @@ struct CallOverlayView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
+        }
+    }
+
+    private var backgroundGradientLayer: some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.08, green: 0.09, blue: 0.15),
+                    Color(red: 0.04, green: 0.05, blue: 0.09)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .opacity(0.28)
+        }
+        .ignoresSafeArea()
+    }
+
+    @ViewBuilder
+    private func videoBackdropLayer(for call: ActiveCallSession) -> some View {
+        if call.isVideo {
+            if let remoteTrack = callManager.remoteVideoTrack {
+                RTCVideoTrackView(
+                    track: remoteTrack,
+                    isMirrored: false,
+                    contentMode: .scaleAspectFill
+                )
+                .ignoresSafeArea()
+                .overlay(Color.black.opacity(0.18).ignoresSafeArea())
+            } else if callManager.isLocalVideoEnabled, let localTrack = callManager.localVideoTrack {
+                RTCVideoTrackView(
+                    track: localTrack,
+                    isMirrored: callManager.isUsingFrontCamera,
+                    contentMode: .scaleAspectFill
+                )
+                .ignoresSafeArea()
+                .overlay(Color.black.opacity(0.32).ignoresSafeArea())
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func localVideoPipOverlay(for call: ActiveCallSession) -> some View {
+        if call.isVideo && callManager.remoteVideoTrack != nil && callManager.isLocalVideoEnabled,
+           let localTrack = callManager.localVideoTrack {
+            HStack {
+                Spacer()
+                RTCVideoTrackView(
+                    track: localTrack,
+                    isMirrored: callManager.isUsingFrontCamera,
+                    contentMode: .scaleAspectFill
+                )
+                .frame(width: 112, height: 162)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(Color.white.opacity(0.35), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.45), radius: 8)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func callerIdentitySection(for call: ActiveCallSession) -> some View {
+        if !call.isVideo || callManager.remoteVideoTrack == nil {
+            VStack(spacing: 14) {
+                AvatarCircleView(
+                    avatarUrl: call.peerAvatar,
+                    displayName: call.peerName,
+                    size: 96
+                )
+                .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 2))
+
+                Text(call.peerName)
+                    .font(.title2.bold())
+                    .foregroundColor(.white)
+
+                Text(phaseSubtitle(for: call))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(Color.white.opacity(0.84))
+
+                if let notice = callManager.statusNotice, !notice.isEmpty {
+                    Text(verbatim: notice)
+                        .font(.caption)
+                        .foregroundColor(AppPalette.warning)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.65))
+                        .clipShape(Capsule())
+                }
+            }
+        } else {
+            VStack(spacing: 4) {
+                Text(call.peerName)
+                    .font(.headline.bold())
+                    .foregroundColor(.white)
+                    .shadow(color: .black.opacity(0.6), radius: 4)
+                Text(phaseSubtitle(for: call))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(Color.white.opacity(0.9))
+                    .shadow(color: .black.opacity(0.6), radius: 4)
+            }
         }
     }
 

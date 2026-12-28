@@ -300,3 +300,59 @@ CREATE TABLE story_views (
     PRIMARY KEY (story_id, viewer_id)
 );
 ```
+
+---
+
+## 9. Push Tokens, Bug Reports & Performance Indexes (`0125` – `0126`)
+
+### 9.1 `user_push_tokens` & `bug_reports` — `0125_push_tokens_and_bug_reports.sql`
+
+```sql
+CREATE TABLE IF NOT EXISTS user_push_tokens (
+    id UUID PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL,
+    platform TEXT NOT NULL DEFAULT 'ios',
+    apns_token TEXT,
+    voip_token TEXT,
+    fcm_token TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_user_push_tokens_user_device UNIQUE (user_id, device_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_push_tokens_user_id ON user_push_tokens (user_id);
+CREATE INDEX IF NOT EXISTS idx_user_push_tokens_apns ON user_push_tokens (apns_token) WHERE apns_token IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_user_push_tokens_voip ON user_push_tokens (voip_token) WHERE voip_token IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS bug_reports (
+    id UUID PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL DEFAULT '',
+    platform TEXT NOT NULL DEFAULT 'unknown',
+    app_version TEXT,
+    os_version TEXT,
+    device_model TEXT,
+    title TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL,
+    screenshot_urls TEXT[] NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_bug_reports_user_created ON bug_reports (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bug_reports_status_created ON bug_reports (status, created_at DESC);
+```
+
+### 9.2 Performance & Search Indexes — `0126_performance_indexes_and_search.sql`
+
+- **Cloud Backup Quota Partial Indexes (`messages`):**
+  - `idx_messages_sender_encrypted_backup (sender_id) WHERE is_encrypted_backup = TRUE`
+  - `idx_messages_receiver_encrypted_backup (receiver_id) WHERE is_encrypted_backup = TRUE`
+- **Moments Array GIN Index:** `idx_moments_recipient_ids_gin ON moments USING GIN (recipient_ids)`
+- **Reverse User Blocks Composite Index:** `idx_user_blocks_blocked_blocker ON user_blocks (blocked_id, blocker_id)`
+- **PostgreSQL Full-Text & Trigram Search (`pg_trgm` + `tsvector`):**
+  - `idx_posts_content_trgm` (`GIN (LOWER(content) gin_trgm_ops)`)
+  - `idx_posts_content_fts` (`GIN (to_tsvector('simple', COALESCE(content, '')))`)
+  - `idx_users_username_trgm` & `idx_users_display_name_trgm`
+- **Lifecycle Cleanup:** `lifecycle_cron.rs` định kỳ dọn các bản ghi `auth_challenges` đã hết hạn (`expires_at < NOW()`).

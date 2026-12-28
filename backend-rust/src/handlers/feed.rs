@@ -594,6 +594,15 @@ pub async fn create_post(
     headers: HeaderMap,
     Json(payload): Json<CreatePostBody>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<FeedPostWithLocationDto>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:feed:create_post:{}", auth.user_id),
+        15,
+        60,
+        "Bạn đăng bài quá nhanh. Vui lòng thử lại sau ít phút.",
+    )
+    .await?;
+
     let content = payload.content.trim().to_string();
     let image_urls: Vec<String> = payload
         .image_urls
@@ -922,6 +931,15 @@ pub async fn get_feed(
     Extension(auth): Extension<AuthenticatedUser>,
     Query(query): Query<FeedQuery>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<FeedPageWithLocationResponse>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:feed:get_feed:{}", auth.user_id),
+        60,
+        60,
+        "Bạn tải bảng tin quá nhanh. Vui lòng thử lại sau giây lát.",
+    )
+    .await?;
+
     let limit = query
         .limit
         .unwrap_or(DEFAULT_FEED_LIMIT)
@@ -2839,7 +2857,6 @@ pub async fn delete_post(
 
 const SEARCH_HISTORY_MAX_ITEMS: isize = 15;
 const SEARCH_HISTORY_TTL_SECS: i64 = 30 * 24 * 3600;
-const SEARCH_CANDIDATE_POOL_LIMIT: i64 = 500;
 
 fn normalize_post_type_filter(raw: Option<&str>) -> &'static str {
     match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
@@ -2946,11 +2963,22 @@ pub async fn search_posts(
     Extension(auth): Extension<AuthenticatedUser>,
     Query(query): Query<SearchPostsQuery>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<SearchPostsResponse>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:feed:search_posts:{}", auth.user_id),
+        30,
+        60,
+        "Bạn tìm kiếm quá nhanh. Vui lòng thử lại sau giây lát.",
+    )
+    .await?;
+
     let raw_q = query.q.as_deref().unwrap_or("").trim();
     let normalized_query = normalize_for_search(raw_q);
     let post_type = normalize_post_type_filter(query.post_type.as_deref());
-    let limit = usize::try_from(query.limit.unwrap_or(20).clamp(1, 50)).unwrap_or(20);
-    let offset = usize::try_from(query.offset.unwrap_or(0).max(0)).unwrap_or(0);
+    let limit_i64 = query.limit.unwrap_or(20).clamp(1, 50);
+    let offset_i64 = query.offset.unwrap_or(0).max(0);
+    let limit = usize::try_from(limit_i64).unwrap_or(20);
+    let offset = usize::try_from(offset_i64).unwrap_or(0);
 
     if normalized_query.is_empty() {
         return Ok((
@@ -2976,12 +3004,32 @@ pub async fn search_posts(
         _ => None,
     };
 
-    let candidate_rows = sqlx::query(
+    let raw_lower = raw_q.to_lowercase();
+    let like_raw = format!("%{}%", raw_lower.replace('%', "\\%").replace('_', "\\_"));
+    let like_norm = format!(
+        "%{}%",
+        normalized_query.replace('%', "\\%").replace('_', "\\_")
+    );
+
+    // Query PostgreSQL directly using pg_trgm + tsvector GIN indexes (no 500-row RAM scan)
+    let page_rows = sqlx::query(
         "SELECT p.id, p.author_id, p.content, p.image_urls, p.video_url, p.video_thumbnail_url, p.attached_product_id, \
                 COALESCE(p.media_type, 'text') AS media_type, COALESCE(p.post_kind, 'post') AS post_kind, p.visibility, COALESCE(p.allow_download, TRUE) AS allow_download, p.music_id, COALESCE(p.has_music, FALSE) AS has_music, p.created_at, \
                 u.username, u.display_name, u.avatar_url, u.is_verified_real_user, \
                 COALESCE(NULLIF(TRIM(p.province), ''), CASE WHEN COALESCE(ul.is_sharing_enabled, FALSE) THEN NULLIF(TRIM(ul.city_district), '') ELSE NULL END) AS eff_province, \
-                NULL::DOUBLE PRECISION AS distance_km \
+                NULL::DOUBLE PRECISION AS distance_km, \
+                ( \
+                    ts_rank(to_tsvector('simple', COALESCE(p.content, '')), plainto_tsquery('simple', $4)) * 3.0 \
+                    + GREATEST( \
+                        similarity(LOWER(COALESCE(p.content, '')), $5), \
+                        similarity(LOWER(COALESCE(u.username, '')), $5), \
+                        similarity(LOWER(COALESCE(u.display_name, '')), $5) \
+                    ) * 2.0 \
+                    + CASE WHEN LOWER(COALESCE(p.content, '')) LIKE $6 ESCAPE '\\' THEN 1.5 ELSE 0.0 END \
+                    + CASE WHEN LOWER(COALESCE(u.username, '')) LIKE $6 ESCAPE '\\' THEN 1.2 ELSE 0.0 END \
+                    + CASE WHEN LOWER(COALESCE(u.display_name, '')) LIKE $6 ESCAPE '\\' THEN 1.2 ELSE 0.0 END \
+                )::DOUBLE PRECISION AS pg_relevance_score, \
+                COUNT(*) OVER()::BIGINT AS total_matches \
          FROM posts p \
          INNER JOIN users u ON u.id = p.author_id \
          LEFT JOIN user_locations ul ON ul.user_id = p.author_id \
@@ -3000,93 +3048,72 @@ pub async fn search_posts(
              OR ($3 = 'video' AND (NULLIF(TRIM(p.video_url), '') IS NOT NULL OR LOWER(COALESCE(p.media_type, '')) = 'video')) \
              OR ($3 = 'post' AND NULLIF(TRIM(p.video_url), '') IS NULL AND LOWER(COALESCE(p.media_type, 'text')) <> 'video') \
          ) \
-         ORDER BY p.created_at DESC, p.id DESC \
-         LIMIT $4",
+         AND ( \
+             to_tsvector('simple', COALESCE(p.content, '')) @@ plainto_tsquery('simple', $4) \
+             OR LOWER(COALESCE(p.content, '')) LIKE $6 ESCAPE '\\' \
+             OR LOWER(COALESCE(p.content, '')) LIKE $7 ESCAPE '\\' \
+             OR LOWER(COALESCE(u.username, '')) LIKE $6 ESCAPE '\\' \
+             OR LOWER(COALESCE(u.username, '')) LIKE $7 ESCAPE '\\' \
+             OR LOWER(COALESCE(u.display_name, '')) LIKE $6 ESCAPE '\\' \
+             OR LOWER(COALESCE(u.display_name, '')) LIKE $7 ESCAPE '\\' \
+             OR similarity(LOWER(COALESCE(p.content, '')), $5) > 0.18 \
+             OR similarity(LOWER(COALESCE(u.username, '')), $5) > 0.25 \
+             OR similarity(LOWER(COALESCE(u.display_name, '')), $5) > 0.25 \
+         ) \
+         ORDER BY pg_relevance_score DESC, p.created_at DESC, p.id DESC \
+         LIMIT $8 OFFSET $9",
     )
     .bind(auth.user_id)
     .bind(active_partner_id)
     .bind(type_filter_param)
-    .bind(SEARCH_CANDIDATE_POOL_LIMIT)
+    .bind(raw_q)
+    .bind(&raw_lower)
+    .bind(&like_raw)
+    .bind(&like_norm)
+    .bind(limit_i64)
+    .bind(offset_i64)
     .fetch_all(&state.db.pg_pool)
     .await?;
 
-    let candidate_ids: Vec<Uuid> = candidate_rows
-        .iter()
-        .filter_map(|r| r.try_get::<Uuid, _>("id").ok())
-        .collect();
-    let mut likes_count_map: HashMap<Uuid, i64> = HashMap::new();
-    let mut comments_count_map: HashMap<Uuid, i64> = HashMap::new();
-    if !candidate_ids.is_empty() {
-        let rc_rows = sqlx::query(
-            "SELECT post_id, COUNT(*)::BIGINT AS cnt \
-             FROM post_reactions WHERE post_id = ANY($1) GROUP BY post_id",
-        )
-        .bind(&candidate_ids)
-        .fetch_all(&state.db.pg_pool)
-        .await?;
-        for r in rc_rows {
-            let pid: Uuid = r.try_get("post_id")?;
-            let cnt: i64 = r.try_get("cnt")?;
-            likes_count_map.insert(pid, cnt);
-        }
-
-        let cc_rows = sqlx::query(
-            "SELECT post_id, COUNT(*)::BIGINT AS cnt \
-             FROM post_comments WHERE post_id = ANY($1) GROUP BY post_id",
-        )
-        .bind(&candidate_ids)
-        .fetch_all(&state.db.pg_pool)
-        .await?;
-        for r in cc_rows {
-            let pid: Uuid = r.try_get("post_id")?;
-            let cnt: i64 = r.try_get("cnt")?;
-            comments_count_map.insert(pid, cnt);
-        }
-    }
+    let total: usize = page_rows
+        .first()
+        .and_then(|r| r.try_get::<i64, _>("total_matches").ok())
+        .and_then(|v| usize::try_from(v.max(0)).ok())
+        .unwrap_or(0);
+    let has_more = offset.saturating_add(limit) < total;
 
     let now = Utc::now();
-    let mut scored_matches: Vec<(f64, DateTime<Utc>, Vec<String>, PgRow)> = Vec::new();
-
-    for row in candidate_rows {
-        let pid: Uuid = row.try_get("id").unwrap_or_default();
+    let mut page_meta: Vec<(f64, Vec<String>, Option<String>)> = Vec::with_capacity(page_rows.len());
+    for row in &page_rows {
         let content = row.try_get::<String, _>("content").unwrap_or_default();
         let display_name = row.try_get::<String, _>("display_name").unwrap_or_default();
         let username = row.try_get::<String, _>("username").unwrap_or_default();
-        let likes_count = likes_count_map.get(&pid).copied().unwrap_or(0);
-        let comments_count = comments_count_map.get(&pid).copied().unwrap_or(0);
         let created_at = row.try_get::<DateTime<Utc>, _>("created_at").unwrap_or(now);
         let age_hours = ((now - created_at).num_minutes().max(0) as f64) / 60.0;
-
+        let pg_score = row
+            .try_get::<f64, _>("pg_relevance_score")
+            .unwrap_or(0.0);
         let rel = compute_post_relevance_score(
             raw_q,
             &content,
             &display_name,
             &username,
-            likes_count,
-            comments_count,
+            0,
+            0,
             age_hours,
         );
-        if rel.matched {
-            let fields = rel.matched_fields.into_iter().map(str::to_string).collect();
-            scored_matches.push((rel.score, created_at, fields, row));
-        }
-    }
-
-    scored_matches.sort_by(|a, b| {
-        b.0.partial_cmp(&a.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| b.1.cmp(&a.1))
-    });
-
-    let total = scored_matches.len();
-    let has_more = offset.saturating_add(limit) < total;
-
-    let mut page_rows: Vec<PgRow> = Vec::with_capacity(limit);
-    let mut page_meta: Vec<(f64, Vec<String>, Option<String>)> = Vec::with_capacity(limit);
-    for (score, _, fields, row) in scored_matches.into_iter().skip(offset).take(limit) {
+        let fields = if rel.matched_fields.is_empty() {
+            vec!["content".to_string()]
+        } else {
+            rel.matched_fields.into_iter().map(str::to_string).collect()
+        };
+        let final_score = if rel.score > 0.0 {
+            rel.score + pg_score
+        } else {
+            pg_score
+        };
         let province: Option<String> = row.try_get("eff_province").ok().flatten();
-        page_meta.push((score, fields, province));
-        page_rows.push(row);
+        page_meta.push((final_score, fields, province));
     }
 
     let hydrated_posts = hydrate_feed_posts_from_rows(&state, auth.user_id, &page_rows).await?;

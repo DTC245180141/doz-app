@@ -1938,6 +1938,11 @@ pub enum WsClientMessage {
         sdp_mid: Option<String>,
         sdp_mline_index: i32,
     },
+    CallIceRestart {
+        target_user_id: Uuid,
+        call_id: String,
+        sdp_offer: String,
+    },
     CallReject {
         target_user_id: Uuid,
         call_id: String,
@@ -2173,6 +2178,11 @@ pub enum WsEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sdp_mid: Option<String>,
         sdp_mline_index: i32,
+    },
+    CallIceRestart {
+        call_id: String,
+        sender_id: Uuid,
+        sdp_offer: String,
     },
     CallReject {
         call_id: String,

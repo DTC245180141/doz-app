@@ -783,6 +783,15 @@ pub async fn upload_video(
     Extension(auth): Extension<AuthenticatedUser>,
     req: Request,
 ) -> AppResult<(StatusCode, Json<ApiResponse<UploadedVideoResponse>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:media:upload_video:{}", auth.user_id),
+        10,
+        300,
+        "Bạn tải lên video quá nhanh. Vui lòng thử lại sau ít phút.",
+    )
+    .await?;
+
     let dir = state.config.upload_dir.join("videos");
     tokio::fs::create_dir_all(&dir)
         .await
@@ -1108,6 +1117,15 @@ pub async fn init_chunked_video_upload(
     Extension(auth): Extension<AuthenticatedUser>,
     Json(req): Json<VideoUploadInitRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<VideoUploadInitResponse>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:media:video_init:{}", auth.user_id),
+        20,
+        300,
+        "Bạn khởi tạo tải video quá nhiều lần. Vui lòng thử lại sau.",
+    )
+    .await?;
+
     if req.total_size == 0 || req.total_size > MAX_CHUNKED_VIDEO_UPLOAD_BYTES {
         return Err(AppError::BadRequest(
             "Dung lượng video phải từ 1 byte đến 4 GB".to_string(),
@@ -1207,6 +1225,14 @@ pub async fn upload_video_chunk(
     Path((upload_id_raw, chunk_index)): Path<(String, u32)>,
     body: Body,
 ) -> AppResult<(StatusCode, Json<ApiResponse<VideoChunkUploadResponse>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:media:video_chunk:{}", auth.user_id),
+        300,
+        60,
+        "Tốc độ tải chunk video vượt quá giới hạn tạm thời.",
+    )
+    .await?;
     write_video_chunk_internal(&state, &auth, &upload_id_raw, chunk_index, body).await
 }
 
@@ -1218,6 +1244,14 @@ pub async fn upload_video_chunk_alias(
     headers: HeaderMap,
     body: Body,
 ) -> AppResult<(StatusCode, Json<ApiResponse<VideoChunkUploadResponse>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:media:video_chunk:{}", auth.user_id),
+        300,
+        60,
+        "Tốc độ tải chunk video vượt quá giới hạn tạm thời.",
+    )
+    .await?;
     let upload_id_raw = query
         .upload_id
         .or_else(|| {
@@ -2345,6 +2379,15 @@ pub async fn upload_chat_file(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<(StatusCode, Json<ApiResponse<UploadedChatFileResponse>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:media:upload_chat_file:{}", auth.user_id),
+        30,
+        60,
+        "Bạn tải lên tệp tin nhắn quá nhanh. Vui lòng thử lại sau giây lát.",
+    )
+    .await?;
+
     if body.is_empty() {
         return Err(AppError::BadRequest("File tải lên bị trống".to_string()));
     }

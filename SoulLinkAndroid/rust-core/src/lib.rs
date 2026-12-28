@@ -4886,6 +4886,24 @@ impl SoulLinkEngine {
             })
     }
 
+    pub fn send_ws_call_ice_restart(
+        &self,
+        target_user_id: String,
+        call_id: String,
+        sdp_offer: String,
+    ) -> Result<(), AppError> {
+        let parsed_target =
+            Uuid::parse_str(target_user_id.trim()).map_err(|_| AppError::InvalidInput {
+                reason: "target_user_id phải là UUID hợp lệ".to_string(),
+            })?;
+        self.realtime
+            .send_call_signal_message(&WsClientMessage::CallIceRestart {
+                target_user_id: parsed_target,
+                call_id,
+                sdp_offer,
+            })
+    }
+
     pub fn send_ws_call_reject(
         &self,
         target_user_id: String,

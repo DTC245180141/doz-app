@@ -160,6 +160,7 @@ class CallActivity : ComponentActivity() {
                         }
                         is CallSignalingEvent.Invite,
                         is CallSignalingEvent.IceCandidate,
+                        is CallSignalingEvent.IceRestart,
                         -> Unit
                     }
                 }

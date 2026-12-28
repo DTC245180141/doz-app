@@ -411,6 +411,33 @@ pub async fn process_ws_event(deps: Arc<EventPipelineDeps>, event: WsEvent) {
                 auto_busy_sent: false,
             });
         }
+        WsEvent::CallIceRestart {
+            call_id,
+            sender_id,
+            sdp_offer,
+        } => {
+            if !deps.call_machine.validate_call_signal(&call_id) {
+                tracing::warn!(call_id = %call_id, "Ignoring stale or mismatched CallIceRestart");
+                return;
+            }
+            let signal = CallSignalRecord {
+                signal_type: "call_ice_restart".to_string(),
+                call_id,
+                peer_id: sender_id.to_string(),
+                peer_name: None,
+                peer_avatar: None,
+                is_video: false,
+                sdp: Some(sdp_offer),
+                candidate: None,
+                sdp_mid: None,
+                sdp_mline_index: None,
+                duration_sec: 0,
+            };
+            deps.event_bus.emit(CoreEvent::CallSignalingReceived {
+                signal,
+                auto_busy_sent: false,
+            });
+        }
         WsEvent::CallReject {
             call_id,
             sender_id,

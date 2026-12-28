@@ -86,6 +86,11 @@ pub struct ListMarketItemsQuery {
     #[serde(default)]
     pub limit: Option<i64>,
     #[serde(default)]
+    pub before_ts: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub before_id: Option<Uuid>,
+    /// Legacy query parameter kept for backward compatibility; cursor (`before_ts`/`before_id`) is preferred.
+    #[serde(default)]
     pub offset: Option<i64>,
 }
 
@@ -218,11 +223,20 @@ pub async fn list_market_items(
     Extension(auth): Extension<AuthenticatedUser>,
     Query(query): Query<ListMarketItemsQuery>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<Vec<MarketItemDto>>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:market:list:{}", auth.user_id),
+        60,
+        60,
+        "Bạn tải danh sách chợ quá nhanh. Vui lòng thử lại sau giây lát.",
+    )
+    .await?;
+
     let limit = query
         .limit
         .unwrap_or(DEFAULT_MARKET_LIMIT)
         .clamp(1, MAX_MARKET_LIMIT);
-    let offset = query.offset.unwrap_or(0).max(0);
+    let _legacy_offset = query.offset;
     let only_mine = query.mine.unwrap_or(false);
 
     let search_pattern = query
@@ -263,15 +277,21 @@ pub async fn list_market_items(
            AND ($2::text IS NULL OR m.status = $2) \
            AND ($3::text IS NULL OR m.category = $3) \
            AND ($4::text IS NULL OR m.title ILIKE $4 OR m.description ILIKE $4 OR COALESCE(m.location_text, '') ILIKE $4) \
+           AND ( \
+               $5::timestamptz IS NULL \
+               OR m.created_at < $5 \
+               OR (m.created_at = $5 AND ($6::uuid IS NULL OR m.id < $6)) \
+           ) \
          ORDER BY m.created_at DESC, m.id DESC \
-         LIMIT $5 OFFSET $6",
+         LIMIT $7",
     )
     .bind(if only_mine { Some(auth.user_id) } else { None })
     .bind(status_filter)
     .bind(category_filter)
     .bind(search_pattern)
+    .bind(query.before_ts)
+    .bind(query.before_id)
     .bind(limit)
-    .bind(offset)
     .fetch_all(&state.db.pg_pool)
     .await?;
 
@@ -335,6 +355,15 @@ pub async fn create_market_item(
     Extension(auth): Extension<AuthenticatedUser>,
     Json(payload): Json<CreateMarketItemRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<MarketItemDto>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:market:create:{}", auth.user_id),
+        10,
+        300,
+        "Bạn đăng tin bán quá nhanh. Vui lòng thử lại sau ít phút.",
+    )
+    .await?;
+
     let user_row = sqlx::query(
         "SELECT username, display_name, avatar_url, is_verified_real_user, \
                 COALESCE(seller_tier, 'personal') AS seller_tier, shop_name, \
@@ -555,6 +584,15 @@ pub async fn upload_market_image(
     Extension(auth): Extension<AuthenticatedUser>,
     body: Bytes,
 ) -> AppResult<(StatusCode, Json<ApiResponse<UploadedMarketImageResponse>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:market:upload_image:{}", auth.user_id),
+        30,
+        300,
+        "Bạn tải lên ảnh sản phẩm quá nhanh. Vui lòng thử lại sau.",
+    )
+    .await?;
+
     let is_verified: bool = sqlx::query_scalar(
         "SELECT COALESCE(is_verified_real_user, FALSE) FROM users WHERE id = $1",
     )
@@ -798,6 +836,15 @@ pub async fn apply_pro_seller(
     Extension(auth): Extension<AuthenticatedUser>,
     Json(payload): Json<ApplyProSellerRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<ProSellerStatusDto>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:market:apply_pro:{}", auth.user_id),
+        5,
+        3600,
+        "Bạn gửi yêu cầu nâng cấp bán chuyên quá nhiều lần. Vui lòng thử lại sau.",
+    )
+    .await?;
+
     let user_row = sqlx::query(
         "SELECT COALESCE(is_verified_real_user, FALSE) AS is_verified, \
                 COALESCE(seller_tier, 'personal') AS seller_tier \
@@ -888,6 +935,14 @@ pub async fn create_seller_review(
     Path(seller_id): Path<Uuid>,
     Json(payload): Json<CreateSellerReviewRequest>,
 ) -> AppResult<(StatusCode, Json<ApiResponse<SellerReviewsResponse>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:market:review:{}", auth.user_id),
+        10,
+        3600,
+        "Bạn đánh giá người bán quá nhiều lần trong thời gian ngắn.",
+    )
+    .await?;
     if seller_id == auth.user_id {
         return Err(AppError::BadRequest(
             "Không thể tự đánh giá chính mình.".to_string(),

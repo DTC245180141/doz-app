@@ -1641,11 +1641,16 @@ async fn persist_conversation_background_bytes(
 
     if rows.len() > 3 {
         let to_delete_count = rows.len() - 3;
-        for (old_id, old_path) in rows.into_iter().take(to_delete_count) {
-            let _ = sqlx::query("DELETE FROM conversation_background_images WHERE id = $1")
-                .bind(old_id)
-                .execute(&state.db.pg_pool)
-                .await;
+        let to_delete: Vec<(Uuid, String)> = rows.into_iter().take(to_delete_count).collect();
+        let delete_ids: Vec<Uuid> = to_delete.iter().map(|(id, _)| *id).collect();
+        let _ = sqlx::query(
+            "DELETE FROM conversation_background_images \
+             WHERE id IN (SELECT UNNEST($1::uuid[]))",
+        )
+        .bind(&delete_ids)
+        .execute(&state.db.pg_pool)
+        .await;
+        for (_, old_path) in to_delete {
             let _ = tokio::fs::remove_file(&old_path).await;
         }
     }

@@ -27,6 +27,7 @@ use backend_rust::{
         admin_auth::require_admin_auth, app_version::require_supported_app_version,
         compression::compress_zstd_response, device_ban::require_unbanned_device,
         error_tracker::track_api_errors, jwt_auth::require_jwt_auth,
+        observability::{prometheus_metrics_handler, request_trace_and_metrics, MetricsRegistry},
         zero_trust::verify_zero_trust,
     },
     state::AppState,
@@ -88,108 +89,13 @@ async fn run() -> AppResult<()> {
 
     let db = DatabasePools::connect(&config).await?;
 
-    // Automatically apply all embedded SQL migrations (0001..latest) on startup
+    // Automatically apply all embedded SQL migrations (0001..latest) on startup.
+    // All schema/index changes live exclusively in `backend-rust/migrations/` (0001..0126+).
     sqlx::migrate!("./migrations")
         .run(&db.pg_pool)
         .await
         .map_err(|err| AppError::Internal(format!("database migration failed: {err}")))?;
     tracing::info!("Embedded PostgreSQL migrations applied successfully");
-
-    // Idempotent migration guarantee for comment replies & reactions
-    if let Err(err) = sqlx::raw_sql(
-        "ALTER TABLE post_comments ADD COLUMN IF NOT EXISTS parent_id UUID REFERENCES post_comments(id) ON DELETE CASCADE; \
-         CREATE INDEX IF NOT EXISTS idx_post_comments_parent_id ON post_comments(parent_id) WHERE parent_id IS NOT NULL; \
-         CREATE TABLE IF NOT EXISTS comment_reactions ( \
-             comment_id UUID NOT NULL REFERENCES post_comments(id) ON DELETE CASCADE, \
-             user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, \
-             reaction_type VARCHAR(16) NOT NULL, \
-             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), \
-             PRIMARY KEY (comment_id, user_id) \
-         ); \
-         CREATE INDEX IF NOT EXISTS idx_comment_reactions_comment_id ON comment_reactions(comment_id); \
-         CREATE INDEX IF NOT EXISTS idx_comment_reactions_user_id ON comment_reactions(user_id); \
-         ALTER TABLE post_reactions DROP CONSTRAINT IF EXISTS post_reactions_reaction_type_check; \
-         ALTER TABLE post_reactions DROP CONSTRAINT IF EXISTS chk_post_reactions_type; \
-         ALTER TABLE post_reactions ALTER COLUMN reaction_type TYPE VARCHAR(32) USING reaction_type::text; \
-         ALTER TABLE comment_reactions DROP CONSTRAINT IF EXISTS comment_reactions_reaction_type_check; \
-         ALTER TABLE comment_reactions ALTER COLUMN reaction_type TYPE VARCHAR(32) USING reaction_type::text; \
-         CREATE TABLE IF NOT EXISTS story_reactions ( \
-             id UUID PRIMARY KEY DEFAULT gen_random_uuid(), \
-             story_id UUID NOT NULL REFERENCES stories(id) ON DELETE CASCADE, \
-             user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, \
-             reaction_type VARCHAR(32) NOT NULL DEFAULT 'heart', \
-             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), \
-             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), \
-             UNIQUE (story_id, user_id) \
-         ); \
-         CREATE INDEX IF NOT EXISTS idx_story_reactions_story_id ON story_reactions(story_id); \
-         CREATE INDEX IF NOT EXISTS idx_story_reactions_user_id ON story_reactions(user_id); \
-         CREATE TABLE IF NOT EXISTS moments ( \
-             id UUID PRIMARY KEY, \
-             author_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, \
-             image_url TEXT NOT NULL, \
-             caption TEXT, \
-             recipient_ids TEXT[] NOT NULL DEFAULT '{}', \
-             captured_at TIMESTAMPTZ NOT NULL, \
-             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW() \
-         ); \
-         CREATE INDEX IF NOT EXISTS idx_moments_author_captured ON moments(author_id, captured_at DESC); \
-         CREATE INDEX IF NOT EXISTS idx_moments_captured_at ON moments(captured_at DESC); \
-         CREATE TABLE IF NOT EXISTS moment_friends ( \
-             user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, \
-             friend_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, \
-             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), \
-             PRIMARY KEY (user_id, friend_id), \
-             CHECK (user_id <> friend_id) \
-         ); \
-         CREATE INDEX IF NOT EXISTS idx_moment_friends_user_created ON moment_friends(user_id, created_at DESC); \
-         CREATE TABLE IF NOT EXISTS moment_reactions ( \
-             moment_id UUID NOT NULL REFERENCES moments(id) ON DELETE CASCADE, \
-             user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, \
-             reaction VARCHAR(32) NOT NULL, \
-             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), \
-             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), \
-             PRIMARY KEY (moment_id, user_id) \
-         ); \
-         CREATE INDEX IF NOT EXISTS idx_moment_reactions_moment_id ON moment_reactions(moment_id); \
-         CREATE INDEX IF NOT EXISTS idx_moment_reactions_user_id ON moment_reactions(user_id); \
-         ALTER TABLE users ADD COLUMN IF NOT EXISTS cccd_identity_hash VARCHAR(64); \
-         ALTER TABLE users ADD COLUMN IF NOT EXISTS cccd_full_name_hash VARCHAR(64); \
-         ALTER TABLE messages ADD COLUMN IF NOT EXISTS sender_delivered_local BOOLEAN NOT NULL DEFAULT FALSE; \
-         ALTER TABLE messages ADD COLUMN IF NOT EXISTS receiver_delivered_local BOOLEAN NOT NULL DEFAULT FALSE; \
-         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_cccd_hash_unique ON users (cccd_hash) WHERE cccd_hash IS NOT NULL; \
-         ALTER TABLE users ADD COLUMN IF NOT EXISTS login_username VARCHAR(32); \
-         ALTER TABLE users ADD COLUMN IF NOT EXISTS handle VARCHAR(15); \
-         ALTER TABLE users ADD COLUMN IF NOT EXISTS handle_updated_at TIMESTAMPTZ; \
-         ALTER TABLE users ADD COLUMN IF NOT EXISTS phone_number VARCHAR(32) NULL; \
-         ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(255) NULL; \
-         CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email)) WHERE email IS NOT NULL; \
-         UPDATE users SET login_username = LOWER(TRIM(username)) WHERE login_username IS NULL; \
-         UPDATE users SET handle = LEFT(LOWER(REGEXP_REPLACE(TRIM(username), '[^a-zA-Z0-9_]', '_', 'g')), 15) WHERE handle IS NULL; \
-         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_login_username_unique ON users (LOWER(login_username)) WHERE login_username IS NOT NULL; \
-         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_handle_unique ON users (LOWER(handle)) WHERE handle IS NOT NULL; \
-         CREATE TABLE IF NOT EXISTS conversation_backgrounds ( \
-             conversation_id VARCHAR(128) PRIMARY KEY, \
-             theme_type VARCHAR(24) NOT NULL DEFAULT 'SYSTEM', \
-             image_url TEXT, \
-             updated_by UUID REFERENCES users(id) ON DELETE SET NULL, \
-             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW() \
-         ); \
-         CREATE TABLE IF NOT EXISTS conversation_background_images ( \
-             id UUID PRIMARY KEY DEFAULT gen_random_uuid(), \
-             conversation_id VARCHAR(128) NOT NULL, \
-             image_url TEXT NOT NULL, \
-             file_path TEXT NOT NULL, \
-             uploaded_by UUID REFERENCES users(id) ON DELETE SET NULL, \
-             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW() \
-         ); \
-         CREATE INDEX IF NOT EXISTS idx_conv_bg_images_conv_created ON conversation_background_images(conversation_id, created_at ASC);"
-    )
-    .execute(&db.pg_pool)
-    .await
-    {
-        tracing::error!(error = %err, "Startup idempotent DDL statements failed");
-    }
 
     let initial_health = db.check_health().await;
     tracing::info!(
@@ -234,6 +140,7 @@ async fn run() -> AppResult<()> {
         maintenance_info: Arc::new(RwLock::new(initial_maintenance_info)),
         recent_api_errors: Arc::new(RwLock::new(VecDeque::new())),
         music_library: Arc::new(RwLock::new(std::collections::HashMap::new())),
+        metrics: Arc::new(MetricsRegistry::default()),
     };
 
     let indexed_music_count = music::refresh_music_library(&state).await;
@@ -282,6 +189,7 @@ async fn run() -> AppResult<()> {
             put(users::update_my_profile).patch(users::update_my_profile),
         )
         .route("/api/v1/users/me/privacy", patch(users::update_privacy))
+        .route("/api/v1/users/me/push-tokens", post(users::upsert_push_tokens))
         .route(
             "/api/v1/users/me/handle",
             put(users::update_my_handle).patch(users::update_my_handle),
@@ -780,6 +688,7 @@ async fn run() -> AppResult<()> {
         .route("/uploads/market/{filename}", get(market::serve_market_upload))
         .route("/media/market/{filename}", get(market::serve_market_upload))
         .route("/api/v1/reports", post(reports::create_report))
+        .route("/api/v1/feedback/bug-report", post(reports::create_bug_report))
         .merge(
             Router::new()
                 .route(
@@ -990,54 +899,89 @@ async fn run() -> AppResult<()> {
             track_api_errors,
         ));
 
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let mut bg_handles = Vec::with_capacity(4);
+
     let cleanup_state = state.clone();
+    let mut cleanup_shutdown = shutdown_rx.clone();
     reports::sync_banned_devices_to_redis(&state).await;
-    tokio::spawn(async move {
+    bg_handles.push(tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
-            interval.tick().await;
-            backend_rust::lifecycle_cron::run_breakup_purge_tick(&cleanup_state).await;
+            tokio::select! {
+                _ = interval.tick() => {
+                    backend_rust::lifecycle_cron::run_breakup_purge_tick(&cleanup_state).await;
+                }
+                _ = cleanup_shutdown.changed() => {
+                    tracing::info!("Stopping breakup purge background task");
+                    break;
+                }
+            }
         }
-    });
+    }));
 
     // Dọn dẹp các file `.part` bỏ dở quá 2 giờ trong `uploads/tmp` mỗi 1 giờ
     let tmp_cleanup_state = state.clone();
-    tokio::spawn(async move {
+    let mut tmp_shutdown = shutdown_rx.clone();
+    bg_handles.push(tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
         loop {
-            interval.tick().await;
-            match media::purge_stale_video_upload_parts(&tmp_cleanup_state).await {
-                Ok(purged) if purged > 0 => {
-                    tracing::info!(purged, "Purged stale video upload .part/.json files");
+            tokio::select! {
+                _ = interval.tick() => {
+                    match media::purge_stale_video_upload_parts(&tmp_cleanup_state).await {
+                        Ok(purged) if purged > 0 => {
+                            tracing::info!(purged, "Purged stale video upload .part/.json files");
+                        }
+                        Err(err) => {
+                            tracing::warn!(error = %err, "Failed to purge stale video upload temp files");
+                        }
+                        _ => {}
+                    }
                 }
-                Err(err) => {
-                    tracing::warn!(error = %err, "Failed to purge stale video upload temp files");
+                _ = tmp_shutdown.changed() => {
+                    tracing::info!("Stopping stale video tmp cleanup background task");
+                    break;
                 }
-                _ => {}
             }
         }
-    });
+    }));
 
-    // Cronjob mỗi 6 giờ: dọn tin nhắn tạm 30 ngày & xử lý vòng đời tài khoản không hoạt động
+    // Cronjob mỗi 6 giờ: dọn tin nhắn tạm 30 ngày, auth_challenges hết hạn & xử lý vòng đời tài khoản
     let lifecycle_state = state.clone();
-    tokio::spawn(async move {
+    let mut lifecycle_shutdown = shutdown_rx.clone();
+    bg_handles.push(tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(6 * 3600));
         loop {
-            interval.tick().await;
-            backend_rust::lifecycle_cron::run_lifecycle_and_cleanup_tick(&lifecycle_state).await;
+            tokio::select! {
+                _ = interval.tick() => {
+                    backend_rust::lifecycle_cron::run_lifecycle_and_cleanup_tick(&lifecycle_state).await;
+                }
+                _ = lifecycle_shutdown.changed() => {
+                    tracing::info!("Stopping lifecycle_cron background task");
+                    break;
+                }
+            }
         }
-    });
+    }));
 
     // Cronjob mỗi 1 giờ: quét và xóa sạch tài khoản LOCKED_VIOLATION quá 7 ngày chưa có đơn khiếu nại hợp lệ
     let violation_purge_state = state.clone();
-    tokio::spawn(async move {
+    let mut violation_shutdown = shutdown_rx;
+    bg_handles.push(tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
         loop {
-            interval.tick().await;
-            backend_rust::lifecycle_cron::run_violation_account_purge_tick(&violation_purge_state)
-                .await;
+            tokio::select! {
+                _ = interval.tick() => {
+                    backend_rust::lifecycle_cron::run_violation_account_purge_tick(&violation_purge_state)
+                        .await;
+                }
+                _ = violation_shutdown.changed() => {
+                    tracing::info!("Stopping violation account purge background task");
+                    break;
+                }
+            }
         }
-    });
+    }));
 
     // Nhóm API quản trị /api/admin/* được bảo vệ bởi middleware require_admin_auth (ADMIN_MASTER_KEY)
     let admin_api_router = Router::new()
@@ -1153,6 +1097,7 @@ async fn run() -> AppResult<()> {
         .route("/admin/users", get(admin::serve_admin_dashboard))
         .route("/health", get(health_check))
         .route("/api/v1/health", get(health_check))
+        .route("/metrics", get(prometheus_metrics_handler))
         .route("/api/v1/device/check", post(reports::check_device))
         .route(
             "/api/v1/app/version-policy",
@@ -1168,6 +1113,10 @@ async fn run() -> AppResult<()> {
         .route("/media/{*path}", get(media::serve_signed_media))
         .merge(admin_api_router)
         .merge(api_v1_router)
+        .layer(axum_middleware::from_fn_with_state(
+            state.clone(),
+            request_trace_and_metrics,
+        ))
         .with_state(state);
 
     let addr = config.socket_addr()?;
@@ -1181,10 +1130,51 @@ async fn run() -> AppResult<()> {
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
+    .with_graceful_shutdown(shutdown_signal(shutdown_tx))
     .await
     .map_err(|err| AppError::Internal(format!("axum server error: {err}")))?;
 
+    for handle in bg_handles {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), handle).await;
+    }
+    tracing::info!("Backend server and background tasks shut down cleanly");
+
     Ok(())
+}
+
+async fn shutdown_signal(shutdown_tx: tokio::sync::watch::Sender<bool>) {
+    let ctrl_c = async {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            tracing::warn!(error = %err, "Failed to install Ctrl+C handler");
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "Failed to install SIGTERM handler");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {
+            tracing::info!("Received Ctrl+C, initiating graceful shutdown");
+        }
+        _ = terminate => {
+            tracing::info!("Received SIGTERM, initiating graceful shutdown");
+        }
+    }
+
+    let _ = shutdown_tx.send(true);
 }
 
 async fn health_check(

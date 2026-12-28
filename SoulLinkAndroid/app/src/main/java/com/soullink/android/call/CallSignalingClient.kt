@@ -60,6 +60,12 @@ sealed interface CallSignalingEvent {
         val sdpMlineIndex: Int,
     ) : CallSignalingEvent
 
+    data class IceRestart(
+        override val callId: String,
+        val senderId: String,
+        val sdpOffer: String,
+    ) : CallSignalingEvent
+
     data class Reject(
         override val callId: String,
         val senderId: String,
@@ -344,6 +350,23 @@ object CallSignalingClient {
                     ),
                 )
             }
+            "call_ice_restart" -> {
+                val restartOffer = signal.sdp.orEmpty()
+                if (restartOffer.isNotBlank() && WebRtcCallManager.isCallActiveOrConnecting(signal.callId)) {
+                    WebRtcCallManager.onRemoteOffer(
+                        callId = signal.callId,
+                        peerId = signal.peerId,
+                        sdpOffer = restartOffer,
+                    )
+                }
+                enqueueSignalingEvent(
+                    CallSignalingEvent.IceRestart(
+                        callId = signal.callId,
+                        senderId = signal.peerId,
+                        sdpOffer = restartOffer,
+                    ),
+                )
+            }
             "call_reject" -> {
                 if (!isTerminalSignalForCurrentCall(signal.callId)) {
                     Log.i(TAG, "Ignoring call_reject for non-active callId=${signal.callId}")
@@ -524,6 +547,29 @@ object CallSignalingClient {
             }.onFailure { err ->
                 Log.w(TAG, "sendWsCallIceCandidate failed for callId=$callId: ${err.message}")
                 _signalingDiagnosticError.value = err.toDiagnosticError("WebRTC_Call", "rust-core::send_ws_call_ice_candidate")
+            }
+        }
+    }
+
+    fun sendCallIceRestart(
+        targetUserId: String,
+        callId: String,
+        sdpOffer: String,
+    ) {
+        val engine = resolveEngine()
+        if (engine == null) {
+            Log.e(TAG, "sendCallIceRestart aborted: Meyin engine not initialized (callId=$callId)")
+            return
+        }
+        ioScope.launch {
+            Log.i(TAG, "Sending CallIceRestart callId=$callId target=$targetUserId sdpLen=${sdpOffer.length}")
+            runCatching {
+                engine.sendWsCallIceRestart(targetUserId, callId, sdpOffer)
+            }.onSuccess {
+                Log.i(TAG, "Sent CallIceRestart OK callId=$callId")
+            }.onFailure { err ->
+                Log.w(TAG, "sendWsCallIceRestart failed for callId=$callId: ${err.message}")
+                _signalingDiagnosticError.value = err.toDiagnosticError("WebRTC_Call", "rust-core::send_ws_call_ice_restart")
             }
         }
     }

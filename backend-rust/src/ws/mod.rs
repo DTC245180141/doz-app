@@ -462,6 +462,25 @@ async fn decrement_live_room_viewer(state: &AppState, room_id: Uuid, user_id: Uu
     }
 }
 
+struct WsConnectionGuard {
+    metrics: std::sync::Arc<crate::middleware::observability::MetricsRegistry>,
+}
+
+impl WsConnectionGuard {
+    fn enter(state: &AppState) -> Self {
+        state.metrics.inc_ws_connections();
+        Self {
+            metrics: std::sync::Arc::clone(&state.metrics),
+        }
+    }
+}
+
+impl Drop for WsConnectionGuard {
+    fn drop(&mut self) {
+        self.metrics.dec_ws_connections();
+    }
+}
+
 async fn handle_socket(
     socket: WebSocket,
     state: AppState,
@@ -469,6 +488,7 @@ async fn handle_socket(
     device_id: String,
     initial_conv_id: Option<String>,
 ) {
+    let _ws_metrics_guard = WsConnectionGuard::enter(&state);
     let conn_id = Uuid::now_v7().to_string();
     tracing::info!(%user_id, %conn_id, conversation_id = ?initial_conv_id, "WebSocket client connected");
     set_presence_online(&state, user_id, &conn_id).await;
@@ -1179,6 +1199,13 @@ async fn handle_client_text(
             )
             .await;
         }
+        WsClientMessage::CallIceRestart {
+            target_user_id,
+            call_id,
+            sdp_offer,
+        } => {
+            handle_call_ice_restart(state, sender_id, target_user_id, call_id, sdp_offer).await;
+        }
         WsClientMessage::CallReject {
             target_user_id,
             call_id,
@@ -1506,6 +1533,7 @@ fn parse_ws_client_message(raw_json: &str) -> Option<WsClientMessage> {
         "CALL_OFFER" | "OFFER" => "CALL_INVITE",
         "ANSWER" => "CALL_ANSWER",
         "ICE_CANDIDATE" => "CALL_ICE_CANDIDATE",
+        "ICE_RESTART" => "CALL_ICE_RESTART",
         "HANGUP" | "CALL_HANGUP" => "CALL_END",
         other => other,
     };
@@ -1804,6 +1832,54 @@ async fn handle_call_ice_candidate(
         candidate,
         sdp_mid,
         sdp_mline_index,
+    };
+    publish_ws_event_to_user(state, target_user_id, &event).await;
+}
+
+async fn handle_call_ice_restart(
+    state: &AppState,
+    sender_id: Uuid,
+    target_user_id: Uuid,
+    call_id: String,
+    sdp_offer: String,
+) {
+    let trimmed_call_id = call_id.trim();
+    if target_user_id == sender_id || trimmed_call_id.is_empty() || sdp_offer.trim().is_empty() {
+        return;
+    }
+
+    let Some(session) = load_call_session(state, trimmed_call_id).await else {
+        tracing::warn!(%sender_id, %target_user_id, call_id = %trimmed_call_id, "Rejected CallIceRestart: call_session not found on Redis");
+        return;
+    };
+    if !verify_call_session_peers(&session, sender_id, target_user_id) {
+        tracing::warn!(
+            %sender_id,
+            %target_user_id,
+            caller_id = %session.caller_id,
+            callee_id = %session.callee_id,
+            call_id = %trimmed_call_id,
+            "Rejected CallIceRestart: sender_id/target_user_id not in call_session"
+        );
+        return;
+    }
+    if is_user_blocked(&state.db.pg_pool, sender_id, target_user_id).await {
+        tracing::warn!(%sender_id, %target_user_id, call_id = %trimmed_call_id, "Blocked WS CallIceRestart due to user_blocks");
+        return;
+    }
+
+    save_call_session(state, trimmed_call_id, &session).await;
+    tracing::info!(
+        %sender_id,
+        %target_user_id,
+        call_id = %trimmed_call_id,
+        "Relaying CallIceRestart offer between active call peers"
+    );
+
+    let event = WsEvent::CallIceRestart {
+        call_id: trimmed_call_id.to_string(),
+        sender_id,
+        sdp_offer,
     };
     publish_ws_event_to_user(state, target_user_id, &event).await;
 }

@@ -302,3 +302,51 @@ Tất cả endpoint bên dưới yêu cầu chữ ký Zero-Trust + JWT Bearer to
 - **`POST /api/stories/{id}/repost`** / **`POST /api/v1/stories/{id}/repost`**: Đăng lại Story từ Kho lưu trữ thành một Story 24h mới mà vẫn giữ nguyên bản gốc trong kho.
 - **`DELETE /api/stories/{id}`** / **`DELETE /api/v1/stories/{id}`**: Chủ sở hữu xóa vĩnh viễn một Story khỏi kho lưu trữ và xóa tệp media trên đĩa nếu không còn bản ghi nào khác tham chiếu.
 
+---
+
+## 8. Push Tokens, Bug Reports, WebRTC ICE Restart & Observability (Cập nhật mới nhất)
+
+### 8.1 `POST /api/v1/users/me/push-tokens` (Zero-Trust + JWT)
+
+Lưu hoặc cập nhật APNs, PushKit VoIP hoặc FCM token theo cặp `(user_id, device_id)` (bảo toàn các token đã lưu trước đó nếu chỉ gửi một phần). Rate-limit: 30 req / 5 phút.
+
+- **Request Body:**
+```json
+{
+  "platform": "ios",
+  "apns_token": "<hex-apns-token>",
+  "voip_token": "<hex-pushkit-voip-token>",
+  "fcm_token": "<optional-fcm-token>"
+}
+```
+- **Response (`200 OK`):** `{ "success": true, "data": { "saved": true, "platform": "ios", "has_apns_token": true, "has_voip_token": true, "has_fcm_token": false } }`
+
+### 8.2 `POST /api/v1/feedback/bug-report` (Zero-Trust + JWT)
+
+Tiếp nhận báo cáo sự cố / góp ý từ người dùng Android & iOS (kèm thông tin thiết bị, phiên bản và tối đa 5 ảnh chụp màn hình). Rate-limit: 10 req / giờ.
+
+- **Request Body:**
+```json
+{
+  "title": "Tiêu đề sự cố",
+  "description": "Mô tả chi tiết các bước tái hiện",
+  "platform": "ios",
+  "app_version": "1.2.0",
+  "os_version": "iOS 18.2",
+  "device_model": "iPhone 15 Pro",
+  "screenshot_urls": []
+}
+```
+- **Response (`201 Created`):** `{ "success": true, "data": { "id": "<uuid-v7>", "status": "open", "created_at": "..." } }`
+
+### 8.3 WebRTC ICE Restart Signaling (`WsClientMessage::CallIceRestart` / `WsEvent::CallIceRestart`)
+
+- **Client → Server (`CALL_ICE_RESTART`):** `{ "action": "CALL_ICE_RESTART", "payload": { "target_user_id": "<uuid>", "call_id": "<id>", "sdp_offer": "<ice-restart-sdp>" } }`
+- **Server → Peer (`CALL_ICE_RESTART`):** Xác thực `call_session:{call_id}` trên Redis và kiểm tra `user_blocks`, sau đó relay `{ "event": "CALL_ICE_RESTART", "payload": { "call_id": "<id>", "sender_id": "<uuid>", "sdp_offer": "<ice-restart-sdp>" } }` giúp cuộc gọi tự phục hồi khi đổi mạng Wi-Fi ↔ 4G/5G.
+
+### 8.4 Search, Cursor Pagination & Rate Limits
+
+- **`GET /api/v1/posts/search`**: Truy vấn trực tiếp PostgreSQL bằng `pg_trgm` + `to_tsvector('simple', ...)` + GIN index (không kéo 500 bài lên RAM). Rate-limit: 30 req / phút.
+- **`GET /api/v1/market/items`** & **`GET /api/feed/recommended`**: Hỗ trợ keyset cursor pagination (`before_ts`, `before_id`) thay cho `OFFSET` trong SQL (giữ nguyên tương thích contract trả về hiện tại).
+- **`GET /metrics`**: Endpoint Prometheus exposition format (`meyin_http_requests_total`, `meyin_http_requests_errors_total`, `meyin_http_error_rate`, `meyin_http_request_duration_ms_*`, `meyin_ws_active_connections`, `meyin_ws_connections_total`). Mọi HTTP response đều gắn header `x-request-id`.
+

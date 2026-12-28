@@ -1155,7 +1155,7 @@ internal fun GroupDetailScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                                 Text(
-                                    text = uniffi.soullink_core.formatRelativeTimeViShared(msg.createdAt),
+                                    text = msg.relativeTimeLabel.ifBlank { msg.createdAt },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1579,7 +1579,7 @@ private fun GroupFeedPostCard(
                         }
                     }
                     Text(
-                        text = "@${entry.authorUsername} · ${uniffi.soullink_core.formatRelativeTimeViShared(entry.createdAt)}",
+                        text = "@${entry.authorUsername} · ${entry.relativeTimeLabel.ifBlank { entry.createdAt }}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

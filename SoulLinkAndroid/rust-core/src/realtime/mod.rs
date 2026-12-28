@@ -102,6 +102,7 @@ fn ws_event_lane_key(ev: &WsEvent) -> String {
         WsEvent::CallInvite { .. }
         | WsEvent::CallAnswer { .. }
         | WsEvent::CallIceCandidate { .. }
+        | WsEvent::CallIceRestart { .. }
         | WsEvent::CallReject { .. }
         | WsEvent::CallEnd { .. }
         | WsEvent::CallBusy { .. } => "__call_signaling__".to_string(),

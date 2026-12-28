@@ -2285,6 +2285,112 @@ pub async fn revoke_cccd(
         .into_response())
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UpsertPushTokensRequest {
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub apns_token: Option<String>,
+    #[serde(default)]
+    pub voip_token: Option<String>,
+    #[serde(default)]
+    pub fcm_token: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct UpsertPushTokensResponse {
+    pub saved: bool,
+    pub platform: String,
+    pub has_apns_token: bool,
+    pub has_voip_token: bool,
+    pub has_fcm_token: bool,
+}
+
+/// POST /api/v1/users/me/push-tokens -> Lưu/cập nhật APNs, PushKit VoIP hoặc FCM token theo thiết bị
+pub async fn upsert_push_tokens(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    Json(payload): Json<UpsertPushTokensRequest>,
+) -> AppResult<(StatusCode, Json<ApiResponse<UpsertPushTokensResponse>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:push_tokens:{}", auth.user_id),
+        30,
+        300,
+        "Bạn cập nhật push token quá nhanh. Vui lòng thử lại sau.",
+    )
+    .await?;
+
+    let clean_token = |raw: Option<String>| -> Option<String> {
+        raw.map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty() && v.len() <= 512)
+    };
+
+    let apns_token = clean_token(payload.apns_token);
+    let voip_token = clean_token(payload.voip_token);
+    let fcm_token = clean_token(payload.fcm_token);
+
+    if apns_token.is_none() && voip_token.is_none() && fcm_token.is_none() {
+        return Err(AppError::BadRequest(
+            "Cần cung cấp ít nhất một push token hợp lệ (apns_token, voip_token hoặc fcm_token)."
+                .to_string(),
+        ));
+    }
+
+    let platform = payload
+        .platform
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "ios" | "android" | "web" | "desktop"))
+        .unwrap_or_else(|| "ios".to_string());
+
+    let device_id = auth.device_id.trim();
+    let effective_device_id = if device_id.is_empty() {
+        "default-device"
+    } else {
+        device_id
+    };
+
+    let row = sqlx::query(
+        "INSERT INTO user_push_tokens (id, user_id, device_id, platform, apns_token, voip_token, fcm_token, created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW()) \
+         ON CONFLICT (user_id, device_id) DO UPDATE SET \
+             platform = EXCLUDED.platform, \
+             apns_token = COALESCE(EXCLUDED.apns_token, user_push_tokens.apns_token), \
+             voip_token = COALESCE(EXCLUDED.voip_token, user_push_tokens.voip_token), \
+             fcm_token = COALESCE(EXCLUDED.fcm_token, user_push_tokens.fcm_token), \
+             updated_at = NOW() \
+         RETURNING platform, apns_token, voip_token, fcm_token",
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(effective_device_id)
+    .bind(&platform)
+    .bind(&apns_token)
+    .bind(&voip_token)
+    .bind(&fcm_token)
+    .fetch_one(&state.db.pg_pool)
+    .await?;
+
+    let saved_platform: String = row.try_get("platform")?;
+    let saved_apns: Option<String> = row.try_get("apns_token")?;
+    let saved_voip: Option<String> = row.try_get("voip_token")?;
+    let saved_fcm: Option<String> = row.try_get("fcm_token")?;
+
+    Ok((
+        StatusCode::OK,
+        Json(ApiResponse::ok(UpsertPushTokensResponse {
+            saved: true,
+            platform: saved_platform,
+            has_apns_token: saved_apns.is_some(),
+            has_voip_token: saved_voip.is_some(),
+            has_fcm_token: saved_fcm.is_some(),
+        })),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

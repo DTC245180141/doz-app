@@ -2151,14 +2151,10 @@ object WebRtcCallManager {
                                     pc.setLocalDescription(
                                         object : SimpleSdpObserver("setLocalIceRestartOffer") {
                                             override fun onSetSuccess() {
-                                                // TODO(webrtc-signaling): Cần bổ sung signal riêng `SIGNAL_TYPE_ICE_RESTART` ("call_ice_restart")
-                                                // trong rust-core (send_ws_call_ice_restart), backend-rust và CallSignalingClient.kt
-                                                // để tránh dùng chung đường truyền với sendCallInvite (khi chưa nằm trong phạm vi file được sửa).
-                                                Log.i(TAG, "Sending $SIGNAL_TYPE_ICE_RESTART Offer for callId=$callId (fallback transport: active call_invite)")
-                                                CallSignalingClient.sendCallInvite(
+                                                Log.i(TAG, "Sending $SIGNAL_TYPE_ICE_RESTART Offer for callId=$callId")
+                                                CallSignalingClient.sendCallIceRestart(
                                                     targetUserId = state.peerId,
                                                     callId = callId,
-                                                    isVideo = state.isVideoCall,
                                                     sdpOffer = offer.description,
                                                 )
                                             }

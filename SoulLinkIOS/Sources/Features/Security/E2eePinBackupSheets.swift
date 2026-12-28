@@ -18,94 +18,12 @@ struct CreateE2eePinBackupSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(AppPalette.primarySoft)
-                                .frame(width: 44, height: 44)
-                            Image(systemName: "shield.lefthalf.filled")
-                                .font(.title3)
-                                .foregroundColor(AppPalette.primary)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Sao lưu khóa E2EE bằng PIN 6 số")
-                                .font(.headline.bold())
-                                .foregroundColor(AppPalette.textPrimary)
-                            Text("Zero-Knowledge · Đổi máy vẫn đọc được tin nhắn cũ")
-                                .font(.caption)
-                                .foregroundColor(AppPalette.textSecondary)
-                        }
-                    }
-
-                    Text("Mã PIN 6 số dùng để mã hóa khóa riêng tư X25519 ngay trên máy trước khi đồng bộ. Máy chủ tuyệt đối không biết mã PIN hay nội dung tin nhắn của bạn.")
-                        .font(.caption)
-                        .foregroundColor(AppPalette.textSecondary)
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(AppPalette.surfaceElevated)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Nhập mã PIN 6 số")
-                            .font(.caption.weight(.medium))
-                            .foregroundColor(AppPalette.textSecondary)
-                        SecureField("••••••", text: $pin)
-                            .keyboardType(.numberPad)
-                            .onChange(of: pin) { newVal in
-                                let filtered = String(newVal.filter(\.isNumber).prefix(6))
-                                if filtered != newVal { pin = filtered }
-                                errorMessage = nil
-                            }
-                            .padding(12)
-                            .background(AppPalette.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Nhập lại mã PIN 6 số")
-                            .font(.caption.weight(.medium))
-                            .foregroundColor(AppPalette.textSecondary)
-                        SecureField("••••••", text: $confirmPin)
-                            .keyboardType(.numberPad)
-                            .onChange(of: confirmPin) { newVal in
-                                let filtered = String(newVal.filter(\.isNumber).prefix(6))
-                                if filtered != newVal { confirmPin = filtered }
-                                errorMessage = nil
-                            }
-                            .padding(12)
-                            .background(AppPalette.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-
-                    if let errorMessage, !errorMessage.isEmpty {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundColor(AppPalette.danger)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(AppPalette.dangerSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-
-                    Button {
-                        Task { await createBackup() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isLoading {
-                                MeyinLoadingView()
-                            }
-                            Text(isLoading ? "Đang mã hóa..." : "Sao lưu khóa an toàn")
-                        }
-                    }
-                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isLoading || pin.count != 6 || confirmPin.count != 6))
-                    .disabled(isLoading || pin.count != 6 || confirmPin.count != 6)
-
-                    Button("Để sau") {
-                        engineManager.dismissE2eeBackupPromptForSession()
-                        dismiss()
-                    }
-                    .buttonStyle(SolidSecondaryButtonStyle())
-                    .disabled(isLoading)
+                    headerSection
+                    infoBanner
+                    pinInputField(title: "Nhập mã PIN 6 số", binding: $pin)
+                    pinInputField(title: "Nhập lại mã PIN 6 số", binding: $confirmPin)
+                    errorBanner
+                    actionButtons
                 }
                 .padding(20)
             }
@@ -123,6 +41,91 @@ struct CreateE2eePinBackupSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private var headerSection: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(AppPalette.primarySoft)
+                    .frame(width: 44, height: 44)
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.title3)
+                    .foregroundColor(AppPalette.primary)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Sao lưu khóa E2EE bằng PIN 6 số")
+                    .font(.headline.bold())
+                    .foregroundColor(AppPalette.textPrimary)
+                Text("Zero-Knowledge · Đổi máy vẫn đọc được tin nhắn cũ")
+                    .font(.caption)
+                    .foregroundColor(AppPalette.textSecondary)
+            }
+        }
+    }
+
+    private var infoBanner: some View {
+        Text("Mã PIN 6 số dùng để mã hóa khóa riêng tư X25519 ngay trên máy trước khi đồng bộ. Máy chủ tuyệt đối không biết mã PIN hay nội dung tin nhắn của bạn.")
+            .font(.caption)
+            .foregroundColor(AppPalette.textSecondary)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AppPalette.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func pinInputField(title: String, binding: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundColor(AppPalette.textSecondary)
+            SecureField("••••••", text: binding)
+                .keyboardType(.numberPad)
+                .onChange(of: binding.wrappedValue) { newVal in
+                    let filtered = String(newVal.filter(\.isNumber).prefix(6))
+                    if filtered != newVal { binding.wrappedValue = filtered }
+                    errorMessage = nil
+                }
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    @ViewBuilder
+    private var errorBanner: some View {
+        if let errorMessage, !errorMessage.isEmpty {
+            Text(verbatim: errorMessage)
+                .font(.caption)
+                .foregroundColor(AppPalette.danger)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppPalette.dangerSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+
+    private var actionButtons: some View {
+        let submitDisabled = isLoading || pin.count != 6 || confirmPin.count != 6
+        return VStack(spacing: 12) {
+            Button {
+                Task { await createBackup() }
+            } label: {
+                HStack(spacing: 8) {
+                    if isLoading { MeyinLoadingView() }
+                    Text(isLoading ? "Đang mã hóa..." : "Sao lưu khóa an toàn")
+                }
+            }
+            .buttonStyle(SolidPrimaryButtonStyle(isDisabled: submitDisabled))
+            .disabled(submitDisabled)
+
+            Button("Để sau") {
+                engineManager.dismissE2eeBackupPromptForSession()
+                dismiss()
+            }
+            .buttonStyle(SolidSecondaryButtonStyle())
+            .disabled(isLoading)
+        }
     }
 
     private func createBackup() async {
@@ -172,78 +175,11 @@ struct RestoreE2eePinBackupSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(AppPalette.primarySoft)
-                                .frame(width: 44, height: 44)
-                            Image(systemName: "arrow.counterclockwise.icloud.fill")
-                                .font(.title3)
-                                .foregroundColor(AppPalette.primary)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Khôi phục tin nhắn mã hóa E2EE")
-                                .font(.headline.bold())
-                                .foregroundColor(AppPalette.textPrimary)
-                            Text("Phát hiện bản sao lưu khóa trên tài khoản của bạn")
-                                .font(.caption)
-                                .foregroundColor(AppPalette.textSecondary)
-                        }
-                    }
-
-                    Text("Nhập mã PIN 6 số bạn đã tạo trước đây để giải mã khóa riêng tư X25519 và khôi phục toàn bộ lịch sử tin nhắn đã mã hóa trên thiết bị này.")
-                        .font(.caption)
-                        .foregroundColor(AppPalette.textSecondary)
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(AppPalette.surfaceElevated)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Mã PIN khôi phục (6 số)")
-                            .font(.caption.weight(.medium))
-                            .foregroundColor(AppPalette.textSecondary)
-                        SecureField("••••••", text: $pin)
-                            .keyboardType(.numberPad)
-                            .onChange(of: pin) { newVal in
-                                let filtered = String(newVal.filter(\.isNumber).prefix(6))
-                                if filtered != newVal { pin = filtered }
-                                errorMessage = nil
-                            }
-                            .padding(12)
-                            .background(AppPalette.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-
-                    if let errorMessage, !errorMessage.isEmpty {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundColor(AppPalette.danger)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(AppPalette.dangerSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-
-                    Button {
-                        Task { await restoreBackup() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isLoading {
-                                MeyinLoadingView()
-                            }
-                            Text(isLoading ? "Đang khôi phục..." : "Giải mã & Khôi phục khóa")
-                        }
-                    }
-                    .buttonStyle(SolidPrimaryButtonStyle(isDisabled: isLoading || pin.count != 6))
-                    .disabled(isLoading || pin.count != 6)
-
-                    Button("Bỏ qua (Dùng khóa mới)") {
-                        engineManager.dismissE2eeBackupPromptForSession()
-                        dismiss()
-                    }
-                    .buttonStyle(SolidSecondaryButtonStyle())
-                    .disabled(isLoading)
+                    restoreHeaderSection
+                    restoreInfoBanner
+                    restorePinField
+                    restoreErrorBanner
+                    restoreActionButtons
                 }
                 .padding(20)
             }
@@ -261,6 +197,91 @@ struct RestoreE2eePinBackupSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private var restoreHeaderSection: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(AppPalette.primarySoft)
+                    .frame(width: 44, height: 44)
+                Image(systemName: "arrow.counterclockwise.icloud.fill")
+                    .font(.title3)
+                    .foregroundColor(AppPalette.primary)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Khôi phục tin nhắn mã hóa E2EE")
+                    .font(.headline.bold())
+                    .foregroundColor(AppPalette.textPrimary)
+                Text("Phát hiện bản sao lưu khóa trên tài khoản của bạn")
+                    .font(.caption)
+                    .foregroundColor(AppPalette.textSecondary)
+            }
+        }
+    }
+
+    private var restoreInfoBanner: some View {
+        Text("Nhập mã PIN 6 số bạn đã tạo trước đây để giải mã khóa riêng tư X25519 và khôi phục toàn bộ lịch sử tin nhắn đã mã hóa trên thiết bị này.")
+            .font(.caption)
+            .foregroundColor(AppPalette.textSecondary)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AppPalette.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var restorePinField: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Mã PIN khôi phục (6 số)")
+                .font(.caption.weight(.medium))
+                .foregroundColor(AppPalette.textSecondary)
+            SecureField("••••••", text: $pin)
+                .keyboardType(.numberPad)
+                .onChange(of: pin) { newVal in
+                    let filtered = String(newVal.filter(\.isNumber).prefix(6))
+                    if filtered != newVal { pin = filtered }
+                    errorMessage = nil
+                }
+                .padding(12)
+                .background(AppPalette.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    @ViewBuilder
+    private var restoreErrorBanner: some View {
+        if let errorMessage, !errorMessage.isEmpty {
+            Text(verbatim: errorMessage)
+                .font(.caption)
+                .foregroundColor(AppPalette.danger)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppPalette.dangerSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+
+    private var restoreActionButtons: some View {
+        let submitDisabled = isLoading || pin.count != 6
+        return VStack(spacing: 12) {
+            Button {
+                Task { await restoreBackup() }
+            } label: {
+                HStack(spacing: 8) {
+                    if isLoading { MeyinLoadingView() }
+                    Text(isLoading ? "Đang khôi phục..." : "Giải mã & Khôi phục khóa")
+                }
+            }
+            .buttonStyle(SolidPrimaryButtonStyle(isDisabled: submitDisabled))
+            .disabled(submitDisabled)
+
+            Button("Bỏ qua (Dùng khóa mới)") {
+                engineManager.dismissE2eeBackupPromptForSession()
+                dismiss()
+            }
+            .buttonStyle(SolidSecondaryButtonStyle())
+            .disabled(isLoading)
+        }
     }
 
     private func restoreBackup() async {

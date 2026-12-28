@@ -49,6 +49,11 @@ pub struct RecommendedFeedQuery {
     #[serde(default)]
     pub limit: Option<i64>,
     #[serde(default)]
+    pub before_ts: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    pub before_id: Option<Uuid>,
+    /// Legacy parameter kept for backward compatibility; cursor (`before_ts`/`before_id`) is preferred.
+    #[serde(default)]
     pub offset: Option<i64>,
 }
 
@@ -275,7 +280,7 @@ pub async fn get_recommended_feed(
         .limit
         .unwrap_or(DEFAULT_RECOMMENDED_LIMIT)
         .clamp(1, MAX_RECOMMENDED_LIMIT);
-    let offset = query.offset.unwrap_or(0).max(0);
+    let _legacy_offset = query.offset;
 
     // 1. Fetch top 5 user interest tags from Redis
     let redis_key = format!("user:interest:{}", auth.user_id);
@@ -294,16 +299,21 @@ pub async fn get_recommended_feed(
         }
     };
 
-    let mut combined_rows = if offset > 0 {
+    let mut combined_rows = if let Some(before_ts) = query.before_ts {
         let sql = format!(
             "{RECOMMENDED_POST_SELECT} \
+               AND ( \
+                   p.created_at < $2 \
+                   OR (p.created_at = $2 AND ($3::uuid IS NULL OR p.id < $3)) \
+               ) \
              ORDER BY is_seen ASC, rank_score DESC, p.created_at DESC, p.id DESC \
-             LIMIT $2 OFFSET $3"
+             LIMIT $4"
         );
         sqlx::query(&sql)
             .bind(auth.user_id)
+            .bind(before_ts)
+            .bind(query.before_id)
             .bind(limit)
-            .bind(offset)
             .fetch_all(&state.db.pg_pool)
             .await?
     } else {
@@ -413,14 +423,39 @@ pub async fn get_recommended_feed(
         });
     }
 
+    let next_before_ts = combined_rows
+        .iter()
+        .filter_map(|r| r.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok())
+        .min();
+    let next_before_id = combined_rows
+        .last()
+        .and_then(|r| r.try_get::<Uuid, _>("id").ok());
+
     Ok((
         StatusCode::OK,
         Json(ApiResponse::ok(FeedPageWithLocationResponse {
             posts: posts_with_location,
-            next_before_ts: None,
-            next_before_id: None,
+            next_before_ts,
+            next_before_id,
             has_more,
             mode: "recommended".to_string(),
         })),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_event_delta;
+
+    #[test]
+    fn compute_event_delta_scores_actions_consistently() {
+        assert_eq!(compute_event_delta("comment", 0), 8.0);
+        assert_eq!(compute_event_delta("share", 0), 8.0);
+        assert_eq!(compute_event_delta("like", 0), 5.0);
+        assert_eq!(compute_event_delta("loop", 0), 4.0);
+        assert_eq!(compute_event_delta("skip", 0), -1.0);
+        assert_eq!(compute_event_delta("view", 500), -1.0);
+        assert_eq!(compute_event_delta("view", 3000), 0.0);
+        assert_eq!(compute_event_delta("view", 6000), 2.0);
+    }
 }

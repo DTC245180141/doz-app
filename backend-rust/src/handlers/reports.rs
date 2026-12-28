@@ -949,3 +949,116 @@ pub async fn admin_remove_cccd_blacklist(
         .await?;
     Ok((StatusCode::OK, Json(ApiResponse::ok(true))))
 }
+
+#[derive(Debug, Deserialize)]
+pub struct CreateBugReportRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    pub description: String,
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub app_version: Option<String>,
+    #[serde(default)]
+    pub os_version: Option<String>,
+    #[serde(default)]
+    pub device_model: Option<String>,
+    #[serde(default)]
+    pub screenshot_urls: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CreateBugReportResponse {
+    pub id: Uuid,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// POST /api/v1/feedback/bug-report -> Lưu báo cáo sự cố / góp ý từ người dùng
+pub async fn create_bug_report(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    Json(payload): Json<CreateBugReportRequest>,
+) -> AppResult<(StatusCode, Json<ApiResponse<CreateBugReportResponse>>)> {
+    crate::spam_guard::check_redis_rate_limit(
+        &state,
+        &format!("rl:bug_report:{}", auth.user_id),
+        10,
+        3600,
+        "Bạn đã gửi quá nhiều báo cáo sự cố trong thời gian ngắn. Vui lòng thử lại sau.",
+    )
+    .await?;
+
+    let clean_description: String = payload.description.trim().chars().take(5000).collect();
+    if clean_description.is_empty() {
+        return Err(AppError::BadRequest(
+            "Vui lòng nhập mô tả sự cố trước khi gửi.".to_string(),
+        ));
+    }
+
+    let clean_title: String = payload
+        .title
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(300)
+        .collect();
+
+    let clean_platform = payload
+        .platform
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "ios" | "android" | "web" | "desktop"))
+        .unwrap_or_else(|| "unknown".to_string());
+
+    let clean_opt = |raw: Option<String>, max_len: usize| -> Option<String> {
+        raw.map(|v| v.trim().chars().take(max_len).collect::<String>())
+            .filter(|v| !v.is_empty())
+    };
+    let app_version = clean_opt(payload.app_version, 64);
+    let os_version = clean_opt(payload.os_version, 64);
+    let device_model = clean_opt(payload.device_model, 128);
+
+    let clean_screenshots: Vec<String> = payload
+        .screenshot_urls
+        .into_iter()
+        .map(|u| u.trim().chars().take(1024).collect::<String>())
+        .filter(|u| !u.is_empty())
+        .take(MAX_EVIDENCE_ITEMS)
+        .collect();
+
+    let report_id = Uuid::now_v7();
+    let row = sqlx::query(
+        "INSERT INTO bug_reports (id, user_id, device_id, platform, app_version, os_version, device_model, title, description, screenshot_urls, status, created_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'open', NOW()) \
+         RETURNING id, status, created_at",
+    )
+    .bind(report_id)
+    .bind(auth.user_id)
+    .bind(auth.device_id.trim())
+    .bind(&clean_platform)
+    .bind(&app_version)
+    .bind(&os_version)
+    .bind(&device_model)
+    .bind(&clean_title)
+    .bind(&clean_description)
+    .bind(&clean_screenshots)
+    .fetch_one(&state.db.pg_pool)
+    .await?;
+
+    let id: Uuid = row.try_get("id")?;
+    let status: String = row.try_get("status")?;
+    let created_at: DateTime<Utc> = row.try_get("created_at")?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiResponse::ok(CreateBugReportResponse {
+            id,
+            status,
+            created_at,
+        })),
+    ))
+}
