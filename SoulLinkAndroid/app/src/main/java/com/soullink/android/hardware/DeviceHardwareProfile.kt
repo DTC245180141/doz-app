@@ -356,8 +356,6 @@ data class DeviceHardwareProfile(
     }
 }
 
-typealias DeviceProfile = DeviceHardwareProfile
-
 val LocalDeviceHardwareProfile = staticCompositionLocalOf<DeviceHardwareProfile> {
     error("DeviceHardwareProfile must be provided at root")
 }

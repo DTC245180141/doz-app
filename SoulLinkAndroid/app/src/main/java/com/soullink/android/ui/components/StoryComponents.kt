@@ -32,7 +32,6 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -170,13 +169,10 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import com.soullink.android.R
 import com.soullink.android.SoulLinkApplication
-import com.soullink.android.service.SoulLinkRealtimeHub
 import com.soullink.android.ui.SoulLinkStateViewModel
-import com.soullink.android.ui.refreshSessionTokenLocked
 import com.soullink.android.ui.diagnostic.AppDiagnosticError
 import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText
 import com.soullink.android.ui.diagnostic.isSessionExpiredBanner
-import com.soullink.android.ui.diagnostic.isSessionExpiredError
 import com.soullink.android.ui.diagnostic.toDiagnosticError
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import com.soullink.android.ui.media.BackgroundMediaJobKind
@@ -213,8 +209,6 @@ import com.soullink.android.ui.theme.glass.rememberLiquidGlassScrollConnection
 import com.soullink.android.ui.util.formatPostTimestamp
 import java.io.File
 import java.net.URLEncoder
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import kotlinx.collections.immutable.ImmutableList
@@ -649,7 +643,7 @@ private suspend fun reactToStoryRemote(
         if (err.code == "ERR_SESSION_EXPIRED" || err.code == "ERR_TOKEN_EXPIRED" || err.code == "ERR_UNAUTHORIZED") {
             throw IllegalStateException("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.")
         }
-        throw IllegalStateException(err.detail.ifBlank { err.message ?: "Không thể gửi cảm xúc Story" })
+        throw IllegalStateException(err.detail.ifBlank { err.message })
     }
     val data = JSONObject(respText).optJSONObject("data") ?: JSONObject()
     val savedReaction = data.optString("user_reaction", reactionType).ifBlank { reactionType }

@@ -41,11 +41,6 @@ final class VideoDownloadManager: NSObject, ObservableObject {
         return clip.hasMusic || !musicIdTrimmed.isEmpty
     }
 
-    static func canDownload(_ clip: FeedPostRecord) -> Bool {
-        let hasVideo = !(clip.videoUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        return hasVideo && clip.allowDownload && !isBlockedBySystemMusic(clip)
-    }
-
     /// Bắt đầu tải video về Ảnh (Photos). Chạy độc lập nên không bị hủy khi đóng Share sheet.
     func startDownload(clip: FeedPostRecord) {
         if Self.isBlockedBySystemMusic(clip) {

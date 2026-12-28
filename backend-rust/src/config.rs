@@ -90,10 +90,6 @@ impl AppVersionPolicy {
         }
     }
 
-    pub fn to_policy_response(&self) -> AppVersionPolicyResponse {
-        self.to_policy_response_for_platform(ClientPlatform::Android)
-    }
-
     pub fn to_policy_response_for_platform(
         &self,
         platform: ClientPlatform,

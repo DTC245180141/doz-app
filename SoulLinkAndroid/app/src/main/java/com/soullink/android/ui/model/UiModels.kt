@@ -813,54 +813,6 @@ data class GroupFeedEntryUiModel(
         isLiked = false,
         createdAt = createdAt,
     )
-
-    fun toChatMessageUiModel(currentUserId: String): MessageUiModel {
-        if (isRecalled) {
-            return MessageUiModel(
-                id = id,
-                type = ChatMessageType.TEXT,
-                senderId = authorId,
-                senderName = authorDisplayName.ifBlank { authorUsername },
-                content = "Tin nhắn đã bị thu hồi",
-                replyToId = null,
-                replyPreview = null,
-                imageMediaIds = persistentListOf(),
-                videoUrl = null,
-                videoThumbnailMediaId = null,
-                memoryTitle = null,
-                memoryDate = null,
-                isMine = authorId.equals(currentUserId, ignoreCase = true),
-                isLiked = false,
-                isRecalled = true,
-                sentAt = formatChatTimeHhMmShared(createdAt),
-                isEncrypted = false,
-            )
-        }
-        val msgType = when {
-            !videoUrl.isNullOrBlank() -> ChatMessageType.VIDEO
-            imageUrls.isNotEmpty() -> ChatMessageType.IMAGE_GROUP
-            else -> ChatMessageType.TEXT
-        }
-        return MessageUiModel(
-            id = id,
-            type = msgType,
-            senderId = authorId,
-            senderName = authorDisplayName.ifBlank { authorUsername },
-            content = content,
-            replyToId = replyToId,
-            replyPreview = replyPreview,
-            imageMediaIds = imageUrls,
-            videoUrl = videoUrl,
-            videoThumbnailMediaId = videoThumbnailMediaId,
-            memoryTitle = null,
-            memoryDate = null,
-            isMine = authorId.equals(currentUserId, ignoreCase = true),
-            isLiked = false,
-            isRecalled = false,
-            sentAt = formatChatTimeHhMmShared(createdAt),
-            isEncrypted = false,
-        )
-    }
 }
 
 fun GroupSummaryRecord.toUiModel(): GroupSummaryUiModel = GroupSummaryUiModel(

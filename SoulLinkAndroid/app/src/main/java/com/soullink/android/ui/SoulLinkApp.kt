@@ -56,7 +56,6 @@ import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
@@ -101,7 +100,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import android.os.SystemClock
 import androidx.compose.runtime.mutableIntStateOf
@@ -154,7 +152,6 @@ import com.soullink.android.security.DeviceTelemetryCollector
 import com.soullink.android.service.AuthState
 import com.soullink.android.service.SoulLinkNotificationHelper
 import com.soullink.android.service.SoulLinkRealtimeHub
-import com.soullink.android.service.DozMediaPlaybackController
 import com.soullink.android.service.SoulLinkSyncService
 import com.soullink.android.ui.components.DynamicMediaPillHost
 import com.soullink.android.ui.components.AlbumMemoriesTabContent
@@ -192,7 +189,6 @@ import com.soullink.android.ui.components.ProfileTabContent
 import com.soullink.android.ui.components.ReelsTabContent
 import com.soullink.android.ui.components.SavedAccountSlot
 import com.soullink.android.ui.components.SavedAccountSlotsStore
-import com.soullink.android.ui.components.ServerUrlConfigDialog
 import com.soullink.android.ui.components.UserProfileScreen
 import com.soullink.android.ui.diagnostic.AppDiagnosticError
 import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText

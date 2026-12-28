@@ -10,19 +10,10 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Environment
 import android.provider.MediaStore
-import android.util.Size
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ExperimentalGetImage
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.Preview
-import androidx.camera.core.resolutionselector.ResolutionSelector
-import androidx.camera.core.resolutionselector.ResolutionStrategy
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -44,7 +35,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -56,7 +46,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
@@ -69,8 +58,6 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Button
@@ -78,7 +65,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -92,7 +78,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -117,17 +102,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
-import com.google.mlkit.vision.barcode.BarcodeScannerOptions
-import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.common.InputImage
 import com.soullink.android.SoulLinkApplication
 import com.soullink.android.ui.diagnostic.AppDiagnosticError
 import com.soullink.android.ui.diagnostic.InlineErrorDiagnosticText
@@ -140,7 +119,6 @@ import com.soullink.android.ui.theme.MeyinMotion
 import com.soullink.android.ui.media.BackgroundMediaJobKind
 import com.soullink.android.ui.media.BackgroundMediaUploadRequest
 import com.soullink.android.ui.media.GlobalVideoUploadState
-import com.soullink.android.ui.media.LocalSoulLinkImageLoader
 import com.soullink.android.ui.media.MediaTaskCoordinator
 import com.soullink.android.ui.media.QrCodeGenerator
 import com.soullink.android.ui.media.SoulLinkFilterPreset
@@ -168,8 +146,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.soullink_core.SoulLinkEngine
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 
 @Immutable
 private data class GroupImageViewerTarget(
@@ -216,117 +192,6 @@ internal fun GroupTypeBadge(
                 fontWeight = FontWeight.SemiBold,
                 color = fg,
             )
-        }
-    }
-}
-
-@Composable
-private fun GroupCard(
-    group: GroupSummaryUiModel,
-    isJoining: Boolean,
-    motionState: LiquidGlassMotionState,
-    onClick: () -> Unit,
-    onJoinClick: () -> Unit,
-) {
-    LiquidGlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        tintColor = if (group.isPrivateGroup) {
-            MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f)
-        } else {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-        },
-        motionState = motionState,
-        onClick = if (group.isMember) onClick else null,
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(
-                            if (group.isPrivateGroup) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.primaryContainer
-                            }
-                        ),
-                ) {
-                    Text(
-                        text = group.name.trim().take(1).uppercase().ifBlank { "G" },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (group.isPrivateGroup) {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        },
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = group.name,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        GroupTypeBadge(isPrivate = group.isPrivateGroup)
-                    }
-                    val roleLabel = when (group.myRole?.uppercase()) {
-                        "OWNER" -> " · Chủ nhóm"
-                        "ADMIN" -> " · Quản trị"
-                        "MEMBER" -> " · Đã tham gia"
-                        else -> ""
-                    }
-                    Text(
-                        text = "${group.membersCount} thành viên$roleLabel",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            if (group.description.isNotBlank()) {
-                Text(
-                    text = group.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            if (!group.isMember) {
-                Button(
-                    onClick = onJoinClick,
-                    enabled = !isJoining,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    if (isJoining) {
-                        MeyinLoadingIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
-                    Text(if (isJoining) "Đang tham gia..." else "Tham gia ngay")
-                }
-            }
         }
     }
 }

@@ -9,7 +9,6 @@ final class ProfileViewModel: ObservableObject {
     @Published var isLoadingProfile: Bool = false
     @Published var isUploadingMedia: Bool = false
     @Published var isUpdatingPrivacy: Bool = false
-    @Published var isUpdatingBiometric: Bool = false
     @Published var bannerText: String?
     @Published var bannerIsError: Bool = false
 
@@ -88,34 +87,6 @@ final class ProfileViewModel: ObservableObject {
             HapticFeedback.success()
             bannerIsError = false
             bannerText = result ? "Đã bật chế độ tài khoản riêng tư." : "Đã chuyển tài khoản sang chế độ công khai."
-        } catch {
-            HapticFeedback.error()
-            bannerIsError = true
-            bannerText = EngineManager.formatCoreError(error)
-        }
-    }
-
-    func toggleBiometricQuickLogin(currentlyEnrolled: Bool, using engineManager: EngineManager) async {
-        guard !isUpdatingBiometric else { return }
-        isUpdatingBiometric = true
-        bannerText = nil
-        defer { isUpdatingBiometric = false }
-
-        do {
-            if currentlyEnrolled {
-                try await engineManager.disableBiometricForCurrentUser()
-                bannerIsError = false
-                bannerText = "Đã tắt đăng nhập nhanh bằng sinh trắc học trên thiết bị này."
-            } else {
-                let ok = try await engineManager.enrollBiometricForCurrentUser()
-                bannerIsError = !ok
-                bannerText = ok
-                    ? "Đã kích hoạt đăng nhập nhanh bằng sinh trắc học (Keychain ECDSA P-256)."
-                    : "Máy chủ không xác nhận đăng ký khóa sinh trắc học."
-            }
-            HapticFeedback.success()
-        } catch KeychainStoreError.biometricCancelled {
-            // Dismissed by user
         } catch {
             HapticFeedback.error()
             bannerIsError = true

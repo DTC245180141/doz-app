@@ -5,7 +5,6 @@ import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
-import com.soullink.android.BuildConfig
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -956,60 +955,6 @@ class SoulLinkStateViewModel(
             ),
         )
         sendDirectProductInquiryMessage(partnerId = partnerId, item = summaryItem)
-    }
-
-    fun sendDirectOpusVoiceMessage(
-        partnerId: String,
-        audioUrl: String,
-        durationMs: Long,
-    ) {
-        if (partnerId.isBlank() || partnerId.equals(profile.id, ignoreCase = true)) return
-        val nowMs = System.currentTimeMillis()
-        val previousMeta = snapshotConversationMeta("DIRECT", partnerId)
-        updateConversationMeta(
-            conversationType = "DIRECT",
-            targetId = partnerId,
-            preview = "🎤 Tin nhắn thoại",
-            atIso = Instant.ofEpochMilli(nowMs).toString(),
-            atMs = nowMs,
-            unreadDelta = 0,
-            resetUnread = true,
-        )
-        val payload = JSONObject().apply {
-            put("audio_url", audioUrl)
-            put("duration_ms", durationMs.coerceAtLeast(0L))
-            put("mime_type", "audio/ogg; codecs=opus")
-        }.toString()
-        viewModelScope.launch(Dispatchers.IO) {
-            val res = runCatching {
-                engine.sendDirectMessage(
-                    peerId = partnerId,
-                    messageType = "VOICE_OPUS",
-                    content = payload,
-                    imageUrls = emptyList(),
-                    videoUrl = null,
-                    videoThumbnailMediaId = null,
-                    replyToId = null,
-                    replyPreview = null,
-                )
-            }
-            res.onSuccess {
-                withContext(Dispatchers.Main.immediate) {
-                    clearNetworkError()
-                    if (chatDiagnosticError?.featureName?.startsWith("Chat_Send") == true) {
-                        chatDiagnosticError = null
-                    }
-                }
-            }.onFailure { err ->
-                reportDirectSendFailure(
-                    targetId = partnerId,
-                    previousMeta = previousMeta,
-                    expectedAtMs = nowMs,
-                    featureName = "Chat_Send_VoiceOpus",
-                    err = err,
-                )
-            }
-        }
     }
 
     suspend fun refreshFriendsMoods() {
@@ -2757,7 +2702,7 @@ class SoulLinkStateViewModel(
             if (e.code == "ERR_INVALID_SIGNATURE" || e.detail.contains("Invalid Signature", ignoreCase = true)) {
                 throw IllegalStateException("Không thể xác thực yêu cầu (chữ ký không khớp), vui lòng thử lại.", e)
             }
-            throw IllegalStateException(e.detail.ifBlank { e.message ?: "Yêu cầu API thất bại" }, e)
+            throw IllegalStateException(e.detail.ifBlank { e.message }, e)
         }
     }
 
@@ -3327,12 +3272,6 @@ class SoulLinkStateViewModel(
             savedStateHandle[KEY_SHOW_FRIENDS_SCREEN] = false
         }
     }
-
-    fun isConversationArchived(conversationType: String, targetId: String): Boolean =
-        archivedConversations.any {
-            it.conversationType.equals(conversationType, ignoreCase = true) &&
-                it.targetId.equals(targetId, ignoreCase = true)
-        }
 
     fun updateActiveConversation(target: ActiveConversationTarget?) {
         activeConversation = target

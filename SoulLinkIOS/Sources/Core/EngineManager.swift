@@ -2168,10 +2168,6 @@ final class EngineManager: ObservableObject {
         try? engine?.setAppSetting(key: "ios_appearance_mode", value: mode.rawValue)
     }
 
-    func cycleAppearanceMode() {
-        setAppearanceMode(preferredAppearance.next)
-    }
-
     func fetchActiveSessions() async throws -> [ActiveSessionItemDto] {
         guard let engine else {
             throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
@@ -2214,10 +2210,6 @@ final class EngineManager: ObservableObject {
             throw SoulLinkError.Network(reason: "Rust Core chưa khởi tạo.")
         }
         return try await engine.fetchMyLikedPosts()
-    }
-
-    func moderateTextLocally(_ text: String) -> ModerationCheckDto? {
-        engine?.moderateText(text: text)
     }
 
     func getAppSetting(key: String) -> String? {

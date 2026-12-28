@@ -303,19 +303,6 @@ pub fn cache_video_thumbnail_and_return_webp(
     Ok((path, webp_bytes))
 }
 
-/// Decodes a raw video frame/thumbnail, downsizes it to a lightweight <= 480px WebP,
-/// and encrypts it on disk under `media_id` for instant preview before ExoPlayer buffers.
-pub fn cache_video_thumbnail_from_bytes(
-    cache_dir: &Path,
-    key: &[u8; CHACHA_KEY_LEN],
-    media_id: &str,
-    raw_image_bytes: &[u8],
-) -> Result<PathBuf, AppError> {
-    let (path, _) =
-        cache_video_thumbnail_and_return_webp(cache_dir, key, media_id, raw_image_bytes)?;
-    Ok(path)
-}
-
 /// Outcome counters of [`reencrypt_cache_dir`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CacheRekeyStats {

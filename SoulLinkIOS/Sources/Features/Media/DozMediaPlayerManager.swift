@@ -1138,10 +1138,6 @@ final class DozMediaPlayerManager: ObservableObject {
         player = nil
     }
 
-    private func activateAudioSession() {
-        AudioPlaybackCoordinator.shared.configureAudioSession(mode: .default)
-    }
-
     private func configureRemoteCommandsIfNeeded() {
         guard !remoteConfigured else { return }
         remoteConfigured = true

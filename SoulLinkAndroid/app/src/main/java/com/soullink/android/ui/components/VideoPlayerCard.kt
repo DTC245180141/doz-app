@@ -41,7 +41,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -80,7 +79,6 @@ import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import com.soullink.android.ui.media.EncryptedMediaModel
 import com.soullink.android.ui.media.LocalSoulLinkImageLoader
 import com.soullink.android.ui.media.MediaCachePartition
-import com.soullink.android.ui.media.NetworkStateMonitor
 import com.soullink.android.ui.media.ProtectedRemoteImageModel
 import com.soullink.android.ui.media.VideoProcessor
 import com.soullink.android.ui.media.rememberFeedCardImageRequest

@@ -169,14 +169,6 @@ object SoulLinkPreferences {
     }
 
     /**
-     * Quick synchronous fallback strictly used before the one-time legacy PIN migration completes.
-     */
-    fun hasLegacyCustomPinQuickCheck(context: Context): Boolean {
-        val sp = prefs(context)
-        return sp.getBoolean(KEY_HAS_CUSTOM_PIN, false) && sp.getBoolean(KEY_AUTO_LOCK_ENABLED, true)
-    }
-
-    /**
      * Di trú một lần cấu hình PIN/Biometric cũ từ Kotlin DataStore/AndroidKeyStore sang Rust SQLite `settings_repo`.
      */
     suspend fun migratePinSecurityToRustIfNeeded(

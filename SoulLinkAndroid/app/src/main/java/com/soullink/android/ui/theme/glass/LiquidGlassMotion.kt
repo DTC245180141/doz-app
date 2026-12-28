@@ -13,7 +13,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.isActive
@@ -38,16 +37,6 @@ class LiquidGlassMotionState {
     internal val swipeDirYState = mutableFloatStateOf(0.7071f)
     internal val ripplePhaseState = mutableFloatStateOf(0f)
     internal val timeSecondsState = mutableFloatStateOf(0f)
-
-    fun setPaused(paused: Boolean, scope: CoroutineScope) = Unit
-
-    fun onPointerTouch(localPos: Offset, delta: Offset, scope: CoroutineScope) = Unit
-
-    fun onScrollDelta(dx: Float, dy: Float, scope: CoroutineScope) = Unit
-
-    fun onFlingVelocity(velocityX: Float, velocityY: Float, scope: CoroutineScope) = Unit
-
-    fun triggerRippleAt(localPos: Offset, scope: CoroutineScope) = Unit
 }
 
 @Composable

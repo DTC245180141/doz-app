@@ -71,9 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
-import com.soullink.android.service.SoulLinkRealtimeHub
 import com.soullink.android.ui.SoulLinkStateViewModel
-import com.soullink.android.ui.diagnostic.isSessionExpiredError
 import com.soullink.android.ui.haptics.LocalSoulLinkHaptics
 import com.soullink.android.ui.media.LocalFeedImageLoader
 import com.soullink.android.ui.media.LocalSoulLinkImageLoader

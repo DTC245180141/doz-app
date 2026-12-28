@@ -279,19 +279,6 @@ extension View {
             )
         )
     }
-
-    /// Hiệu ứng kính lỏng hình tròn (dùng cho nút tròn nổi).
-    func liquidGlassCircle(
-        variant: LiquidGlassVariant = .ultraThin,
-        isDarkSurface: Bool = false
-    ) -> some View {
-        modifier(
-            LiquidGlassCircleModifier(
-                variant: variant,
-                isDarkSurface: isDarkSurface
-            )
-        )
-    }
 }
 
 enum LiquidGlassVariant {
@@ -349,41 +336,6 @@ struct LiquidGlassModifier: ViewModifier {
                 radius: shadowRadius,
                 x: 0,
                 y: shadowY
-            )
-    }
-}
-
-/// Reusable circular Liquid Glass surface for header action icons and floating buttons.
-struct LiquidGlassCircleModifier: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-    var variant: LiquidGlassVariant = .ultraThin
-    var isDarkSurface: Bool = false
-
-    func body(content: Content) -> some View {
-        let dark = isDarkSurface || colorScheme == .dark
-        let borderGradient = LinearGradient(
-            colors: dark
-                ? [Color.white.opacity(0.24), Color.white.opacity(0.08)]
-                : [Color.white.opacity(0.80), AppPalette.border.opacity(0.40)],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-
-        content
-            .background {
-                Circle()
-                    .fill(variant.material)
-                    .overlay(
-                        Circle().fill(
-                            dark
-                                ? Color.black.opacity(isDarkSurface ? 0.32 : 0.16)
-                                : Color.white.opacity(0.20)
-                        )
-                    )
-            }
-            .clipShape(Circle())
-            .overlay(
-                Circle().stroke(borderGradient, lineWidth: 0.75)
             )
     }
 }

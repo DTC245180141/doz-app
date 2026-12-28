@@ -130,50 +130,6 @@ private final class ReelsClipsViewModel: ObservableObject {
         }
     }
 
-    func downloadClipToPhotos(_ clip: FeedPostRecord) async {
-        guard canDownloadReelMedia(clip) else {
-            HapticFeedback.error()
-            downloadNotice = clip.hasMusic || !(clip.musicId?.isEmpty ?? true)
-                ? "Video có nhạc bản quyền hệ thống nên không thể tải xuống."
-                : "Tác giả đã tắt quyền tải xuống video này."
-            return
-        }
-        guard let rawPath = clip.videoUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawPath.isEmpty else {
-            return
-        }
-
-        let authStatus = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        guard authStatus == .authorized || authStatus == .limited else {
-            HapticFeedback.error()
-            downloadNotice = "Vui lòng cấp quyền lưu vào Thư viện ảnh trong Cài đặt."
-            return
-        }
-
-        do {
-            let item = try await ProtectedVideoLoader.preparePlayableItem(
-                for: rawPath,
-                using: EngineManager.shared
-            )
-            guard let urlAsset = item.asset as? AVURLAsset else {
-                throw VideoPlaybackError.playerFailed("Không tìm thấy tệp video cục bộ để lưu.")
-            }
-            let localUrl = urlAsset.url
-            if localUrl.isFileURL {
-                try await PHPhotoLibrary.shared().performChanges {
-                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: localUrl)
-                }
-                HapticFeedback.success()
-                downloadNotice = "Đã lưu video vào Thư viện ảnh."
-            } else {
-                throw VideoPlaybackError.playerFailed("Định dạng luồng phát trực tiếp không hỗ trợ lưu ngoại tuyến.")
-            }
-        } catch {
-            HapticFeedback.error()
-            downloadNotice = ProtectedVideoLoader.formatPlaybackError(error)
-        }
-    }
-
     func toggleLike(for clip: FeedPostRecord, forceLike: Bool = false) async {
         guard let engine = EngineManager.shared.engine else { return }
         guard !likeInFlightIds.contains(clip.id) else { return }
@@ -1552,16 +1508,6 @@ private struct ReelAVPlayerLayerView: UIViewRepresentable {
             layer as? AVPlayerLayer
         }
     }
-}
-
-private struct ReelActivityShareSheet: UIViewControllerRepresentable {
-    let items: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 private struct ReelsClipsGridOverlayView: View {

@@ -6,10 +6,8 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import com.soullink.android.ui.theme.IosDarkDivider
 import com.soullink.android.ui.theme.IosDarkSurface
@@ -55,22 +53,10 @@ data class LiquidGlassTokens(
     val contentColor: Color,
     val secondaryContentColor: Color,
 ) {
-    fun blurDpFor(tier: LiquidGlassSurfaceTier): Dp = 0.dp
-
     fun fillTintFor(tier: LiquidGlassSurfaceTier): Color = when (tier) {
         LiquidGlassSurfaceTier.STANDARD -> fillTint
         LiquidGlassSurfaceTier.ELEVATED_OVERLAY -> fillTintElevated
     }
-
-    fun createSpecularBorderBrush(widthPx: Float, heightPx: Float): Brush =
-        SolidColor(borderTopLeftColor)
-
-    fun createGlassFillBrush(
-        widthPx: Float,
-        heightPx: Float,
-        tintOverride: Color = Color.Unspecified,
-        tier: LiquidGlassSurfaceTier = LiquidGlassSurfaceTier.STANDARD,
-    ): Brush = SolidColor(resolveEffectiveFillTint(tintOverride, tier))
 
     fun resolveEffectiveFillTint(
         tintOverride: Color,
